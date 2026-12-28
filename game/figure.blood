@@ -37,6 +37,8 @@ pub struct Figure {
     rise: [f32; 2] = [0.0; 2]
     normal: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }; 2]
     plant: f32 = 1.0
+    /// How far the umbrella is up.
+    dry: f32 = 0.0
     pub bones: [math.Transform; 52] = [math.Transform {}; 52]
     pub grip: [math.Transform; 2] = [math.Transform {}; 2]
     pub view: contract.ActorView = contract.ActorView {}
@@ -208,7 +210,12 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     toward(mut f.plant, if afoot { 1.0 } else { 0.0 }, dt, 0.12)
     b.plant = if f.plant > 0.02 { f.plant } else { 0.0 }
     // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
-    let _ = rain
+    let open = rain > 0.12 && now.stance == contract.ON_FOOT && now.room == contract.OUTSIDE && now.doing == contract.DOING_NOTHING && !roofed(w, pose.pos)
+    f.dry = if first { if open { 1.0f32 } else { 0.0f32 } } else if open { std.f32.min(f.dry + dt / 0.5, 1.0) } else { std.f32.max(f.dry - dt / 0.35, 0.0) }
+    if f.dry > 0.0 {
+        b.which = 2
+        b.arms = actors.Layer { clip: m.umbrella, phase: f.idle, w: smooth_to(f.dry) }
+    }
     c.clips.bear(b, p.skeleton, mut f.bones, mut f.grip)
     f.head = pose.rot.mul_vec3(f.bones[5].transform_point3(p.skeleton.joints[5].inverse_bind.inverse().translation)).add(pose.pos)
     f.view = contract.ActorView { id: FIGURE_ID, model: now.model, pose, vel: v, tint: now.tint }
@@ -216,8 +223,17 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     c.figure = f
 }
 
+/// A vault, a balcony or a bridge within nine metres overhead.
+fn roofed(w: world.World, p: math.Vec3) -> bool { world.ray(w, p.add(math.Vec3.new(0.0, 2.2, 0.0)), p.add(math.Vec3.new(0.0, 9.0, 0.0))).is_some() }
+
 /// Puts the body into the picture; `fade` 0 leaves it out, as in a view through its own eyes.
 fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
     if !c.figure.shown || fade <= 0.0 { return }
     let _ = c.crowd.add_bones(c.figure.bones, c.figure.view, c.person_mesh[c.figure.view.model.to_u64()], fade, mut r)
+    let f = c.figure
+    if f.dry > 0.4 && c.goods[0] != NONE {
+        c.crowd.grip = f.grip
+        for k in 0..2u64 { c.crowd.grip[k] = math.Transform.from_rotation_translation(f.view.pose.rot, f.view.pose.pos).mul(f.grip[k]) }
+        c.hand_over(Thing { mesh: c.goods[0], which: 2, colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r)
+    }
 }

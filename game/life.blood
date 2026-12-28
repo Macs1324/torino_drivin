@@ -273,7 +273,7 @@ fn Sim.offer(mut s: Sim, net: traffic.Net) {
     for k in s.life.seats {
         if !s.traffic.nook_free(k) { continue }
         let n = net.nooks[k.to_u64()]
-        s.life.spots.moving.push(contract.Spot { id: SPOT_NOOK + k, kind: contract.USE_SIT, at: n.pos.add(math.Vec3.new(0.0, 0.75, 0.0)), reach: 1.5, stand: n.pos, face: walk.heading_of(n.dir), poised: true, arg: 475, arg2: k + 1 })
+        s.life.spots.moving.push(contract.Spot { id: SPOT_NOOK + k, kind: contract.USE_SIT, at: n.pos.add(math.Vec3.new(0.0, 0.75, 0.0)), reach: 1.5, stand: n.pos, face: walk.heading_of(n.dir), poised: true, arg: if n.why == traffic.NOOK_CAFE { 475 } else { 470 }, arg2: k + 1 })
     }
 }
 
@@ -298,6 +298,29 @@ fn Sim.use_spot(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) 
         }
         _ => if q.poised { s.life.walker.go(q.stand, q.face) } else { s.arrived(w, net) }
     }
+}
+
+/// The nearest thing of this kind that is free: where to stand to have it within reach, and the way to face. For scripts.
+pub fn Sim.nearest(s: Sim, w: world.World, net: traffic.Net, kind: u8) -> Option<(math.Vec3, f32)> {
+    let p = s.person_pos()
+    let best: f32 = 1.0e9
+    let at = math.Vec3 {}
+    let to = math.Vec3 {}
+    if kind == contract.USE_SIT {
+        for k in 0..net.nooks.len() {
+            let n = net.nooks[k]
+            if (n.why == traffic.NOOK_SIT || n.why == traffic.NOOK_CAFE) && s.traffic.nook_free(k.to_u32()) && flat_gap(n.pos, p) < best { best = flat_gap(n.pos, p); to = n.pos; at = n.pos.add(n.dir.scale(0.9)) }
+        }
+    }
+    for q in s.life.spots.fixed {
+        if q.kind != kind || q.room != contract.OUTSIDE || flat_gap(q.at, p) >= best { continue }
+        best = flat_gap(q.at, p)
+        to = q.at
+        at = if q.poised { q.stand } else { q.at }
+    }
+    if best > 1.0e8 { return .None }
+    let .Some(c) = walk.clear_place(w, at, 2.0) else { return .None }
+    .Some((c, walk.heading_of(to.sub(c))))
 }
 
 /// An errand of the body ended: go on with what it was for.

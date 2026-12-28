@@ -492,7 +492,7 @@ fn Sim.loosen(mut s: Sim, w: world.World, v: contract.VehicleView, kind: u16, pa
 
 /// Stage 6. Tell the rules what else is on the road. Nothing here allocates.
 fn Sim.look_round(mut s: Sim, net: traffic.Net) {
-    let p = s.cars[0].position()
+    let p = s.person_pos()
     s.boxes.clear()
     s.traffic.boxes(net, p, 320.0, mut s.boxes)
     if s.tick % 12 == 0 {
@@ -514,6 +514,8 @@ fn Sim.look_round(mut s: Sim, net: traffic.Net) {
         let q = s.params[c.model.to_u64()]
         s.around.push(rules.Body { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
     }
+    let q = s.life.walker
+    if !s.drives() && q.room == contract.OUTSIDE && (q.stance == contract.ON_FOOT || q.stance == contract.FALLEN) { s.around.push(rules.Body { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: 0.6, half_width: 0.6 }) }
     s.rules.meet(s.around)
 }
 

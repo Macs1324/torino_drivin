@@ -19,6 +19,9 @@ pub struct Stroll {
     priv arm: f32 = 1.0
     priv back: f32 = 3.3
     priv side: f32 = 0.42
+    /// The shoulder it looks over: 1 right, -1 left, and seconds since it last changed.
+    priv hand: f32 = 1.0
+    priv hand_s: f32 = 9.0
     priv high: f32 = 1.52
     priv foot: math.Vec3 = math.Vec3 {}
     priv inside: f32 = 0.0
@@ -85,6 +88,14 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         r.yaw += pull * (if mouse { 0.55f32 } else { 1.05f32 }) * std.f32.min(speed / 1.6, 1.8) * smooth(wait, wait + 1.2, r.rest) * dt
         r.pitch += (-0.15 - r.pitch) * decay(dt, 1.6)
     }
+    if b.stance == contract.IN_SEAT && !b.leaving && !b.minded && !r.eyes && r.rest > 0.8 {
+        // Whoever sits looks out, and so does the lens, from a little aside.
+        r.yaw += angle_between(r.yaw, body - 0.35 * r.hand) * decay(dt, 0.9)
+    }
+    if (b.doing == contract.DOING_FOUNTAIN || b.doing == contract.DOING_SCOPE || b.doing == contract.DOING_PICK) && !r.eyes && r.rest > 0.3 {
+        // From the side, or the back hides what is done.
+        r.yaw += angle_between(r.yaw, body - 0.95 * r.hand) * decay(dt, 0.35)
+    }
     if b.minded && !r.eyes {
         // In a talk both faces should be seen: the lens goes a little to the side of the line between them.
         let to = b.mind.sub(pos)
@@ -121,10 +132,19 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     if b.minded { back = std.f32.min(back, 2.1) }
     r.back += (back - r.back) * decay(dt, 0.35)
     r.high += ((if seated { 1.12f32 } else if b.stance == contract.FALLEN { 0.7f32 } else { 1.52f32 }) - r.high) * decay(dt, 0.35)
-    r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 }) - r.side) * decay(dt, 0.4)
     let dir = math.Vec3.new(r.yaw.sin() * r.pitch.cos(), r.pitch.sin(), -r.yaw.cos() * r.pitch.cos())
     let right = math.Vec3.new(r.yaw.cos(), 0.0, r.yaw.sin())
     let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high, r.foot.z)
+    // A wall on this side: over the other shoulder, if there is more room.
+    r.hand_s += dt
+    if r.hand_s > 0.8 || cut {
+        let mine = behind(mut w, pivot, right, dir, 0.4 * r.hand, r.back)
+        if mine < 0.72 {
+            let other = behind(mut w, pivot, right, dir, -0.4 * r.hand, r.back)
+            if other > mine + 0.18 { r.hand = -r.hand; r.hand_s = 0.0 }
+        } else if r.hand < 0.0 && r.hand_s > 4.0 && behind(mut w, pivot, right, dir, 0.5, r.back) > 0.97 { r.hand = 1.0; r.hand_s = 0.0 }
+    }
+    r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 }) * r.hand - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
     // First out to the shoulder, then back: both only as far as nothing is in the way.
     let shoulder = pivot.add(right.scale(r.side))
     let reach = w.sweep(pivot, shoulder, 0.16)
@@ -143,6 +163,13 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let gap = at.distance(pivot)
     r.solid = smooth(0.45, NEAR_BODY, gap)
     r.settle(contract.Camera { pose: aim(at, r.yaw, r.pitch, 0.0), vfov: r.fov, near: 0.06, cut, shutter }, 0.8, dt)
+}
+
+/// The free share of the way back from the shoulder `side` metres to the right.
+priv fn behind<P: Probe>(mut w: P, pivot: math.Vec3, right: math.Vec3, dir: math.Vec3, side: f32, back: f32) -> f32 {
+    let out = pivot.add(right.scale(side))
+    let start = pivot.lerp(out, w.sweep(pivot, out, 0.16))
+    w.sweep(start, start.sub(dir.scale(back)).add(math.Vec3.new(0.0, 0.16, 0.0)), 0.17)
 }
 
 /// Where the player wants to walk, by the stick or the keys, seen from the camera: a heading in the world and how hard.

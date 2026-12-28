@@ -12,6 +12,8 @@ pub struct Legs {
     /// Seconds without getting on, and the worst of them.
     pub stuck: f32 = 0.0
     pub worst: f32 = 0.0
+    /// Goals with no way to them.
+    pub missed: u32 = 0
     pub done: bool = false
     last: math.Vec3 = math.Vec3 {}
     /// Press the key once.
@@ -27,6 +29,7 @@ pub fn Legs.walk(mut l: Legs, goals: Vec<math.Vec2>, run: bool) {
     l.at = 0
     l.stuck = 0.0
     l.worst = 0.0
+    l.missed = 0
 }
 
 /// One tick of the autopilot on foot.
@@ -49,7 +52,12 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickIn
         here.y = g2.y
         let ok = walk.find_way(w, q.pos, here, mut l.way)
         l.at = 0
-        if far <= 36.0 && ok { let _ = l.goals.try_remove(0) } else if l.way.is_empty() { l.stuck += 1.0; l.worst = std.f32.max(l.worst, l.stuck); if l.stuck > 8.0 { l.on = false }; return none }
+        if far <= 36.0 && ok { let _ = l.goals.try_remove(0) } else if l.way.is_empty() {
+            // It cannot be reached from here, such as a point inside a house.
+            let _ = l.goals.try_remove(0)
+            l.missed += 1
+            return none
+        }
     }
     let to = l.way[l.at].sub(q.pos)
     let far = to.x.hypot(to.z)
@@ -158,7 +166,7 @@ fn Game.foot_facts(g: Game, mut out: Vec<Fact>) {
     for (n, x) in [
         ("foot.stance", q.stance.to_f32()), ("foot.x", q.pos.x), ("foot.y", q.pos.y), ("foot.z", q.pos.z), ("foot.heading", q.heading * 57.29578), ("foot.speed", q.vel.x.hypot(q.vel.z)), ("foot.gait", q.gait.to_f32()), ("foot.metres", q.gone)
         ("foot.room", q.room.to_f32()), ("foot.reach", l.reach.id.to_f32()), ("foot.kind", l.reach.kind.to_f32()), ("foot.using", l.using.kind.to_f32()), ("foot.doing", q.doing.to_f32()), ("foot.over_ground", q.pos.y - gd.y), ("foot.model", q.model.to_f32())
-        ("foot.stuck", g.legs.worst), ("foot.left", g.legs.goals.len().to_f32()), ("foot.car_m", flat_gap(q.pos, g.town.sim.cars[0].position())), ("foot.rooms", l.rooms.len().to_f32()), ("foot.spots", l.spots.fixed.len().to_f32())
+        ("foot.stuck", g.legs.worst), ("foot.missed", g.legs.missed.to_f32()), ("foot.left", g.legs.goals.len().to_f32()), ("foot.car_m", flat_gap(q.pos, g.town.sim.cars[0].position())), ("foot.rooms", l.rooms.len().to_f32()), ("foot.spots", l.spots.fixed.len().to_f32())
     ] { out.push(Fact { name: n.clone(), value: real(x) }) }
     out.push(Fact { name: "foot.drives", value: "${g.town.sim.drives()}" })
     out.push(Fact { name: "foot.busy", value: "${g.legs.on || !(q.errand is .None) || !(l.door.stage is .None)}" })
@@ -220,7 +228,7 @@ fn Game.foot_help(mut g: Game, dt: f32) {
     }
     let s = g.town.sim.rules.save
     let q = g.town.now.walker
-    let (words, what) = if live && g.v.afoot && !g.dressing && s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, english, dt) } else { ("", 0u8) }
+    let (words, what) = if live && q.stance == contract.ON_FOOT && !g.dressing && s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, english, dt) } else { ("", 0u8) }
     if what != 0 {
         g.v.tip = front.Words.of(words)
         let dev = g.f.input.device
