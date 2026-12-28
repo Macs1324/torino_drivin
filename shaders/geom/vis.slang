@@ -60,21 +60,27 @@ void mesh_vis(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> 
 [shader("fragment")]
 uint frag_vis(P p): SV_Target { return p.id; }
 
+uint kind_of(Meshlet k) {
+    uint bits = k.instance < k.f.static_count ? k.f.instances[k.instance].flags : 0;
+    return ((bits & 2) != 0 ? MODULE_BIT : 0) | ((bits & 8) != 0 ? WALL_BIT : 0);
+}
 [shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
 void mesh_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<VCut, 64> v, OutputIndices<uint3, 64> t, OutputPrimitives<PCut, 64> p) {
     Meshlet k = meshlet_of(g);
     SetMeshOutputCounts(k.verts, k.tris);
     GpuVertex raw;
     if (i < k.verts) { v[i].pos = clip(k, 0, i, raw); v[i].uv = vertex_uv(raw); }
-    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = k.thin | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count ? POST_BIT : 0); p[i].fade = fade_of(k.f, k.instance); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count ? POST_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); }
 }
+// This pipeline draws both faces, for leaves and grilles. Whole things pass through it while they change their level: their backs stay hidden.
+bool one_sided(uint material) { uint m = pc.f.materials[material].model; return (m & (512 | 1024)) == 0 && (m & 255) != 3; }
 void cut(uint material, float2 uv) {
     GpuMaterial* m = pc.f.materials + material;
     if ((m.model & 4096) != 0) uv *= m.uv_scale;
     if ((m.model & 1024) != 0 && m.albedo != 0 && tex2d[NonUniformResourceIndex(m.albedo)].Sample(samplers[WRAP_ANISO], uv).a < ((m.model & 32768) != 0 ? 0.03 : 0.5)) discard;
 }
 [shader("fragment")]
-uint frag_cut(VCut v, PCut p): SV_Target { if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv); return p.id; }
+uint frag_cut(VCut v, PCut p, bool front: SV_IsFrontFace): SV_Target { if (!front && one_sided(p.material) || gives_way(pc.f, v.pos, p.thin)) discard; if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv); return p.id; }
 
 [shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
 void mesh_shadow(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> v, OutputIndices<uint3, 64> t) {

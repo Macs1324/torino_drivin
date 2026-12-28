@@ -22,6 +22,7 @@ pub struct Scenery {
     pub dents: actors.Dents
     pub trails: actors.Trails
     priv crowd: actors.Crowd
+    priv reach: actors.Reach = actors.Reach {}
     priv persons: Vec<actors.Person> = []
     priv person_mesh: Vec<u32> = []
     priv men: Vec<bool> = []
@@ -329,7 +330,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let far = to.length()
         // Whoever walks into the lens fades out before it cuts him open, within a tenth of a second: nobody stands there as a ghost.
         let near = math.Vec3.new(to.x, std.f32.max(std.f32.max(to.y, -1.8 - to.y), 0.0), to.z).length()
-        let fade = actors.fade_at(far, 165.0, 195.0) * ((near - 1.5) * 8.0).clamp(0.0, 1.0)
+        let fade = c.reach.fade(far) * ((near - 1.5) * 8.0).clamp(0.0, 1.0)
         // Nothing of somebody well behind the camera is seen, not even a shadow.
         if fade <= 0.0 || (far > 25.0 && to.dot(ahead) < -0.15 * far) { continue }
         let s = Seen { far, fade, now: j.to_u32() }
@@ -343,6 +344,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         }
         c.seen.push(s)
     }
+    let short: f32 = 0.0
     for ring in 0..5u64 { for j in 0..c.seen.len() {
         let s = c.seen[j]
         if s.far < RINGS[ring] || s.far >= RINGS[ring + 1] { continue }
@@ -388,9 +390,13 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         // The clips of sitters have their hips where they are when standing; benches and chairs are 0.475 m high.
         if doing == DO_SIT || doing == DO_TABLE { v.pose.pos.y -= p.skeleton.pelvis * size - 0.59 }
         let act = actors.Act { clip, phase: g.phase, from: g.from, from_phase: g.from_phase, mix: g.mix, arms: things.arms, arms_phase: g.phase * 0.3 + (dice & 255).to_f32() / 255.0, which: things.which, size }
-        if !c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade * g.age, actors.effort_at(far), mut r) { continue }
+        if !c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade * g.age, actors.effort_at(far), mut r) {
+            if c.crowd.refused != 0 && (short == 0.0 || far < short) { short = far }
+            continue
+        }
         if (far < 60.0 || things.mesh == c.goods[0]) && things.mesh != NONE { c.hand_over(things, v, fade * g.age, mut r) }
     } }
+    c.reach.step(short, r.dt)
 }
 
 /// What somebody carries, and the arms that carry it.

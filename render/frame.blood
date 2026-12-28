@@ -16,6 +16,7 @@ const BUF_STATS: u32 = 17
 const BUF_CAPTURE: u32 = 18
 const BUF_STATS_ODD: u32 = 19
 const BUF_SEEN: u32 = 21
+const BUF_FILM: u32 = 22
 
 // Must match shaders/shared/frame.slang.
 const VIEWS: u32 = 7
@@ -24,7 +25,7 @@ const MAX_WORK: u64 = 393216
 const MAX_LATE: u64 = 131072
 const MAX_LATE_MESHLETS: u64 = 262144
 const MAX_SEEN: u64 = 131072
-const MAX_VISIBLE: u64 = 1728512
+const MAX_VISIBLE: u64 = 1851392
 const CULL_BYTES: u64 = 248
 const ARGS_LATE: u64 = 24
 const ARGS_LATE_SMALL: u64 = 36
@@ -122,6 +123,10 @@ pub struct Renderer {
     priv tone_ready: bool = false
     priv capture: bool = false
     priv captured: bool = false
+    // Pictures of a burst: how many are wanted, how many are kept, and the bytes BUF_FILM has.
+    priv film_wanted: u32 = 0
+    priv film_kept: u32 = 0
+    priv film_room: u64 = 0
     priv near_lights: Vec<contract.Light>
     /// Metres to which street lamps are lights of their own.
     priv lamps_far: f32 = 0.0
@@ -404,6 +409,38 @@ pub fn Renderer.take_capture(mut r: Renderer) -> Option<Vec<u8>> needs { native.
     .Some(b)
 }
 
+/// The next `n` frames' pictures are kept side by side. Unlike `take_capture` nothing waits between them, so frames overlap
+/// on the GPU as they do in play. Between frames.
+pub fn Renderer.film(mut r: Renderer, n: u32) needs { native.Native } fails { core.Failed } {
+    let bytes = n.to_u64() * r.out.0.to_u64() * r.out.1.to_u64() * 4
+    if bytes > r.film_room {
+        if r.film_room != 0 {
+            r.retire.push(r.frames, gpuabi.KIND_BUFFER, BUF_FILM)
+            r.g.forget(gpuabi.KIND_BUFFER, BUF_FILM)
+            core.drain(mut r.frames)?
+            r.oracle.forget(gpuabi.KIND_BUFFER, BUF_FILM)
+            r.retire.collect(r.frames) { kind, slot => core.must(native.Native.destroy(kind, slot), "destroy")? }?
+        }
+        core.make_buffer(BUF_FILM, bytes, native.BUFFER_READBACK, "film")?
+        r.film_room = bytes
+    }
+    r.film_wanted = n
+    r.film_kept = 0
+}
+
+/// Whether every picture of `film` is kept.
+pub fn Renderer.filmed(r: Renderer) -> bool { r.film_kept >= r.film_wanted }
+
+/// Picture `i` of `film`, RGBA 8 bit. Waits for the GPU. Between frames.
+pub fn Renderer.take_film(mut r: Renderer, i: u32) -> Vec<u8> needs { native.Native } fails { core.Failed } {
+    assert i < r.film_kept
+    core.drain(mut r.frames)?
+    let n = r.out.0.to_u64() * r.out.1.to_u64() * 4
+    let b: Vec<u8> = Vec.filled(n, 0)
+    core.must(native.Native.readback(BUF_FILM, i.to_u64() * n, mut b.items.slice_mut(0, n)), "readback")?
+    b
+}
+
 /// Draws and submits. Only after `begin` gave a frame.
 pub fn Renderer.frame(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList) needs { native.Native } fails { core.Failed } {
     let cut = s.reset_history || s.cam.cut
@@ -434,6 +471,7 @@ pub fn Renderer.frame(mut r: Renderer, s: contract.RenderScene, ui: contract.UiL
     r.final_ready = true
     if r.capture { r.captured = true }
     r.capture = false
+    if r.film_kept < r.film_wanted { r.film_kept += 1 }
 }
 
 /// Hidden frames before the picture of a new place: eight that make its light, two for the eye and the history to settle.
@@ -449,7 +487,7 @@ fn region_cap(r: u32) -> u32 {
     let (v, k) = (r / 4, r % 4)
     if v == 0 { return [458752u32, 131072, 229376, 32768][k.to_u64()] }
     if v == 6 { return if k == 0 { 327680 } else if k == 2 { 131072 } else { 0 } }
-    if k == 1 || k == 3 { return if v > 3 { 0 } else if k == 3 { 8192 } else if v == 3 { 32768 } else { 16384 } }
+    if k == 1 || k == 3 { return if v > 3 { 0 } else if k == 3 { 16384 } else if v == 3 { 65536 } else { 49152 } }
     if v > 2 { 0 } else if k == 0 { 131072 } else { 32768 }
 }
 

@@ -63,7 +63,7 @@ test "far away a pose is kept for some pictures and the last one is not told" {
     let p = Person { name: "x", mesh: 0, skeleton: s, first_weight: 0, first_vertex: 0, vertices: 0, height: 1.8 }
     let c = Crowd.new()
     let r = contract.RenderScene {}
-    let far = effort_at(60.0)
+    let far = effort_at(70.0)
     far.every = 4
     let made: u32 = 0
     let was: f32 = -9.0
@@ -93,7 +93,34 @@ test "far away people of one body and step share a pose, and who finds no room i
     }
     assert c.worst == 0
     for i in 0..1500u32 { let _ = c.add(p, clips, Act {}, contract.ActorView { id: 200 + i }, 3, 1.0, effort_at(40.0), mut r) }
-    assert r.instances.len() == 100 + (MAX_BONES - 104) / 52 && c.refused == 1500 - ((MAX_BONES - 104) / 52).to_u32()
+    assert r.instances.len() == 100 + (MAX_BONES - 104) / 104 && c.refused == 1500 - ((MAX_BONES - 104) / 104).to_u32()
+}
+
+test "a crowd too big for its room does not blink" {
+    // People stand every 10 cm; how many find room wavers from picture to picture.
+    let r = Reach {}
+    let blinks: u32 = 0
+    let was: Vec<bool> = Vec.filled(1900, true)
+    for k in 0..600u32 {
+        let room = 1400 + (k * 37 % 50)
+        let drawn: u32 = 0
+        let short: f32 = 0.0
+        for i in 0..1900u64 {
+            let far = i.to_f32() * 0.1
+            let wants = r.fade(far) > 0.0
+            let now = wants && drawn < room
+            if wants && !now && short == 0.0 { short = far }
+            if now { drawn += 1 }
+            // Gone in one picture although it was solid a moment ago.
+            if k > 1 && was[i] && !now && r.fade(far) > 0.2 { blinks += 1 }
+            was[i] = now
+        }
+        r.step(short, 1.0 / 60.0)
+    }
+    assert blinks < 40
+    assert r.far > 120.0 && r.far < 150.0
+    for _ in 0..3000u32 { r.step(0.0, 1.0 / 60.0) }
+    assert r.far == 195.0
 }
 
 test "other arms, a change of clip and the hands" {

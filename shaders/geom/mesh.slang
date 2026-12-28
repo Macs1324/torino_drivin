@@ -132,6 +132,17 @@ void thicken(FrameData* f, Xform x, inout float3 l) { l.yz *= wire_width(f, leng
 // The low bits of `Visible.meshlet` are the meshlet. Above them stand 4 bits that thin out a tree changing its level,
 // and one that takes the other half of the pattern.
 static const uint MESHLET_MASK = 0xffffff;
+// Between these distances facade modules (flag 2 of an instance) give way to the drawn wall (flag 8) in the same plane. Both follow
+// one pattern, so that a pixel never has to choose between two equal depths.
+static const float WALLS_FIRST = 244, WALLS_LAST = 256;
+static const uint MODULE_BIT = 1, WALL_BIT = 2; // in the place of the meshlet, once that is known
+bool gives_way(FrameData* f, float4 pos, uint code) {
+    if ((code & (MODULE_BIT | WALL_BIT)) == 0) return false;
+    float2 ray = (pos.xy / f.size * 2 - 1) / float2(f.focal_x, f.focal_y);
+    float away = f.near / max(pos.z, 1e-7) * sqrt(1 + dot(ray, ray));
+    bool far = ign(pos.xy, f.frame) < (away - WALLS_FIRST) / (WALLS_LAST - WALLS_FIRST);
+    return far == ((code & MODULE_BIT) != 0);
+}
 bool thinned(float2 pixel, uint frame, uint code, float fade) {
     float n = ign(pixel, frame);
     uint k = code >> 24 & 15;

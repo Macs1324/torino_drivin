@@ -46,7 +46,7 @@ pub fn read_people(b: [u8]) -> Vec<Person> fails { contract.pak.Bad } {
 }
 
 /// The most matrices of one picture. The renderer keeps room for as many (render/fx/fx.blood).
-pub const MAX_BONES: u64 = 57344
+pub const MAX_BONES: u64 = 114688
 /// Bytes of a matrix in `RenderScene.bones`: three rows of four floats.
 const BONE_BYTES: u64 = 48
 /// Rows for walkers; `ActorView.id & 0xffff` picks one.
@@ -66,17 +66,32 @@ pub struct Effort {
 }
 
 /// By distance from the eye.
-pub fn effort_at(far: f32) -> Effort { Effort { every: if far < 30.0 { 1 } else if far < 65.0 { 2 } else { 4 }, old: far < 30.0, fingers: far < 14.0, shared: far >= 65.0 } }
+pub fn effort_at(far: f32) -> Effort { Effort { every: if far < 65.0 { 1 } else { 2 }, old: far < 65.0, fingers: far < 14.0, shared: far >= 80.0 } }
 
 @derive(Copy)
 struct Walker { id: u32 = 0, seen: u32 = 0, bones: u32 = 0, at: math.Transform = math.Transform {}, grip: [math.Transform; 2] = [math.Transform {}; 2] }
 
 /// Steps of a cycle that far away poses are kept in.
-const STEPS: f32 = 12.0
+const STEPS: f32 = 30.0
 
 /// A pose that several people share: what it shows, and where its matrices were in the picture `seen`.
 @derive(Copy)
 struct Common { key: u64 = 0, seen: u32 = 0, bones: u32 = 0, grip: [math.Transform; 2] = [math.Transform {}; 2] }
+
+/// How far people are drawn. A crowd too big for its room is cut short at one distance and fades out towards it: who found no room
+/// would otherwise change with every picture, and people would blink.
+@derive(Copy)
+pub struct Reach { pub far: f32 = 195.0 }
+
+/// Metres over which people fade out.
+const REACH_FADE: f32 = 30.0
+
+pub fn Reach.fade(r: Reach, far: f32) -> f32 { fade_at(far, r.far - REACH_FADE, r.far) }
+
+/// After a picture. `short` is how far away the nearest person stood who found no room, 0 when there was room for all.
+pub fn Reach.step(mut r: Reach, short: f32, dt: f32) {
+    if short > 0.0 { r.far = std.num.max(std.num.min(r.far, short * 0.92), 40.0f32) } else { r.far = std.num.min(r.far + 2.0 * dt, 195.0f32) }
+}
 
 /// Remembers how each person was drawn last, so that limbs have motion vectors.
 /// A picture: `begin`, then `add` for every person. Nothing is allocated after `new`.

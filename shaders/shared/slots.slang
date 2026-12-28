@@ -76,3 +76,8 @@ static const uint FLAG_NO_CULL = 4;
 static const uint FLAG_FURNACE = 8;
 static const uint FLAG_NO_AO = 16;
 static const uint FLAG_TRUTH = 32;
+// The two tests that FLAG_NO_CULL turns off, one by one.
+static const uint FLAG_NO_CONE = 64;
+static const uint FLAG_NO_HIDE = 128;
+static const uint FLAG_HOLD_SIZE = 256; // no dynamic resolution
+static const uint FLAG_SHAKE_SIZE = 512; // a new picture size every third frame

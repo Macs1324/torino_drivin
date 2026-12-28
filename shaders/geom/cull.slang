@@ -15,6 +15,7 @@ bool in_view(View* v, float3 c, float r) {
 
 // True unless the pyramid proves that the sphere is behind something.
 bool unhidden(FrameData* f, float3 c, float r, bool last) {
+    if ((f.flags & FLAG_NO_HIDE) != 0) return true;
     float3 v = last ? float3(dot(f.prev_right, c), dot(f.prev_up, c), dot(f.prev_ahead, c)) : float3(dot(f.right, c), dot(f.up, c), dot(f.ahead, c));
     float2 focal = last ? float2(f.prev_focal_x, f.prev_focal_y) : float2(f.focal_x, f.focal_y);
     if (v.z < r + f.near) return true;
@@ -60,12 +61,6 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
         uint n = m.meshlet_count[l / 2] >> (l % 2 * 16) & 0xffff;
         if (n != 0 && error * px < most) level = l;
     }
-    // Facade modules leave through the same dither in front of the drawn wall.
-    if (view == 0 && (f.instances[instance].flags & 2) != 0 && length(c) > 244) {
-        uint k = uint(clamp((length(c) - 244) / 12 * 16, 1, 15));
-        emit_level(f, view, phase, instance, m, level, (16 - k) << 24 | 1u << 28);
-        return;
-    }
     // Everything changes its level through a dither: the finer level leaves while the coarser one comes.
     if (view == 0 && level != 0) {
         bool wide = instance >= f.static_count || (f.instances[instance].flags & INST_SWAY) != 0;
@@ -104,9 +99,10 @@ void test_instance(FrameData* f, uint view, uint phase, uint instance) {
     if (instance >= f.static_count && (it.flags & DYN_SKIN) != 0) r = r * 1.15 + 0.2;
     if (!in_view(f.views + view, c, r)) return;
     uint role = f.views[view].role;
-    // Facade modules give way to the plain walls of their tile. Both are drawn in a narrow band. Far cascades take the walls only.
-    if ((it.flags & 2) != 0 && (role >= 4 || length(c) > 256)) return;
-    if ((it.flags & 8) != 0 && role < 4 && length(c) + r < 244) return;
+    // Facade modules give way to the plain walls of their tile. For the camera each pixel of the band shows one or the other
+    // (frag_cut), so what reaches into the band is drawn. Far cascades take the walls only.
+    if ((it.flags & 2) != 0 && (role >= 4 || length(c) - r > WALLS_LAST)) return;
+    if ((it.flags & 8) != 0 && role < 4 && length(c) + r < WALLS_FIRST) return;
     // Too small for one shadow texel, or for the blur.
     if (view != 0 && r * f.views[view].lod_scale < max(1.5, 0.25 * blur(f, view, c))) return;
     if (view == 0 && (f.flags & FLAG_NO_CULL) == 0) {
@@ -141,7 +137,7 @@ void cull_cells(uint3 id: SV_DispatchThreadID) {
     }
     GpuCell c = f.cells[id.x];
     float3 at = float3(c.centre[0], c.centre[1], c.centre[2]) - f.eye;
-    bool far = (c.flags & 2) != 0 && length(at) - c.radius > 256;
+    bool far = (c.flags & 2) != 0 && length(at) - c.radius > WALLS_LAST;
     if (c.count == 0 || far) return;
     for (uint v = 0; v < VIEWS; v++) {
         if ((f.kept_views >> v & 1) != 0 || (c.flags & 2) != 0 && f.views[v].role >= 4) continue;
@@ -187,14 +183,18 @@ uint region_of(FrameData* f, uint view, uint phase, uint instance, uint meshlet)
     float3 c = x.point(local);
     float r = radius * x.scale();
     if (!in_view(f.views + view, c, r)) return NOWHERE;
-    if ((f.instances[instance].flags & 8) != 0 && f.views[view].role < 4 && length(c) + r * 0.5 < 244) return NOWHERE;
+    uint kind = f.instances[instance].flags;
+    bool module = (kind & 2) != 0, wall = (kind & 8) != 0;
+    if (wall && f.views[view].role < 4 && length(c) + r < WALLS_FIRST) return NOWHERE;
+    if (module && length(c) - r > WALLS_LAST) return NOWHERE;
     bool both_sides = (model & 512) != 0 || (model & 255) == 3;
     uint bucket = (model & 255) == 4 ? 3 : (model & 1024) != 0 ? 2 : both_sides ? 1 : 0;
     if (bucket < 2 && view == 0 && instance < f.static_count && r < 1.5 && length(c) < POST_FAR + r) bucket = 2;
+    if (bucket < 2 && view == 0 && (module || wall) && length(c) + r > WALLS_FIRST && length(c) - r < WALLS_LAST) bucket = 2;
     if (bucket < 2 && ((meshlet & ~MESHLET_MASK) != 0 || fade_of(f, instance) < 1 || view == 0 && is_wire(f, instance))) bucket = 2;
     if (view != 0) { if (bucket == 3 || (model & 32768) != 0) return NOWHERE; if (bucket == 1) bucket = 0; if (instance >= f.static_count) bucket++; }
     if (view == 0 && (f.flags & FLAG_NO_CULL) == 0) {
-        if (!both_sides && !bent) {
+        if (!both_sides && (model & 1024) == 0 && !bent && (f.flags & FLAG_NO_CONE) == 0) {
             int4 k = int4(m.cone << 24, m.cone << 16, m.cone << 8, m.cone) >> 24;
             float cutoff = k.w / 127.0;
             float3 axis = x.normal(float3(k.xyz) / 127);

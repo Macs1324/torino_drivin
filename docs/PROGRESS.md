@@ -2,6 +2,17 @@
 
 Newest first. Every finished step is committed and gets a line here. Older history: HANDOFF.md.
 
+## Flicker
+
+Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh captures/flicker` (about 80 s) guards the first two.
+
+- **Backs of things popped in and out.** Whatever changes its detail level passes through the cut-out pipeline, which draws both faces; the culling by cones then took some of them away again. Backs of one-sided things now stay hidden there.
+- **Facades fought with the far wall drawn in the same plane** (Palazzo Reale from 150 to 250 m). Which of the two shows is now decided for each pixel, by one pattern for both.
+- **People blinked** at the edge of a crowd too big for its room, and moved in coarse steps from 30 m on. Twice the room, a steady edge that fades, finer steps.
+- **Lists of moving shadow parts** were up to 89 % full at default quality; a full one drops parts at random. Now twice to three times as large, and 8192 moving things instead of 4096.
+
+`burst` in scripts keeps its pictures without waiting for the GPU. Test switches: 64 no cones, 128 no occlusion, 256 fixed picture size, 512 a size that jumps.
+
 ## 28 December 2026, second machine (Intel Arc Pro B60)
 
 Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, wet dusk 82, night 79 with the floodlights. Before: 61 on nine views.
@@ -14,6 +25,8 @@ Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, 
 - **Paid assets:** all 169 files in git with prompts, checked by `just check-paid`. Spent so far: 29.05 USD.
 
 ## Open, most visible first
+
+0. The far walls of palaces show shutters and shop fronts that the near ones do not have: the change at 250 m is visible. A floodlight box hangs in the air near (40, -80); green pillars near (45, -70) end above the ground. Two equal cornice pieces overlap at a corner of Piazza Vittorio.
 
 1. Outlines of moving people and cars are ragged; dots trail beside walkers on bright paving (`tests/golden/L3/walkers.py` measures it).
 2. Speed gate (`tests/run/speed/run.sh`) fails on single frames over 16 ms: bridge at dusk, views 15, 17, 18. Measure with the desktop unlocked.

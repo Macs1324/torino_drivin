@@ -49,16 +49,16 @@ uint region_cap(uint r) {
     uint v = r / 4, k = r % 4;
     if (v == 0) return k == 0 ? 458752 : k == 1 ? 131072 : k == 2 ? 229376 : 32768;
     if (v == 6) return k == 0 ? 327680 : k == 2 ? 131072 : 0;
-    if (k == 1 || k == 3) return v > 3 ? 0 : k == 3 ? 8192 : v == 3 ? 32768 : 16384;
+    if (k == 1 || k == 3) return v > 3 ? 0 : k == 3 ? 16384 : v == 3 ? 65536 : 49152;
     return v > 2 ? 0 : k == 0 ? 131072 : 32768;
 }
 uint region_base(uint r) {
     uint v = r / 4, k = r % 4;
     if (v == 0) return k == 0 ? 0 : k == 1 ? 458752 : k == 2 ? 589824 : 819200;
-    if (v == 6) return k == 0 ? 1269760 : 1597440;
-    // Each view: 131072 whole, 32768 cut out, 16384 and 8192 that move; the third sees a whole crowded square.
-    if (v < 3) return 851968 + (v - 1) * 188416 + (k == 0 ? 0 : k == 2 ? 131072 : k == 1 ? 163840 : 180224);
-    return 1228800 + (k == 3 ? 32768 : 0);
+    if (v == 6) return k == 0 ? 1392640 : 1720320;
+    // Each view: 131072 whole, 32768 cut out, 49152 and 16384 that move; the third sees a whole crowded square.
+    if (v < 3) return 851968 + (v - 1) * 229376 + (k == 0 ? 0 : k == 2 ? 131072 : k == 1 ? 163840 : 212992);
+    return 1310720 + (k == 3 ? 65536 : 0);
 }
 
 struct Work { uint instance; uint meshlet; uint count_view; };

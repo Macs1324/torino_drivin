@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# run.sh OUT_DIR: does anything flash? Moving cameras with and without culling, also while the picture size jumps, then still cameras
+# before Palazzo Reale at eight distances. About a minute. BIN=path. Wants the dev shell.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); cd "$here/../../.."
+out=$(realpath -m "$1"); fail=0
+go() { mkdir -p "$out/$1"; rm -f "$out/$1"/*.png; SECS=100 bash build/gpu.sh "$here/$2" "$out/$1" --scale 0.77 --flags "$3" 2>&1 | tail -n 1 | cut -c1-120; }
+# 4 no culling, 256 a fixed size, 512 a size that jumps
+go fixed glide.jsonl 256; go fixed_all glide.jsonl 260; go jump glide.jsonl 512; go jump_all glide.jsonl 516; go still still.jsonl 256
+python3 -I "$here/check.py" culling "$out/fixed" "$out/fixed_all" || fail=1
+python3 -I "$here/check.py" culling "$out/jump" "$out/jump_all" || fail=1
+python3 -I "$here/check.py" still "$out/still" || fail=1
+exit $fail

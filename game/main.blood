@@ -350,11 +350,17 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
             }
             .Burst { name, frames: n } => {
                 if t.asked {
-                    a.save("$name.${t.done}", t.done == 0)?
-                    t.done += 1
-                    if t.done >= n { t.finish(mut a, "${a.g.o.out}/$name.0.png", ""); continue }
-                } else if a.g.r.holding() || a.g.scenery.fresh { return false }
-                a.g.r.want_capture()
+                    if !a.g.r.filmed() { return false }
+                    for i in 0..n {
+                        let px = a.g.r.take_film(i)?
+                        std.sys.Fs.write("${a.g.o.out}/$name.$i.png", png(a.g.r.out.0.to_u64(), a.g.r.out.1.to_u64(), px))?
+                    }
+                    std.sys.Fs.write("${a.g.o.out}/$name.0.json", std.bytes.of_str(sidecar(a)))?
+                    t.finish(mut a, "${a.g.o.out}/$name.0.png", "")
+                    continue
+                }
+                if a.g.r.holding() || a.g.scenery.fresh { return false }
+                a.g.r.film(n)?
                 t.asked = true
                 return false
             }

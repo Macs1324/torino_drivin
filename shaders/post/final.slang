@@ -194,7 +194,8 @@ void debug(uint3 id: SV_DispatchThreadID) {
         for (uint l = 1; l < 4; l++) if ((m.meshlet_count[l / 2] >> (l % 2 * 16) & 0xffff) != 0 && (v.meshlet & MESHLET_MASK) >= m.first_meshlet[l]) level = l;
         float light = 0.4 + 0.6 * saturate(dot(s.normal, normalize(-at)));
         if (what == DBG_MESHLET) c = hash_colour(v.meshlet & MESHLET_MASK) * (0.8 + 0.2 * hash_colour(vis & 63).r);
-        if (what == DBG_INSTANCE) c = hash_colour(v.instance + 7) * light;
+        // What moves has one colour: its number changes as people come and go.
+        if (what == DBG_INSTANCE) c = (v.instance < f.static_count ? hash_colour(v.instance + 7) : float3(0.5, 0.5, 0.5)) * light;
         if (what == DBG_LOD) c = heat(level / 3.0) * light;
         // Red: drawn only by phase 2.
         if (what == DBG_LATE) c = ((vis >> 6) - region_base(region) >= f.cull.first[region] ? float3(1, 0.15, 0.1) : float3(0.4, 0.5, 0.45)) * light;
