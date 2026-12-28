@@ -4,7 +4,7 @@ namespace game
 pub struct Bad { pub why: str }
 
 pub enum Deed {
-    Shot { name: str, aov: Vec<str>, warmup: u32 }
+    Shot { name: str, aov: Vec<str>, warmup: u32, hold: u32 }
     Burst { name: str, frames: u32 }
     Camera(Option<contract.Camera>)
     World(WorldEdit)
@@ -157,7 +157,10 @@ pub fn command(line: str) -> Command needs { std.sys.Fs } fails { Bad } {
                 aov.push(s.clone())
             } } } }
             if aov.is_empty() { aov.push("final") }
-            c.deed = .Shot { name, aov, warmup: count(v, "warmup") ?? 64 }
+            // The same moment once more after so many pictures of a world at rest: what the picture ought to have been.
+            let hold = count(v, "hold") ?? 0
+            if hold > 0 { aov.push("still") }
+            c.deed = .Shot { name, aov, warmup: count(v, "warmup") ?? 64, hold }
         }
         "burst" => c.deed = .Burst { name, frames: count(v, "frames") ?? 8 }
         "camera" => {
@@ -314,8 +317,8 @@ pub fn quoted(s: str) -> str {
 test "commands" { provide { std.sys.SystemFs } {
     let c = command("{\"id\":3,\"after\":2,\"wait_frames\":8,\"do\":\"shot\",\"name\":\"pause\",\"aov\":[\"final\",\"depth\"]}")?
     assert c.id == 3 && c.wait_frames == 8
-    let .Shot { name, aov, warmup } = c.deed else { assert false; return }
-    assert name == "pause" && aov.len() == 2 && warmup == 64
+    let .Shot { name, aov, warmup, hold } = c.deed else { assert false; return }
+    assert name == "pause" && aov.len() == 2 && warmup == 64 && hold == 0
     assert key_code("W") == .Some(26) && key_code("Escape") == .Some(41) && key_code("F5") == .Some(62) && key_code("1") == .Some(30) && key_code("Up") == .Some(82)
     for bad in ["{", "{\"do\":\"fly\"}", "{\"do\":\"shot\",\"aov\":[\"x\"]}", "{\"do\":\"shot\",\"name\":\"../x\"}", "{\"do\":\"view\",\"name\":\"x\"}", "{\"do\":\"camera\",\"pos\":[1,2,3]}", "{\"do\":\"world\",\"weather\":\"hail\"}", "{\"do\":\"key\",\"key\":\"Any\"}", "{\"do\":\"assert\",\"that\":\"x\"}"] {
         assert (try { command(bad)?; true } catch { _ => false }) == false

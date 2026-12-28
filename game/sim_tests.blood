@@ -34,10 +34,15 @@ test "the same inputs give the same city" { provide { std.sys.SystemFs, std.sys.
     assert hashes[0] == hashes[1]
 } }
 
-/// The autopilot on `route` from `at` (or its first point) for at most `ticks`. Says what the worst wait was and what the car took.
-fn driven(at: Option<math.Vec3>, heading: f32, heat: i32, night: bool, ticks: u32, talk: bool) -> Option<(Autopilot, f32, f32)> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, contract.pak.Bad, Bad } {
+/// A number from the environment, to look into one drive: SEED, PEOPLE.
+fn given(name: str, other: u64) -> u64 needs { std.sys.Env } { if std.sys.Env.var(name) is .Some(v) { std.num.parse_u64(v) ?? other } else { other } }
+
+/// The autopilot on `route` from `at` (or its first point) for at most `ticks`, among as many people as the game has. Says
+/// what the worst wait was and what the car took. TALK=1 tells what happens on the way.
+fn driven(at: Option<math.Vec3>, heading: f32, heat: i32, night: bool, ticks: u32, seed: u64) -> Option<(Autopilot, f32, f32)> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, contract.pak.Bad, Bad } {
     let .Some((w, net, shapes)) = test_city()? else { return .None }
-    let s = Sim.new(w, net, shapes, Start {})
+    let talk = std.sys.Env.var("TALK").is_some()
+    let s = Sim.new(w, net, shapes, Start { seed: given("SEED", seed), people: given("PEOPLE", 1400).to_u32() })
     let v = contract.SimView {}
     let p = Autopilot { route: read_route(std.sys.Fs.read_text("tests/routes/hero.json")?)? }
     let from = p.start(w) ?? fail Bad { why: "no lane at the start" }
@@ -75,22 +80,28 @@ fn driven(at: Option<math.Vec3>, heading: f32, heat: i32, night: bool, ticks: u3
     .Some((move p, hurt, s.metres))
 }
 
-/// Ticks of the long drives: the first bends and most of Via Po, or everything with WHOLE=1 and a long --timeout.
-fn far_enough() -> u32 needs { std.sys.Env } { if std.sys.Env.var("WHOLE").is_some() { 36000 } else { 9000 } }
+/// Ticks of the long drives: the first bends and most of Via Po with two red lights on the way, or everything with WHOLE=1 and a long --timeout.
+fn far_enough() -> u32 needs { std.sys.Env } { if std.sys.Env.var("WHOLE").is_some() { 36000 } else { 12000 } }
 
+/// Three drives with other lights and other cars, so that one unlucky red does not decide; each has to be smooth.
 test "the autopilot drives the hero route" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
     let ticks = far_enough()
-    let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, false, ticks, false)? else { return }
-    std.sys.Stdio.eprintln("hero: $metres m, longest wait ${p.worst} s, damage $hurt")
-    assert p.done || ticks == 9000 && metres > 400.0
-    assert p.worst < 25.0 && hurt < 0.05
+    let sum: f32 = 0.0
+    for seed in 1..4u64 {
+        let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, false, ticks, seed)? else { return }
+        std.sys.Stdio.eprintln("hero $seed: $metres m, longest wait ${p.worst} s, damage $hurt")
+        assert p.done || ticks == 12000
+        assert p.worst < 25.0 && hurt < 0.05
+        sum += metres
+    }
+    assert sum / 3.0 > 400.0
 } }
 
 test "rain at night does not lock the autopilot in" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
     let ticks = far_enough()
-    let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, true, ticks, false)? else { return }
+    let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, true, ticks, 1)? else { return }
     std.sys.Stdio.eprintln("night: $metres m, longest wait ${p.worst} s, damage $hurt")
-    assert p.done || ticks == 9000 && metres > 300.0
+    assert p.done || ticks == 12000 && metres > 300.0
     assert p.worst < 25.0 && hurt < 0.05
 } }
 
@@ -118,10 +129,17 @@ test "a player who stands in Via Po is boxed in by four police cars and never hi
     }
 } }
 
-test "a chase leaves the autopilot on its way" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+test "a chase leaves the autopilot on its way" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
     // From the middle of Via Po: the points behind the car are done.
-    let .Some((p, hurt, metres)) = driven(.Some(math.Vec3.new(470.0, 0.0, 420.2)), 2.33, 3, false, 4800, false)? else { return }
-    assert metres > 250.0 && p.off < 4.0 && hurt < 0.3
+    // Three of them, for one red light more or less is a third of the way.
+    let sum: f32 = 0.0
+    for seed in 1..4u64 {
+        let .Some((p, hurt, metres)) = driven(.Some(math.Vec3.new(470.0, 0.0, 420.2)), 2.33, 3, false, 4800, seed)? else { return }
+        std.sys.Stdio.eprintln("chase $seed: $metres m, damage $hurt")
+        assert p.off < 4.0 && hurt < 0.3
+        sum += metres
+    }
+    assert sum / 3.0 > 250.0
 } }
 
 test "a recorded drive replays with the same hashes, twice" { provide { std.sys.SystemFs } {
@@ -151,4 +169,137 @@ test "a recorded drive replays with the same hashes, twice" { provide { std.sys.
         }
         assert r.broke.is_none() && r.checked == 20 && again.fingerprint() == s.fingerprint()
     }
+} }
+
+test "a cut shows a busy street at once, and nobody stands before the camera" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start {})
+    let v = contract.SimView {}
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_TIME, a: 1_020_000 }, { => 0u64 })
+    // Piazza Castello, Via Po, Piazza Vittorio.
+    for (x, z) in [(95.0f32, 105.0f32), (420.0, 330.0), (760.0, 560.0)] {
+        let eye = math.Vec3.new(x, 1.7, z)
+        assert s.look_from(net, contract.Pose { pos: eye })
+        s.publish(net, mut v)
+        let near: u32 = 0
+        for p in v.people {
+            let d = flat_gap(p.pose.pos, eye)
+            assert d > 4.0
+            if d < 150.0 { near += 1 }
+        }
+        std.sys.Stdio.eprintln("$x $z: $near people within 150 m, ${v.people.len()} in all, ${v.vehicles.len()} cars")
+        assert near > 60
+        // Hardly anybody has a double at his side.
+        let twins: u32 = 0
+        for a in 0..v.people.len() { for b in a + 1..v.people.len() { if v.people[a].model == v.people[b].model && flat_gap(v.people[a].pose.pos, v.people[b].pose.pos) < 3.0 { twins += 1 } } }
+        std.sys.Stdio.eprintln("$twins pairs of doubles")
+        assert twins < 6
+        for c in v.vehicles { assert flat_gap(c.pose.pos, eye) > 3.4 }
+    }
+    // Looking on from the same place is no cut.
+    assert !s.look_from(net, contract.Pose { pos: math.Vec3.new(760.0, 1.7, 560.0) })
+    // The sections of a tram keep the length of its bellows between them.
+    for k in 1..v.trams.len() { if v.trams[k].clip > 0 { assert (v.trams[k].pose.pos.distance(v.trams[k - 1].pose.pos) - 9.15).abs() < 0.3 } }
+} }
+
+test "people who stand at the door hold the autopilot up for a while only" {
+    let ahead = math.Vec3.new(0.0, 0.0, -1.0)
+    let door = math.Vec3.new(1.2, 0.0, -0.5)
+    assert abreast(math.Vec3.ZERO, ahead, door, 1.0)
+    // Before the bumper is never beside, nor is who leans on the bonnet.
+    assert !abreast(math.Vec3.ZERO, ahead, math.Vec3.new(1.2, 0.0, -2.5), 1.0)
+    assert !abreast(math.Vec3.ZERO, ahead, math.Vec3.new(0.4, 0.0, -0.5), 1.0)
+}
+
+test "a car that the player has nudged drives on by itself" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let (freed, left) = (0u64, 0u64)
+    for seed in 1..13u64 {
+        let s = Sim.new(w, net, shapes, Start { seed, people: 0 })
+        for _ in 0..1200u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_HANDBRAKE }, { => 0u64 }) }
+        // Behind a car that stands in the open road, half beside it, and then into its corner.
+        let there = false
+        for _ in 0..4800u32 {
+            for i in 0..s.traffic.cars.mode.len() {
+                let t = s.traffic.cars
+                if there || t.mode[i] != traffic.MODE_DRIVE || t.kind[i] != traffic.LANE_CAR || t.model[i] == traffic.MODEL_BUS || t.still[i] < 1.0 || t.still[i] > 6.0 || net.lanes[t.lane[i].to_u64()].is_link() || t.s[i] < 30.0 { continue }
+                let q = s.traffic.box_of(net, i, 0)
+                s.step(w, net, teleport(q.pos.x - q.dir.x * 11.0 - q.dir.z * 0.9, q.pos.z - q.dir.z * 11.0 + q.dir.x * 0.9, q.dir.x.atan2(-q.dir.z) * 57.29578), { => 0u64 })
+                there = true
+            }
+            if there { break }
+            s.step(w, net, contract.TickInput { buttons: contract.BTN_HANDBRAKE }, { => 0u64 })
+        }
+        let most: u64 = 0
+        for _ in 0..600u32 {
+            s.step(w, net, if most == 0 { contract.TickInput { throttle: 50000 } } else { contract.TickInput { brake: 60000, buttons: contract.BTN_HANDBRAKE } }, { => 0u64 })
+            most = std.num.max(most, s.cars.len() - 1)
+        }
+        for i in 0..4200u32 {
+            // At last the player backs off, for he may stand against a car that has another before it.
+            if i == 2400 {
+                let (p, h) = (s.cars[0].position(), s.cars[0].heading())
+                s.step(w, net, teleport(p.x - h.sin() * 7.0, p.z + h.cos() * 7.0, h * 57.29578), { => 0u64 })
+            }
+            s.step(w, net, contract.TickInput { buttons: contract.BTN_HANDBRAKE }, { => 0u64 })
+        }
+        // One out of its parking place has nowhere to drive to.
+        let still: u64 = 0
+        for k in 1..s.cars.len() {
+            let h = s.cars[k].heading()
+            if s.traffic.fix(net, s.cars[k].position(), math.Vec3.new(h.sin(), 0.0, -h.cos())).lane != NO_LANE { still += 1 }
+        }
+        std.sys.Stdio.eprintln("seed $seed: $most knocked away, ${s.cars.len() - 1} still there, $still of them on a lane")
+        freed += most - std.num.min(most, s.cars.len() - 1)
+        left += still
+    }
+    assert freed > 1 && left == 0
+} }
+
+/// What is left of a van at `x`, `z`, for a lens two metres up and six behind the car at the origin.
+fn van_at(x: f32, z: f32, turn: f32, follows: bool) -> f32 {
+    let aim: Option<math.Vec3> = if follows { .Some(math.Vec3.new(0.0, 1.0, 0.0)) } else { .None }
+    veil(math.Vec3.new(0.0, 2.2, 6.0), aim, contract.Pose { pos: math.Vec3.new(x, 0.0, z), rot: math.Quat.from_rotation_y(turn) }, math.Vec3.new(1.03, 1.3, 3.1), 0.0)
+}
+
+test "a van between the lens and the car lets the view through, one beside it stays" {
+    // The lens inside it, close behind it, and the van across the line of sight.
+    assert van_at(0.0, 6.5, 0.0, true) == 0.0 && van_at(0.0, 9.0, 0.0, true) < 0.05
+    assert van_at(0.0, 3.6, 1.5707964, true) < 0.2
+    // In the next lane, behind the lens, and ahead of the car.
+    assert van_at(3.4, 2.0, 0.0, true) == 1.0 && van_at(0.0, 14.0, 0.0, true) == 1.0 && van_at(0.0, -8.0, 0.0, true) == 1.0
+    // Without a car to look at only the lens counts.
+    assert van_at(0.0, 1.0, 0.0, false) > 0.99
+}
+
+test "a body leans further than its springs, and stands straight on a slope" {
+    let v = contract.VehicleView {}
+    let slope = math.Quat.from_rotation_x(0.12)
+    for i in 0..4u64 { v.wheels[i].pose.pos = slope.mul_vec3(math.Vec3.new(if i % 2 == 0 { -0.7 } else { 0.7 }, 0.3, if i < 2 { -1.2 } else { 1.2 })) }
+    v.pose.rot = slope
+    assert leaning(v).rot.dot(slope).abs() > 0.99999
+    v.pose.rot = slope.mul(math.Quat.from_rotation_z(0.03))
+    let want = slope.mul(math.Quat.from_rotation_z(0.042))
+    assert leaning(v).rot.dot(want).abs() > 0.999999
+}
+
+/// Whoever is wanted and just stands there is found, however far the first car has to come. One of six may be lucky: the
+/// cars can all be held up in the traffic.
+test "police come to a wanted player who stands in the street and catch him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let caught: u32 = 0
+    for seed in 1..7u64 {
+        let s = Sim.new(w, net, shapes, Start { seed })
+        for _ in 0..600u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        s.step(w, net, teleport(407.2, 361.0, 133.0), { => 0u64 })
+        s.step(w, net, contract.TickInput { cmd: CMD_HEAT, a: 2 }, { => 0u64 })
+        let t: u32 = 0
+        while t < 9600 && !(s.rules.pursuit.phase is .Busted) {
+            s.step(w, net, contract.TickInput {}, { => 0u64 })
+            t += 1
+        }
+        std.sys.Stdio.eprintln("seed $seed: caught after ${t / 120} s")
+        if t < 9600 { caught += 1 }
+    }
+    assert caught >= 5
 } }

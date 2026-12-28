@@ -80,7 +80,7 @@ pub fn city(w: world.World) -> Net {
     parking(mut b, w)
     pavements_of(mut b, w, owner, first, cars)
     places_to_stay(mut b, w)
-    timings(mut b)
+    timings(mut b, w)
     let net = b.finish()
     trams_with_roads(mut net)
     walks_with_roads(mut net)
@@ -88,19 +88,33 @@ pub fn city(w: world.World) -> Net {
     net
 }
 
-/// Give every controller only the stages that something uses.
-priv fn timings(mut b: NetBuilder) {
+/// Give every controller only the stages that something uses, and the main street the longer green.
+priv fn timings(mut b: NetBuilder, w: world.World) {
     for i in 0..b.net.signals.len() {
         let s = b.net.signals[i]
         let tram = false
         let walk: f32 = 0.0
         let roads = s.plan.time.roads.to_u32()
+        // The class of the street that runs straight on in each stage: 0 is the greatest.
+        // One with buses or trams is never the side street.
+        let most: [u32; 6] = [9; 6]
+        let lines: [bool; 6] = [false; 6]
+        for k in 0..b.net.lanes.len() {
+            let l = b.net.lanes[k]
+            if l.group == NONE || l.group < s.first || l.group >= s.first + s.plan.groups || k >= w.map.lanes.len() || w.map.lanes[k].turn != 0 { continue }
+            for r in 0..std.num.min(roads, 6).to_u64() { if (s.plan.green[r] >> (l.group - s.first).to_u8()) & 1 == 1 { most[r] = std.num.min(most[r], w.map.lanes[k].class.to_u32())
+                if l.flags & LANE_BUS != 0 { lines[r] = true }
+            } }
+        }
+        let major: u8 = 0
+        for r in 1..6u64 { if most[r] < most[major.to_u64()] { major = r.to_u8() } }
+        let alike = roads != 2 || most[0] == most[1] || lines[1 - std.num.min(major, 1).to_u64()]
         for l in b.net.lanes {
             if l.group == s.first + s.plan.groups - roads - 2 { tram = true }
             if l.group == s.first + s.plan.groups - roads - 1 { walk = std.f32.max(walk, l.len) }
         }
         b.net.signals[i].plan.time = Timing {
-            roads: s.plan.time.roads, tram, ped: walk > 0.0, min_green: 80, max_green: 220, yellow: if tram { 40 } else { 30 }, tram_max: 120, walk: 50
+            roads: s.plan.time.roads, tram, ped: walk > 0.0, min_green: 80, max_green: if alike { 220 } else { 260 }, major, side_green: if alike { 0 } else { 130 }, yellow: if tram { 40 } else { 30 }, tram_max: 120, walk: 50
             walk_clear: std.f32.clamp(walk / 0.16, 40.0, 120.0).to_u16()
         }
     }
@@ -317,14 +331,7 @@ priv fn closed_lanes(w: world.World) -> Ways {
     let permit: Vec<bool> = []
     for i in 0..m.lanes.len() {
         let l = m.lanes[i]
-        let ok = l.flags & world.LANE_CLOSED == 0 && l.flags & world.LANE_MAIN != 0
-        if ok {
-            for k in l.first + 1..l.first + l.count {
-                let a = m.lane_points[(k - 1).to_u64()]
-                let e = m.lane_points[k.to_u64()]
-                if world.ray(w, math.Vec3 { x: a.x, y: a.y + 0.75, z: a.z }, math.Vec3 { x: e.x, y: e.y + 0.75, z: e.z }).is_some() { ok = false }
-            }
-        }
+        let ok = l.flags & (world.LANE_CLOSED | world.LANE_WALLED) == 0 && l.flags & world.LANE_MAIN != 0
         // Turning back on the spot is only for lanes with no other way on.
         if ok && l.flags & world.LANE_LINK != 0 && l.turn == 3 && from[i] != NONE && m.lanes[from[i].to_u64()].nexts > 1 { ok = false }
         // Nor can a car swing round on a link of a metre or two.
@@ -821,6 +828,14 @@ priv fn parking(mut b: NetBuilder, w: world.World) {
             left -= 1
         }
     }
+    // A loading bay of three places in a row in every dozen, where a row is long enough.
+    let k: u64 = 2
+    while k + 4 < b.slots.len() {
+        let row = b.slots[k - 2].lane == b.slots[k + 4].lane && b.slots[k + 4].s - b.slots[k - 2].s < 44.0
+        for q in k..k + 3 { if b.slots[q].rank { row = false } }
+        if row { for q in k..k + 3 { b.slots[q].bay = true; b.slots[q].taken = false } }
+        k += if row { 12 } else { 1 }
+    }
 }
 
 /// Taxi ranks of the centre: Porta Nuova, Piazza Castello, Piazza Vittorio Veneto, Piazza Statuto, Piazza
@@ -887,9 +902,9 @@ const STRIPS: u32 = 32
 priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: Vec<u32>, cars: u32) {
     let m = w.map
     let f = Feet { pos: [], ways: [], cells: std.Map.new() }
-    let walk = Lane { kind: LANE_FOOT, width: 1.4 }
     for i in 0..cars {
         let l = m.lanes[i.to_u64()]
+        let walk = Lane { kind: LANE_FOOT, width: 1.4, flags: if l.flags & world.LANE_CLOSED != 0 { LANE_STROLL } else { 0 } }
         if l.flags & world.LANE_LINK != 0 || l.right != NONE || l.len < 8.0 { continue }
         // How often each strip beside the lane can be walked on, in the open and under an arcade.
         let bare: [u32; 32] = [0; 32]
@@ -935,6 +950,8 @@ priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: 
         }
     }
     crossings_of(mut b, mut f, w, owner, first)
+    let walk = Lane { kind: LANE_FOOT, width: 1.4 }
+    squares_of(mut b, mut f, w)
     // Corners: joints near each other with nothing but pavement between them.
     let near: Vec<u32> = []
     for i in 0..f.pos.len().to_u32() {
@@ -948,8 +965,89 @@ priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: 
             f.way(mut b, walk, [p, q], i, k)
         }
     }
+    arcades_on(mut b, mut f, w)
     for list in f.ways { for x in 0..list.len() { for y in x + 1..list.len() { b.join(list[x], list[y]) } } }
 }
+
+/// An arcade whose way breaks off goes on where the next one begins, up to 24 m further along: beside short lanes and
+/// at the mouths of side streets there is no lane to walk along.
+priv fn arcades_on(mut b: NetBuilder, mut f: Feet, w: world.World) {
+    let ends: Vec<u32> = []
+    for i in 0..f.pos.len().to_u32() { if f.ways[i.to_u64()].len() == 1 && b.net.lanes[f.ways[i.to_u64()][0].to_u64()].flags & LANE_COVERED != 0 { ends.push(i) } }
+    // The way out of the arcade at an end.
+    let out: Vec<math.Vec3> = []
+    for i in ends {
+        let l = f.ways[i.to_u64()][0]
+        let p = f.pos[i.to_u64()]
+        let (a, c) = (b.net.at(l, 0.0), b.net.at(l, b.net.lanes[l.to_u64()].len))
+        out.push(if flat(a.pos, p) < flat(c.pos, p) { a.dir.scale(-1.0) } else { c.dir })
+    }
+    for x in 0..ends.len() {
+        let p = f.pos[ends[x].to_u64()]
+        let best = ends.len()
+        let far: f32 = 24.0
+        for y in 0..ends.len() {
+            let q = f.pos[ends[y].to_u64()]
+            let d = flat(p, q)
+            if y == x || d >= far || d < 0.9 || out[x].dot(out[y]) > -0.9 { continue }
+            let on = math.Vec3 { x: q.x - p.x, y: 0.0, z: q.z - p.z }
+            if on.dot(out[x]) < d * 0.85 || !walkable(w, p, q) { continue }
+            far = d
+            best = y
+        }
+        if best == ends.len() || f.linked(b.net, ends[x], ends[best]) { continue }
+        let wide = std.f32.min(b.net.lanes[f.ways[ends[x].to_u64()][0].to_u64()].width, b.net.lanes[f.ways[ends[best].to_u64()][0].to_u64()].width)
+        f.way(mut b, Lane { kind: LANE_FOOT, width: wide, flags: LANE_COVERED }, [p, f.pos[ends[best].to_u64()]], ends[x], ends[best])
+    }
+}
+
+/// Ways over the open middle of the squares, from one point of a loose net to the next.
+priv fn squares_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
+    let step: f32 = 12.0
+    let (nx, nz) = ((world.COLS.to_f32() * world.CELL / step).to_u32(), (world.ROWS.to_f32() * world.CELL / step).to_u32())
+    let at: Vec<u32> = Vec.filled((nx * nz).to_u64(), NONE)
+    let near: Vec<u32> = []
+    for z in 0..nz { for x in 0..nx {
+        let dice = mix(z * nx + x, 3)
+        let p = math.Vec3 { x: world.MIN_X + (x.to_f32() + 0.2 + (dice % 60).to_f32() * 0.01) * step, y: 0.0, z: world.MIN_Z + (z.to_f32() + 0.2 + (dice / 60 % 60).to_f32() * 0.01) * step }
+        let g = world.ground(w, p.x, p.z, 1000.0)
+        if !g.found || !paved(g) { continue }
+        p.y = g.y
+        // Room all round: pavements and lanes have their own ways.
+        let open = true
+        for k in 0..8u32 {
+            let (sin, cos) = (k.to_f32() * 0.7853982).sin_cos()
+            let q = world.ground(w, p.x + sin * 4.5, p.z + cos * 4.5, p.y + 0.6)
+            if !q.found || !paved(q) || (q.y - p.y).abs() > 0.5 { open = false }
+        }
+        if !open || !clear_of(w, p) { continue }
+        f.around(p, mut near)
+        let taken = false
+        for k in near { if flat(f.pos[k.to_u64()], p) < 5.0 { taken = true } }
+        if !taken { at[(z * nx + x).to_u64()] = f.node(p) }
+    } }
+    let way = Lane { kind: LANE_FOOT, width: 2.4, flags: LANE_STROLL }
+    for z in 0..nz { for x in 0..nx {
+        let i = at[(z * nx + x).to_u64()]
+        if i == NONE { continue }
+        let p = f.pos[i.to_u64()]
+        for (dx, dz) in [(1u32, 0u32), (0, 1), (1, 1)] {
+            if x + dx >= nx || z + dz >= nz { continue }
+            let j = at[((z + dz) * nx + x + dx).to_u64()]
+            if j != NONE && walkable(w, p, f.pos[j.to_u64()]) { f.way(mut b, way, [p, f.pos[j.to_u64()]], i, j) }
+        }
+        // On to the ways along the houses.
+        f.around(p, mut near)
+        let ties: u32 = 0
+        for k in near {
+            if ties == 2 || k == i || f.ways[k.to_u64()].is_empty() || f.linked(b.net, i, k) || !walkable(w, p, f.pos[k.to_u64()]) { continue }
+            f.way(mut b, way, [p, f.pos[k.to_u64()]], i, k)
+            ties += 1
+        }
+    } }
+}
+
+priv fn paved(g: world.GroundHit) -> bool { g.flags & world.TRI_FOOT != 0 && g.flags & (world.TRI_COVERED | world.TRI_PRIVATE | world.TRI_WATER | world.TRI_STAIRS) == 0 && (g.surface == contract.SURF_SLAB || g.surface == contract.SURF_SETT || g.surface == contract.SURF_ASPHALT) }
 
 /// Foot lanes beside car lane `i`, `off` to the right of its middle, wherever one can walk.
 priv fn Feet.stretch(mut f: Feet, mut b: NetBuilder, w: world.World, i: u32, off: f32, spec: Lane) {
@@ -1098,6 +1196,14 @@ priv fn Feet.joint(f: Feet, w: world.World, p: math.Vec3, mut near: Vec<u32>) ->
 /// Benches, tram and bus stops, and corners where friends stand and talk or somebody is on the phone.
 priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
     for p in w.map.street_props {
+        // Two chairs at each table of a cafe, across from each other (cook/mesh/prop.blood `table`).
+        if p.kind == world.PROP_TABLE {
+            let roofed = under_roof(w, math.Vec3 { x: p.x, y: p.y, z: p.z })
+            for k in [0.6f32, -0.6] {
+                let out = math.Vec3 { x: p.yaw.sin() * k, y: 0.0, z: p.yaw.cos() * k }
+                b.nook(Nook { pos: math.Vec3 { x: p.x + out.x, y: p.y, z: p.z + out.z }, dir: out.scale(-1.0 / k.abs()), why: NOOK_CAFE, roofed })
+            }
+        }
         if p.kind != world.PROP_BENCH { continue }
         let d = math.Vec3 { x: -p.yaw.sin(), y: 0.0, z: -p.yaw.cos() }
         let at = math.Vec3 { x: p.x, y: p.y, z: p.z }
@@ -1131,7 +1237,7 @@ priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
         if l.kind != LANE_FOOT || l.is_link() || l.len < 5.0 { continue }
         let roofed = l.flags & LANE_COVERED != 0
         let dice = mix(i, 11)
-        if dice % 100 >= (if roofed { 60 } else { 26 }) { continue }
+        if dice % 100 >= (if roofed { 70 } else if l.flags & LANE_STROLL != 0 { 45 } else { 26 }) { continue }
         let p = b.net.at(i, l.len * (0.3 + (dice / 100 % 40).to_f32() * 0.01))
         let crowded = false
         for q in taken { if flat(q, p.pos) < 5.0 { crowded = true } }
@@ -1145,7 +1251,7 @@ priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
             if !walkable(w, p.pos, mid) || !clear_of(w, mid) { continue }
             let out = math.Vec3 { x: -p.dir.z * side, y: 0.0, z: p.dir.x * side }
             if alone {
-                b.nook(Nook { pos: mid, dir: if dice / 40000 % 3 == 0 { out } else { out.scale(-1.0).add(p.dir.scale(0.8)).normalize_or_zero() }, why: NOOK_ALONE })
+                b.nook(Nook { pos: mid, dir: if dice / 40000 % 3 == 0 { out } else { out.scale(-1.0).add(p.dir.scale(0.8)).normalize_or_zero() }, why: NOOK_ALONE, roofed })
             } else {
                 let n: u32 = if dice / 40000 % 3 == 0 { 3 } else { 2 }
                 let ok = true
@@ -1156,7 +1262,7 @@ priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
                     let q = math.Vec3 { x: mid.x + sin * 0.52, y: mid.y, z: mid.z + cos * 0.52 }
                     if !on_foot(w, q) { ok = false }
                     q.y = world.ground(w, q.x, q.z, q.y + 0.6).y
-                    b.nook(Nook { pos: q, dir: math.Vec3 { x: -sin, y: 0.0, z: -cos }, why: NOOK_TALK, with: group })
+                    b.nook(Nook { pos: q, dir: math.Vec3 { x: -sin, y: 0.0, z: -cos }, why: NOOK_TALK, with: group, roofed })
                 }
                 if !ok {
                     b.nooks.truncate(group.to_u64())

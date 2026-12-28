@@ -294,7 +294,7 @@ priv fn Rules.watch(mut r: Rules, w: world.World, seen: RulesInput, p: math.Vec3
     }
     let before = r.pursuit
     let points = r.offences.count(does, look.seen)
-    r.pursuit = pursuit_step(r.pursuit, r.tuning, PursuitAct { points, seen: look.seen, boxed: look.boxed })
+    r.pursuit = pursuit_step(r.pursuit, r.tuning, PursuitAct { points, seen: look.seen, boxed: look.boxed, coming: look.coming })
     if r.pursuit.phase is .Busted && !(before.phase is .Busted) {
         r.save.busts += 1
         r.pay_fine(BUST_FINE * r.pursuit.booked.to_u32(), false, mut out)
@@ -386,18 +386,52 @@ priv fn load_mission(mut p: Mission, m: Mission) {
     }
 }
 
+/// The place where a job begins: the `nth` nearest to `p`, but neither the one the car stands at nor `last`.
+priv fn pickup(p: math.Vec2, last: u64, nth: u64) -> u64 {
+    let best = 0u64
+    let beyond: f32 = 60.0
+    for _ in 0..nth + 1 {
+        let least: f32 = 1.0e9
+        for i in 0..PLACES.len() {
+            let far = PLACES[i].distance(p)
+            if i != last && far > beyond && far < least {
+                least = far
+                best = i
+            }
+        }
+        beyond = least
+    }
+    best
+}
+
+test "a job begins near the player and never where the last one ended" {
+    for i in 0..PLACES.len() {
+        for nth in 0..3u64 {
+            let k = pickup(PLACES[i], (i + 1) % PLACES.len(), nth)
+            assert k != i && k != (i + 1) % PLACES.len()
+            let nearer: u64 = 0
+            for q in PLACES { if q.distance(PLACES[i]) < PLACES[k].distance(PLACES[i]) { nearer += 1 } }
+            assert nearer <= nth + 2
+        }
+    }
+}
+
 /// A taxi fare or a parcel between two of the `PLACES`. Time and pay follow the length of the way.
 priv fn Rules.make_up(mut r: Rules, w: world.World, id: u8, p: math.Vec3) {
-    let from = r.rng.below(PLACES.len())
-    if from == r.last_place { from = (from + 1) % PLACES.len() }
+    let from = pickup(math.Vec2 { x: p.x, y: p.z }, r.last_place, r.rng.below(3))
     let to = (from + 1 + r.rng.below(PLACES.len() - 1)) % PLACES.len()
+    // Parcels stay in the quarter more often than people do.
+    if id == DELIVERY { for _ in 0..3u32 {
+        let k = (from + 1 + r.rng.below(PLACES.len() - 1)) % PLACES.len()
+        if PLACES[k].distance(PLACES[from]) < PLACES[to].distance(PLACES[from]) { to = k }
+    } }
     r.last_place = to
     let a = PLACES[from]
     let b = PLACES[to]
     let metres = way_length(w, mut r.police, a, b)
     let list = std.mem.take(mut r.play.objectives)
     list.clear()
-    list.push(Objective { mark: true, ..stop(a.x, a.y, 0) })
+    list.push(Objective { mark: true, ..stop(a.x, a.y, 1) })
     list.push(stop(b.x, b.y, 0))
     // The clock runs from here on, so the way to the pickup counts too.
     let there = way_length(w, mut r.police, math.Vec2 { x: p.x, y: p.z }, a)

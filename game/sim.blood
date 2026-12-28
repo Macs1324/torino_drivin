@@ -28,7 +28,7 @@ pub const BTN_STILL: u32 = 0x4000_0000
 /// Everything a run starts from. A replay stores it.
 pub struct Start {
     pub seed: u64 = 1
-    pub cars: u32 = 110
+    pub cars: u32 = 160
     pub trams: u32 = 8
     pub people: u32 = 160
     /// Trams on each line at the start.
@@ -39,9 +39,10 @@ pub struct Start {
     pub density: f32 = 0.7
 }
 
-/// A car off its lane. `quiet` counts ticks since it last moved or was hit.
+/// A car off its lane. `quiet` counts ticks since it last moved or was hit, `rest` since it was hit. `go` is what its
+/// driver does about it: 1 on, -1 back, 0 nothing, and `left` for how many ticks he keeps backing.
 @derive(Copy)
-struct Loose { kind: u16 = 0, paint: u16 = 0, quiet: u32 = 0, age: u32 = 0 }
+struct Loose { kind: u16 = 0, paint: u16 = 0, quiet: u32 = 0, age: u32 = 0, rest: u32 = 0, go: i8 = 0, left: u32 = 0, tries: u8 = 0 }
 
 pub struct Sim {
     pub tick: u32 = 0
@@ -65,6 +66,9 @@ pub struct Sim {
     pub mission_density: f32 = 1.0
     /// Where somebody watches from when that is not the player: menus and scripted cameras.
     pub watch: Option<contract.Pose> = .None
+    /// Share of the people that were out when the streets were last filled for a camera.
+    priv crowd: f32 = -1.0
+    priv crowd_wet: bool = false
     /// Of the last tick. `asked` is what the rules wanted done.
     pub events: Vec<contract.SimEvent>
     pub asked: Vec<rules.RulesCmd>
@@ -127,7 +131,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
     if s.player { q.stand(w, at, heading) } else { q.put(w, at.x, at.z, heading, 0.0) }
     q.dark = q.is_dark()
     q.lamps = q.dark
-    traffic.populate(mut q.traffic, net, q.focus(), s.per_line)
+    traffic.populate_at(mut q.traffic, net, q.focus(), s.per_line, q.clock())
     q.traffic.parked_views(net, q.cars[0].position(), 260.0, mut q.parked)
     q
 }
@@ -144,6 +148,64 @@ fn tide(minute: f64) -> f32 {
     0.35 + 0.65 * day
 }
 
+/// How many of those who live here are out: shops from nine, the walk before dinner, and a long evening from Thursday
+/// to Saturday. In the rain half of them stay in.
+fn footfall(minute: f64, day: u16, rain: f32) -> f32 {
+    let hours: [(f32, f32); 13] = [(0.0, 0.16), (120.0, 0.05), (330.0, 0.03), (450.0, 0.34), (540.0, 0.5), (660.0, 0.72), (780.0, 0.84), (900.0, 0.8), (1020.0, 1.0), (1170.0, 1.0), (1290.0, 0.8), (1380.0, 0.46), (1440.0, 0.16)]
+    let m = minute.to_f32()
+    let share: f32 = 0.0
+    for i in 1..hours.len() { if m >= hours[i - 1].0 && m <= hours[i].0 { share = hours[i - 1].1 + (hours[i].1 - hours[i - 1].1) * (m - hours[i - 1].0) / (hours[i].0 - hours[i - 1].0) } }
+    let week = rules.weekday(day)
+    if week == 6 && m < 900.0 { share *= 0.7 }
+    if week >= 3 && week < 6 && (m > 1230.0 || m < 120.0) { share = std.f32.min(share * 1.5, 1.0) }
+    share * (1.0 - 0.45 * std.f32.clamp(rain, 0.0, 1.0))
+}
+
+fn Sim.clock(s: Sim) -> traffic.Clock {
+    let night = s.minute > 1410.0 || s.minute < 300.0
+    traffic.Clock { tick: s.tick, night, density: s.density * s.mission_density * tide(s.minute), crowd: footfall(s.minute, s.day, s.weather.rain), rain: s.weather.rain }
+}
+
+/// Somebody watches from `e` from now on. After a cut the streets there are as busy as they would be.
+/// Returns whether anything changed at once.
+pub fn Sim.look_from(mut s: Sim, net: traffic.Net, e: contract.Pose) -> bool {
+    let was = if s.watch is .Some(o) { o.pos } else { math.Vec3 { x: 1.0e6, y: 0.0, z: 0.0 } }
+    s.watch = .Some(e)
+    let crowd = s.clock().crowd
+    let wet = s.weather.rain > 0.15
+    if flat_gap(was, e.pos) < 30.0 && (crowd - s.crowd).abs() < 0.2 && wet == s.crowd_wet { return false }
+    s.crowd = crowd
+    s.crowd_wet = wet
+    if s.density > 0.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+    s.traffic.views(net, s.dark, mut s.raw)
+    s.traffic.tram_views(net, mut s.trams)
+    s.see_parked(net)
+    true
+}
+
+/// Nobody watches from elsewhere any more. Returns whether the driver was somewhere else, where nobody was yet.
+pub fn Sim.look_after_driver(mut s: Sim, net: traffic.Net) -> bool {
+    let .Some(o) = s.watch else { return false }
+    s.watch = .None
+    if s.density <= 0.0 || flat_gap(o.pos, s.cars[0].position()) < 80.0 { return false }
+    s.crowd = s.clock().crowd
+    traffic.move_to(mut s.traffic, net, s.focus(), s.clock())
+    s.traffic.views(net, s.dark, mut s.raw)
+    s.traffic.tram_views(net, mut s.trams)
+    s.see_parked(net)
+    true
+}
+
+/// Parked cars around the viewer, but none that a camera would stand in.
+fn Sim.see_parked(mut s: Sim, net: traffic.Net) {
+    s.parked.clear()
+    let f = s.focus()
+    s.traffic.parked_views(net, f.pos, 260.0, mut s.parked)
+    if f.keep == 0.0 { return }
+    let k: u64 = 0
+    while k < s.parked.len() { if flat_gap(s.parked[k].pose.pos, f.eye) < 3.4 { let _ = s.parked.try_remove(k) } else { k += 1 } }
+}
+
 fn Sim.focus(s: Sim) -> traffic.Focus {
     let v = s.cars[0]
     let p = v.position()
@@ -151,7 +213,7 @@ fn Sim.focus(s: Sim) -> traffic.Focus {
     let ahead = math.Vec3.new(h.sin(), 0.0, -h.cos())
     if s.watch is .Some(e) {
         let look = e.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
-        return traffic.Focus { pos: e.pos, eye: e.pos, look, cos_half: 0.62 }
+        return traffic.Focus { pos: e.pos, eye: e.pos, look, cos_half: 0.62, keep: 4.0 }
     }
     traffic.Focus { pos: p, vel: vehicle.to_world(v.vel), eye: p.sub(ahead.scale(7.0)).add(math.Vec3.new(0.0, 2.0, 0.0)), look: ahead, cos_half: 0.62 }
 }
@@ -165,10 +227,17 @@ fn Sim.put(mut s: Sim, w: world.World, x: f32, z: f32, heading: f32, speed: f32)
     s.turned = 0.0
 }
 
-/// Put the player's car on the nearest lane that runs its way, clear of other cars.
+/// Put the player's car on the nearest lane that runs its way, clear of other cars. In the middle of a square it stays where it is.
 fn Sim.stand(mut s: Sim, w: world.World, at: math.Vec3, heading: f32) {
     let dir = math.Vec3.new(heading.sin(), 0.0, -heading.cos())
-    if world.lane_near(w, at, dir) is .Some(q) { s.put(w, q.pos.x, q.pos.z, q.dir.x.atan2(-q.dir.z), 0.0) } else { s.put(w, at.x, at.z, heading, 0.0) }
+    let q = world.lane_near(w, at, dir) ?? world.LanePos { pos: math.Vec3.new(1.0e6, 0.0, 0.0) }
+    if flat_gap(q.pos, at) < 20.0 { s.put(w, q.pos.x, q.pos.z, q.dir.x.atan2(-q.dir.z), 0.0) } else { s.put(w, at.x, at.z, heading, 0.0) }
+}
+
+/// After a jump the new streets are as busy as the old ones were.
+fn Sim.settle_in(mut s: Sim, net: traffic.Net, from: math.Vec3) {
+    if s.density > 0.0 && s.watch.is_none() && flat_gap(from, s.cars[0].position()) > 60.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+    s.make_room(net)
 }
 
 /// Clear the road round the player: after a jump, nobody may stand in the same place.
@@ -279,8 +348,9 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
     match i.cmd {
         contract.CMD_TELEPORT => {
             s.present = true
+            let from = s.cars[0].position()
             s.put(w, i.a.to_f32() * 0.001, i.b.to_f32() * 0.001, i.c.to_f32() * 0.001 * 0.017453292, i.d.to_f32() * 0.001)
-            s.make_room(net)
+            s.settle_in(net, from)
         }
         contract.CMD_TIME => {
             s.minute = (i.a.to_f64() * 0.001).clamp(0.0, 1439.999)
@@ -295,7 +365,7 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
         contract.CMD_TRAFFIC => {
             let was = s.density
             s.density = (i.a.to_f32() * 0.001).clamp(0.0, 1.0)
-            if was == 0.0 && s.density > 0.0 { traffic.populate(mut s.traffic, net, s.focus(), 0) }
+            if was == 0.0 && s.density > 0.0 { traffic.populate_at(mut s.traffic, net, s.focus(), 0, s.clock()) }
         }
         contract.CMD_MISSION => {
             let k = s.seen(net)
@@ -305,8 +375,7 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
         CMD_HEAT => {
             let heat = std.num.clamp(i.a, 0, 5).to_u8()
             s.rules.pursuit = if heat == 0 { rules.Pursuit {} } else { rules.Pursuit { phase: .Pursuit, points: [0u16, 20, 50, 90, 140, 200][heat.to_u64()], heat } }
-            s.rules.police.known = s.cars[0].position()
-            s.rules.police.age = 0.0
+            s.rules.police.tip(s.cars[0].position())
         }
         _ => ()
     }
@@ -330,8 +399,9 @@ fn Sim.carry_out(mut s: Sim, w: world.World, net: traffic.Net) {
     for k in 0..s.asked.len() {
         match s.asked[k] {
             .Teleport { x, z, heading } => {
+                let from = s.cars[0].position()
                 s.put(w, x, z, heading * 0.017453292, 0.0)
-                s.make_room(net)
+                s.settle_in(net, from)
                 s.metres = 0.0
                 s.top = 0.0
             }
@@ -350,20 +420,22 @@ fn Sim.carry_out(mut s: Sim, w: world.World, net: traffic.Net) {
 
 /// Whether a box of `half` at `p` facing `dir` comes within `spare` of car `c`.
 fn Sim.close(s: Sim, c: vehicle.Car, p: math.Vec3, dir: math.Vec3, half: math.Vec3, spare: f32) -> bool {
-    let a = c.position()
-    let q = s.params[c.model.to_u64()]
-    let far = half.x + half.z + q.hull.x + q.hull.y + spare
+    let h = c.heading()
+    boxes_meet(c.position(), math.Vec3.new(h.sin(), 0.0, -h.cos()), s.params[c.model.to_u64()].hull, p, dir, half, spare)
+}
+
+/// Whether two boxes come nearer than `spare`, seen from above. `hull` is half length, width and height; `half` length, height and width.
+fn boxes_meet(a: math.Vec3, f: math.Vec3, hull: math.Vec3, p: math.Vec3, dir: math.Vec3, half: math.Vec3, spare: f32) -> bool {
+    let far = half.x + half.z + hull.x + hull.y + spare
     let (dx, dz) = (p.x - a.x, p.z - a.z)
     if dx * dx + dz * dz > far * far || (p.y - a.y).abs() > 4.0 { return false }
-    let h = c.heading()
-    let (fx, fz) = (h.sin(), -h.cos())
-    // Separating axes of two boxes seen from above.
-    let dot = (fx * dir.x + fz * dir.z).abs()
-    let cross = (fx * dir.z - fz * dir.x).abs()
-    if (dx * fx + dz * fz).abs() > q.hull.x + half.x * dot + half.z * cross + spare { return false }
-    if (dx * -fz + dz * fx).abs() > q.hull.y + half.x * cross + half.z * dot + spare { return false }
-    if (dx * dir.x + dz * dir.z).abs() > half.x + q.hull.x * dot + q.hull.y * cross + spare { return false }
-    (dx * -dir.z + dz * dir.x).abs() <= half.z + q.hull.x * cross + q.hull.y * dot + spare
+    // Their separating axes.
+    let dot = (f.x * dir.x + f.z * dir.z).abs()
+    let cross = (f.x * dir.z - f.z * dir.x).abs()
+    if (dx * f.x + dz * f.z).abs() > hull.x + half.x * dot + half.z * cross + spare { return false }
+    if (dx * -f.z + dz * f.x).abs() > hull.y + half.x * cross + half.z * dot + spare { return false }
+    if (dx * dir.x + dz * dir.z).abs() > half.x + hull.x * dot + hull.y * cross + spare { return false }
+    (dx * -dir.z + dz * dir.x).abs() <= half.z + hull.x * cross + hull.y * dot + spare
 }
 
 /// Any simulated car close to a box. Two ticks of closing speed are allowed for, so nothing is hit before it can give way.
@@ -468,15 +540,86 @@ fn Sim.meet(mut s: Sim, w: world.World, net: traffic.Net) {
     }
 }
 
+/// No lane, as `traffic` says it.
+const NO_LANE: u32 = 0xffff_ffff
+/// Ticks after a knock before its driver has collected himself.
+const CALM: u32 = 150
+
+/// Whether a car of size `hull` at `p` facing `dir` touches one of `list`.
+fn Sim.meets(s: Sim, list: [contract.VehicleView], p: math.Vec3, dir: math.Vec3, hull: math.Vec3) -> bool {
+    for v in list {
+        if flat_gap(v.pose.pos, p) > 14.0 { continue }
+        let b = s.params[(if v.model == rules.MODEL_POLICE { MODEL_POLICE } else { street_car(v.model, v.paint).0 }).to_u64()].hull
+        if boxes_meet(p, dir, hull, v.pose.pos, v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), math.Vec3.new(b.x, b.z, b.y), 0.12) { return true }
+    }
+    false
+}
+
+/// Whether loose car `k` would touch nobody if it stood `on` metres further along its nose.
+fn Sim.has_room(s: Sim, k: u64, on: f32) -> bool {
+    let c = s.cars[k]
+    let h = c.heading()
+    let dir = math.Vec3.new(h.sin(), 0.0, -h.cos())
+    let q = s.params[c.model.to_u64()].hull
+    let (p, half) = (c.position().add(dir.scale(on)), math.Vec3.new(q.x, q.z, q.y))
+    for i in 0..s.cars.len() { if i != k && (i > 0 || s.present) && s.close(s.cars[i], p, dir, half, 0.12) { return false } }
+    if s.meets(s.raw, p, dir, q) || s.meets(s.parked, p, dir, q) || s.meets(s.others, p, dir, q) { return false }
+    for t in s.trams { if flat_gap(t.pose.pos, p) < 14.0 && boxes_meet(p, dir, q, t.pose.pos, t.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), math.Vec3.new(4.7, 1.6, 1.2), 0.4) { return false } }
+    true
+}
+
+/// What the driver of loose car `k` does: he brakes, finds his wits, and gets back to his lane at walking pace, backing
+/// off first from whoever stands before him.
+fn Sim.collect(mut s: Sim, net: traffic.Net, k: u64) -> vehicle.Controls {
+    let c = s.cars[k]
+    let v = c.speed()
+    // A shocked driver takes half a second to find the brake.
+    let stand = vehicle.Controls { brake: if s.loose[k].age < 50 { 0.0 } else { 0.7 }, handbrake: if c.vel.length() < 0.5 { 1.0 } else { 0.0 } }
+    if s.loose[k].rest < CALM || c.damage.wrecked() || c.up.z < 0.97 { s.loose[k].go = 0; return stand }
+    let h = c.heading()
+    let dir = math.Vec3.new(h.sin(), 0.0, -h.cos())
+    let at = c.position()
+    let q = s.params[c.model.to_u64()]
+    let fix = s.traffic.fix(net, at.add(dir.scale(q.wheelbase * 0.5)), dir)
+    if fix.lane == NO_LANE || fix.along < 0.3 { s.loose[k].go = 0; return stand }
+    let here = net.project(fix.lane, at)
+    let l = net.lanes[fix.lane.to_u64()]
+    let goal = net.at(fix.lane, std.f32.min(here.s + 6.5, l.len))
+    let ahead = here.s + 6.5 - l.len
+    if ahead > 0.0 && l.next_n > 0 {
+        let n = net.next[l.next_at.to_u64()]
+        let g = net.lanes[n.to_u64()].group
+        if g != NO_LANE && s.traffic.colours[g.to_u64()] == contract.SIG_RED { s.loose[k].go = 0; return stand }
+        goal = net.at(n, ahead)
+    }
+    s.loose[k].left = s.loose[k].left.saturating_sub(1)
+    if (s.tick + k.to_u32()) % 12 == 0 {
+        let back = s.has_room(k, -0.7)
+        s.loose[k].go = if s.loose[k].left > 0 && back { -1 } else if s.has_room(k, 1.1) { 1 } else if back && s.loose[k].tries < 4 { s.loose[k].left = 170; s.loose[k].tries += 1; -1 } else { 0 }
+    }
+    let go = s.loose[k].go
+    if go == 0 { return stand }
+    let to = goal.pos.sub(at)
+    let right = to.z * dir.x - to.x * dir.z
+    let far = std.f32.max(to.x.hypot(to.z), 2.0)
+    let angle = (2.0 * q.wheelbase * right / (far * far)).atan().clamp(-0.52, 0.52)
+    let top: f32 = if go > 0 { 2.6 } else { 1.4 }
+    let push = (top - v * go.to_f32()) * 0.35
+    vehicle.Controls { steer: if go > 0 { -angle } else { angle }, throttle: push.clamp(0.0, 0.45), brake: (-push).clamp(0.0, 0.5), gear: go }
+}
+
 /// Loose cars brake to a halt with their hazard lights on. They drive on when they stand well, and go when nobody looks.
 fn Sim.tidy(mut s: Sim, net: traffic.Net) {
     let me = s.cars[0].position()
     let look = s.focus()
+    // The place of the car among this tick's obstacles, which does not move up when one before it goes.
+    let own: u32 = if s.present { 1 } else { 0 }
     let i: u64 = 1
     while i < s.cars.len() {
         let c = s.cars[i]
         let moving = c.vel.length() > 0.25
         s.loose[i].age += 1
+        s.loose[i].rest += 1
         s.loose[i].quiet = if moving { 0 } else { s.loose[i].quiet + 1 }
         let q = s.loose[i]
         let p = c.position()
@@ -484,19 +627,20 @@ fn Sim.tidy(mut s: Sim, net: traffic.Net) {
         let far = flat_gap(p, me)
         let hidden = far > 60.0 && to.dot(look.look) < to.length() * 0.4
         let gone = far > 220.0 || q.quiet > 2400 && hidden
-        if !gone && q.quiet > 480 && q.quiet % 60 == 0 && !c.damage.wrecked() && c.up.z > 0.97 {
+        if !gone && q.rest > CALM && q.go >= 0 && q.rest % 12 == 0 && !c.damage.wrecked() && c.up.z > 0.97 {
             let h = c.heading()
             let dir = math.Vec3.new(h.sin(), 0.0, -h.cos())
-            // Only a car that already stands along its lane drives on, so nobody sees it turn on the spot.
-            if s.traffic.fix(net, p, dir).along > 0.9985 {
-                let back = traffic.Loose { model: q.kind, paint: q.paint, pose: contract.Pose { pos: p.sub(math.Vec3.new(0.0, s.params[c.model.to_u64()].cg, 0.0)), rot: math.Quat.from_rotation_y(-h) }, vel: math.Vec3 {} }
-                if s.traffic.attach(net, back).is_some() { gone = true }
+            // Only a car that points along its lane drives on, so nobody sees it turn on the spot.
+            if s.traffic.fix(net, p, dir).along > 0.992 {
+                let back = traffic.Loose { model: q.kind, paint: q.paint, pose: contract.Pose { pos: p.sub(math.Vec3.new(0.0, s.params[c.model.to_u64()].cg, 0.0)), rot: math.Quat.from_rotation_y(-h) }, vel: vehicle.to_world(c.vel) }
+                if s.traffic.attach(net, back, own).is_some() { gone = true }
             }
         }
         if gone {
             let _ = s.cars.try_remove(i)
             let _ = s.loose.try_remove(i)
         } else { i += 1 }
+        own += 1
     }
 }
 
@@ -572,13 +716,11 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
     }
     for v in s.others { s.obstacles.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
-    let night = s.minute > 1410.0 || s.minute < 300.0
-    traffic.step(mut s.traffic, net, s.focus(), s.obstacles, traffic.Clock { tick: s.tick, night, density: s.density * s.mission_density * tide(s.minute), rain: s.weather.rain }, mut s.events)
+    traffic.step(mut s.traffic, net, s.focus(), s.obstacles, s.clock(), mut s.events)
     s.traffic.views(net, s.dark, mut s.raw)
     s.traffic.tram_views(net, mut s.trams)
     if s.tick % 30 == 0 {
-        s.parked.clear()
-        s.traffic.parked_views(net, s.focus().pos, 260.0, mut s.parked)
+        s.see_parked(net)
     }
     let t1 = clock()
 
@@ -601,9 +743,8 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     }
     for k in 1..s.cars.len() {
         let c = s.cars[k]
-        // A shocked driver takes half a second to find the brake.
-        let foot: f32 = if s.loose[k].age < 50 { 0.0 } else { 0.7 }
-        vehicle.step(mut s.cars[k], s.params[c.model.to_u64()], w, vehicle.Controls { brake: foot, handbrake: if c.vel.length() < 0.5 { 1.0 } else { 0.0 } }, road)
+        let ctl = s.collect(net, k)
+        vehicle.step(mut s.cars[k], s.params[c.model.to_u64()], w, ctl, road)
     }
     let t2 = clock()
 
@@ -612,7 +753,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     if s.present || s.cars.len() > 1 {
         s.meet(w, net)
         if s.present { vehicle.contacts(mut s.scratch, mut s.cars.items.slice_mut(0, s.cars.len()), s.params, s.movers, w, s.tick, mut s.events) }
-        for k in before..s.events.len() { if s.events[k].kind == contract.EVT_IMPACT { for c in 1..s.cars.len() { if s.cars[c].id == s.events[k].other || s.cars[c].id == s.events[k].id { s.loose[c].quiet = 0 } } } }
+        for k in before..s.events.len() { if s.events[k].kind == contract.EVT_IMPACT { for c in 1..s.cars.len() { if s.cars[c].id == s.events[k].other || s.cars[c].id == s.events[k].id { s.loose[c].quiet = 0; s.loose[c].rest = 0; s.loose[c].tries = 0 } } } }
         s.tidy(net)
     }
     let t3 = clock()

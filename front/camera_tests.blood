@@ -120,6 +120,26 @@ test "a wall pulls the camera in and an arcade pier does not" {
     assert sweep_walls(ahead, from, to, 0.3) == 1.0
 }
 
+test "the cockpit sits in the driver's seat, looks into the bend, and is skipped where there is no seat" {
+    let r = Rig { kind: CAM_COCKPIT }
+    let w = Open {}
+    let a = car_at(0.0, 0.0, 0.0, 15.0)
+    let c = camera_step(mut r, mut w, a, a, 1.0, Look {}, calm(), 1.0 / 60.0)
+    assert (c.pose.pos.x + 0.34).abs() < 0.001 && (c.pose.pos.y - 1.14).abs() < 0.001 && c.pose.pos.z > 0.15
+    // To the right: the yaw rate is negative and the view turns clockwise.
+    let b = contract.VehicleView { yaw_rate: -0.5, ..a }
+    for _ in 0..60u32 { c = camera_step(mut r, mut w, b, b, 1.0, Look {}, calm(), 1.0 / 60.0) }
+    assert heading_of(c.pose.rot) > 4.0 * DEG && heading_of(c.pose.rot) < 11.1 * DEG && c.pose.pos.x < -0.34
+    r.next(0)
+    assert r.kind == CAM_NEAR
+    r.kind = CAM_BONNET
+    r.next(3)
+    assert r.kind == CAM_NEAR
+    r.kind = CAM_COCKPIT
+    let _ = camera_step(mut r, mut w, contract.VehicleView { model: 3, ..a }, contract.VehicleView { model: 3, ..a }, 1.0, Look {}, calm(), 1.0 / 60.0)
+    assert r.kind == CAM_BONNET
+}
+
 test "under a vault the camera stays below the ceiling" {
     let r = Rig {}
     let w = Open { y: 0.0, roof: 2.3 }

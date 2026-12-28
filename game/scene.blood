@@ -5,18 +5,33 @@ namespace game
 const PARKED_FAR: f32 = 250.0
 
 @derive(Copy)
-struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0 }
+struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0 }
+
+@derive(Copy)
+struct Held { id: u32 = 0, turn: u32 = 0, at: math.Transform = math.Transform {} }
 
 /// What the picture needs beside the simulation: meshes and memories of the last picture.
 pub struct Scenery {
+    /// Time stands: nobody walks on the spot in a pause or a photo.
+    pub frozen: bool = false
+    /// The camera sits where the driver would.
+    pub from_seat: bool = false
+    /// The camera drives behind the car and looks at it.
+    pub follows: bool = false
     pub cast: Cast = Cast {}
     pub dents: actors.Dents
     pub trails: actors.Trails
     priv crowd: actors.Crowd
     priv persons: Vec<actors.Person> = []
     priv person_mesh: Vec<u32> = []
-    /// Women's clips: idle, walk, dodge; then men's.
-    priv moves: [[u32; 3]; 2] = [[0; 3]; 2]
+    priv men: Vec<bool> = []
+    priv acts: Repertoire = Repertoire {}
+    /// Who is seen in this picture: how far, how solid, and the row now and a tick ago.
+    priv seen: Vec<Seen>
+    /// Umbrella, bag, telephone.
+    priv goods: [u32; 3] = [0xffff_ffff; 3]
+    priv held: Vec<Held> = []
+    priv turn: u32 = 1
     priv clips: actors.Clips = actors.Clips {}
     priv gaits: Vec<Gait>
     priv tram_ends: [u32; 3] = [0xffff_ffff; 3]
@@ -31,7 +46,7 @@ pub struct Scenery {
 
 pub fn Scenery.new() -> Scenery {
     Scenery {
-        dents: actors.Dents.new(), trails: actors.Trails.new(), crowd: actors.Crowd.new(), gaits: Vec.filled(512, Gait {})
+        dents: actors.Dents.new(), trails: actors.Trails.new(), crowd: actors.Crowd.new(), gaits: Vec.filled(actors.MAX_WALKERS, Gait {}), seen: Vec.with_capacity(actors.MAX_WALKERS), held: Vec.filled(actors.MAX_WALKERS, Held {})
         drawn: Vec.with_capacity(256), drawing: Vec.with_capacity(256), rails: Vec.with_capacity(64), railing: Vec.with_capacity(64)
     }
 }
@@ -44,9 +59,9 @@ pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo
     c.persons = actors.read_people(actors_file)?
     for p in c.persons { c.person_mesh.push(g.mesh("person_${p.name}") ?? NONE) }
     c.clips = actors.Clips.read(anim)?
-    for (k, sex) in [(0u64, "f"), (1, "m")] {
-        c.moves[k] = [c.clips.find("${sex}_idle") ?? 0, c.clips.find("${sex}_walk") ?? 0, c.clips.find("${sex}_run") ?? 0]
-    }
+    for p in c.persons { c.men.push(!p.name.contains("Female")) }
+    c.acts = repertoire(c.clips)
+    c.goods = [g.mesh("thing_umbrella") ?? NONE, g.mesh("thing_bag") ?? NONE, g.mesh("thing_phone") ?? NONE]
 }
 
 pub fn blend(a: contract.Pose, b: contract.Pose, t: f32) -> contract.Pose { contract.Pose { pos: a.pos.lerp(b.pos, t), rot: a.rot.slerp(b.rot, t) } }
@@ -76,6 +91,28 @@ fn seek(list: Vec<contract.VehicleView>, id: u32, mut at: u64) -> Option<u64> {
 
 /// Fills `r` with everything that moves. `alpha` runs from 0 at `was` to 1 at `now`; `solid` is how solid the player's car is.
 /// `own` is the player's car as it stands between the ticks, with id 0 for none.
+/// How far a point lies outside a box about the origin.
+fn outside(p: math.Vec3, half: math.Vec3) -> f32 { math.Vec3.new(std.f32.max(p.x.abs() - half.x, 0.0), std.f32.max(p.y.abs() - half.y, 0.0), std.f32.max(p.z.abs() - half.z, 0.0)).length() }
+
+/// How much of a box is left to see for a lens at `eye` that looks at its own car at `aim`: nothing where the lens would be
+/// inside, a shade of it where it stands in the line of sight, all of it otherwise. `half` is half width, height and length;
+/// `pose` lies on the ground under its middle, `on` metres behind it. Without a car to look at only the lens counts.
+pub fn veil(eye: math.Vec3, aim: Option<math.Vec3>, pose: contract.Pose, half: math.Vec3, on: f32) -> f32 {
+    let back = pose.rot.conjugate()
+    let mid = pose.rot.mul_vec3(math.Vec3.new(0.0, half.y, on)).add(pose.pos)
+    let a = back.mul_vec3(eye.sub(mid))
+    let most = half.x + half.y + half.z + 12.0
+    if a.dot(a) > most * most { return 1.0 }
+    // A narrow rim: whatever stands still near the lens is there or gone, never a ghost.
+    let lens = ((outside(a, half) - 0.03) * 12.0).clamp(0.0, 1.0)
+    let .Some(q) = aim else { return lens }
+    let b = back.mul_vec3(q.sub(mid))
+    let least: f32 = 1.0e9
+    // Up to the tail of the own car, no further.
+    for k in 1..13u32 { least = std.f32.min(least, outside(a.lerp(b, k.to_f32() * 0.055), half)) }
+    std.f32.min(lens, 0.14 + 0.86 * (least * 1.8).clamp(0.0, 1.0))
+}
+
 pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimView, parked: [contract.VehicleView], alpha: f32, own: contract.VehicleView, solid: f32, mut r: contract.RenderScene) {
     r.instances.clear()
     r.lights.clear()
@@ -85,11 +122,19 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
     c.drawing.clear()
     if own.id != 0 {
         let v = if c.fresh || c.drawn.is_empty() || c.drawn[0].id != own.id || c.drawn[0].pose.pos.distance(own.pose.pos) > 8.0 { own } else { c.drawn[0] }
-        c.cast.put(own, v, Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1 }, c.dents, mut r)
+        c.cast.put(own, v, Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1, crew: !c.from_seat, leans: !c.from_seat }, c.dents, mut r)
+        // With the lamps on the instruments glow: one lamp under the hood of the dials, one over the middle.
+        if c.from_seat && own.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
+            for (at, lumens) in [(math.Vec3.new(-0.34, 0.99, -0.34), 40.0f32), (math.Vec3.new(0.02, 0.95, -0.28), 14.0)] {
+                r.lights.push(contract.Light { pos: own.pose.pos.add(own.pose.rot.mul_vec3(at)), lumens, kelvin: 3600.0, range: 0.8 })
+            }
+        }
         c.effects(own, now, mut r)
         c.drawing.push(own)
     }
     let blink = actors.blinking(r.seconds)
+    // Whoever comes between the lens and the car gives way to the view, as people do.
+    let aim: Option<math.Vec3> = if own.id != 0 && !c.from_seat && c.follows { .Some(own.pose.pos.add(math.Vec3.new(0.0, 1.0, 0.0))) } else { .None }
     let (i, j) = (0u64, 0u64)
     for v in now.vehicles {
         let q = v
@@ -97,17 +142,18 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
         let p = q
         if !c.fresh { if seek(c.drawn, v.id, mut j) is .Some(k) { if c.drawn[k].pose.pos.distance(q.pose.pos) < 8.0 { p = c.drawn[k] } } }
         let far = q.pose.pos.distance(eye)
-        let fade = actors.fade_at(far, 340.0, 400.0)
-        c.cast.put(q, p, Dress { fade, flags: actors.vehicle_flags(q, v.id < 0xc000_0000 || blink), detail: if far < 35.0 { 2 } else if far < 90.0 { 1 } else { 0 }, lamps: far < 130.0 }, c.dents, mut r)
+        let fade = actors.fade_at(far, 340.0, 400.0) * c.cast.veiled(eye, aim, q, far)
+        c.cast.put(q, p, Dress { fade, flags: actors.vehicle_flags(q, v.id < 0xc000_0000 || blink), detail: if far < 35.0 { 2 } else if far < 90.0 { 1 } else { 0 }, lamps: far < 130.0, crew: far < 90.0 }, c.dents, mut r)
         c.drawing.push(q)
     }
     for v in parked {
         let far = v.pose.pos.distance(eye)
-        c.cast.put(v, v, Dress { fade: actors.fade_at(far, PARKED_FAR - 40.0, PARKED_FAR), detail: if far < 25.0 { 2 } else if far < 60.0 { 1 } else { 0 } }, c.dents, mut r)
+        c.cast.put(v, v, Dress { fade: actors.fade_at(far, PARKED_FAR - 40.0, PARKED_FAR) * c.cast.veiled(eye, aim, v, far), detail: if far < 25.0 { 2 } else if far < 60.0 { 1 } else { 0 } }, c.dents, mut r)
     }
     std.mem.swap(mut c.drawn, mut c.drawing)
-    c.trams(was, now, alpha, mut r)
-    c.people(was, now, alpha, eye, mut r)
+    c.trams(was, now, alpha, aim, mut r)
+    c.turn += 1
+    c.people(was, now, alpha, mut r)
     c.trails.put(mut r)
     c.fresh = false
 }
@@ -155,9 +201,9 @@ fn find_car(list: Vec<contract.VehicleView>, id: u32) -> Option<contract.Vehicle
     .None
 }
 
-fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, mut r: contract.RenderScene) {
+fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, aim: Option<math.Vec3>, mut r: contract.RenderScene) {
     c.railing.clear()
-    let flags = if now.time.sun_dir.y < 0.05 { actors.FLAG_HEAD | actors.FLAG_TAIL | actors.FLAG_CABIN } else { 0 }
+    let flags = if render.dusk(now.time.sun_dir.y, now.weather) > 0.1 { actors.FLAG_HEAD | actors.FLAG_TAIL | actors.FLAG_CABIN } else { 0 }
     let half = math.Transform.from_rotation_y(3.1415927)
     for k in 0..now.trams.len() {
         let q = now.trams[k]
@@ -168,53 +214,216 @@ fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, a
         let last = q.clip == 2
         let (a, b) = (place(q.pose), place(p.pose))
         let mesh = c.tram_ends[if q.clip == 1 { 1 } else { 0 }]
-        if mesh != NONE { r.instances.push(contract.DynInstance { mesh, seed: q.id, flags, now: if last { a.mul(half) } else { a }, prev: if last { b.mul(half) } else { b } }) }
+        let fade = veil(r.cam.pose.pos, aim, q.pose, math.Vec3.new(1.2, 1.65, 4.85), 0.0)
+        if mesh != NONE { r.instances.push(contract.DynInstance { mesh, seed: q.id, flags, fade, now: if last { a.mul(half) } else { a }, prev: if last { b.mul(half) } else { b } }) }
+        if q.pose.pos.distance(r.cam.pose.pos) < 110.0 && fade > 0.5 { c.riders(q, contract.DynInstance { mesh, seed: q.id, flags, now: a, prev: b }, mut r) }
         // A bellows between this section and the one ahead.
         if q.clip > 0 && k > 0 && c.tram_ends[2] != NONE {
             let o = c.railing[k - 1]
-            let mid = contract.Pose { pos: q.pose.pos.lerp(o.pose.pos, 0.5), rot: q.pose.rot.slerp(o.pose.rot, 0.5) }
+            // The middle section is shorter than the ends: 3.6 m and half a bellows against 4.85 m.
+            let mid = contract.Pose { pos: q.pose.pos.lerp(o.pose.pos, if q.clip == 1 { 0.432 } else { 0.568 }), rot: q.pose.rot.slerp(o.pose.rot, 0.5) }
             let t = place(mid)
-            r.instances.push(contract.DynInstance { mesh: c.tram_ends[2], seed: q.id, flags, now: t, prev: math.Transform.from_translation(p.pose.pos.sub(q.pose.pos)).mul(t) })
+            r.instances.push(contract.DynInstance { mesh: c.tram_ends[2], seed: q.id, flags, fade, now: t, prev: math.Transform.from_translation(p.pose.pos.sub(q.pose.pos)).mul(t) })
         }
         if q.clip == 0 && flags != 0 {
-            let ahead = q.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.08, -1.0)).normalize_or_zero()
+            let ahead = q.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.01, -1.0)).normalize_or_zero()
             r.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.9, -5.0))), dir: ahead, lumens: 1800.0, kelvin: 4000.0, range: 45.0, cone: 0.7 })
         }
     }
     std.mem.swap(mut c.rails, mut c.railing)
 }
 
-fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, eye: math.Vec3, mut r: contract.RenderScene) {
+/// The driver and the passengers of one section of a tram; the rows are those of cook/mesh/tram.blood. More ride in the rush hours.
+fn Scenery.riders(c: Scenery, q: contract.ActorView, car: contract.DynInstance, mut r: contract.RenderScene) {
+    let turn: f32 = if q.clip == 2 { -1.0 } else { 1.0 }
+    if q.clip == 0 && c.cast.sitters[0] != NONE { r.instances.push(seated(c.cast.sitters[(q.id % 4).to_u64()], math.Vec3.new(0.0, 0.96, -3.0), 0.0, q.id, car)) }
+    let rows: [f32; 4] = if q.clip == 1 { [-2.95, -0.55, 0.40, 2.85] } else { [0.55, 1.35, 2.15, 4.45] }
+    for i in 0..18u32 {
+        let h = (q.id.wrapping_mul(977) + i * 131 + q.clip.to_u32() * 37).wrapping_mul(0x9e37_79b1) >> 9
+        if h % 8 < 3 { continue }
+        let stands = i >= 12
+        let at = if stands { math.Vec3.new([-0.12f32, 0.30, 0.12][(i % 3).to_u64()], 1.30, (if q.clip == 1 { -2.0 } else { -1.1 }) + (i - 12).to_f32() * 0.78) } else { math.Vec3.new([-0.94f32, -0.51, 0.90][(i % 3).to_u64()], 0.87, rows[(i / 3).to_u64()]) }
+        let mesh = c.cast.sitters[(if stands { 12 + (h >> 5) % 3 } else { 7 + (h >> 5) % 5 }).to_u64()]
+        if mesh != NONE { r.instances.push(seated(mesh, math.Vec3.new(at.x * turn, at.y, at.z * turn), 0.0, h, car)) }
+    }
+}
+
+/// What somebody does, as `traffic` says it, and what the body needs for it.
+const DO_IDLE: u64 = 0
+const DO_WALK: u64 = 1
+const DO_RUN: u64 = 2
+const DO_LOOK: u64 = 3
+const DO_SIT: u64 = 4
+const DO_TALK: u64 = 5
+const DO_PHONE: u64 = 6
+const DO_UMBRELLA: u64 = 7
+const DO_LISTEN: u64 = 8
+const DO_TABLE: u64 = 9
+const DO_TEXT: u64 = 10
+const DO_BAG: u64 = 11
+const DOINGS: [(str, [str; 8]); 12] = [
+    ("idle", ["", "_1", "_2", "-", "-", "-", "-", "-"]), ("walk", ["", "_1", "_2", "_3", "_4", "_5", "_6", "_7"]), ("run", ["", "_1", "_2", "-", "-", "-", "-", "-"])
+    ("look", ["", "-", "-", "-", "-", "-", "-", "-"]), ("sit", ["", "_1", "-", "-", "-", "-", "-", "-"]), ("talk", ["", "_1", "-", "-", "-", "-", "-", "-"])
+    ("phone", ["", "-", "-", "-", "-", "-", "-", "-"]), ("umbrella", ["", "_1", "-", "-", "-", "-", "-", "-"]), ("listen", ["", "_1", "-", "-", "-", "-", "-", "-"])
+    ("table", ["", "_1", "_2", "_3", "-", "-", "-", "-"]), ("text", ["", "-", "-", "-", "-", "-", "-", "-"]), ("bag", ["", "-", "-", "-", "-", "-", "-", "-"]),
+]
+
+/// Clips of women, then of men, by what they do.
+struct Repertoire { clips: [[[u32; 8]; 12]; 2] = [[[0xffff_ffff; 8]; 12]; 2], count: [[u32; 12]; 2] = [[0; 12]; 2] }
+
+fn repertoire(c: actors.Clips) -> Repertoire {
+    let r = Repertoire {}
+    for (sex, letter) in [(0u64, "f"), (1, "m")] { for i in 0..12u64 {
+        for tail in DOINGS[i].1 {
+            if tail == "-" { continue }
+            if c.find("${letter}_${DOINGS[i].0}${tail}") is .Some(k) {
+                r.clips[sex][i][r.count[sex][i].to_u64()] = k
+                r.count[sex][i] += 1
+            }
+        }
+    } }
+    r
+}
+
+/// The clip of a person for a doing; standing if there is none.
+fn Repertoire.pick(r: Repertoire, sex: u64, doing: u64, dice: u32) -> u32 {
+    let n = r.count[sex][doing]
+    if n > 0 { r.clips[sex][doing][(dice % n).to_u64()] } else if r.count[sex][0] > 0 { r.clips[sex][0][0] } else { 0 }
+}
+
+fn Repertoire.walks(r: Repertoire, sex: u64, clip: u32) -> bool {
+    for k in 0..r.count[sex][DO_WALK].to_u64() { if r.clips[sex][DO_WALK][k] == clip { return true } }
+    false
+}
+
+/// Whether a body walks at `speed` with this clip played at most `most` times faster or slower.
+fn Scenery.suits(c: Scenery, clip: u32, p: actors.Person, speed: f32, most: f32) -> bool {
+    let k = c.clips.clips[clip.to_u64()]
+    let own = k.speed * p.skeleton.pelvis / std.f32.max(k.pelvis, 0.1)
+    speed < own * most && own < speed * most
+}
+
+/// Seconds that one clip takes to become another.
+const CHANGE_S: f32 = 0.3
+
+/// People are drawn from the nearest ring to the farthest, so that whoever finds no more room is far away.
+const RINGS: [f32; 6] = [0.0, 12.0, 30.0, 65.0, 110.0, 1.0e9]
+
+@derive(Copy)
+struct Seen { far: f32 = 0.0, fade: f32 = 0.0, now: u32 = 0, was: u32 = 0xffff_ffff }
+
+/// People who found no room in the worst picture so far.
+pub fn Scenery.refused(c: Scenery) -> u32 { c.crowd.worst }
+
+fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, mut r: contract.RenderScene) {
     c.crowd.begin(mut r)
     if c.persons.is_empty() { return }
+    let eye = r.cam.pose.pos
+    let ahead = r.cam.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
     let at: u64 = 0
-    for q in now.people {
-        let far = q.pose.pos.distance(eye)
-        let fade = actors.fade_at(far, 130.0, 160.0)
-        if fade <= 0.0 { continue }
-        let v = q
-        let n = was.people.len()
+    let n = was.people.len()
+    c.seen.clear()
+    for j in 0..now.people.len() {
+        let q = now.people[j]
+        let to = q.pose.pos.sub(eye)
+        let far = to.length()
+        // Whoever walks into the lens fades out before it cuts him open, within a tenth of a second: nobody stands there as a ghost.
+        let near = math.Vec3.new(to.x, std.f32.max(std.f32.max(to.y, -1.8 - to.y), 0.0), to.z).length()
+        let fade = actors.fade_at(far, 165.0, 195.0) * ((near - 1.5) * 8.0).clamp(0.0, 1.0)
+        // Nothing of somebody well behind the camera is seen, not even a shadow.
+        if fade <= 0.0 || (far > 25.0 && to.dot(ahead) < -0.15 * far) { continue }
+        let s = Seen { far, fade, now: j.to_u32() }
         for k in 0..n {
             let i = if at + k < n { at + k } else { at + k - n }
             if was.people[i].id == q.id {
                 at = i + 1
-                if was.people[i].pose.pos.distance(q.pose.pos) < 3.0 { v.pose = blend(was.people[i].pose, q.pose, alpha) }
+                if was.people[i].pose.pos.distance(q.pose.pos) < 3.0 { s.was = i.to_u32() }
                 break
             }
         }
+        c.seen.push(s)
+    }
+    for ring in 0..5u64 { for j in 0..c.seen.len() {
+        let s = c.seen[j]
+        if s.far < RINGS[ring] || s.far >= RINGS[ring + 1] { continue }
+        let (far, fade) = (s.far, s.fade)
+        let q = now.people[s.now.to_u64()]
+        let v = q
+        if s.was != NONE { v.pose = blend(was.people[s.was.to_u64()].pose, q.pose, alpha) }
         let who = q.model.to_u64() % c.persons.len()
         if c.person_mesh[who] == NONE { continue }
-        let man = !c.persons[who].name.contains("Female")
+        let p = c.persons[who]
+        let sex: u64 = if c.men[who] { 1 } else { 0 }
+        let dice = q.tint
         let speed = q.vel.length()
-        let clip = c.moves[if man { 1 } else { 0 }][if speed < 0.2 { 0 } else if speed > 2.4 { 2 } else { 1 }]
-        let seat = (q.id % 509).to_u64()
-        if c.gaits[seat].id != q.id { c.gaits[seat] = Gait { id: q.id, phase: q.phase, clip } }
+        let wet = q.clip & traffic.CLIP_WET != 0 && (dice % 11 < 8 || !p.name.starts_with("Coat"))
+        let doing = (q.clip & 0xff).to_u64()
+        if doing == DO_WALK || doing == DO_RUN || doing == DO_IDLE { doing = if speed < 0.2 { DO_IDLE } else if speed > 2.4 { DO_RUN } else { DO_WALK } }
+        if doing == DO_PHONE && dice % 3 != 0 { doing = DO_TEXT }
+        let things = if (who == 12 || who == 16) && !wet { Thing {} } else { c.things(sex, dice, doing, wet) }
+        if wet && doing != DO_WALK && doing != DO_RUN && doing != DO_SIT && doing != DO_TABLE { doing = DO_UMBRELLA }
+        let seat = (q.id & 0xffff).to_u64() % c.gaits.len()
+        let g = c.gaits[seat]
+        let clip = c.acts.pick(sex, doing, dice >> 4)
+        if doing == DO_WALK {
+            // A gait that suits the pace; the one in use stays while it does. Far away one will do for all.
+            if far >= RINGS[3] { clip = c.acts.pick(sex, doing, 0) } else if g.id == q.id && c.acts.walks(sex, g.clip) && c.suits(g.clip, p, speed, 1.6) { clip = g.clip } else {
+                for k in 0..8u32 {
+                    let other = c.acts.pick(sex, doing, (dice >> 4) + k)
+                    if c.suits(other, p, speed, 1.25) { clip = other; break }
+                }
+            }
+        }
+        if g.id != q.id { g = Gait { id: q.id, phase: q.phase, clip, from: clip, mix: 1.0, age: if c.fresh { 1.0 } else { 0.0 } } }
+        if g.clip != clip { g = Gait { from: g.clip, from_phase: g.phase, clip, phase: if doing == DO_WALK || doing == DO_RUN { g.phase } else { q.phase }, mix: 0.0, ..g } }
+        // Everybody has a size; steps are as long as the clip's own, so feet do not slide.
+        let size = 0.95 + 0.09 * (dice >> 9 & 255).to_f32() / 255.0
         let k = c.clips.clips[clip.to_u64()]
-        // Steps as long as the clip's own, so feet do not slide.
-        let metres = k.speed * k.seconds() * c.persons[who].skeleton.pelvis / std.f32.max(k.pelvis, 0.1)
-        c.gaits[seat].phase = (c.gaits[seat].phase + (if metres > 0.1 { speed * r.dt / metres } else { r.dt / std.f32.max(k.seconds(), 0.1) })).fract()
-        v.clip = clip.to_u16()
-        v.phase = c.gaits[seat].phase
-        let _ = c.crowd.add(c.persons[who], c.clips, v, c.person_mesh[who], fade, mut r)
-    }
+        let metres = k.speed * k.seconds() * p.skeleton.pelvis / std.f32.max(k.pelvis, 0.1) * size
+        let dt = if c.frozen { 0.0 } else { r.dt }
+        g.phase = (g.phase + (if metres > 0.1 { speed * dt / metres } else { dt / std.f32.max(k.seconds(), 0.1) })).fract()
+        g.mix = std.f32.min(g.mix + dt / CHANGE_S, 1.0)
+        g.age = std.f32.min(g.age + r.dt / 0.5, 1.0)
+        c.gaits[seat] = g
+        // The clips of sitters have their hips where they are when standing; benches and chairs are 0.475 m high.
+        if doing == DO_SIT || doing == DO_TABLE { v.pose.pos.y -= p.skeleton.pelvis * size - 0.59 }
+        let act = actors.Act { clip, phase: g.phase, from: g.from, from_phase: g.from_phase, mix: g.mix, arms: things.arms, arms_phase: g.phase * 0.3 + (dice & 255).to_f32() / 255.0, which: things.which, size }
+        if !c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade * g.age, actors.effort_at(far), mut r) { continue }
+        if (far < 60.0 || things.mesh == c.goods[0]) && things.mesh != NONE { c.hand_over(things, v, fade * g.age, mut r) }
+    } }
+}
+
+/// What somebody carries, and the arms that carry it.
+@derive(Copy)
+struct Thing { mesh: u32 = 0xffff_ffff, arms: u32 = 0, which: u8 = 0, hand: u64 = 1, colour: u32 = 0, drop: f32 = 0.0 }
+
+/// Cloth, leather and paper: colours of umbrellas and bags.
+const THING_COLOURS: [u32; 12] = [0x1c1b1b, 0x242832, 0x5a2320, 0x2f3b57, 0x3d4a3a, 0x7c5a3c, 0x1c1b1b, 0xb9a98c, 0x8c2a2e, 0x4a3328, 0xc9c4b8, 0x20242c]
+
+fn Scenery.things(c: Scenery, sex: u64, dice: u32, doing: u64, wet: bool) -> Thing {
+    let colour = 0x8000_0000u32 | rgb_linear(THING_COLOURS[(dice >> 3).to_u64() % 12])
+    let walks = doing == DO_WALK || doing == DO_IDLE
+    if wet && doing != DO_SIT && doing != DO_TABLE { return Thing { mesh: c.goods[0], arms: c.acts.pick(sex, DO_UMBRELLA, 0), which: if walks { 2 } else { 0 }, colour } }
+    if doing == DO_PHONE || doing == DO_TEXT { return Thing { mesh: c.goods[2], colour: 0x8010_1012 } }
+    if !walks { return Thing {} }
+    let roll = dice >> 7 & 127
+    if roll < 12 { return Thing { mesh: c.goods[2], arms: c.acts.pick(sex, if roll < 5 { DO_PHONE } else { DO_TEXT }, 0), which: if roll < 5 { 2 } else { 3 }, colour: 0x8010_1012 } }
+    if roll < (if sex == 0 { 62 } else { 34 }) && c.goods[1] != NONE { return Thing { mesh: c.goods[1], arms: c.acts.pick(sex, DO_BAG, 0), which: 1, hand: 0, colour } }
+    Thing {}
+}
+
+/// The thing in the hand of whoever was added last. Umbrellas stand and bags hang whatever the wrist does.
+fn Scenery.hand_over(mut c: Scenery, t: Thing, v: contract.ActorView, fade: f32, mut r: contract.RenderScene) {
+    let grip = c.crowd.grip[t.hand]
+    let palm = grip.transform_point3(math.Vec3.new(0.08, 0.02, 0.0))
+    let at = if t.mesh == c.goods[2] { grip } else if t.mesh == c.goods[0] {
+        // The canopy hangs over the head, a little to the side of the hand.
+        let over = v.pose.pos.lerp(math.Vec3.new(palm.x, v.pose.pos.y, palm.z), 0.35).add(math.Vec3.new(0.0, 2.08, 0.0)).sub(palm)
+        let lean = math.Quat.from_rotation_arc(math.Vec3.Y, over.normalize_or_zero())
+        math.Transform.from_rotation_translation(lean.mul(v.pose.rot), palm).mul(math.Transform.from_scale(math.Vec3.new(1.0, std.f32.clamp(over.length() / 0.80, 0.9, 1.35), 1.0)))
+    } else { math.Transform.from_rotation_translation(v.pose.rot, palm) }
+    let seat = (v.id & 0xffff).to_u64() % c.gaits.len()
+    let old = if c.held[seat].id == v.id && c.held[seat].turn + 1 == c.turn { c.held[seat].at } else { at }
+    c.held[seat] = Held { id: v.id, turn: c.turn, at }
+    r.instances.push(contract.DynInstance { mesh: t.mesh, material: t.colour, seed: v.tint, fade, now: at, prev: old })
 }

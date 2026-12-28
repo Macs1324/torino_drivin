@@ -34,6 +34,12 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         } else if flow.screen is .Photo {
             let look = g.f.input.look(set)
             cam = g.photo.step(mut g.town.probe, own.pose.pos, g.f.input.pan(set), look, shot, dt)
+            // The car stays sharp while the camera moves, until the player sets the focus himself.
+            let row = front.PH_FOCUS.to_u64()
+            if g.photo.moving && g.f.ui.photo[row] == g.photo_focus {
+                g.photo_focus = front.focus_step(g.photo.pos.distance(own.pose.pos.add(math.Vec3.new(0.0, 0.7, 0.0))))
+                g.f.ui.photo[row] = g.photo_focus
+            }
             g.still_s = if g.photo.moving { 0.0 } else { g.still_s + dt }
             g.v.settled = std.f32.min(g.still_s / 0.6, 1.0)
             time = sky_time(now.time.day_of_year, shot.minute)
@@ -53,13 +59,13 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 cam = opening_camera(cam, t)
                 solid = 1.0
                 g.v.veil = 1.0 - smooth((t / 1.2).clamp(0.0, 1.0))
-                g.v.intro = smooth(((t - 1.0) / 0.8).clamp(0.0, 1.0)) * (1.0 - smooth(((t - 5.2) / 0.8).clamp(0.0, 1.0)))
+                g.v.intro = smooth(((t - 1.0) / 0.8).clamp(0.0, 1.0)) * (1.0 - smooth(((t - 4.6) / 0.8).clamp(0.0, 1.0)))
                 g.v.hud_on = smooth(((t - OPENING + 1.2) / 1.2).clamp(0.0, 1.0))
                 g.v.minute = now.time.minute
                 if t >= OPENING { g.opening = -1.0 }
             }
         } else {
-            let (c, minute, dark) = title_shot(g.seconds.to_f32() % (LIVING_S * 3.0), set.on(front.SET_REDUCE))
+            let (c, minute, dark) = title_shot(g.seconds.to_f32() % (LIVING_S * LIVING.len().to_f32()), set.on(front.SET_REDUCE))
             cam = c
             g.v.veil = dark
             time = sky_time(FIRST_DAY, minute)
@@ -67,8 +73,10 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         }
         if !(flow.screen is .Photo) { cam.ev_bias = set.stops() }
     } else { g.rig_fresh = true }
-    if g.town.sim.present || garage { g.town.sim.watch = .None } else { g.town.sim.watch = .Some(cam.pose) }
-    if g.held && g.town.sim.present { g.town.sim.watch = .None }
+    // Life goes on around the driver, or around a camera that looks at another place than his.
+    if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.cars[0].position()) < 80.0) { g.town.look_after_driver() } else { g.town.look_from(cam.pose) }
+    if g.held && g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.cars[0].position()) < 80.0 { g.town.sim.watch = .None }
+    let now = g.town.now
     let cut = cam.cut || g.scenery.fresh || garage != g.in_garage
     g.in_garage = garage
     if cut { g.scenery.fresh = true }
@@ -88,6 +96,9 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.r.look = render.Look { sharpness: set.share(front.SET_SHARP), lens: set.share(front.SET_LENS), detail: set.get(front.SET_GEOM).to_u8(), wet_lens: flow.world && g.rig.kind == front.CAM_BONNET && !photo && !g.held, grade: if photo { shot.grade } else { 0 }, strength: if photo { shot.strength } else { 1.0 } }
     g.finish.apply(mut g.r.look, mut g.scene.quality)
     if g.held { own = blend_car(g.town.was.player, now.player, alpha) }
+    g.scenery.frozen = flow.world && !flow.ticks()
+    g.scenery.from_seat = flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
+    g.scenery.follows = flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR
     g.scenery.compose(g.town.was, now, g.town.sim.parked, alpha, own, solid, mut g.scene)
     for e in g.blows { actors.contact_effects(e, now.player.vel, mut g.scene) }
     g.blows.clear()
@@ -122,7 +133,7 @@ pub fn Game.listen(mut g: Game, dt: f32) {
     if begins != 0 { g.ears.say = begins }
     g.v.speaker = if flow.ticks() { g.talk.now.who } else { 0 }
     g.v.line = if flow.ticks() { g.talk.now.line } else { 0 }
-    mix.interior = flow.world && g.rig.kind == front.CAM_BONNET
+    mix.interior = flow.world && g.rig.kind >= front.CAM_BONNET
     if !g.focused && set.on(front.SET_MUTE_BG) { mix.master = 0.0 }
     g.ears.mix = mix
     let run = g.town.sim.rules.run

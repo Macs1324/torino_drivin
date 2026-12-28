@@ -46,10 +46,11 @@ pub fn shape_of(model: u16) -> str {
     }
 }
 
-/// Paint `VehicleView.paint` stands for, sRGB. Greys and white lead, as on Italian streets. Taxis are 0.
-pub const PAINTS: [u32; 12] = [0xe9e8e2, 0x9aa0a5, 0x2a2d31, 0x5f666c, 0xc3c6c8, 0x23385c, 0x8c1f1b, 0x47617a, 0xb9ad96, 0x31463a, 0xc79a2e, 0x6e1f2c]
+/// Paint `VehicleView.paint` stands for, sRGB. Greys and white lead, as on Italian streets. The last is that of taxis alone.
+pub const PAINTS: [u32; 16] = [0xe9e8e2, 0x9aa0a5, 0x2a2d31, 0x5f666c, 0xc3c6c8, 0x23385c, 0x8c1f1b, 0x47617a, 0xb9ad96, 0x31463a, 0xc79a2e, 0x6e1f2c, 0x3b4654, 0x7f8f8c, 0x2c5d9b, 0xf3f3ef]
+pub const PAINT_TAXI: u16 = 15
 /// How many cars in a hundred wear each paint.
-const PAINT_SHARE: [u8; 12] = [24, 18, 14, 14, 8, 7, 6, 3, 2, 1, 2, 1]
+const PAINT_SHARE: [u8; 15] = [21, 16, 13, 13, 8, 6, 6, 3, 2, 1, 2, 1, 4, 2, 2]
 
 pub fn body_of(model: u16) -> Body {
     match model {
@@ -91,14 +92,14 @@ priv fn random_temper(mut r: std.rand.Rng, model: u16) -> Temper {
     let calm = model == MODEL_BUS || model == MODEL_TRAM
     Temper {
         zeal: if calm { 0.92 } else { 0.98 + 0.13 * x }, space: 1.0 - 0.28 * x + 0.1 * r.unit_f32(), pep: 1.0 + 0.22 * x
-        react: 0.15 + 0.7 * r.unit_f32() * r.unit_f32() + 0.1 * (1.0 - x), keep: if calm { 0.0 } else { 0.16 * (r.unit_f32() + r.unit_f32() - 1.0) }
+        react: 0.15 + 0.7 * r.unit_f32() * r.unit_f32() + 0.1 * (1.0 - x), keep: if model == MODEL_BUS { 0.2 } else if calm { 0.0 } else { 0.16 * (r.unit_f32() + r.unit_f32() - 1.0) }
         vague: !calm && r.below(9) == 0, rests: r.below(3) == 0, loud: !calm && (x > 0.45 || model == MODEL_TAXI)
     }
 }
 
 priv fn random_model(mut r: std.rand.Rng) -> u16 {
     let k = r.below(100)
-    if k < 24 { MODEL_HATCH } else if k < 42 { MODEL_COMPACT } else if k < 58 { MODEL_WAGON } else if k < 69 { MODEL_SEDAN } else if k < 76 { MODEL_SALOON } else if k < 81 { MODEL_BERLINA } else if k < 85 { MODEL_COUPE } else if k < 91 { MODEL_MOPED } else { MODEL_VAN }
+    if k < 27 { MODEL_HATCH } else if k < 47 { MODEL_COMPACT } else if k < 61 { MODEL_WAGON } else if k < 70 { MODEL_SEDAN } else if k < 74 { MODEL_SALOON } else if k < 77 { MODEL_BERLINA } else if k < 78 { MODEL_COUPE } else if k < 90 { MODEL_MOPED } else { MODEL_VAN }
 }
 
 /// Who may be on a restricted street at any hour: residents, taxis and deliveries.
@@ -108,7 +109,8 @@ priv fn random_permit(mut r: std.rand.Rng) -> u16 {
 }
 
 priv fn random_paint(mut r: std.rand.Rng, model: u16) -> u16 {
-    if model == MODEL_TAXI || model == MODEL_BUS { return 0 }
+    if model == MODEL_TAXI { return PAINT_TAXI }
+    if model == MODEL_BUS { return 0 }
     if model == MODEL_VAN && r.below(10) < 7 { return 0 }
     let k = r.below(100).to_u32()
     for i in 0..PAINT_SHARE.len() {

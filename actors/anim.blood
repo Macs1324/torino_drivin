@@ -40,6 +40,8 @@ pub struct Joint {
     /// Place in the parent at rest.
     pub offset: math.Vec3 = math.Vec3 {}
     pub parent: i32 = -1
+    /// For a finger, the hand it is on.
+    pub hand: i32 = -1
 }
 
 pub struct Skeleton {
@@ -63,25 +65,80 @@ pub fn quant(q: math.Quat) -> [i16; 4] {
     [(n.x * 32767.0).round().to_i16(), (n.y * 32767.0).round().to_i16(), (n.z * 32767.0).round().to_i16(), (n.w * 32767.0).round().to_i16()]
 }
 
-/// Joint matrices for skinning at `phase` in 0..1 of clip `id`: `v' = sum(weight * out[joint] * v)`.
-/// The body stays over its own origin; move the instance by `Clip.speed`. Returns the root's travel in metres.
-pub fn Clips.sample(c: Clips, id: u32, phase: f32, s: Skeleton, mut out: [math.Transform; 52]) -> f32 {
+/// What a body does: a clip, perhaps one that it is still leaving, and perhaps other arms.
+@derive(Copy)
+pub struct Act {
+    pub clip: u32 = 0
+    pub phase: f32 = 0.0
+    /// The clip before, of which 1 - `mix` is left.
+    pub from: u32 = 0
+    pub from_phase: f32 = 0.0
+    pub mix: f32 = 1.0
+    /// A clip that moves the arms instead, and which of them: bit 0 left, bit 1 right.
+    pub arms: u32 = 0
+    pub arms_phase: f32 = 0.0
+    pub which: u8 = 0
+    /// Of the whole body.
+    pub size: f32 = 1.0
+}
+
+/// Joints of the arms, clavicle to finger tips.
+const ARM: [u64; 2] = [6, 29]
+const ARM_JOINTS: u64 = 19
+pub const HAND: [u64; 2] = [9, 32]
+
+/// Where in a clip a phase falls: a frame and how far on to the next.
+@derive(Copy)
+struct Key { at: u64, t: f32, size: f32 }
+
+priv fn Clips.key(c: Clips, id: u32, phase: f32, pelvis: f32) -> Key {
     let k = c.clips[id.to_u64()]
     let at = (phase - phase.floor()) * (k.frames - 1).to_f32()
-    let f0 = std.num.min(at.to_u32(), k.frames - 2)
-    let t = at - f0.to_f32()
-    let a = (k.first + f0).to_u64()
-    let (ra, rb) = (c.root[a], c.root[a + 1])
-    let size = s.pelvis / k.pelvis
+    let f = std.num.min(at.to_u32(), k.frames - 2)
+    Key { at: (k.first + f).to_u64(), t: at - f.to_f32(), size: pelvis / k.pelvis }
+}
+
+priv fn Clips.turn(c: Clips, k: Key, j: u64) -> math.Quat { unquant(c.rot[k.at * JOINTS + j]).nlerp(unquant(c.rot[(k.at + 1) * JOINTS + j]), k.t) }
+
+priv fn Clips.hips(c: Clips, k: Key) -> math.Vec3 { c.root[k.at].pelvis.lerp(c.root[k.at + 1].pelvis, k.t).scale(k.size) }
+
+/// Joint matrices for skinning: `v' = sum(weight * out[joint] * v)`. The body stays over its own origin; move the
+/// instance by `Clip.speed`. Without `fingers` they keep their place at rest in the hand. `grip` gets both hands.
+pub fn Clips.pose(c: Clips, a: Act, s: Skeleton, fingers: bool, mut out: [math.Transform; 52], mut grip: [math.Transform; 2]) {
+    let now = c.key(a.clip, a.phase, s.pelvis)
+    let was = c.key(a.from, a.from_phase, s.pelvis)
+    let arms = c.key(a.arms, a.arms_phase, s.pelvis)
     let world: [math.Transform; 52] = [math.Transform {}; 52]
     for j in 0..JOINTS {
-        let (q0, q1) = (unquant(c.rot[a * JOINTS + j]), unquant(c.rot[(a + 1) * JOINTS + j]))
-        let q = q0.nlerp(q1, t)
-        let p = s.joints[j].parent
-        world[j] = if p < 0 { math.Transform.from_rotation_translation(q, ra.pelvis.lerp(rb.pelvis, t).scale(size)) } else { world[p.to_u64()].mul(math.Transform.from_rotation_translation(q, s.joints[j].offset)) }
-        out[j] = world[j].mul(s.joints[j].inverse_bind)
+        let q = s.joints[j]
+        if !fingers && q.hand >= 0 {
+            out[j] = out[q.hand.to_u64()]
+            continue
+        }
+        let other = (a.which & 1 != 0 && j >= ARM[0] && j < ARM[0] + ARM_JOINTS) || (a.which & 2 != 0 && j >= ARM[1] && j < ARM[1] + ARM_JOINTS)
+        let r = c.turn(if other { arms } else { now }, j)
+        if a.mix < 1.0 && !other {
+            let o = c.turn(was, j)
+            if o.dot(r) < 0.0 { o = math.Quat.from_xyzw(-o.x, -o.y, -o.z, -o.w) }
+            r = o.nlerp(r, a.mix)
+        }
+        world[j] = if q.parent < 0 {
+            let p = c.hips(now)
+            let root = math.Transform.from_rotation_translation(r, (if a.mix < 1.0 { c.hips(was).lerp(p, a.mix) } else { p }).scale(a.size))
+            if a.size == 1.0 { root } else { root.mul(math.Transform.from_scale(math.Vec3.splat(a.size))) }
+        } else { world[q.parent.to_u64()].mul(math.Transform.from_rotation_translation(r, q.offset)) }
+        out[j] = world[j].mul(q.inverse_bind)
     }
-    (ra.travel + (rb.travel - ra.travel) * t) * size
+    grip[0] = world[HAND[0]]
+    grip[1] = world[HAND[1]]
+}
+
+/// `pose` for one clip. Returns the root's travel in metres.
+pub fn Clips.sample(c: Clips, id: u32, phase: f32, s: Skeleton, mut out: [math.Transform; 52]) -> f32 {
+    let grip: [math.Transform; 2] = [math.Transform {}; 2]
+    c.pose(Act { clip: id, phase }, s, true, mut out, mut grip)
+    let k = c.key(id, phase, s.pelvis)
+    (c.root[k.at].travel + (c.root[k.at + 1].travel - c.root[k.at].travel) * k.t) * k.size
 }
 
 pub fn Clips.write(c: Clips) -> Vec<u8> {

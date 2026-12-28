@@ -20,6 +20,9 @@ pub struct Timing {
     pub ped: bool = false
     pub min_green: u16 = 80
     pub max_green: u16 = 400
+    /// The road stage of the main street, and the longest green of the others while somebody waits. 0: all the same.
+    pub major: u8 = 0
+    pub side_green: u16 = 0
     pub yellow: u16 = 30
     pub all_red: u16 = 20
     pub tram_min: u16 = 50
@@ -79,7 +82,8 @@ priv fn green_ends(s: Signal, p: Timing, a: SignalAct) -> bool {
     if tram || a.night { return true }
     let own: u8 = 1 << s.stage
     let wanted = (a.ped && s.ped_ok) || (a.roads & ~own) != 0
-    wanted && (s.t >= p.max_green || !bit(a.roads, s.stage))
+    let most = if p.side_green > 0 && s.stage != p.major { p.side_green } else { p.max_green }
+    wanted && (s.t >= most || !bit(a.roads, s.stage))
 }
 
 /// Advance one step. `None` when the input names a stage this junction does not have.

@@ -13,11 +13,14 @@ const SIGHT: f32 = 110.0
 const PATROL_SIGHT: f32 = 60.0
 /// Slower than this the player counts as standing, m/s.
 const STANDS: f32 = 3.0
+/// The search does not begin to run out before somebody has looked where the player was last seen, for so many seconds.
+const COMING: f32 = 60.0
 
 @derive(Eq, Copy, Show)
 pub enum Role { Patrol, Chaser, Flanker, Blocker }
 
-pub struct Unit { pub d: Driver = Driver {}, pub role: Role = .Patrol, pub sees: bool = false, priv think: u32 = 0, priv call: u8 = 0, priv turn: bool = false }
+/// `foot` is how far its officer has run towards a player who stands, metres; `held` how long a chase has stood in a jam, seconds.
+pub struct Unit { pub d: Driver = Driver {}, pub role: Role = .Patrol, pub sees: bool = false, priv think: u32 = 0, priv call: u8 = 0, priv turn: bool = false, priv foot: f32 = 0.0, priv held: f32 = 0.0 }
 
 pub struct Police {
     pub units: Vec<Unit>
@@ -27,14 +30,14 @@ pub struct Police {
     /// Which way the player's car pointed then.
     pub known_dir: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
     pub age: f32 = 1000.0
-    /// How long the player has stood still in view, seconds.
-    pub stood: f32 = 0.0
     priv rng: std.rand.Rng
     priv router: world.Router
     priv scratch: Vec<u32>
     pub tops: Vec<f32>
     /// What else is on the road: first what `Rules.meet` was given, then the cars of the rules and the player.
     pub around: Vec<Body> = []
+    /// Whether one of them has looked there since.
+    priv cold: bool = false
     given: u64 = 0
 }
 
@@ -65,43 +68,62 @@ pub fn Police.restart(mut k: Police, seed: u64) {
         k.units[i].call = 0
         k.units[i].turn = false
         k.units[i].think = 0
+        k.units[i].foot = 0.0
     }
     k.age = 1000.0
-    k.stood = 0.0
+    k.cold = false
 }
 
 /// Whether any officer sees the player, and whether one stands beside.
 @derive(Copy)
-pub struct Watch { pub seen: bool = false, pub boxed: bool = false, pub nearest: f32 = 1.0e9 }
+pub struct Watch { pub seen: bool = false, pub boxed: bool = false, pub coming: bool = false, pub nearest: f32 = 1.0e9 }
+
+/// Somebody tells them where the player is.
+pub fn Police.tip(mut k: Police, player: math.Vec3) {
+    k.known = player
+    k.known_vel = math.Vec3 {}
+    k.age = 0.0
+    k.cold = false
+}
 
 /// Look round with every unit. Call at 10 Hz.
 pub fn Police.look(mut k: Police, w: world.World, player: math.Vec3, vel: math.Vec3, wanted: bool) -> Watch {
     let out = Watch {}
-    let held = false
     for i in 0..k.units.len() {
         let u = k.units[i].d
         k.units[i].sees = false
+        if !u.on || vel.length() > 2.0 { k.units[i].foot = 0.0 }
         if !u.on { continue }
         let to = math.Vec3 { x: player.x - u.pos.x, y: 0.0, z: player.z - u.pos.z }
         let far = to.length()
         out.nearest = std.f32.min(out.nearest, far)
         // Looking for someone they turn their heads; on patrol they look ahead.
         let cone = far < 15.0 || to.dot(u.dir) > far * (if wanted { -0.2f32 } else { 0.5 })
-        if far > (if wanted { SIGHT } else { PATROL_SIGHT }) || !cone || !in_sight(w, u.pos, player) { continue }
+        if far > (if wanted { SIGHT } else { PATROL_SIGHT }) || !cone || !in_sight(w, u.pos, player) {
+            // Held up round the corner from where he stood, the officer goes to look on foot.
+            if !wanted || far > SIGHT || vel.length() > 2.0 || u.v > 1.5 || flat(k.known, player) > 6.0 { continue }
+            k.units[i].foot += 0.3
+            if far > 6.0 + k.units[i].foot { continue }
+        }
         k.units[i].sees = true
         out.seen = true
-        // An officer who is held up by the traffic goes the last metres on foot.
+        // An officer who is held up by the traffic runs the rest of the way, however far that is.
         if vel.length() < 2.0 {
-            held = true
-            if far < 6.0 || (u.v < 1.5 && far < 6.0 + 4.5 * k.stood) { out.boxed = true }
+            if u.v < 1.5 { k.units[i].foot += 0.45 }
+            if far < 6.0 + k.units[i].foot { out.boxed = true }
         }
     }
-    k.stood = if held { std.f32.min(k.stood + 0.1, 12.0) } else { 0.0 }
     if out.seen {
         k.known = player
         k.known_vel = vel
         k.age = 0.0
-    } else { k.age += 0.1 }
+        k.cold = false
+    } else {
+        k.age += 0.1
+        // Somebody has been where the player was last seen, and he is not there.
+        for u in k.units { if u.call > 0 && u.d.on && flat(u.d.pos, k.known) < 20.0 { k.cold = true } }
+    }
+    out.coming = !k.cold && k.age < COMING
     out
 }
 
@@ -142,12 +164,15 @@ pub fn Police.drive(mut k: Police, w: world.World, p: Pursuit, count: u8, player
             if want && (tick + i.to_u32() * 31) % 12 == 0 { k.spawn(w, i, player, p.wanted()) }
             continue
         }
+        // Hemmed in while the player is wanted elsewhere: another car takes the call.
+        k.units[i].held = if p.wanted() && k.units[i].d.v < 0.4 { k.units[i].held + TICK } else { std.f32.max(k.units[i].held - 0.5 * TICK, 0.0) }
         let gone = far > (if p.wanted() { 420.0f32 } else { 380.0 })
         // Traffic is only known near the player: whoever comes back into it standing in a parked car begins elsewhere.
         let wedged = far > 60.0 && (tick + i.to_u32() * 3) % 12 == 0 && k.wedged(i)
-        if (gone || wedged || (!want && far > 90.0) || k.units[i].d.stuck > 6.0) && !k.units[i].sees && !in_sight(w, k.units[i].d.pos, player) {
+        if (gone || wedged || (!want && far > 90.0) || k.units[i].d.stuck > 6.0 || k.units[i].held > 12.0) && !k.units[i].sees && !in_sight(w, k.units[i].d.pos, player) {
             k.units[i].d.on = false
             k.units[i].call = 0
+            k.units[i].held = 0.0
             continue
         }
         k.units[i].role = role_of(if k.units[i].call > 0 { k.units[i].call.to_u64() - 1 } else { i }, p, want)
@@ -204,7 +229,7 @@ priv fn Police.one(mut k: Police, w: world.World, i: u64, p: Pursuit, player_v: 
                 k.units[i].d.way.clear()
                 return
             }
-            let top = if p.phase is .Search { 14.0f32 } else { police_top(far, player_v) }
+            let top = if p.phase is .Search && k.cold { 14.0f32 } else if p.phase is .Search { 20.0 } else { police_top(far, player_v) }
             if straight {
                 // Below heat 3 they keep a length behind; from 3 on they push the rear quarter.
                 let ram = p.heat >= 3 && player_v < 25.0
@@ -253,6 +278,8 @@ priv fn Police.post(k: Police, w: world.World, i: u64) -> math.Vec3 {
 /// will be in six seconds, and a search spreads out from the last-known place.
 priv fn Police.target(k: Police, w: world.World, i: u64, p: Pursuit) -> math.Vec3 {
     if p.phase is .Search {
+        // Whoever stood when he was last seen may stand there still.
+        if !k.cold && k.known_vel.length() < STANDS { return k.known }
         // The first car goes on the way the player went, and looks there for whoever has stopped.
         if k.units[i].call <= 1 && k.age < 14.0 { return k.ahead(w, 1.0 + k.age * 0.8) }
         let a = i.to_f32() * 1.571 + (p.t / 50).to_f32() * 0.9
@@ -327,9 +354,11 @@ fn Police.block(mut k: Police, w: world.World, i: u64, think: bool) {
     k.units[i].d.v = 0.0
 }
 
-/// Drive on at random, never into closed streets.
+/// Drive on at random, never into closed streets, and into side streets only where no main one goes on. At a dead end it turns round.
 priv fn Police.wander(mut k: Police, w: world.World, i: u64) {
     let .Some(q) = world.lane_near(w, k.units[i].d.pos, k.units[i].d.dir) else { return }
+    let l = w.map.lanes[q.lane.to_u64()]
+    if l.len - q.s < 6.0 && k.way_on(w, l) == NONE && world.lane_near(w, k.units[i].d.pos, k.units[i].d.dir.scale(-1.0)) is .Some(o) { if flat(o.pos, k.units[i].d.pos) < 9.0 { q = o } }
     k.units[i].d.way.clear()
     k.units[i].d.at = 0
     k.units[i].d.s = q.s
@@ -338,19 +367,29 @@ priv fn Police.wander(mut k: Police, w: world.World, i: u64) {
     for _ in 0..40u32 {
         k.units[i].d.way.push(lane)
         let l = w.map.lanes[lane.to_u64()]
-        let pick = NONE
-        let n: u64 = 0
-        for j in l.next..l.next + l.nexts {
-            let x = w.map.nexts[j.to_u64()]
-            let o = w.map.lanes[x.to_u64()]
-            if o.flags & world.LANE_CLOSED != 0 || o.flags & world.LANE_MAIN == 0 || o.turn == 3 { continue }
-            n += 1
-            if k.rng.below(n) == 0 { pick = x }
-        }
+        let pick = k.way_on(w, l)
         if pick == NONE { break }
         lane = pick
     }
-    k.units[i].d.stuck = 0.0
+    // Whoever has nowhere to go counts as stuck, and begins elsewhere once nobody looks.
+    k.units[i].d.stuck = if k.units[i].d.way.len() > 1 { 0.0 } else { k.units[i].d.stuck + TICK }
+}
+
+/// One of the open lanes after `l`: a main one if there is any.
+priv fn Police.way_on(mut k: Police, w: world.World, l: world.Lane) -> u32 {
+    let pick = NONE
+    let main = false
+    let n: u64 = 0
+    for j in l.next..l.next + l.nexts {
+        let x = w.map.nexts[j.to_u64()]
+        let o = w.map.lanes[x.to_u64()]
+        let big = o.flags & world.LANE_MAIN != 0
+        if o.flags & world.LANE_CLOSED != 0 || o.turn == 3 || (main && !big) { continue }
+        if big && !main { main = true; n = 0 }
+        n += 1
+        if k.rng.below(n) == 0 { pick = x }
+    }
+    pick
 }
 
 /// Appear on a lane out of sight, near enough to matter.
@@ -367,6 +406,7 @@ priv fn Police.spawn(mut k: Police, w: world.World, i: u64, player: math.Vec3, w
         for b in k.around { if !b.red && flat(b.pos, q.pos) < 7.0 + b.half_len { clear = false } }
         if !clear { continue }
         k.units[i].d.place(w, q.lane, q.s)
+        k.units[i].foot = 0.0
         k.units[i].think = 0
         return
     }

@@ -13,7 +13,7 @@ pub struct PursuitTuning {
     pub search: u16 = 150
     pub search_per_heat: u16 = 80
     /// How long the player looks at the fine before driving on.
-    pub booked: u16 = 40
+    pub booked: u16 = 20
     pub deploy: u16 = 50
     /// A law-abiding driver loses one offence point this often.
     pub forget: u16 = 20
@@ -36,9 +36,9 @@ pub struct Pursuit {
 }
 
 /// One step: points for new offences, whether any officer sees the player, and whether the player
-/// stands still with a unit beside.
+/// stands still with a unit beside. `coming`: nobody has yet looked where the player was last seen.
 @derive(Eq, Copy, Hash)
-pub struct PursuitAct { pub points: u16 = 0, pub seen: bool = false, pub boxed: bool = false }
+pub struct PursuitAct { pub points: u16 = 0, pub seen: bool = false, pub boxed: bool = false, pub coming: bool = false }
 
 pub const MAX_POINTS: u16 = 250
 pub const MAX_HEAT: u8 = 5
@@ -80,7 +80,7 @@ pub fn pursuit_step(p: Pursuit, k: PursuitTuning, a: PursuitAct) -> Pursuit {
             n.heat = level
             n = deploy(n, k)
             if a.seen { return Pursuit { phase: .Pursuit, t: 0, box: 0, ..n } }
-            n.t = p.t + 1
+            n.t = if a.coming { p.t } else { p.t + 1 }
             if n.t >= k.search + k.search_per_heat * level.to_u16() { return Pursuit {} }
             n
         }

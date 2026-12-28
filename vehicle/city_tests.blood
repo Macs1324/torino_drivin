@@ -42,3 +42,24 @@ test "on the real map: weight, a kerb, a wall" {
         assert cars[0].wheels[0].surface == contract.SURF_SLAB
     }
 }
+
+test "a nose that dips over a kerb does not hit it like a wall" {
+    let x = world.MIN_X + 48.0
+    let kerb = world.MIN_Z + 48.0
+    let w = platform_map(6, world.MIN_Z + 8.0)
+    w.map.add_wall(world.Wall { ax: world.MIN_X + 1.0, az: kerb, bx: world.MIN_X + 95.0, bz: kerb, y0: 9.98, y1: 10.12, kind: world.WALL_KERB })
+    w.map.index()
+    for m in 0..4u16 {
+        let p = vehicle.car_params(m)
+        let cars: Vec<vehicle.Car> = [vehicle.Car { model: m }]
+        vehicle.place(mut cars[0], p, w, x, kerb + 7.0, 11.0, 0.0, 9.0)
+        let s = vehicle.Scratch.new()
+        let ev: Vec<contract.SimEvent> = []
+        for i in 0..200u32 {
+            vehicle.step(mut cars[0], p, w, vehicle.Controls { brake: 0.3 }, vehicle.Road {})
+            vehicle.contacts(mut s, mut cars, params(), [], w, i, mut ev)
+        }
+        for e in ev { assert e.kind != contract.EVT_IMPACT }
+        assert cars[0].damage.count == 0
+    }
+}

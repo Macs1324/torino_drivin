@@ -1,4 +1,4 @@
-/// Camera rigs: chase near and far, bonnet, look-back, free look, photo and garage orbit.
+/// Camera rigs: chase near and far, bonnet, cockpit, look-back, free look, photo and garage orbit.
 namespace front
 
 /// Free look since the last frame. Sticks are -1 to 1, the mouse is in radians.
@@ -8,6 +8,7 @@ pub struct Look { pub x: f32 = 0.0, pub y: f32 = 0.0, pub mouse_x: f32 = 0.0, pu
 pub const CAM_NEAR: u8 = 0
 pub const CAM_FAR: u8 = 1
 pub const CAM_BONNET: u8 = 2
+pub const CAM_COCKPIT: u8 = 3
 
 const G: f32 = 9.81
 /// Drawn closer than this, the car itself fades.
@@ -16,7 +17,14 @@ const ARM_LEAST: f32 = 3.2
 @derive(Copy)
 priv struct Rig0 { arm: f32, up: f32, fov: f32, opens: f32 }
 
-const RIGS: [Rig0; 3] = [Rig0 { arm: 6.9, up: 2.05, fov: 40.0, opens: 9.0 }, Rig0 { arm: 8.6, up: 2.6, fov: 40.0, opens: 8.0 }, Rig0 { arm: -0.55, up: 1.15, fov: 46.0, opens: 7.0 }]
+const RIGS: [Rig0; 4] = [Rig0 { arm: 6.9, up: 2.05, fov: 40.0, opens: 9.0 }, Rig0 { arm: 8.6, up: 2.6, fov: 40.0, opens: 8.0 }, Rig0 { arm: -0.55, up: 1.15, fov: 46.0, opens: 7.0 }, Rig0 { arm: 0.0, up: 0.0, fov: 50.0, opens: 6.0 }]
+
+/// The driver's eyes by car, the first four of cars.tsv: metres to the right of the middle, up from the ground and back from
+/// between the axles. One without a height has no interior worth sitting in.
+const SEATS: [math.Vec3; 4] = [math.Vec3.new(-0.34, 1.14, 0.2), math.Vec3 {}, math.Vec3 {}, math.Vec3 {}]
+
+/// Whether `model` can be driven from its seat.
+pub fn has_seat(model: u16) -> bool { model.to_u64() < SEATS.len() && SEATS[model.to_u64()].y > 0.0 }
 
 /// The driving camera. Give one the whole drive; `snap` after a teleport.
 @derive(Copy)
@@ -36,7 +44,11 @@ pub struct Rig {
     priv low: f32 = 0.0
     priv cap: f32 = 1.0e9
     priv accel: f32 = 0.0
+    /// Sideways, in g to the right.
+    priv side: f32 = 0.0
     priv yaw: f32 = 0.0
+    /// How far the view looks into the bend.
+    priv corner: f32 = 0.0
     priv pitch: f32 = 0.0
     priv rest: f32 = 10.0
     priv trauma: f32 = 0.0
@@ -50,8 +62,8 @@ pub fn Rig.new() -> Rig { Rig {} }
 /// The next frame starts from the car's new place: every spring jumps and the frame is a cut.
 pub fn Rig.snap(mut r: Rig) { r.fresh = true }
 
-pub fn Rig.next(mut r: Rig) {
-    r.kind = (r.kind + 1) % 3
+pub fn Rig.next(mut r: Rig, model: u16) {
+    r.kind = (r.kind + 1) % (if has_seat(model) { 4u8 } else { 3 })
     r.fresh = true
 }
 
@@ -94,6 +106,8 @@ pub fn Rig.feel(mut r: Rig, e: contract.SimEvent) {
     match e.kind {
         contract.EVT_IMPACT => r.trauma = std.f32.min(r.trauma + blow_speed(e.power) / 15.0, 1.0)
         contract.EVT_KERB | contract.EVT_RAIL => r.knock = 1.0
+        // The gust of whoever was passed too close.
+        contract.EVT_NEAR_MISS => r.trauma = std.f32.min(r.trauma + 0.16 * e.power, 1.0)
         _ => ()
     }
 }
@@ -101,6 +115,7 @@ pub fn Rig.feel(mut r: Rig, e: contract.SimEvent) {
 /// One frame. `a` and `b` are the car in the last two ticks and `alpha` the place between them.
 pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: contract.VehicleView, alpha: f32, look: Look, set: Settings, dt: f32) -> contract.Camera {
     let still = set.on(SET_REDUCE)
+    if r.kind == CAM_COCKPIT && !has_seat(b.model) { r.kind = CAM_BONNET }
     let q = RIGS[r.kind.to_u64()]
     let pos = a.pose.pos.lerp(b.pose.pos, alpha)
     let rot = a.pose.rot.slerp(b.pose.rot, alpha)
@@ -126,8 +141,10 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
         r.lag = Spring {}
         r.arm = 1.0
         r.yaw = 0.0
+        r.corner = 0.0
         r.pitch = 0.0
         r.accel = 0.0
+        r.side = 0.0
         r.low = 0.0
         r.fresh = false
     }
@@ -142,6 +159,7 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
 
     let push = b.vel.sub(a.vel).dot(ahead) * contract.TICK_HZ.to_f32() / G
     r.accel += (push.clamp(-1.5, 1.5) - r.accel) * decay(dt, 0.08)
+    r.side += ((b.yaw_rate * -flat / G).clamp(-1.2, 1.2) - r.side) * decay(dt, 0.12)
     r.lag.to((r.accel * (if r.accel > 0.0 { 0.45f32 } else { 0.35f32 })).clamp(-0.35, 0.45), 0.18, dt)
     r.ground.to(pos.y, 0.20, dt)
 
@@ -168,9 +186,9 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
     let stone: f32 = 0.0
     for i in 0..4u64 { stone += (b.wheels[i].travel - a.wheels[i].travel).abs() }
     r.rough += ((stone * 12.0).clamp(0.0, 1.0) - r.rough) * decay(dt, 0.1)
-    let own: f32 = if r.kind == CAM_BONNET { 1.0 } else { 0.5 }
+    let own: f32 = if r.kind >= CAM_BONNET { 1.0 } else { 0.5 }
     let amount = if still { 0.0 } else { set.share(SET_SHAKE) }
-    let calm = 0.10 * smooth(110.0, 180.0, kmh) * own
+    let calm = 0.10 * smooth(60.0, 180.0, kmh) * own
     let stones = 0.12 * r.rough * own
     let hit = r.trauma * r.trauma
     let t = r.clock
@@ -187,6 +205,20 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
         let nose = ahead.y.asin()
         let pose = aim(eye, turn + sy, (if look.back { -nose } else { nose }) + r.pitch - 0.03 + sx, right.y.asin() * (if still { 0.0f32 } else { 1.0f32 }) + sz)
         return contract.Camera { pose, vfov: if look.back { 48.0 } else { fov }, near: 0.05, cut, shutter: 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) }) }
+    }
+
+    if r.kind == CAM_COCKPIT {
+        // The head stays behind when the car pushes off and leans out of a bend; the neck keeps half of the car's roll and pitch.
+        let s = SEATS[b.model.to_u64()]
+        let give = if still { 0.0f32 } else { 1.0f32 }
+        let eye = pos.add(right.scale(s.x - 0.05 * r.side * give)).add(up.scale(s.y)).add(ahead.scale(-s.z - 0.10 * r.lag.x * give))
+        let turn = body + r.yaw + (if look.back { std.f32.PI } else { 0.0 })
+        let into = if look.back { 0.0 } else { (b.yaw_rate * -0.22).clamp(-11.0 * DEG, 11.0 * DEG) * swift * set.share(SET_LOOKAHEAD) }
+        r.corner += (into - r.corner) * decay(dt, 0.14)
+        r.solid = 1.0
+        let nose = ahead.y.asin() * (if look.back { -0.7f32 } else { 0.7f32 })
+        let pose = aim(eye, turn + r.corner + sy, nose + r.pitch - 0.035 - 0.5 * DEG * r.accel * give + sx, right.y.asin() * 0.5 * give + sz)
+        return contract.Camera { pose, vfov: fov, near: 0.05, cut, shutter: 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) }) }
     }
 
     // Under a vault the rig sinks and stays below its springing.
@@ -218,10 +250,13 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
     // At rest the horizon would climb too high with the car in the middle.
     let pitch = std.f32.max(tilt, -5.0 * DEG) + r.pitch * 0.4
     // Looking a little into the corner that the car is turning through.
-    let corner = if look.back { 0.0 } else { (b.yaw_rate * -0.12).clamp(-5.0 * DEG, 5.0 * DEG) * swift * set.share(SET_LOOKAHEAD) }
-    let roll = if still { 0.0 } else { (right.y.asin() * 0.12).clamp(-1.5 * DEG, 1.5 * DEG) }
+    let into = if look.back { 0.0 } else { (b.yaw_rate * -0.16).clamp(-7.0 * DEG, 7.0 * DEG) * swift * set.share(SET_LOOKAHEAD) }
+    r.corner += (into - r.corner) * decay(dt, 0.12)
+    // The picture leans into the bend a little and dips under the brakes.
+    let roll = if still { 0.0 } else { (right.y.asin() * 0.12).clamp(-1.5 * DEG, 1.5 * DEG) - 1.1 * DEG * r.side }
+    let dip = if still { 0.0 } else { std.f32.min(r.accel, 0.0) * 0.9 * DEG }
     let from = math.Vec3.new(pivot.x - dir.x * arm * r.arm, eye.y, pivot.z - dir.z * arm * r.arm)
-    contract.Camera { pose: aim(from, turn + corner + sy, pitch + sx, roll + sz), vfov: if look.back { 48.0 } else { fov }, near: 0.1, cut, shutter: 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) }) }
+    contract.Camera { pose: aim(from, turn + r.corner + sy, pitch + dip + sx, roll + sz), vfov: if look.back { 48.0 } else { fov }, near: 0.1, cut, shutter: 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) }) }
 }
 
 /// The photo camera: starts where the driving camera was and stays within 25 m of the car.

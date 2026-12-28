@@ -29,8 +29,16 @@ pub fn Front.new(move pack: Pack, move city: CityMap, set: Settings, binds: Bind
 
 pub fn Front.step(mut f: Front, k: Know, e: UiEvent) { f.ui = ui_step(f.ui, k, e, mut f.fx) }
 
+/// F11 switches between the window and the full screen, wherever one is.
+const KEY_F11: i32 = 68
+
 /// One device event. The pointer is matched against what was drawn last.
 pub fn Front.push(mut f: Front, r: Raw, k: Know) {
+    if r.kind == RAW_KEY && r.code == KEY_F11 && r.value > 0.5 && !f.input.key(KEY_F11.to_u16()) {
+        f.ui.set.set(SET_DISPLAY, if f.ui.set.get(SET_DISPLAY) == 2 { 1 } else { 2 })
+        f.fx.push(.Setting(SET_DISPLAY))
+        f.fx.push(.Keep)
+    }
     let was = f.ui.flow.driving()
     f.queue.clear()
     f.input.push(r, f.ui.binds, f.ui, mut f.queue)
@@ -83,7 +91,8 @@ priv fn ground_of(s: UiState) -> (f32, f32, f32) {
         .Load => (0.0, 0.0, 1.0)
         .Title => (0.0, 0.7, 0.0)
         .Main | .Garage => (0.0, 1.0, 0.0)
-        .Pause => (0.8, 0.7, 0.0)
+        // The street stays in sight.
+        .Pause => (0.5, 0.9, 0.0)
         .Settings | .Slots | .Brief | .Results | .Credits | .Quit => (1.0, 0.0, 0.0)
         _ => (0.0, 0.0, 0.0)
     }

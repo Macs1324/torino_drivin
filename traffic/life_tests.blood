@@ -26,6 +26,50 @@ priv fn square_net(bus: bool) -> Net {
     b.finish()
 }
 
+/// Vans that stand at the kerb with their hazard lights on, in and out of a free place, and the street flows on meanwhile.
+test "a van delivers at the kerb and goes on, and nobody waits behind it" {
+    let b = NetBuilder {}
+    let sides = [b.lane(Lane { speed: 11.0 }, [at(0.0, 0.0), at(300.0, 0.0)]), b.lane(Lane { speed: 11.0 }, [at(300.0, 40.0), at(0.0, 40.0)])]
+    b.link(sides[0], sides[1], Lane { junction: 0, speed: 8.0 })
+    b.link(sides[1], sides[0], Lane { junction: 1, speed: 8.0 })
+    for k in 0..12u32 { b.slot(sides[0], 60.0 + 6.4 * k.to_f32(), 2.8, k > 6) }
+    let net = b.finish()
+    let t = Traffic.new(net, 5, 8, 0, 0)
+    let f = watcher()
+    populate(mut t, net, f, 0)
+    let ev: Vec<contract.SimEvent> = []
+    let (stood, lit, visits, gone) = (0u32, 0u32, 0u32, 0u32)
+    let worst: f32 = 0.0
+    let was: Vec<u8> = Vec.filled(8, MODE_FREE)
+    for tick in 0..36_000u32 {
+        ev.clear()
+        step(mut t, net, f, [], Clock { tick }, mut ev)
+        for i in 0..8u64 {
+            // All of them are vans in a hurry to deliver.
+            if t.cars.mode[i] == MODE_DRIVE { t.cars.model[i] = MODEL_VAN; t.cars.len[i] = body_of(MODEL_VAN).len }
+            if t.cars.mode[i] == MODE_DELIVER {
+                stood += 1
+                if t.cars.lights[i] & (contract.LAMP_LEFT | contract.LAMP_RIGHT) == contract.LAMP_LEFT | contract.LAMP_RIGHT { lit += 1 }
+                // Out of the way of the lane.
+                assert aside(t, i, 1.05) > 2.7 && aside(t, i, 4.6) > 2.4
+                if was[i] != MODE_DELIVER { visits += 1 }
+            }
+            if was[i] == MODE_DELIVER && t.cars.mode[i] == MODE_PARK_OUT { gone += 1 }
+            was[i] = t.cars.mode[i]
+            worst = std.f32.max(worst, t.cars.still[i])
+        }
+    }
+    dbg("visits $visits gone $gone stood $stood lit $lit worst $worst")
+    assert visits > 4 && gone + 3 > visits && lit * 20 > stood * 19
+    assert worst < 20.0
+    let busy: u32 = 0
+    for i in 0..8u64 { if t.cars.mode[i] == MODE_DELIVER || t.cars.mode[i] == MODE_PARK_IN || t.cars.mode[i] == MODE_PARK_OUT { busy += 1 } }
+    let held: u32 = 0
+    for k in 0..t.slots.len() { if t.slots[k] == 2 { held += 1 } }
+    // Every place kept free is given back.
+    assert held <= busy * 3
+}
+
 priv fn watcher() -> Focus { Focus { pos: at(100.0, 10.0), eye: at(100.0, 10.0), look: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } } }
 
 test "only permit holders use a street that needs one" (seed: u64) {
@@ -164,4 +208,108 @@ test "nobody comes to stand on rails" (seed: u64) {
         }
     }
     assert queue > 1000
+}
+
+test "a crowd is mixed, dressed for October, and friends differ" {
+    let seen: [u32; 47] = [0; 47]
+    let women: u32 = 0
+    for look in 0..6000u32 {
+        let m = person_model(look)
+        seen[m.to_u64()] += 1
+        if is_woman(m) { women += 1 }
+    }
+    for m in CROWD_OF { assert seen[m.to_u64()] > 60 }
+    assert seen[12] == 0 && seen[16] == 0
+    let coats: u32 = 0
+    for m in 35..47u64 { coats += seen[m] }
+    assert coats > 4000
+    assert women > 2400 && women < 3600
+    let t = Traffic.new(square_net(false), 7, 4, 0, 40)
+    for i in 0..40u64 { new_person(mut t, i) }
+    for i in 1..40u64 { assert person_model(t.people.look[i]) != person_model(t.people.look[i - 1]) }
+}
+
+test "who meets a standing camera turns round once and goes away" {
+    let b = NetBuilder {}
+    b.lane(Lane { kind: LANE_FOOT, width: 3.0 }, [at(0.0, 0.0), at(60.0, 0.0)])
+    let net = b.finish()
+    let t = Traffic.new(net, 3, 0, 0, 1)
+    new_person(mut t, 0)
+    t.people.lane[0] = 0
+    t.people.s[0] = 20.0
+    t.people.dir[0] = 1.0
+    t.people.state[0] = WALK_ON
+    let f = Focus { pos: at(30.0, 0.0), eye: at(30.0, 0.0), look: math.Vec3 { x: -1.0, y: 0.0, z: 0.0 }, keep: 4.0 }
+    let ev: Vec<contract.SimEvent> = []
+    let turns: u32 = 0
+    let was: f32 = 1.0
+    for tick in 0..1800u32 {
+        step(mut t, net, f, [], Clock { tick, crowd: 1.0 }, mut ev)
+        if t.people.dir[0] != was { turns += 1; was = t.people.dir[0] }
+        assert flat(t.person_at(net, 0).pos, f.eye) > 4.0
+    }
+    assert turns == 1
+    assert t.people.s[0] < 20.0
+}
+
+/// A lane for feet, 60 m long.
+priv fn footpath(width: f32) -> Net {
+    let b = NetBuilder {}
+    b.lane(Lane { kind: LANE_FOOT, width }, [at(0.0, 0.0), at(60.0, 0.0)])
+    b.finish()
+}
+
+priv fn put_walker(mut t: Traffic, i: u64, s: f32, dir: f32, side: f32) {
+    new_person(mut t, i)
+    t.people.lane[i] = 0
+    t.people.s[i] = s
+    t.people.dir[i] = dir
+    t.people.side[i] = side
+    t.people.lean[i] = side
+    t.people.face[i] = if dir > 0.0 { -1.5707964 } else { 1.5707964 }
+    t.people.state[i] = WALK_ON
+}
+
+test "two and two pass each other with room between all of them" {
+    let net = footpath(3.0)
+    let t = Traffic.new(net, 5, 0, 0, 4)
+    put_walker(mut t, 0, 15.0, 1.0, 0.3)
+    put_walker(mut t, 1, 15.0, 1.0, -0.38)
+    t.people.mate[1] = 0
+    put_walker(mut t, 2, 40.0, -1.0, 0.3)
+    put_walker(mut t, 3, 40.0, -1.0, -0.38)
+    t.people.mate[3] = 2
+    let f = Focus { pos: at(30.0, 90.0), eye: at(30.0, 90.0), look: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+    let ev: Vec<contract.SimEvent> = []
+    let least: f32 = 9.0
+    for tick in 0..1800u32 {
+        step(mut t, net, f, [], Clock { tick, crowd: 1.0 }, mut ev)
+        for a in 0..4u64 { for b in a + 1..4 { if t.people.state[a] != WALK_GONE && t.people.state[b] != WALK_GONE && t.people.s[a] > 2.0 && t.people.s[a] < 58.0 { least = std.f32.min(least, flat(t.person_at(net, a).pos, t.person_at(net, b).pos)) } } }
+    }
+    dbg("least $least")
+    assert least > 0.5
+}
+
+test "a walker goes round a standing car and on" {
+    let net = footpath(3.0)
+    let t = Traffic.new(net, 5, 0, 0, 1)
+    put_walker(mut t, 0, 10.0, 1.0, 0.2)
+    let car = Obstacle { pos: at(25.0, 0.3), dir: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+    let f = Focus { pos: at(30.0, 90.0), eye: at(30.0, 90.0), look: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+    let ev: Vec<contract.SimEvent> = []
+    let most: f32 = 0.0
+    let was = t.person_at(net, 0).pos
+    let past: u32 = 0
+    for tick in 0..3000u32 {
+        step(mut t, net, f, [car], Clock { tick, crowd: 1.0 }, mut ev)
+        if t.people.state[0] == WALK_GONE || t.people.s[0] > 45.0 { break }
+        let p = t.person_at(net, 0).pos
+        assert (p.x - 25.0).abs() > 0.9 + SKIN - 0.02 || (p.z - 0.3).abs() > 2.2 + SKIN - 0.02
+        // Never a jump, and he does not rub along the car.
+        most = std.f32.max(most, flat(p, was) / DT)
+        was = p
+        if p.x > 30.0 { past += 1 }
+    }
+    dbg("fastest $most past $past")
+    assert past > 60 && most < 4.2
 }

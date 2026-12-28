@@ -38,6 +38,8 @@ pub struct Autopilot {
 
 /// Metres within which the car moves over.
 const SWING: f32 = 7.0
+/// Metres a standing car rolls before its steering moves it over.
+const LAG: f32 = 2.5
 
 pub fn read_route(text: str) -> Route fails { Bad } {
     let v = std.json.Value.parse(text) catch { _ => fail Bad { why: "a route is not JSON" } }
@@ -57,6 +59,8 @@ fn number_at(v: std.json.Value, i: u64) -> Option<f32> {
     let .Some(x) = q.as_f64() else { return .None }
     .Some(x.to_f32())
 }
+
+pub fn Autopilot.along(move r: Route) -> Autopilot { Autopilot { route: move r } }
 
 /// Where the car should stand to begin: on the first point, facing the way. Position and heading in radians.
 pub fn Autopilot.start(mut p: Autopilot, w: world.World) -> Option<(math.Vec3, f32)> {
@@ -105,9 +109,10 @@ fn Autopilot.gap(p: Autopilot, me: math.Vec3, pos: math.Vec3, half: f32, wide: f
     let s0 = p.way.steps[p.at].s
     let bent = p.lat != 0.0 || side != 0.0
     let swing = SWING + (side - p.lat).abs()
+    let lag = if p.stuck > 0.0 { LAG } else { 0.0 }
     while i < p.way.steps.len() && p.way.steps[i].s < s0 + reach {
         let q = p.way.steps[i].pos
-        if bent { q = q.add(p.right_of(i).scale(p.lat + (side - p.lat) * std.f32.min((p.way.steps[i].s - s0) / swing, 1.0))) }
+        if bent { q = q.add(p.right_of(i).scale(p.lat + (side - p.lat) * ((p.way.steps[i].s - s0 - lag) / swing).clamp(0.0, 1.0))) }
         if (q.x - pos.x).hypot(q.z - pos.z) < wide + 1.1 && (q.y - pos.y).abs() < 3.0 { return p.way.steps[i].s - s0 }
         i += 1
     }
@@ -126,7 +131,7 @@ fn Autopilot.look(p: Autopilot, sim: contract.SimView, all: [vehicle.CarParams],
     for o in sim.vehicles {
         if (o.pose.pos.x - me.x).abs() > see + 8.0 || (o.pose.pos.z - me.z).abs() > see + 8.0 { continue }
         let dir = o.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
-        // Its tail, middle and nose now, and where it will be in a second when it crosses.
+        // Its tail, middle and nose now, and where it will be in the next two seconds when it crosses: in steps shorter than a car, or it slips through between two.
         let across = (dir.x * ahead.x + dir.z * ahead.z).abs() < 0.7
         let g: f32 = 1.0e9
         // Lorries are longer than two metres each way.
@@ -135,10 +140,10 @@ fn Autopilot.look(p: Autopilot, sim: contract.SimView, all: [vehicle.CarParams],
         let k = -half
         while k < half + 0.1 {
             let at = o.pose.pos.add(dir.scale(k))
-            if !(squeeze && abreast(me, ahead, at)) { g = std.f32.min(g, p.gap(me, at, 2.0, wide, see, side) - 0.9) }
+            if !(squeeze && abreast(me, ahead, at, 1.35)) { g = std.f32.min(g, p.gap(me, at, 2.0, wide, see, side) - 0.9) }
             k += half / (half / 1.7).ceil()
         }
-        if across && o.vel.length() > 1.5 { for t in [0.6f32, 1.2] { g = std.f32.min(g, p.gap(me, o.pose.pos.add(o.vel.scale(t)), 2.0, 0.75, see, side) - 0.9) } }
+        if across && o.vel.length() > 1.5 { for t in [0.3f32, 0.6, 0.9, 1.2, 1.5, 1.8] { g = std.f32.min(g, p.gap(me, o.pose.pos.add(o.vel.scale(t)), 2.0, 0.75, see, side) - 0.9) } }
         if g - nose < out.room { out = Ahead { room: g - nose, why: 1, follow: if across { 0.0 } else { std.f32.max(o.vel.x * ahead.x + o.vel.z * ahead.z, 0.0) } } }
     }
     for o in sim.trams {
@@ -146,13 +151,15 @@ fn Autopilot.look(p: Autopilot, sim: contract.SimView, all: [vehicle.CarParams],
         let dir = o.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
         for k in [-4.0f32, -2.0, 0.0, 2.0, 4.0, 6.0] {
             let at = if k > 5.0 { o.pose.pos.add(o.vel.scale(1.5)) } else { o.pose.pos.add(dir.scale(k)) }
-            if squeeze && abreast(me, ahead, at) { continue }
+            if squeeze && abreast(me, ahead, at, 1.35) { continue }
             let g = p.gap(me, at, 4.0, 1.25, see, side) - 1.2 - nose
             if g < out.room { out = Ahead { room: g, why: 1, follow: std.f32.max(o.vel.x * ahead.x + o.vel.z * ahead.z, 0.0) } }
         }
     }
     for o in sim.people {
         if (o.pose.pos.x - me.x).abs() > see || (o.pose.pos.z - me.z).abs() > see { continue }
+        // Who stands at the door waits for the car, and the car for him: after a while the car goes.
+        if squeeze && o.vel.length() < 0.3 && abreast(me, ahead, o.pose.pos, 1.0) { continue }
         for t in [0.0f32, 1.0] {
             let g = p.gap(me, o.pose.pos.add(o.vel.scale(t)), 0.3, 0.3, see, side) - 0.4 - nose
             if g < out.room { out = Ahead { room: g, why: 3 } }
@@ -161,9 +168,21 @@ fn Autopilot.look(p: Autopilot, sim: contract.SimView, all: [vehicle.CarParams],
     out
 }
 
-fn abreast(me: math.Vec3, ahead: math.Vec3, at: math.Vec3) -> bool {
+fn abreast(me: math.Vec3, ahead: math.Vec3, at: math.Vec3, off: f32) -> bool {
     let (x, z) = (at.x - me.x, at.z - me.z)
-    x * ahead.x + z * ahead.z < 1.4 && (z * ahead.x - x * ahead.z).abs() > 1.35
+    x * ahead.x + z * ahead.z < 1.4 && (z * ahead.x - x * ahead.z).abs() > off
+}
+
+/// Whether the next signal on the way, no more than `reach` metres on, holds the traffic.
+fn Autopilot.red_ahead(p: Autopilot, net: traffic.Net, colours: [u8], from: f32, reach: f32) -> bool {
+    let i = p.at + 1
+    while i < p.way.steps.len() && p.way.steps[i].s < from + reach {
+        let q = p.way.steps[i]
+        let g = net.lanes[q.lane.to_u64()].group
+        if q.lane != p.way.steps[i - 1].lane && g != NONE { return colours[g.to_u64()] == contract.SIG_RED || colours[g.to_u64()] == contract.SIG_YELLOW }
+        i += 1
+    }
+    false
 }
 
 /// Whether the road `side` metres right of the way is road at all, as far as the bow needs: some lane runs close by.
@@ -209,6 +228,8 @@ fn Autopilot.free(mut p: Autopilot, sim: contract.SimView, all: [vehicle.CarPara
     p.aside = 0.0
     for side in [-1.6f32, 1.6, -2.6, 2.6, -3.4, 3.4, -4.4] {
         if !p.paved(net, side) { continue }
+        // On the other side of the road it takes ten seconds without anybody coming.
+        if side < -2.0 && p.look(sim, all, ahead, 55.0, nose, 55.0, side).room < 44.0 { continue }
         let room = p.look(sim, all, ahead, 24.0, nose, 24.0, side).room
         if room > best {
             best = room
@@ -266,27 +287,31 @@ pub fn Autopilot.drive(mut p: Autopilot, sim: contract.SimView, net: traffic.Net
         i += 1
     }
 
+    // Whoever stands before the car stands at a red light himself: that is a queue, and nothing to get out of.
+    if p.why == 1 && follow < 0.5 && p.red_ahead(net, colours, here.s, 60.0) { p.why = 2 }
+
     let want = here.top
     if room < 1.0e8 {
-        let keep: f32 = if p.why == 1 { 2.6 } else if p.why == 0 { 0.0 } else { 0.6 }
+        let keep: f32 = if sight.why == 1 { 2.6 } else if p.why == 0 { 0.0 } else { 0.6 }
         let spare = std.f32.max(room - keep - follow * 0.7, 0.0)
         want = std.f32.min(want, (follow * follow + 2.0 * 2.4 * spare).sqrt())
         if room < keep { want = 0.0 }
     }
 
     // Standing still for long: horn, a bow around what stands there, or a little back.
-    let waits = speed < 0.4 && !p.done
-    p.stuck = if waits && p.why != 2 { p.stuck + 1.0 / 120.0 } else if speed > 2.0 || p.why == 2 { 0.0 } else { p.stuck }
+    // A red light holds the count but does not clear it: the car beside may still stand there at green.
+    let waits = speed < 0.4 && !p.done && p.why != 2
+    p.stuck = if waits { p.stuck + 1.0 / 120.0 } else if speed > 2.0 { 0.0 } else { p.stuck }
     p.worst = std.f32.max(p.worst, p.stuck)
     let buttons: u32 = 0
-    if p.stuck > 8.0 && (p.stuck % 4.0) < 0.25 {
+    if waits && p.stuck > 8.0 && (p.stuck % 4.0) < 0.25 {
         buttons = contract.BTN_HORN
         p.honks += 1
     }
 
     if p.stuck == 0.0 { p.tried = 0.0 }
     // Nothing helped: put the car back on the road, as any player would.
-    if p.stuck > 14.0 && p.stuck % 6.0 < 0.1 { return contract.TickInput { buttons: contract.BTN_RESET } }
+    if waits && p.stuck > 14.0 && p.stuck % 6.0 < 0.1 { return contract.TickInput { buttons: contract.BTN_RESET } }
     p.free(sim, all, net, ahead, nose)
     let swing = std.f32.min(speed / 120.0 * 0.45, 0.05)
     p.lat += (p.aside - p.lat).clamp(-swing, swing)
@@ -305,7 +330,19 @@ pub fn Autopilot.drive(mut p: Autopilot, sim: contract.SimView, net: traffic.Net
     // Steer for a point that lies further off the faster we go.
     let reach = (3.6 + speed * 0.42).clamp(4.0, 18.0)
     let goal = p.way.at(here.s + reach, p.at)
+    // In a bend nearer, or the car cuts the corner by more than a foot and finds the tree that stands there.
+    let least = 4.0 + speed * 0.2
+    while reach > least {
+        let mid = p.way.at(here.s + reach * 0.5, p.at)
+        let (gx, gz) = (goal.x - here.pos.x, goal.z - here.pos.z)
+        if (gx * (mid.z - here.pos.z) - gz * (mid.x - here.pos.x)).abs() < 0.35 * std.f32.max(gx.hypot(gz), 1.0) { break }
+        reach = std.f32.max(reach * 0.85, least)
+        goal = p.way.at(here.s + reach, p.at)
+        if reach == least { break }
+    }
     if p.lat != 0.0 || p.aside != 0.0 { goal = goal.add(p.right_of(p.at).scale(p.lat + (p.aside - p.lat) * std.f32.min(reach / (SWING + (p.aside - p.lat).abs()), 1.0))) }
+    // Whom a cambered road pushes off the line, holds against it.
+    if speed > 3.0 { goal = goal.sub(p.right_of(p.at).scale((beside - p.lat).clamp(-1.5, 1.5) * 0.5)) }
     let to = goal.sub(me)
     let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
     let (x, z) = (to.dot(right), to.x * ahead.x + to.z * ahead.z)

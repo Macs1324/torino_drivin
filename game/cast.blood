@@ -23,12 +23,38 @@ pub struct CarShape {
     pub tail: math.Vec3 = math.Vec3 {}
     pub plate_front: math.Vec3 = math.Vec3 {}
     pub plate_rear: math.Vec3 = math.Vec3 {}
+    /// Hips of the driver; `rides` sits astride. No driver where y is 0.
+    pub seat: math.Vec3 = math.Vec3 {}
+    pub rides: bool = false
+    /// How far the backs of the seats lean, radians.
+    pub lean: f32 = 0.0
+    /// Passengers beside and behind the driver, in rows: how many, and the step back.
+    pub rows: u32 = 0
+    pub step: f32 = 0.0
+}
+
+/// Where people sit in the vehicles of cars.tsv.
+fn seat_in(name: str, mut q: CarShape) {
+    // Low roofs mean low seats and long legs.
+    q.seat = math.Vec3.new(-0.36, std.f32.min(q.height - 0.93, 0.60), 0.16)
+    q.lean = 0.20
+    // Where the back of the seat is, less a back in a coat.
+    for (n, z) in [("pulce", 0.01f32), ("monviso", 0.21), ("sangone", -0.11), ("police", 0.15), ("compact", 0.06), ("hatch", -0.03), ("coupe", 0.01), ("sedan", 0.08), ("suv", -0.06), ("saloon", -0.02), ("berlina", 0.03), ("rally", 0.20)] { if n == name { q.seat.z = z } }
+    match name {
+        "van" => { q.seat = math.Vec3.new(-0.50, 1.02, -1.55); q.lean = 0.08 }
+        "bus" => { q.seat = math.Vec3.new(-0.72, 1.22, -4.65); q.rows = 11; q.step = 0.82; q.lean = 0.0 }
+        "scooter" => { q.seat = math.Vec3.new(0.0, 0.87, 0.18); q.rides = true; q.lean = 0.0 }
+        "oldtram" => { q.seat = math.Vec3.ZERO }
+        _ => ()
+    }
 }
 
 pub struct Cast {
     pub names: Vec<str> = []
     pub cars: Vec<CarShape> = []
     priv plates: u32 = 0
+    priv sign: u32 = 0xffff_ffff
+    pub sitters: [u32; 15] = [0xffff_ffff; 15]
 }
 
 /// The sizes and lamp places of every car in actors.geo, in the order of cars.tsv, without meshes.
@@ -63,7 +89,10 @@ pub fn Cast.read(bytes: [u8], g: render.Geo) -> Cast fails { contract.pak.Bad } 
         c.cars[i].interior = g.mesh("${n}_interior") ?? NONE
         c.cars[i].wheel_front = g.mesh("${n}_wheel_front") ?? NONE
         c.cars[i].wheel_rear = g.mesh("${n}_wheel_rear") ?? NONE
+        seat_in(n, mut c.cars[i])
     }
+    c.sign = g.mesh("thing_taxi") ?? NONE
+    for i in 0..15u64 { c.sitters[i] = g.mesh("sitter_${i}") ?? NONE }
     c
 }
 
@@ -91,13 +120,32 @@ pub fn Cast.parked(c: Cast, model: u16, paint: u16, id: u32, pose: contract.Pose
 
 /// How one vehicle is drawn. `lamps` gives it real head lamps, `detail` 2 everything, 1 without plates, 0 also without the interior.
 @derive(Copy)
-pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0 }
+pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0, pub crew: bool = false, pub leans: bool = false }
+
+/// The pose of a body that leans on its springs half as much again as it does: seen from behind and above the true two
+/// degrees do not read. The wheels stay where they are, and the plane through them says what is level.
+pub fn leaning(v: contract.VehicleView) -> contract.Pose {
+    let w = v.wheels
+    let back = w[2].pose.pos.add(w[3].pose.pos).sub(w[0].pose.pos).sub(w[1].pose.pos)
+    let right = w[1].pose.pos.add(w[3].pose.pos).sub(w[0].pose.pos).sub(w[2].pose.pos)
+    let up = back.cross(right).normalize_or_zero()
+    let tilt = up.cross(v.pose.rot.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0))).scale(0.2)
+    if up.y < 0.5 || tilt.length() > 0.05 { return v.pose }
+    contract.Pose { pos: v.pose.pos, rot: math.Quat { x: tilt.x, y: tilt.y, z: tilt.z, w: 1.0 }.mul(v.pose.rot).normalize_or_identity() }
+}
+
+/// The share of vehicle `v`, `far` metres away, that the lens lets stand.
+pub fn Cast.veiled(c: Cast, eye: math.Vec3, aim: Option<math.Vec3>, v: contract.VehicleView, far: f32) -> f32 {
+    if far > 25.0 || v.model.to_u64() >= c.cars.len() { return 1.0 }
+    let q = c.cars[v.model.to_u64()]
+    veil(eye, aim, v.pose, math.Vec3.new(q.width * 0.5, q.height * 0.5, q.length * 0.5), (q.head.z + q.tail.z) * 0.5)
+}
 
 /// Adds one vehicle. `was` is the same vehicle one picture earlier. Wheels run left, right, front to rear.
 pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d: Dress, dents: actors.Dents, mut s: contract.RenderScene) {
     if now.model.to_u64() >= c.cars.len() || d.fade <= 0.0 { return }
     let q = c.cars[now.model.to_u64()]
-    let base = contract.DynInstance { material: 0x8000_0000 | rgb_linear(paint_colour(now.paint)), seed: now.id, flags: d.flags, fade: d.fade, now: place(now.pose), prev: place(was.pose) }
+    let base = contract.DynInstance { material: 0x8000_0000 | rgb_linear(paint_colour(now.paint)), seed: now.id, flags: d.flags, fade: d.fade, now: place(if d.leans { leaning(now) } else { now.pose }), prev: place(if d.leans { leaning(was) } else { was.pose }) }
     let first = s.instances.len().to_u32()
     for m in [q.body, q.glass, if d.detail > 0 { q.interior } else { NONE }] { if m != NONE { s.instances.push(contract.DynInstance { mesh: m, ..base }) } }
     dents.put(now.id, first, s.instances.len().to_u32() - first, mut s)
@@ -108,6 +156,11 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
         let (a, b) = (place(now.wheels[i].pose), place(was.wheels[i].pose))
         s.instances.push(contract.DynInstance { mesh: m, now: if i % 2 == 1 { a.mul(half) } else { a }, prev: if i % 2 == 1 { b.mul(half) } else { b }, ..base })
     }
+    if now.paint == PAINT_STREET + traffic.PAINT_TAXI && c.sign != NONE {
+        let local = math.Transform.from_translation(math.Vec3.new(0.0, q.height - 0.03, 0.05))
+        s.instances.push(contract.DynInstance { mesh: c.sign, now: base.now.mul(local), prev: base.prev.mul(local), ..base })
+    }
+    if d.crew && q.seat.y > 0.0 { c.crew(q, base, mut s) }
     if c.plates != NONE && d.detail > 1 {
         for (at, turn) in [(q.plate_front, half), (q.plate_rear, math.Transform.IDENTITY)] {
             if at == math.Vec3.ZERO { continue }
@@ -117,13 +170,39 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
     }
     if d.lamps && now.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
         let high = now.lights & contract.LAMP_HIGH != 0
-        let ahead = now.pose.rot.mul_vec3(math.Vec3.new(0.0, if high { -0.01 } else { -0.06 }, -1.0)).normalize_or_zero()
+        let ahead = now.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.01, -1.0)).normalize_or_zero()
         for side in [-1.0f32, 1.0] {
             let at = now.pose.pos.add(now.pose.rot.mul_vec3(math.Vec3.new(q.head.x * side, q.head.y, q.head.z - 0.1)))
             s.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: at, dir: ahead, lumens: if high { 2200.0 } else { 1200.0 }, kelvin: 4300.0, range: if high { 110.0 } else { 60.0 }, cone: 0.7, shadow: d.shadow })
         }
     }
 }
+
+/// The people in a vehicle. Who they are follows from its number.
+fn Cast.crew(c: Cast, q: CarShape, car: contract.DynInstance, mut s: contract.RenderScene) {
+    let dice = car.seed.wrapping_mul(0x9e37_79b1) >> 7
+    let sit = seated(c.sitters[(if q.rides { 4 + dice % 3 } else { dice % 4 }).to_u64()], q.seat, q.lean, dice, car)
+    if sit.mesh != NONE { s.instances.push(sit) }
+    if q.rides { return }
+    if q.rows == 0 {
+        if dice >> 4 & 7 < 3 { s.instances.push(seated(c.sitters[(7 + (dice >> 8) % 5).to_u64()], math.Vec3.new(-q.seat.x, q.seat.y, q.seat.z), q.lean, dice + 1, car)) }
+        return
+    }
+    for i in 0..q.rows * 4 {
+        let h = (car.seed + i * 131).wrapping_mul(0x9e37_79b1) >> 9
+        if h % 5 < 2 { continue }
+        let x = [-0.98f32, -0.52, 0.52, 0.98][(i % 4).to_u64()]
+        let mesh = c.sitters[(7 + (h >> 4) % 5).to_u64()]
+        if mesh != NONE { s.instances.push(seated(mesh, math.Vec3.new(x, q.seat.y - 0.12, q.seat.z + 1.5 + (i / 4).to_f32() * q.step), 0.0, h, car)) }
+    }
+}
+
+fn seated(mesh: u32, at: math.Vec3, lean: f32, look: u32, car: contract.DynInstance) -> contract.DynInstance {
+    let t = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(lean), at)
+    contract.DynInstance { mesh, seed: look, material: 0x8000_0000 | rgb_linear(HELMETS[(look % 6).to_u64()]), flags: 0, now: car.now.mul(t), prev: car.prev.mul(t), ..car }
+}
+
+const HELMETS: [u32; 6] = [0x17181a, 0xe4e2dc, 0x23262b, 0x7d1c1c, 0x2b4a6b, 0x8f9498]
 
 /// sRGB 0xRRGGBB to linear 8 bit with red in the low byte.
 fn rgb_linear(c: u32) -> u32 {

@@ -64,6 +64,8 @@ pub struct Game {
     reset_s: f32 = 0.0
     stuck_s: f32 = 0.0
     still_s: f32 = 0.0
+    /// The focus that photo mode set by itself last.
+    photo_focus: i16 = 0
     heat: u8 = 0
     seconds: f64 = 0.0
     blows: Vec<contract.SimEvent>
@@ -84,6 +86,7 @@ pub struct Game {
     sire_s: f32 = 0.0
     hand: bool = false
     mapped: bool = false
+    pub tuner: Tuner = Tuner {}
 }
 
 pub fn Shelf.open(dir: str) -> Shelf needs { std.sys.Fs } {
@@ -130,7 +133,7 @@ fn car_info(p: vehicle.CarParams) -> front.CarInfo {
 pub fn Game.new(move o: Options, move r: render.Renderer, move town: Town, move f: front.Front, move scenery: Scenery, dir: str, move shelf: Shelf) -> Game {
     let g = Game {
         o: move o, r: move r, town: move town, f: move f, v: front.View { route: Vec.with_capacity(1024) }, scenery: move scenery, dir: dir.clone(), shelf: move shelf
-        scene: contract.RenderScene { instances: Vec.with_capacity(4096), bones: Vec.with_capacity(16384), lights: Vec.with_capacity(256), emitters: Vec.with_capacity(256), trails: Vec.with_capacity(4096), dents: Vec.with_capacity(256) }
+        scene: contract.RenderScene { instances: Vec.with_capacity(4096), bones: std.bytes.Bytes.with_capacity(actors.MAX_BONES * 48), lights: Vec.with_capacity(256), emitters: Vec.with_capacity(256), trails: Vec.with_capacity(4096), dents: Vec.with_capacity(256) }
         guide: Guide {}, rig: front.Rig.new(), photo: front.PhotoRig.from(contract.Camera {}), hap: front.Haptics.new(), ears: sound_scene(), blows: Vec.with_capacity(64)
     }
     g.f.ui.slot = g.shelf.slot
@@ -153,9 +156,12 @@ pub fn Game.new(move o: Options, move r: render.Renderer, move town: Town, move 
     g
 }
 
+/// People about on a full afternoon when the setting is at its highest.
+pub const PEOPLE_MOST: f32 = 2000.0
+
 fn Game.start_of(g: Game, save: rules.Save, player: bool) -> Start {
     let crowd = g.f.ui.set.share(front.SET_CROWD)
-    Start { seed: g.o.seed, people: (crowd * 230.0).to_u32(), save: copy_save(save), player, density: g.f.ui.set.share(front.SET_TRAFFIC) }
+    Start { seed: g.o.seed, people: (crowd * PEOPLE_MOST).to_u32(), save: copy_save(save), player, density: g.f.ui.set.share(front.SET_TRAFFIC) }
 }
 
 /// Everything after a jump to another place or another game: no picture before this one counts.
@@ -248,6 +254,7 @@ fn Game.heard(mut g: Game, c: rules.RulesCmd) {
         .Refused(what) => g.note(if what == rules.DO_BUY || what == rules.DO_PAINT || what == rules.DO_REPAIR { front.S_TOAST_POOR } else { front.S_TOAST_NOT_NOW }, 0, 0)
         .Towed(euro) => g.note(front.S_TOAST_TOW, 0, euro)
         .Flair { kind, size, euro } => {
+            if kind == rules.FLAIR_MISS { g.rig.feel(contract.SimEvent { kind: contract.EVT_NEAR_MISS, power: 1.0 }) }
             g.v.hud.flair = if kind == rules.FLAIR_MISS { front.S_FLAIR_MISS } else { front.S_FLAIR_DRIFT }
             g.v.hud.flair_n = size
             g.v.hud.flair_euro = euro
@@ -313,7 +320,7 @@ pub fn Game.obey(mut g: Game, clerk: Clerk) needs { native.Native } fails { rend
                 let p = g.v.know.place_at[std.num.min(n, 9u8).to_u64()]
                 if world.lane_near(g.town.probe.city, math.Vec3.new(p.x, 0.0, p.y), math.Vec3 {}) is .Some(q) { g.town.order(teleport(q.pos.x, q.pos.z, q.dir.x.atan2(-q.dir.z) * 57.29578)) }
             }
-            .Camera => g.rig.next()
+            .Camera => g.rig.next(g.town.now.player.model)
             .Radio(by) => {
                 g.station = ((g.station.to_i32() + by.to_i32() + 4) % 4).to_u8()
             }
@@ -369,7 +376,7 @@ pub fn Game.apply(mut g: Game, row: u8) needs { native.Native } fails { render.c
     let all = row == 255
     if all || row <= front.SET_DAMAGE || row == front.SET_DEAD_IN || row == front.SET_LINEAR || row == front.SET_SPEED_SENS { g.town.order(assist_cmd(assist_from(s))) }
     if all || row == front.SET_TRAFFIC { g.town.order(contract.TickInput { cmd: contract.CMD_TRAFFIC, a: (s.share(front.SET_TRAFFIC) * 1000.0).to_i32() }) }
-    if row == front.SET_CAM || all { g.rig.kind = std.num.min(s.get(front.SET_CAM), 2i16).to_u8(); g.rig.snap() }
+    if row == front.SET_CAM || all { g.rig.kind = std.num.min(s.get(front.SET_CAM), 3i16).to_u8(); g.rig.snap() }
     if all || row == front.SET_PRESET || row == front.SET_SCALE {
         if g.o.scale == 0.0 { g.r.scale = s.share(front.SET_SCALE) }
         if g.r.out.0 != 0 { g.r.resize(g.r.out.0, g.r.out.1)? }
@@ -470,7 +477,8 @@ fn Game.enters(mut g: Game) {
         .Photo => {
             g.photo = front.PhotoRig.from(g.cam)
             g.f.ui.photo[front.PH_TIME.to_u64()] = std.num.min((g.town.sim.minute / 15.0).to_i32(), 95).to_i16()
-            g.f.ui.photo[front.PH_FOCUS.to_u64()] = front.focus_step(g.cam.pose.pos.distance(g.town.now.player.pose.pos))
+            g.photo_focus = front.focus_step(g.cam.pose.pos.distance(g.town.now.player.pose.pos))
+            g.f.ui.photo[front.PH_FOCUS.to_u64()] = g.photo_focus
             g.f.ui.photo[front.PH_WEATHER.to_u64()] = std.num.min(g.town.sim.sky, 3u8).to_i16()
             g.still_s = 0.0
         }
@@ -555,7 +563,7 @@ pub fn Game.learn(mut g: Game) {
     }
     g.v.know = k
     g.v.saved = if g.shelf.used[g.shelf.slot.to_u64()] { (g.shelf.since / 60.0).to_i32() } else { -1 }
-    if g.f.ui.flow.screen is .Load { g.v.place = if g.fresh_slot || !g.shelf.used[g.shelf.slot.to_u64()] { g.nearest_place(57.9, 116.7) } else { g.nearest_place(g.shelf.saves[g.shelf.slot.to_u64()].x, g.shelf.saves[g.shelf.slot.to_u64()].z) } }
+    if g.f.ui.flow.screen is .Load { g.v.place = if g.fresh_slot || !g.shelf.used[g.shelf.slot.to_u64()] { g.nearest_place(FIRST[0], FIRST[1]) } else { g.nearest_place(g.shelf.saves[g.shelf.slot.to_u64()].x, g.shelf.saves[g.shelf.slot.to_u64()].z) } }
 }
 
 /// Keeps the line to the goal up to date.
@@ -632,7 +640,8 @@ pub fn Game.instruments(mut g: Game, dt: f32) {
         h.target_m = (h.target.x - g.v.know.car_at.x).hypot(h.target.y - g.v.know.car_at.y)
     }
     g.caption(mut h, dt)
-    if g.f.ui.flow.screen is .Drive {
+    // While the police write the fine nobody can drive on, so nothing asks for it.
+    if g.f.ui.flow.screen is .Drive && s.rules.pursuit.phase is .Busted { g.stuck_s = 0.0 } else if g.f.ui.flow.screen is .Drive {
         let stuck = h.speed < 0.6 && (g.town.now.player.throttle > 0.3 || c.up.z < 0.6)
         g.stuck_s = if stuck { g.stuck_s + dt } else { 0.0 }
         let hint = if s.rules.save.done == 0 && s.rules.save.played_s < 900 && g.opening < 0.0 {

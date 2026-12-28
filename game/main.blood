@@ -82,7 +82,7 @@ fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, st
     if o.scene == "city" && exists("${o.data}/land.geo") { geo.push(render.Source.File("${o.data}/land.geo")) }
     if exists(actors_file) { geo.push(render.Source.File(actors_file.clone())) }
     let scale = if o.scale != 0.0 { o.scale } else { set.share(front.SET_SCALE) }
-    let r = render.Renderer.load(render.Options { geo, textures: if exists(textures) { textures } else { "" }, more: "${o.data}/extras.pak", land: "${o.data}/land.pak", splash: "art_san_carlo", max_side: if o.max_side != 0 { o.max_side } else { set.texture_side() }, width: o.width, height: o.height, scale, async: o.async, check: o.check }, read("${o.data}/shaders.pak")?)?
+    let r = render.Renderer.load(render.Options { geo, textures: if exists(textures) { textures } else { "" }, more: "${o.data}/extras.pak", land: "${o.data}/land.pak", stone: "${o.data}/mat.pak", people: "${o.data}/people.pak", splash: "art_san_carlo", max_side: if o.max_side != 0 { o.max_side } else { set.texture_side() }, width: o.width, height: o.height, scale, async: o.async, check: o.check }, read("${o.data}/shaders.pak")?)?
     r.flags = o.flags
     let gpu_done = native.Native.now_ns()
     let name: Vec<u8> = Vec.filled(256, 0)
@@ -102,19 +102,20 @@ fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, st
     let net = traffic.city(w)
     let shapes = [q for q in scenery.cast.cars]
     let shelf = Shelf.open(dir)
-    let begin = Start { seed: o.seed, save: title_save(), player: false, density: set.share(front.SET_TRAFFIC) }
+    let begin = Start { seed: o.seed, save: title_save(), player: false, people: (set.share(front.SET_CROWD) * PEOPLE_MOST).to_u32(), density: set.share(front.SET_TRAFFIC) }
     let town = Town.open(move w, move net, move shapes, move begin)
     std.sys.Stdio.eprintln("$gpu: ${r.geo.static_count} instances, ${r.geo.triangles} triangles, ${r.geo.texture_bytes >> 20} MB of textures; graphics ${(gpu_done - from) / 1_000_000} ms, city ${(native.Native.now_ns() - gpu_done) / 1_000_000} ms")
     let g = Game.new(move o, move r, move town, move f, move scenery, dir, move shelf)
     if exists("${g.o.data}/extras.pak") {
         for i in 0..ART.len() { if g.r.load_picture(i.to_u32(), ART[i])?.is_some() { g.f.pen.slots.art[i] = render.PICTURE_FIRST + i.to_u32() } }
     }
+    g.tuner.on = first && !g.o.headless && !g.o.preset_given && g.o.scale == 0.0
     g.f.step(g.v.know, .Flow(.BootDone { first: first && g.o.script == "" && !g.o.headless }))
     App { g: move g, gpu, pilot: Autopilot { route: Route {} }, made: Vec.with_capacity(64), dues: Vec.with_capacity(64) }
 }
 
 /// Drawings for the menus, in the order of front.ART_*.
-const ART: [str; 6] = ["art_san_carlo", "art_murazzi", "art_quadrilatero", "art_valentino", "art_tram", "art_results"]
+const ART: [str; 7] = ["art_san_carlo", "art_murazzi", "art_quadrilatero", "art_valentino", "art_tram", "art_results", "art_menu"]
 
 fn load_script(path: str) -> Reader needs { std.sys.Fs } fails { Broken } {
     let t = Reader {}
@@ -213,7 +214,10 @@ fn App.change(mut a: App, e: WorldEdit) needs { native.Native } fails { Bad } {
 
 fn App.engage(mut a: App, file: str, place: bool) -> str needs { native.Native, std.sys.Fs } {
     if file == "" { a.pilot.on = false; return "" }
-    if file == "goal" {
+    // `goal 200`: the same, from 200 m before it on.
+    let near: Option<f32> = .None
+    if file.starts_with("goal ") { near = .Some(std.num.parse_f32(file[5..file.len()]) ?? 200.0) }
+    if file == "goal" || near is .Some(_) {
         // To wherever the line on the map leads now.
         let .Some(to) = a.g.guide.to else { return "there is no goal to drive to" }
         let p = a.g.town.now.player.pose.pos
@@ -231,8 +235,18 @@ fn App.engage(mut a: App, file: str, place: bool) -> str needs { native.Native, 
         a.g.town.order(teleport(at.0.x, at.0.z, at.1 * 57.29578))
         a.g.settle_orders()
     }
-    let p = a.g.town.now.player.pose
-    if a.pilot.engage(a.g.town.probe.city, p.pos, p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))) { "" } else { "the lanes do not lead along $file" }
+    for again in 0..2u32 {
+        let p = a.g.town.now.player.pose
+        if !a.pilot.engage(a.g.town.probe.city, p.pos, p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))) { return "the lanes do not lead along $file" }
+        let .Some(d) = near else { break }
+        let s = a.pilot.way.length() - d
+        if again == 1 || s <= 0.0 { break }
+        let at = a.pilot.way.at(s, 0)
+        let on = a.pilot.way.at(s + 1.0, 0).sub(at)
+        a.g.town.order(teleport(at.x, at.z, on.x.atan2(-on.z) * 57.29578))
+        a.g.settle_orders()
+    }
+    ""
 }
 
 /// Runs commands until one needs frames to pass. Before each frame; true while a shot wants the world to stand still.
@@ -309,8 +323,8 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                 std.sys.Fs.write("${a.g.o.out}/$name.summary.json", std.bytes.of_str(rep.summary))?
                 t.finish(mut a, "${a.g.o.out}/$name.summary.json", "")
             }
-            .Shot { name, aov, warmup } => {
-                if frames < warmup { return false }
+            .Shot { name, aov, warmup, hold } => {
+                if frames < warmup || a.g.r.holding() || a.g.scenery.fresh { return false }
                 let base = a.view
                 if t.asked {
                     let plain = aov.len() == 1 && aov[0] == "final"
@@ -321,7 +335,11 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                         t.finish(mut a, if plain { "${a.g.o.out}/$name.png" } else { "${a.g.o.out}/$name.${aov[0]}.png" }, "")
                         continue
                     }
+                    t.asked = false
+                    // The pictures at rest count from here: a place may have taken longer than its warmup.
+                    if t.done == 1 { t.since_frame = a.frame - warmup }
                 }
+                if aov[t.done.to_u64()] == "still" && frames < warmup + hold { a.view = 0; return true }
                 let k = render.debug_view(aov[t.done.to_u64()]) ?? 0
                 // A view set by `view` stays for a plain shot.
                 a.view = if aov.len() == 1 && k == 0 { base } else { k }
@@ -335,7 +353,7 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                     a.save("$name.${t.done}", t.done == 0)?
                     t.done += 1
                     if t.done >= n { t.finish(mut a, "${a.g.o.out}/$name.0.png", ""); continue }
-                }
+                } else if a.g.r.holding() || a.g.scenery.fresh { return false }
                 a.g.r.want_capture()
                 t.asked = true
                 return false
@@ -472,7 +490,7 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         let ticked = native.Native.now_ns()
 
         if a.g.held && !still { a.g.cam.pose.pos = a.g.cam.pose.pos.add(a.glide.scale(dt.to_f32())) }
-        a.g.look(if a.g.o.fixed || !runs { 1.0 } else { a.g.owed.to_f32() }, dt.to_f32(), a.view)
+        a.g.look(if a.g.o.fixed || !runs { 1.0 } else { a.g.owed.to_f32() }, if still { 0.0 } else { dt.to_f32() }, a.view)
         let looked = native.Native.now_ns()
         a.g.instruments(dt.to_f32())
         a.g.f.draw(a.g.v, a.g.r.out.0.to_f32(), a.g.r.out.1.to_f32())
@@ -491,6 +509,12 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
             a.g.shoot = false
             a.photo = true
         }
+        if !a.g.f.ui.flow.world && !a.g.held { if a.g.tuner.add(a.g.r.stats.total, a.g.r.share) is .Some(q) {
+            a.g.f.ui.set.set(front.SET_PRESET, q)
+            a.g.apply(front.SET_PRESET)?
+            let _ = clerk.list.try_send(.Settings(settings_text(a.g.f.ui.set, a.g.f.ui.binds)))
+            std.sys.Stdio.eprintln("first start: this GPU gets the preset ${["low", "medium", "high", "ultra"][q.to_u64()]}")
+        } }
         a.g.r.frame(a.g.scene, if bare { a.g.empty } else { a.g.f.pen.out })?
         let end = native.Native.now_ns()
 
@@ -509,7 +533,7 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         a.g.spent[4] = end - heard
         let parts: [f32; 10] = [0.0; 10]
         for i in 0..10u64 { parts[i] = a.g.spent[i].to_f32() * 1.0e-6 }
-        a.p.add(a.g.town.sim.tick, (end - now + before).to_f32() * 1.0e-6, interval, latency, a.g.r.scale, parts, a.g.r.stats)
+        a.p.add(a.g.town.sim.tick, (end - now + before).to_f32() * 1.0e-6, interval, latency, a.g.r.scale * a.g.r.share, parts, a.g.r.stats)
         a.frame += 1
         if !a.g.r.hazards.is_empty() {
             for h in a.g.r.hazards { std.sys.Stdio.eprintln("hazard: ${h}") }
@@ -616,7 +640,7 @@ fn run(args: Vec<str>) -> u8 needs { native.Native, std.sys.Fs, std.sys.Stdio, s
     print_log()
     let warned = native.Native.validation_count()
     let st = a.g.r.stats
-    std.sys.Stdio.eprintln("${a.frame} frames, last GPU ${std.text.fmt_f32_fixed(st.total, 2)} ms, ${st.meshlets} meshlets, ${st.triangles} triangles, overflow ${st.overflow}, validation ${if a.g.o.validate { "$warned messages" } else { "off" }}")
+    std.sys.Stdio.eprintln("${a.frame} frames, last GPU ${std.text.fmt_f32_fixed(st.total, 2)} ms, ${st.meshlets} meshlets, ${st.triangles} triangles, overflow ${st.overflow}, fullest list \"${render.list_name(st.fullest)}\" ${(st.fill * 100.0).round().to_u32()} %, people without room ${a.g.scenery.refused()}, validation ${if a.g.o.validate { "$warned messages" } else { "off" }}")
     native.Native.save_pipelines()
     if warned != 0 || a.failed { EXIT_FAILED } else { verdict }
 }

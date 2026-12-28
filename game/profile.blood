@@ -51,6 +51,39 @@ pub fn settings_text(s: front.Settings, b: front.Binds) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// First start: what the title costs on this GPU chooses the preset.
+@derive(Copy)
+pub struct Tuner {
+    pub on: bool = false
+    priv seen: u32 = 0
+    priv sum: f32 = 0.0
+}
+
+/// One picture of the title at High took `ms` with `share` of the full render size on a side. Gives the preset after about three seconds.
+pub fn Tuner.add(mut t: Tuner, ms: f32, share: f32) -> Option<i16> {
+    if !t.on || ms <= 0.0 { return .None }
+    t.seen += 1
+    // The first pictures still build their caches.
+    if t.seen <= 90 { return .None }
+    // About a third of the time does not follow the number of pixels.
+    t.sum += ms / (0.35 + 0.65 * share * share)
+    if t.seen < 210 { return .None }
+    t.on = false
+    .Some(preset_for(t.sum / 120.0))
+}
+
+/// Streets cost up to twice the title, and the render size gives way before the pace does.
+priv fn preset_for(ms: f32) -> i16 { if ms < 4.2 { 3 } else if ms < 9.5 { 2 } else if ms < 14.0 { 1 } else { 0 } }
+
+test "a slow GPU starts with a lower preset, whatever the render size was" {
+    for (ms, share, want) in [(3.0f32, 1.0f32, 3i16), (7.0, 1.0, 2), (11.6, 1.0, 1), (11.6, 0.75, 0), (30.0, 0.75, 0)] {
+        let t = Tuner { on: true }
+        let got: Option<i16> = .None
+        for _ in 0..210u32 { got = t.add(ms, share) }
+        assert got == .Some(want) && !t.on && t.add(ms, share).is_none()
+    }
+}
+
 /// The driver's helps as the settings ask for them.
 pub fn assist_from(s: front.Settings) -> vehicle.Assist {
     let level = [front.SET_TCS, front.SET_ESC, front.SET_STEER_AID]

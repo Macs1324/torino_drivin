@@ -37,24 +37,77 @@ test "a person keeps the last picture's pose for motion vectors" {
     let r = contract.RenderScene {}
     let v = contract.ActorView { id: 7, phase: 0.0 }
     c.begin(mut r)
-    assert c.add(p, clips, v, 3, 1.0, mut r) && r.bones.len() == 104 && r.instances[0].material == 0
+    let near_by = effort_at(3.0)
+    assert c.add(p, clips, Act {}, v, 3, 1.0, near_by, mut r) && r.bones.len() == 104 * 48 && r.instances[0].material == HAS_OLD
     r.instances.clear()
     c.begin(mut r)
-    v.phase = 0.5
     v.pose.pos.x = 1.0
-    assert c.add(p, clips, v, 3, 1.0, mut r)
+    assert c.add(p, clips, Act { phase: 0.5 }, v, 3, 1.0, near_by, mut r)
     assert r.instances[0].prev.translation.x == 0.0 && r.instances[0].now.translation.x == 1.0
-    let top = math.Vec3.new(0.0, 2.0, 0.0)
-    assert !near(r.bones[10].transform_point3(top), r.bones[62].transform_point3(top), 0.1)
+    assert (contract.pak.f32_at(r.bones.view_of(), 20 * 48 + 12) - contract.pak.f32_at(r.bones.view_of(), 72 * 48 + 12)).abs() > 0.1
     // Out of sight for a picture: no smear from the old place.
     c.begin(mut r)
     c.begin(mut r)
     r.instances.clear()
     v.pose.pos.x = 50.0
-    assert c.add(p, clips, v, 3, 1.0, mut r) && r.instances[0].prev.translation.x == 50.0
+    assert c.add(p, clips, Act {}, v, 3, 1.0, near_by, mut r) && r.instances[0].prev.translation.x == 50.0
+    // Somebody else in the same row, in the same picture, is refused.
+    assert !c.add(p, clips, Act {}, contract.ActorView { id: 7 | 1 << 16 }, 3, 1.0, near_by, mut r)
     // More people than there is room for.
-    for i in 0..300u32 { let _ = c.add(p, clips, contract.ActorView { id: 100 + i }, 3, 1.0, mut r) }
-    assert r.instances.len() == MAX_WALKERS
+    for i in 0..1500u32 { let _ = c.add(p, clips, Act {}, contract.ActorView { id: 100 + i }, 3, 1.0, near_by, mut r) }
+    assert r.bones.len() <= MAX_BONES * 48 && r.instances.len() == MAX_BONES / 104
+}
+
+test "far away a pose is kept for some pictures and the last one is not told" {
+    let (s, clips) = straight()
+    let p = Person { name: "x", mesh: 0, skeleton: s, first_weight: 0, first_vertex: 0, vertices: 0, height: 1.8 }
+    let c = Crowd.new()
+    let r = contract.RenderScene {}
+    let far = effort_at(60.0)
+    far.every = 4
+    let made: u32 = 0
+    let was: f32 = -9.0
+    for k in 0..16u32 {
+        c.begin(mut r)
+        r.instances.clear()
+        assert c.add(p, clips, Act { phase: 0.02 * k.to_f32() }, contract.ActorView { id: 7 }, 3, 1.0, far, mut r)
+        assert r.bones.len() == 52 * 48 && r.instances[0].material == 0
+        let x = contract.pak.f32_at(r.bones.view_of(), 11 * 48 + 12)
+        if x != was { made += 1 }
+        was = x
+    }
+    assert made == 5
+}
+
+test "far away people of one body and step share a pose, and who finds no room is counted" {
+    let (s, clips) = straight()
+    let p = Person { name: "x", mesh: 0, skeleton: s, first_weight: 0, first_vertex: 0, vertices: 0, height: 1.8 }
+    let c = Crowd.new()
+    let r = contract.RenderScene {}
+    for _ in 0..3u32 {
+        c.begin(mut r)
+        r.instances.clear()
+        for i in 0..100u32 { assert c.add(p, clips, Act { phase: if i % 2 == 0 { 0.01 } else { 0.51 } }, contract.ActorView { id: 1 + i }, 3, 1.0, effort_at(80.0), mut r) }
+        assert r.bones.len() == 2 * 52 * 48 && r.instances.len() == 100
+        assert r.instances[0].material == r.instances[2].material && r.instances[0].material != r.instances[1].material
+    }
+    assert c.worst == 0
+    for i in 0..1500u32 { let _ = c.add(p, clips, Act {}, contract.ActorView { id: 200 + i }, 3, 1.0, effort_at(40.0), mut r) }
+    assert r.instances.len() == 100 + (MAX_BONES - 104) / 52 && c.refused == 1500 - ((MAX_BONES - 104) / 52).to_u32()
+}
+
+test "other arms, a change of clip and the hands" {
+    let (s, clips) = straight()
+    // The same clip with its legs where they are, but at the other end of its swing.
+    let m: [math.Transform; 52] = [math.Transform {}; 52]
+    let g: [math.Transform; 2] = [math.Transform {}; 2]
+    clips.pose(Act { clip: 0, phase: 0.5, from: 0, from_phase: 0.0, mix: 0.0 }, s, true, mut m, mut g)
+    assert near(m[20].transform_point3(math.Vec3.new(0.3, 3.0, 0.0)), math.Vec3.new(0.3, 3.0, 0.0), 1.0e-3)
+    clips.pose(Act { clip: 0, phase: 0.0, arms: 0, arms_phase: 0.5, which: 3 }, s, true, mut m, mut g)
+    assert near(g[0].translation, math.Vec3.new(0.0, 1.9, 0.0), 1.0e-2)
+    // Half the size, half the height.
+    clips.pose(Act { clip: 0, size: 0.5 }, s, true, mut m, mut g)
+    assert near(g[0].translation, math.Vec3.new(0.0, 0.95, 0.0), 1.0e-2)
 }
 
 test "dents sit in the car's own space, deepen and are bounded" {
