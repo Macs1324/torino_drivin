@@ -1,0 +1,166 @@
+/// The player's own body: several movements mixed at once, a back that leans, a head that looks, and feet that stand on the ground they are on.
+/// The crowd does with less (`Clips.pose`). Nothing allocates.
+namespace actors
+
+/// One movement in the mix. `drop` lowers the hips: sitters' clips have them where they are when standing.
+@derive(Copy)
+pub struct Layer { pub clip: u32 = 0, pub phase: f32 = 0.0, pub w: f32 = 0.0, pub drop: f32 = 0.0 }
+
+/// Where the ground wants a foot: `rise` metres above the ground under the body, on a slope of `normal`, both in the body's own space.
+/// `hold` keeps the ankle at a place instead, by its share.
+@derive(Copy)
+pub struct Tread { pub rise: f32 = 0.0, pub normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, pub hold: math.Vec3 = math.Vec3 {}, pub held: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Bearing {
+    pub layers: [Layer; 8] = [Layer {}; 8]
+    /// Arms that do something else, and which: bit 0 left, bit 1 right.
+    pub arms: Layer = Layer {}
+    pub which: u8 = 0
+    /// The back forward and to the right, radians.
+    pub bow: f32 = 0.0
+    pub bank: f32 = 0.0
+    /// The head to the right and up.
+    pub look: f32 = 0.0
+    pub nod: f32 = 0.0
+    pub size: f32 = 1.0
+    pub feet: [Tread; 2] = [Tread {}; 2]
+    /// How much the legs follow the ground, 0 to 1.
+    pub plant: f32 = 0.0
+}
+
+const THIGH: [u64; 2] = [25, 48]
+
+priv fn turned(t: math.Transform, q: math.Quat, at: math.Vec3) -> math.Transform { math.Transform.from_cols(q.mul_vec3(t.x_axis), q.mul_vec3(t.y_axis), q.mul_vec3(t.z_axis), at) }
+
+/// Metres of the clip's cycle for this body, 0 for one that stays.
+pub fn Clips.cycle(c: Clips, id: u32, s: Skeleton) -> f32 {
+    let k = c.clips[id.to_u64()]
+    k.speed * k.seconds() * s.pelvis / k.pelvis
+}
+
+/// The phase at which the left foot is farthest ahead: two walks laid side by side there step together.
+pub fn Clips.lead(c: Clips, id: u32, s: Skeleton) -> f32 {
+    let best: f32 = 0.0
+    let least: f32 = 1.0e9
+    let world: [math.Transform; 52] = [math.Transform {}; 52]
+    let grip: [math.Transform; 2] = [math.Transform {}; 2]
+    for k in 0..60u32 {
+        let phase = k.to_f32() / 60.0
+        let b = Bearing {}
+        b.layers[0] = Layer { clip: id, phase, w: 1.0 }
+        c.bear(b, s, mut world, mut grip)
+        let left = world[THIGH[0] + 2].transform_point3(s.joints[THIGH[0] + 2].inverse_bind.inverse().translation)
+        let right = world[THIGH[1] + 2].transform_point3(s.joints[THIGH[1] + 2].inverse_bind.inverse().translation)
+        if left.z - right.z < least { least = left.z - right.z; best = phase }
+    }
+    best
+}
+
+/// Joint matrices for skinning, as `Clips.pose` makes them, and both hands.
+pub fn Clips.bear(c: Clips, b: Bearing, s: Skeleton, mut out: [math.Transform; 52], mut grip: [math.Transform; 2]) {
+    let local: [math.Quat; 52] = [math.Quat.IDENTITY; 52]
+    let hips = math.Vec3 {}
+    let sum: f32 = 0.0
+    for l in b.layers {
+        if l.w <= 0.001 { continue }
+        let k = c.key(l.clip, l.phase, s.pelvis)
+        for j in 0..JOINTS {
+            let q = c.turn(k, j)
+            if sum == 0.0 { local[j] = math.Quat.from_xyzw(q.x * l.w, q.y * l.w, q.z * l.w, q.w * l.w) } else {
+                let o = local[j]
+                let w = if o.dot(q) < 0.0 { -l.w } else { l.w }
+                local[j] = math.Quat.from_xyzw(o.x + q.x * w, o.y + q.y * w, o.z + q.z * w, o.w + q.w * w)
+            }
+        }
+        let p = c.hips(k)
+        hips = hips.add(math.Vec3.new(p.x, p.y - l.drop, p.z).scale(l.w))
+        sum += l.w
+    }
+    if sum <= 0.0 { return }
+    for j in 0..JOINTS { local[j] = local[j].normalize_or_identity() }
+    if b.which != 0 && b.arms.w > 0.001 {
+        let k = c.key(b.arms.clip, b.arms.phase, s.pelvis)
+        for a in 0..2u64 {
+            if b.which & (if a == 0 { 1u8 } else { 2 }) == 0 { continue }
+            for j in ARM[a]..ARM[a] + ARM_JOINTS {
+                let q = c.turn(k, j)
+                if q.dot(local[j]) < 0.0 { q = math.Quat.from_xyzw(-q.x, -q.y, -q.z, -q.w) }
+                local[j] = local[j].nlerp(q, b.arms.w)
+            }
+        }
+    }
+    let world: [math.Transform; 52] = [math.Transform {}; 52]
+    // On uneven ground the hips go with the lower foot, or that leg would not reach.
+    let low = std.num.min(std.num.min(b.feet[0].rise, b.feet[1].rise), 0.0f32) * b.plant
+    let bend = math.Quat.from_rotation_x(-b.bow * 0.34).mul(math.Quat.from_rotation_z(-b.bank * 0.34))
+    for j in 0..JOINTS {
+        let q = s.joints[j]
+        if q.parent < 0 {
+            world[j] = math.Transform.from_rotation_translation(local[j], hips.scale(1.0 / sum).add(math.Vec3.new(0.0, low, 0.0)))
+            continue
+        }
+        world[j] = world[q.parent.to_u64()].mul(math.Transform.from_rotation_translation(local[j], q.offset))
+        if j >= 1 && j <= 3 && (b.bow != 0.0 || b.bank != 0.0) { world[j] = turned(world[j], bend, world[j].translation) }
+        if (j == 4 || j == 5) && (b.look != 0.0 || b.nod != 0.0) { world[j] = turned(world[j], math.Quat.from_rotation_y(-b.look * 0.5).mul(math.Quat.from_rotation_x(b.nod * 0.5)), world[j].translation) }
+    }
+    if b.plant > 0.0 { for f in 0..2u64 { stand(mut world, THIGH[f], b.feet[f], b.feet[f].rise * b.plant - low, b.plant) } }
+    let big = math.Transform.from_scale(math.Vec3.splat(b.size))
+    for j in 0..JOINTS {
+        if b.size != 1.0 { world[j] = big.mul(world[j]) }
+        out[j] = world[j].mul(s.joints[j].inverse_bind)
+    }
+    grip[0] = world[HAND[0]]
+    grip[1] = world[HAND[1]]
+}
+
+/// Bends the leg whose thigh is joint `t` so that the foot stands where `f` says; `up` is how far it has to rise from where the hips have taken it.
+priv fn stand(mut world: [math.Transform; 52], t: u64, f: Tread, up: f32, plant: f32) {
+    let (hip, knee, foot) = (world[t].translation, world[t + 1].translation, world[t + 2].translation)
+    let goal = math.Vec3.new(foot.x, foot.y + up, foot.z)
+    if f.held > 0.0 { goal = goal.lerp(f.hold, f.held) }
+    let (a, b) = (knee.sub(hip).length(), foot.sub(knee).length())
+    let line = goal.sub(hip)
+    let far = std.num.min(std.num.max(line.length(), 0.12), a + b - 0.003)
+    let u = line.normalize_or_zero()
+    let old = foot.sub(hip).normalize_or_zero()
+    let bow = knee.sub(hip)
+    let pole = bow.sub(old.scale(bow.dot(old)))
+    // A straight leg has no bend of its own to follow: knees go forward.
+    pole = pole.add(math.Vec3.new(0.0, 0.0, -0.02))
+    pole = pole.sub(u.scale(pole.dot(u))).normalize_or_zero()
+    let x = (a * a - b * b + far * far) / (2.0 * far)
+    let h = std.num.max(a * a - x * x, 0.0).sqrt()
+    let mid = hip.add(u.scale(x)).add(pole.scale(h))
+    let end = hip.add(u.scale(far))
+    let toe = world[t + 2].inverse().mul(world[t + 3])
+    let thigh = math.Quat.from_rotation_arc(knee.sub(hip).normalize_or_zero(), mid.sub(hip).normalize_or_zero())
+    let calf = math.Quat.from_rotation_arc(foot.sub(knee).normalize_or_zero(), end.sub(mid).normalize_or_zero())
+    world[t] = turned(world[t], thigh, hip)
+    world[t + 1] = turned(world[t + 1], calf, mid)
+    // The sole lies on the slope while it is down, and follows the leg less the higher it is.
+    let near = (1.0 - (foot.y - 0.1) * 5.0).clamp(0.0, 1.0) * plant
+    let tilt = math.Quat.IDENTITY.nlerp(math.Quat.from_rotation_arc(math.Vec3.Y, f.normal), near)
+    world[t + 2] = turned(world[t + 2], tilt, end)
+    world[t + 3] = world[t + 2].mul(toe)
+}
+
+/// Adds the player's body, whose matrices are made already. `v.id` must be one that no walker of the crowd has.
+pub fn Crowd.add_bones(mut c: Crowd, bones: [math.Transform; 52], v: contract.ActorView, mesh: u32, fade: f32, mut scene: contract.RenderScene) -> bool {
+    let size = JOINTS * BONE_BYTES
+    let slot = (v.id & 0xffff).to_u64() % MAX_WALKERS
+    let w = c.last[slot]
+    let known = w.id == v.id && w.seen + 1 == c.picture
+    let first = scene.bones.len()
+    if first + 2 * size > MAX_BONES * BONE_BYTES { return false }
+    push_bones(bones, mut scene)
+    if known { scene.bones.push_bytes(std.bytes.Bytes.view_range(c.was, w.bones.to_u64(), w.bones.to_u64() + size)) } else { push_bones(bones, mut scene) }
+    let now = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
+    scene.instances.push(contract.DynInstance { mesh, material: (first / BONE_BYTES).to_u32() | HAS_OLD, seed: v.tint, flags: FLAG_SKIN, fade, now, prev: if known { w.at } else { now } })
+    c.last[slot] = Walker { id: v.id, seen: c.picture, bones: first.to_u32(), at: now }
+    true
+}
+
+fn push_bones(bones: [math.Transform; 52], mut scene: contract.RenderScene) {
+    for m in bones { for x in [m.x_axis.x, m.y_axis.x, m.z_axis.x, m.translation.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.translation.y, m.x_axis.z, m.y_axis.z, m.z_axis.z, m.translation.z] { scene.bones.push_u32_le(x.to_bits()) } }
+}

@@ -1,0 +1,96 @@
+/// The stories in the real city: whether everybody has a place to stand, and chapters played with the ticks and orders of the game.
+namespace game
+
+fn quiet(mut s: Sim, w: world.World, net: traffic.Net, n: u32) { for _ in 0..n { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) } }
+
+fn story(mut s: Sim, w: world.World, net: traffic.Net, a: i32, b: i32) { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET, cmd: contract.CMD_STORY, a, b }, { => 0u64 }) }
+
+test "every place of the stories has ground to stand on, near where the text says" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, _, _)) = test_city()? else { return }
+    let b = rules.Book.torino()
+    let bad: str = ""
+    for i in 0..b.spots.len() {
+        let q = b.spots[i]
+        if place_by(w, q.x, q.z) is .Some(p) {
+            let d = (p.x - q.x).hypot(p.z - q.z)
+            // A door has to be within the distance that counts as being there.
+            if d > std.f32.max(q.r * 0.8, 4.0) { bad.push("place $i ${b.text(q.name, true)} at ${q.x} ${q.z}: $d m off, ground at ${p.x} ${p.z}\n") }
+        } else { bad.push("place $i ${b.text(q.name, true)} at ${q.x} ${q.z}: nowhere\n") }
+    }
+    std.sys.Stdio.eprintln(bad)
+    assert bad == ""
+} }
+
+test "the first chapter with the feet and the key of the player" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 40, people: 60, trams: 2, save: first_save() })
+    quiet(mut s, w, net, 240)
+    let clerk = (s.life.story.book.find("person", "ottavia") ?? 99).to_i32()
+    let adelina = (s.life.story.book.find("person", "adelina") ?? 99).to_i32()
+    let q = s.life.story.book.find("quest", "chiave") ?? 99
+    let f = s.life.story.book.quests[q.to_u64()].fact
+    assert !s.drives()
+    // She waits within sight of the first picture.
+    let at = s.life.story.folk[clerk.to_u64()]
+    std.sys.Stdio.eprintln("person at ${s.life.walker.pos.x} ${s.life.walker.pos.z}, car ${s.cars[0].position().x} ${s.cars[0].position().z}, clerk ${at.on} ${at.pos.x} ${at.pos.z}")
+    assert at.on && flat_gap(at.pos, s.life.walker.pos) < 14.0
+    for _ in 0..1200u32 {
+        if flat_gap(at.pos, s.life.walker.pos) < 1.7 { break }
+        s.step(w, net, contract.with_stride(contract.TickInput {}, contract.Stride { heading: walk.heading_of(at.pos.sub(s.life.walker.pos)), push: 1.0 }), { => 0u64 })
+    }
+    std.sys.Stdio.eprintln("reach ${s.life.reach.kind}, ${flat_gap(at.pos, s.life.walker.pos)} m")
+    assert s.life.reach.kind == contract.USE_TALK
+    use_it(mut s, w, net, 10)
+    assert s.life.story.tale.talk.on && s.life.walker.doing == contract.DOING_TALK
+    for _ in 0..40u32 { if s.life.story.tale.talk.on { story(mut s, w, net, STORY_ANSWER, 0) } }
+    assert !s.life.story.tale.talk.on && s.life.walker.doing == contract.DOING_NOTHING
+    assert s.life.story.tale.fact(f) == 2 && s.rules.save.money == 60
+    // Home.
+    story(mut s, w, net, STORY_MEET, adelina)
+    quiet(mut s, w, net, 60)
+    assert s.life.story.tale.fact(f) == 3
+    use_it(mut s, w, net, 10)
+    for _ in 0..40u32 { if s.life.story.tale.talk.on { story(mut s, w, net, STORY_ANSWER, 0) } }
+    assert s.life.story.tale.fact(f) == 4
+    let day = s.day
+    story(mut s, w, net, STORY_MEET, (s.life.story.book.find("person", "portacasa") ?? 99).to_i32())
+    quiet(mut s, w, net, 30)
+    std.sys.Stdio.eprintln("reach ${s.life.reach.kind} ${s.life.reach.name}")
+    use_it(mut s, w, net, 10)
+    for _ in 0..10u32 { if s.life.story.tale.talk.on { story(mut s, w, net, STORY_ANSWER, 0) } }
+    quiet(mut s, w, net, 200)
+    assert s.life.story.tale.fact(f) == rules.DONE && s.day == day + 1 && s.minute < 460.0
+    // The save holds all of it.
+    let k = rules.Save {}
+    s.story_save(mut k)
+    let t = rules.Tale.new(s.life.story.book)
+    t.read_facts(s.life.story.book, k.tale)
+    assert t.fact(f) == rules.DONE
+} }
+
+test "parts of the Pulce make it stronger, and a story played twice is the same" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let hash: [u64; 2] = [0; 2]
+    for run in 0..2u64 {
+        let s = Sim.new(w, net, shapes, Start { cars: 20, people: 40, trams: 2, save: rules.Save { foot: true, fx: 1112.0, fz: 158.0, fy: 0.0, money: 900, minute: 700.0, tale: "q.chiave=100;part.base=1;q.pulce=1;" } })
+        let before = s.params[0]
+        quiet(mut s, w, net, 60)
+        s.life.story.tale.shop = s.life.story.book.find("shop", "officina")
+        story(mut s, w, net, STORY_BUY, 0)
+        story(mut s, w, net, STORY_BUY, 1)
+        story(mut s, w, net, STORY_BUY, 0)
+        quiet(mut s, w, net, 60)
+        assert s.rules.save.money == 500 && s.params[0].brake > before.brake * 1.1 && s.params[0].muy > before.muy
+        hash[run] = s.fingerprint()
+    }
+    assert hash[0] == hash[1]
+} }
+
+test "the people of the stories have places of their own in the tables of the picture" {
+    let b = rules.Book.torino()
+    assert (FOLK_ID & 2047).to_u64() + b.people.len() < 2047 && (FOLK_ID & 2047) >= PEOPLE_MOST.to_u32()
+    // The typeface can write every letter of the stories.
+    let odd: str = ""
+    for c in b.letters() { if c > 0xff && c != 0x2019 && c != 0x201c && c != 0x201d && c != 0x2026 && c != 0x2013 && c != 0x2014 && c != 0x20ac { odd.push("$c ") } }
+    assert odd == ""
+}

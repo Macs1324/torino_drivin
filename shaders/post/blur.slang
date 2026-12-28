@@ -32,7 +32,7 @@ float2 open(FrameData* f, float2 m) {
 // it lends from its neighbours: a dot is cut to what stands around it, and the youngest take half of their mean.
 float3 settled(Texture2D<float4> t, int2 p, int2 last) {
     float4 c = t[p];
-    float young = smoothstep(24, 21, c.a * 32);
+    float young = smoothstep(25, 21, age_of(c.a));
     if (young <= 0) return c.rgb;
     float3 lo = 1e9, hi = 0, mean = 0;
     for (uint k = 0; k < 4; k++) {
@@ -42,7 +42,14 @@ float3 settled(Texture2D<float4> t, int2 p, int2 last) {
         mean += e / 4;
     }
     float3 r = clamp(c.rgb, lo, hi);
-    r = lerp(r, mean, 0.6 * smoothstep(14, 5, c.a * 32));
+    float new_ = smoothstep(4, 2, age_of(c.a));
+    r = lerp(r, mean, 0.6 * smoothstep(9, 3, age_of(c.a)));
+    if (new_ > 0) {
+        // The outline of a walker has one picture to be drawn from: nine places of it, or it runs in steps.
+        float3 slant = 0;
+        for (uint k = 0; k < 4; k++) slant += t[clamp(p + int2(k & 1, k >> 1) * 2 - 1, 0, last)].rgb / 4;
+        r = lerp(r, c.rgb * 0.25 + mean * 0.5 + slant * 0.25, new_);
+    }
     return lerp(c.rgb, r, young);
 }
 

@@ -267,7 +267,7 @@ pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.
     core.make_image(IMG_MOTION, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, ..t }, "motion")?
     core.make_image(IMG_LIT, gpuabi.ImageDesc { format: half, usage: both | native.IMAGE_COLOR, ..t }, "lit")?
     core.make_image(IMG_AO, gpuabi.ImageDesc { format: gpuabi.FMT_R8, ..t }, "ao")?
-    core.make_image(IMG_AO_RAW, gpuabi.ImageDesc { format: gpuabi.FMT_R8, ..t }, "ao raw")?
+    core.make_image(IMG_AO_RAW, gpuabi.ImageDesc { format: gpuabi.FMT_R8, width: half_size(r.size).0, height: half_size(r.size).1, usage: both }, "ao raw")?
     let o = gpuabi.ImageDesc { width, height, usage: both }
     core.make_image(IMG_HISTORY, gpuabi.ImageDesc { format: half, ..o }, "history a")?
     core.make_image(IMG_HISTORY + 1, gpuabi.ImageDesc { format: half, ..o }, "history b")?
@@ -364,7 +364,7 @@ fn Renderer.read_stats(mut r: Renderer) needs { native.Native } fails { core.Fai
     for i in 0..n {
         let t = r.rows[i]
         let ms = (t.end_ns - t.begin_ns).to_f32() * 0.000001
-        if t.scope == native.SCOPE_FRAME { if t.queue == gpuabi.QUEUE_GRAPHICS { r.stats.total = ms } } else { if t.scope.to_u64() < SCOPE_COUNT { r.stats.gpu[t.scope.to_u64()] += ms } }
+        if t.scope == native.SCOPE_FRAME { if t.queue == gpuabi.QUEUE_GRAPHICS { r.stats.total = ms; r.stats.begin_ns = t.begin_ns } } else { if t.scope.to_u64() < SCOPE_COUNT { r.stats.gpu[t.scope.to_u64()] += ms } }
     }
     // The counters of the slot that is free again.
     let b: [u8; 264] = [0; 264]
@@ -474,8 +474,9 @@ pub fn Renderer.frame(mut r: Renderer, s: contract.RenderScene, ui: contract.UiL
     if r.film_kept < r.film_wanted { r.film_kept += 1 }
 }
 
-/// Hidden frames before the picture of a new place: eight that make its light, two for the eye and the history to settle.
-const HOLD: u32 = 10
+/// Hidden frames before the picture of a new place: ten that make its light, each within a frame's time, two for the eye and the
+/// history to settle.
+const HOLD: u32 = 12
 /// Metres within which a cut keeps the light of the place.
 const NEAR_CUT: f32 = 40.0
 

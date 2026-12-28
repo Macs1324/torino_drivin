@@ -93,7 +93,7 @@ priv fn ground_of(s: UiState) -> (f32, f32, f32) {
         .Main | .Garage => (0.0, 1.0, 0.0)
         // The street stays in sight.
         .Pause => (0.5, 0.9, 0.0)
-        .Settings | .Slots | .Brief | .Results | .Credits | .Quit => (1.0, 0.0, 0.0)
+        .Settings | .Slots | .Brief | .Results | .Credits | .Quit | .Journal | .Shop => (1.0, 0.0, 0.0)
         _ => (0.0, 0.0, 0.0)
     }
 }
@@ -142,19 +142,19 @@ pub fn Front.draw(mut f: Front, v: View, width: f32, height: f32) {
     }
 }
 
-priv fn full_bleed(c: Screen) -> bool { c is .Drive | .Countdown | .Load | .Map | .Photo | .Boot | .Title }
+priv fn full_bleed(c: Screen) -> bool { c is .Drive | .Countdown | .Talk | .Load | .Map | .Photo | .Boot | .Title }
 
 priv fn Front.changes(mut f: Front, v: View) {
     let h = v.hud
     let o = f.seen
-    if h.objective != o.objective { f.age[0] = 0.0 }
+    if h.objective != o.objective || h.goal != o.goal { f.age[0] = 0.0 }
     if (h.damage - o.damage).abs() > 0.01 { f.age[1] = 0.0 }
     if h.station != o.station { f.age[2] = 0.0 }
     if v.note != f.note { f.age[3] = if v.note.text != 0 { 0.0 } else { 1.0e5 } }
     // Damage is compared with the last value that was shown as a change.
     f.seen = Hud { damage: if (h.damage - o.damage).abs() > 0.01 { h.damage } else { o.damage }, ..h }
     f.note = v.note
-    let busy = h.objective != o.objective || h.turn != TURN_NONE && h.turn_m < 300.0 || h.station != o.station || h.damage != o.damage || h.speed < 2.0
+    let busy = h.objective != o.objective || h.goal != o.goal || h.turn != TURN_NONE && h.turn_m < 300.0 || h.station != o.station || h.damage != o.damage || h.speed < 2.0
     f.motion.idle = if busy { 0.0 } else { f.motion.idle + f.motion.dt }
 }
 
@@ -200,6 +200,9 @@ priv fn Front.screen(mut f: Front, s: UiState, v: View) {
         .Settings => draw_settings(mut f.pen, mut f.motion, s, v, dev, stick)
         .Photo => draw_photo(mut f.pen, mut f.motion, s, v, dev)
         .Credits => draw_credits(mut f.pen, s, dev, f.scroll)
+        .Talk => draw_talk(mut f.pen, mut f.motion, s, v, dev)
+        .Journal => draw_journal(mut f.pen, mut f.motion, s, v, dev)
+        .Shop => draw_shop(mut f.pen, mut f.motion, s, v, dev)
         .Quit => draw_quit(mut f.pen, mut f.motion, s, v, dev)
     }
 }

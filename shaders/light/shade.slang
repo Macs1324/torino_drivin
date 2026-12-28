@@ -42,6 +42,8 @@ void shade(uint3 id: SV_DispatchThreadID) {
     float2 uv = (id.xy + 0.5) / f.size;
     float d = tex2d[IMG_DEPTH][id.xy].r;
     float3 c;
+    // Alpha tells the temporal filter where the shadow of something that moves lies.
+    float passing = 0;
     if (d == 0) {
         float3 ray = ray_at(f, uv);
         c = sky_light(ray, f.sun_dir);
@@ -59,11 +61,13 @@ void shade(uint3 id: SV_DispatchThreadID) {
         // A wire is too thin to show its roundness: one mean light along it, or its strands glitter as dots.
         if (s.model == 6) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
-        c = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal)).colour;
+        Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal));
+        c = lit.colour;
+        passing = lit.passing;
         if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
         if (share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
     }
-    rw2d[IMG_LIT][id.xy] = float4(min(c * f.exposure.now, 60000), 1);
+    rw2d[IMG_LIT][id.xy] = float4(min(c * f.exposure.now, 60000), 1 - passing);
 }
 
 struct V { float4 pos: SV_Position; float3 at: AT; float3 normal: NORMAL; float2 uv: UV; float3 local: LOCAL; };
@@ -108,12 +112,13 @@ float4 frag_glass(V v, P p): SV_Target {
     s.base = 0; s.occlusion = 1; s.normal = n; s.rough = 0.05; s.metal = 0; s.coat = 0; s.emission = 0; s.model = 4;
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
     uint cascade;
+    float passing;
     // One ray for what the pane mirrors.
     float3 ray = reflect(-eye, n), at = f.eye + v.at, seen;
     Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
     float3 c = seen * k;
-    if (dot(n, key) > 0) c += direct(s, eye, key, 0.04, 0, sun_shadow(f, v.at, n, v.pos.xy, cascade)) * f.sky.sun;
+    if (dot(n, key) > 0) c += direct(s, eye, key, 0.04, 0, sun_shadow(f, v.at, n, v.pos.xy, cascade, passing)) * f.sky.sun;
     float3 tint = float3(m.tint[0], m.tint[1], m.tint[2]);
     if (m.albedo != 0) tint *= tex2d[NonUniformResourceIndex(m.albedo)].Sample(samplers[WRAP_ANISO], v.uv).rgb;
     // The slanting way through is longer.

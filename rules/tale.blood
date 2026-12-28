@@ -1,0 +1,492 @@
+/// The stories as they are lived: facts, the talk that is going on, quests that move on by themselves, shops and parcels.
+/// Stepped ten times a second by `rules.step`; everything else happens on a command, so replays repeat it.
+namespace rules
+
+/// What the stories may know of this moment.
+@derive(Copy)
+pub struct Now { pub pos: math.Vec3 = math.Vec3 {}, pub minute: f32 = 0.0, pub rain: bool = false, pub mode: u32 = MODE_CAR, pub money: u32 = 0, pub speed: f32 = 0.0 }
+
+/// What a story wants the rest of the game to do or to show.
+@derive(Copy, Eq, Show)
+pub enum News {
+    Page(u32)
+    /// Quest `0` has begun, gone on, or ended.
+    Quest { quest: u32, over: bool }
+    Mark(u32)
+    Paid(i32)
+    Toret(u32)
+    Sight(u32)
+    /// Open the counter of a shop, or offer a driving job.
+    Shop(u32)
+    Job(u8)
+    Go(u32)
+    /// The clock jumps to this minute; `next` when that is tomorrow.
+    Clock { minute: u16, next: bool }
+    Sky(u8)
+    Wear(u8)
+    Parcel { late: bool, euro: u32 }
+}
+
+/// A talk as it stands: what is being said, or what may be answered.
+@derive(Copy)
+pub struct Talking {
+    pub on: bool = false
+    pub person: u32 = 0
+    pub who: u32 = NOBODY
+    pub text: Text = Text {}
+    pub choices: [Choice; 4] = [Choice {}; 4]
+    pub n: u32 = 0
+    /// Changes with every line, so that a viewer knows when to start afresh.
+    pub count: u32 = 0
+    at: u32 = 0
+}
+
+/// The parcel that is being carried.
+@derive(Copy, Eq)
+pub struct Parcel { pub on: bool = false, pub mode: u32 = 0, pub door: u32 = 0, pub left: f32 = 0.0, pub pay: u32 = 0 }
+
+pub struct Tale {
+    pub facts: Vec<i32> = []
+    pub talk: Talking = Talking {}
+    /// The counter that is open.
+    pub shop: Option<u32> = .None
+    pub parcel: Parcel = Parcel {}
+    pub news: Vec<News> = []
+    /// The quest whose next step the display shows.
+    pub track: Option<u32> = .None
+    /// Offers that wait for the end of the talk.
+    priv after: Option<News> = .None
+    /// How often the small talk of each person was heard.
+    priv turns: Vec<u32> = []
+    priv names: [u32; 27] = [0; 27]
+    priv first_toret: u32 = 0
+    priv clock: u32 = 0
+    priv last_door: u32 = NOBODY
+}
+
+pub fn Tale.blank() -> Tale { Tale {} }
+
+pub fn Tale.new(b: Book) -> Tale {
+    let t = Tale { facts: Vec.filled(b.facts.len(), 0), turns: Vec.filled(b.people.len(), 0u32), news: Vec.with_capacity(64) }
+    for i in 0..GIVEN.len() { t.names[i] = b.fact(GIVEN[i].clone()) ?? 0 }
+    t.first_toret = b.fact("toret.0") ?? 0
+    t
+}
+
+pub fn Tale.fact(t: Tale, i: u32) -> i32 { t.facts[i.to_u64()] }
+
+pub fn Tale.of(t: Tale, b: Book, name: str) -> i32 { if b.fact(name) is .Some(i) { t.fact(i) } else { 0 } }
+
+/// Set one of the facts that the program keeps, by its place in `GIVEN`.
+priv fn Tale.give(mut t: Tale, name: view str, add: i32) {
+    for i in 0..GIVEN.len() { if GIVEN[i] == name { t.facts[t.names[i].to_u64()] += add } }
+}
+
+priv fn Tale.set_carry(mut t: Tale, n: i32) { t.facts[t.names[0].to_u64()] = n }
+
+/// A driving mission was won.
+pub fn Tale.won(mut t: Tale, id: u8) { t.give("won.$id", 1) }
+
+pub fn Tale.fare(mut t: Tale) { t.give("fares", 1) }
+
+pub fn Tale.owns(mut t: Tale, car: u32) { t.give("own.$car", 1) }
+
+pub fn Tale.rode(mut t: Tale, mode: u32) { t.give(if mode == MODE_TRAM { "rode.tram" } else { "rode.bike" }, 1) }
+
+// ---- conditions -------------------------------------------------------------------------------------
+
+/// Whether minute `m` lies between `from` and `to`, over midnight as well.
+pub fn in_hours(m: f32, from: i32, to: i32) -> bool {
+    let k = m.to_i32()
+    if from <= to { k >= from && k < to } else { k >= from || k < to }
+}
+
+pub fn is_night(m: f32) -> bool { m >= 1080.0 || m < 390.0 }
+
+priv fn Tale.place_of(t: Tale, b: Book, spot: u32) -> Spot { b.spots[(if spot == NOBODY { t.parcel.door } else { spot }).to_u64()] }
+
+pub fn Tale.holds(t: Tale, b: Book, c: Span, n: Now) -> bool {
+    for i in c.at..c.at + c.n {
+        let q = b.terms[i.to_u64()]
+        let v = match q.ask {
+            .Fact => t.fact(q.a) >= q.lo && t.fact(q.a) <= q.hi
+            .Near => {
+                let s = t.place_of(b, q.a)
+                (s.x - n.pos.x).hypot(s.z - n.pos.z) < s.r
+            }
+            .Hour => in_hours(n.minute, q.lo, q.hi)
+            .Money => n.money.to_i32() >= q.lo && n.money.to_i32() <= q.hi
+            .Night => is_night(n.minute)
+            .Rain => n.rain
+            .Mode => n.mode == q.a
+            .Talked => false
+        }
+        if v == q.not { return false }
+    }
+    true
+}
+
+/// Where person `i` stands now, if at all.
+pub fn Tale.post(t: Tale, b: Book, i: u32, n: Now) -> Option<Post> {
+    let s = b.people[i.to_u64()].posts
+    for k in s.at..s.at + s.n {
+        let p = b.posts[k.to_u64()]
+        if in_hours(n.minute, p.from.to_i32(), p.to.to_i32()) && t.holds(b, p.cond, n) { return .Some(p) }
+    }
+    .None
+}
+
+// ---- effects ----------------------------------------------------------------------------------------
+
+priv fn Tale.tell(mut t: Tale, n: News) { if t.news.len() < 64 { t.news.push(n) } }
+
+pub fn Tale.begin(mut t: Tale, b: Book, quest: u32) {
+    let f = b.quests[quest.to_u64()].fact.to_u64()
+    if t.facts[f] != 0 { return }
+    t.facts[f] = 1
+    t.track = .Some(quest)
+    t.tell(.Quest { quest, over: false })
+}
+
+/// The step quest `q` stands at, or `None` when it has not begun or is over.
+pub fn Tale.step_of(t: Tale, b: Book, quest: u32) -> Option<Step> {
+    let q = b.quests[quest.to_u64()]
+    let v = t.fact(q.fact)
+    if v < 1 || v > q.steps.n.to_i32() { return .None }
+    .Some(b.steps[q.steps.at.to_u64() + v.to_u64() - 1])
+}
+
+/// Leaves the step that quest `q` stands at.
+pub fn Tale.advance(mut t: Tale, b: Book, quest: u32, mut money: i32, rng: u32) {
+    let .Some(s) = t.step_of(b, quest) else { return }
+    let q = b.quests[quest.to_u64()]
+    let over = t.fact(q.fact) == q.steps.n.to_i32()
+    t.facts[q.fact.to_u64()] = if over { DONE } else { t.fact(q.fact) + 1 }
+    t.tell(.Quest { quest, over })
+    if over { if t.track == .Some(quest) { t.track = .None } } else { t.track = .Some(quest) }
+    t.carry(b, s.deeds, mut money, rng)
+}
+
+/// Carries out effects. `money` gathers what is earned and spent.
+priv fn Tale.carry(mut t: Tale, b: Book, s: Span, mut money: i32, rng: u32) {
+    for i in s.at..s.at + s.n {
+        let d = b.deeds[i.to_u64()]
+        match d.what {
+            .Set => t.facts[d.a.to_u64()] = d.n
+            .Add => t.facts[d.a.to_u64()] += d.n
+            .Money => {
+                money += d.n
+                t.tell(.Paid(d.n))
+            }
+            .Page => t.write(b, d.a)
+            .Mark => {
+                let f = b.spots[d.a.to_u64()].shown.to_u64()
+                if t.facts[f] == 0 {
+                    t.facts[f] = 1
+                    t.tell(.Mark(d.a))
+                }
+            }
+            .Quest => t.begin(b, d.a)
+            .Next => t.advance(b, d.a, mut money, rng)
+            .Drop => {
+                t.facts[b.quests[d.a.to_u64()].fact.to_u64()] = 0
+                if t.track == .Some(d.a) { t.track = .None }
+            }
+            .Time => t.tell(.Clock { minute: d.n.to_u16(), next: false })
+            .Sleep => {
+                t.give("slept", 1)
+                t.give("days", 1)
+                t.tell(.Clock { minute: 450, next: true })
+            }
+            // The rules know the hour and turn this into a clock time.
+            .Wait => t.tell(.Clock { minute: (2000 + d.n).to_u16(), next: false })
+            .Job => t.after = .Some(.Job(d.n.to_u8()))
+            .Shop => t.after = .Some(.Shop(d.a))
+            .Go => t.after = .Some(.Go(d.a))
+            .Sky => t.tell(.Sky(d.n.to_u8()))
+            .Wear => t.tell(.Wear(d.n.to_u8()))
+            .Parcel => t.load(b, d.a, rng)
+        }
+    }
+}
+
+/// A page of the notebook becomes legible.
+priv fn Tale.write(mut t: Tale, b: Book, page: u32) {
+    let p = b.pages[page.to_u64()]
+    if t.fact(p.fact) != 0 { return }
+    // The number tells in which order the pages came.
+    let last = 0i32
+    for q in b.pages { last = std.num.max(last, t.fact(q.fact)) }
+    t.facts[p.fact.to_u64()] = last + 1
+    if p.kind == 1 { t.give("tastes", 1) }
+    t.tell(.Page(page))
+}
+
+/// A parcel for a door at a distance that suits the way it goes.
+priv fn Tale.load(mut t: Tale, b: Book, mode: u32, rng: u32) {
+    if b.doors.is_empty() { return }
+    let want: f32 = if mode == MODE_FOOT { 350.0 } else if mode == MODE_BIKE { 800.0 } else { 1400.0 }
+    // The one of four doors that fits best, but never the last one again.
+    let from = if t.last_door == NOBODY { b.spots[b.doors[0].to_u64()] } else { b.spots[t.last_door.to_u64()] }
+    let best = b.doors[(rng % b.doors.len().to_u32()).to_u64()]
+    let least: f32 = 1.0e9
+    for k in 0..6u32 {
+        let d = b.doors[((rng / 7 + k * 5) % b.doors.len().to_u32()).to_u64()]
+        let s = b.spots[d.to_u64()]
+        let off = ((s.x - from.x).hypot(s.z - from.z) - want).abs()
+        if d != t.last_door && off < least {
+            least = off
+            best = d
+        }
+    }
+    t.last_door = best
+    let far = (b.spots[best.to_u64()].x - from.x).hypot(b.spots[best.to_u64()].z - from.z)
+    let pace: f32 = if mode == MODE_FOOT { 1.5 } else if mode == MODE_BIKE { 3.6 } else { 6.0 }
+    t.set_carry(1)
+    t.parcel = Parcel { on: true, mode, door: best, left: 60.0 + far * 1.4 / pace, pay: 8 + (far * (if mode == MODE_FOOT { 0.03f32 } else if mode == MODE_BIKE { 0.022 } else { 0.018 })).to_u32() }
+}
+
+// ---- talking ----------------------------------------------------------------------------------------
+
+/// Person `p` is spoken to. False when there is nothing to say, which no story allows.
+pub fn Tale.speak(mut t: Tale, b: Book, p: u32, n: Now, mut money: i32, rng: u32) -> bool {
+    if t.talk.on || t.shop.is_some() || p.to_u64() >= b.people.len() { return false }
+    let best: Option<u32> = .None
+    // What the moment asks for comes first, in the order of the text; the small talk takes turns.
+    let idle: u32 = 0
+    for q in b.talks {
+        if q.person != p { continue }
+        if q.cond.n == 0 { idle += 1 } else if best.is_none() && t.holds(b, q.cond, n) { best = .Some(q.at) }
+    }
+    if best.is_none() && idle > 0 {
+        let k = t.turns[p.to_u64()] % idle
+        t.turns[p.to_u64()] += 1
+        for q in b.talks {
+            if q.person != p || q.cond.n > 0 { continue }
+            if k == 0 { best = .Some(q.at); break }
+            k -= 1
+        }
+    }
+    let .Some(at) = best else { return false }
+    t.talk = Talking { on: true, person: p, at, count: t.talk.count + 1 }
+    t.run(b, n, mut money, rng)
+    let met = b.people[p.to_u64()].met.to_u64()
+    t.facts[met] = std.num.max(t.facts[met], 1)
+    true
+}
+
+/// On to the next thing that is said or asked.
+priv fn Tale.run(mut t: Tale, b: Book, n: Now, mut money: i32, rng: u32) {
+    let now = n
+    t.talk.n = 0
+    // A talk that goes round in circles ends.
+    for _ in 0..500u32 {
+        now.money = std.num.max(n.money.to_i32() + money, 0).to_u32()
+        match b.ops[t.talk.at.to_u64()] {
+            .Say { who, text } => {
+                t.talk.who = who
+                t.talk.text = text
+                t.talk.at += 1
+                t.talk.count += 1
+                // The question that follows shows with the line before it.
+                if b.ops[t.talk.at.to_u64()] is .Choose(s) { t.offer(b, s, now) }
+                return
+            }
+            .Choose(s) => {
+                t.offer(b, s, now)
+                if t.talk.n > 0 { return }
+                break
+            }
+            .Carry(s) => {
+                t.talk.at += 1
+                t.carry(b, s, mut money, rng)
+            }
+            .Jump(to) => t.talk.at = to
+            .Unless { cond, to } => t.talk.at = if t.holds(b, cond, now) { t.talk.at + 1 } else { to }
+            .End => break
+        }
+    }
+    t.hush()
+}
+
+priv fn Tale.offer(mut t: Tale, b: Book, s: Span, n: Now) {
+    for i in s.at..s.at + s.n {
+        let c = b.choices[i.to_u64()]
+        if t.talk.n < 4 && t.holds(b, c.cond, n) {
+            t.talk.choices[t.talk.n.to_u64()] = c
+            t.talk.n += 1
+        }
+    }
+}
+
+/// The talk is over; what was promised in it happens now.
+priv fn Tale.hush(mut t: Tale) {
+    t.talk = Talking { count: t.talk.count + 1 }
+    if t.after is .Some(a) {
+        if a is .Shop(s) { t.shop = .Some(s) }
+        t.tell(a)
+    }
+    t.after = .None
+}
+
+/// The player goes on, or picks an answer.
+pub fn Tale.answer(mut t: Tale, b: Book, k: u32, n: Now, mut money: i32, rng: u32) -> bool {
+    if !t.talk.on { return false }
+    if t.talk.n > 0 {
+        if k >= t.talk.n { return false }
+        t.talk.at = t.talk.choices[k.to_u64()].to
+    }
+    t.run(b, n, mut money, rng)
+    true
+}
+
+/// The player walks off in the middle of a sentence.
+pub fn Tale.leave(mut t: Tale) {
+    t.after = .None
+    t.talk = Talking { count: t.talk.count + 1 }
+}
+
+// ---- shops, pictures, places ------------------------------------------------------------------------
+
+/// The counter within reach that is open now.
+pub fn Tale.counter(t: Tale, b: Book, n: Now) -> Option<u32> {
+    for i in 0..b.shops.len() {
+        let s = b.shops[i]
+        let p = b.spots[s.spot.to_u64()]
+        if in_hours(n.minute, s.from.to_i32(), s.to.to_i32()) && (p.x - n.pos.x).hypot(p.z - n.pos.z) < std.f32.min(p.r, 6.0) { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Item `i` of the open shop can be had now.
+pub fn Tale.sold(t: Tale, b: Book, i: u32, n: Now) -> bool { t.holds(b, b.items[i.to_u64()].cond, n) }
+
+pub fn Tale.buy(mut t: Tale, b: Book, item: u32, n: Now, mut money: i32, rng: u32) -> bool {
+    let .Some(k) = t.shop else { return false }
+    let s = b.shops[k.to_u64()].items
+    if item < s.at || item >= s.at + s.n || !t.sold(b, item, n) { return false }
+    let q = b.items[item.to_u64()]
+    if n.money < q.price { return false }
+    money -= q.price.to_i32()
+    t.tell(.Paid(-q.price.to_i32()))
+    t.facts[q.key.to_u64()] += 1
+    t.carry(b, q.deeds, mut money, rng)
+    true
+}
+
+/// Sight `i` is in a picture that was just taken.
+pub fn Tale.took(mut t: Tale, b: Book, i: u32, n: Now) -> bool {
+    if i.to_u64() >= b.sights.len() { return false }
+    let s = b.sights[i.to_u64()]
+    if (s.x - n.pos.x).hypot(s.z - n.pos.z) > s.r || !t.holds(b, s.cond, n) { return false }
+    if t.fact(s.fact) == 0 { t.give("sights", 1) }
+    t.facts[s.fact.to_u64()] += 1
+    t.tell(.Sight(i))
+    true
+}
+
+/// A picture was taken from `pos` along `dir`; `half` is half the height of the view in radians.
+pub fn Tale.photo(mut t: Tale, b: Book, pos: math.Vec3, dir: math.Vec3, half: f32, n: Now) -> bool {
+    let any = false
+    let from = Now { pos, ..n }
+    for i in 0..b.sights.len() { if shows(b.sights[i], pos, dir, half) && t.took(b, i.to_u32(), from) { any = true } }
+    any
+}
+
+/// Whether the point of a sight lies well inside a picture.
+pub fn shows(s: Sight, pos: math.Vec3, dir: math.Vec3, half: f32) -> bool {
+    if (s.x - pos.x).hypot(s.z - pos.z) > s.r { return false }
+    let to = s.at.sub(pos).normalize_or_zero()
+    to.dot(dir) > (half * 0.9).clamp(0.05, 0.6).cos()
+}
+
+/// Ten times a second. `dt` is the time since the last call.
+pub fn Tale.step(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32, rng: u32) {
+    if t.talk.on { return }
+    // A counter closes when one walks away from it.
+    if t.shop is .Some(k) {
+        let p = b.spots[b.shops[k.to_u64()].spot.to_u64()]
+        if (p.x - n.pos.x).hypot(p.z - n.pos.z) > p.r + 10.0 { t.shop = .None }
+    }
+    if t.parcel.on { t.deliver(b, n, dt, mut money) }
+    // Quests take turns, so that a tick never looks at more than a few.
+    for _ in 0..8u32 {
+        if b.quests.is_empty() { break }
+        t.clock = (t.clock + 1) % b.quests.len().to_u32()
+        if t.step_of(b, t.clock) is .Some(s) { if s.auto && t.holds(b, s.cond, n) { t.advance(b, t.clock, mut money, rng) } }
+    }
+    if n.speed < 4.0 {
+        for i in 0..b.torets.len() {
+            let q = b.torets[i]
+            let f = t.first_toret.to_u64() + i
+            if t.facts[f] == 0 && (q.x - n.pos.x).hypot(q.y - n.pos.z) < 5.0 {
+                t.facts[f] = 1
+                t.give("torets", 1)
+                t.tell(.Toret(i.to_u32()))
+            }
+        }
+    }
+}
+
+priv fn Tale.deliver(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32) {
+    t.parcel.left -= dt
+    let s = b.spots[t.parcel.door.to_u64()]
+    if (s.x - n.pos.x).hypot(s.z - n.pos.z) > s.r || n.speed > 2.5 { return }
+    let late = t.parcel.left < 0.0
+    // By car where a walk was asked for is not worth a walk's tip.
+    let way = n.mode == t.parcel.mode || n.mode == MODE_FOOT
+    let euro = if late || !way { t.parcel.pay / 2 } else { t.parcel.pay }
+    t.parcel = Parcel {}
+    t.set_carry(0)
+    money += euro.to_i32()
+    t.give("parcels", 1)
+    if late { t.give("late", 1) } else { t.give("fast", 1) }
+    t.tell(.Parcel { late, euro })
+}
+
+/// Where the next step of quest `q` leads, when it leads somewhere.
+pub fn Tale.target(t: Tale, b: Book, quest: u32, n: Now) -> Option<math.Vec2> {
+    let .Some(s) = t.step_of(b, quest) else { return .None }
+    match s.to {
+        .Nowhere => .None
+        .Spot(k) => .Some(math.Vec2 { x: b.spots[k.to_u64()].x, y: b.spots[k.to_u64()].z })
+        .Parcel => if t.parcel.on { .Some(math.Vec2 { x: b.spots[t.parcel.door.to_u64()].x, y: b.spots[t.parcel.door.to_u64()].z }) } else { .None }
+        .Person(p) => {
+            // Somebody who is not there now is marked where he will be.
+            let at = t.post(b, p, n) ?? {
+                let l = b.people[p.to_u64()].posts
+                if l.n == 0 { return .None }
+                b.posts[l.at.to_u64()]
+            }
+            .Some(math.Vec2 { x: b.spots[at.spot.to_u64()].x, y: b.spots[at.spot.to_u64()].z })
+        }
+    }
+}
+
+// ---- saves ------------------------------------------------------------------------------------------
+
+/// Everything that is not nought, as "name=3;name=4".
+pub fn Tale.write_facts(t: Tale, b: Book) -> str {
+    let o: str = ""
+    for i in 0..t.facts.len() { if t.facts[i] != 0 { o.push("${b.facts[i]}=${t.facts[i]};") } }
+    if t.track is .Some(q) { o.push("track:${b.facts[b.quests[q.to_u64()].fact.to_u64()]}=1;") }
+    if t.parcel.on { o.push("parcel:${b.facts[b.spots[t.parcel.door.to_u64()].shown.to_u64()]}=${t.parcel.mode};") }
+    o
+}
+
+/// Names that no story knows any more are forgotten.
+pub fn Tale.read_facts(mut t: Tale, b: Book, s: str) {
+    for p in s.split(";") {
+        let k = p.find("=") ?? 0
+        if k == 0 { continue }
+        let v = (std.num.parse_i64(p[k + 1..].clone()) catch { _ => 0i64 }).to_i32()
+        let name = p[0..k].clone()
+        if name.starts_with("track:") {
+            let f = b.fact(name[6..].clone())
+            for q in 0..b.quests.len() { if f == .Some(b.quests[q].fact) { t.track = .Some(q.to_u32()) } }
+        } else if name.starts_with("parcel:") {
+            let f = b.fact(name[7..].clone())
+            for d in b.doors { if f == .Some(b.spots[d.to_u64()].shown) { t.parcel = Parcel { on: true, mode: std.num.clamp(v, 0, 3).to_u32(), door: d, left: 600.0, pay: 12 } } }
+        } else if b.fact(name) is .Some(i) { t.facts[i.to_u64()] = v }
+    }
+}

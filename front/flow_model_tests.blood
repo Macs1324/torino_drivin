@@ -21,12 +21,12 @@ priv struct Watched {
     wrong: u8
 }
 
-const EVENTS: [Ev; 46] = [
+const EVENTS: [Ev; 49] = [
     .BootDone { first: true }, .BootDone { first: false }, .FirstDone, .AnyKey, .Back, .PauseKey, .Start, .LoadDone, .LoadBroken, .Go, .CountedDown
     .Finished, .Retry, .Continue, .Yes, .No, .AskOverwrite, .AskVideo, .AskBind, .AskSwap, .PadLost, .PadFound, .FocusLost, .SaveAsk, .SaveDone
     .SaveBroken, .SaveAndLeave, .Abandon
     .Open(.Boot), .Open(.FirstRun), .Open(.Title), .Open(.Main), .Open(.Slots), .Open(.Load), .Open(.Drive), .Open(.Pause), .Open(.Map), .Open(.Brief)
-    .Open(.Countdown), .Open(.Results), .Open(.Garage), .Open(.Settings), .Open(.Photo), .Open(.Credits), .Open(.Quit), .Open(.Slots)
+    .Open(.Countdown), .Open(.Results), .Open(.Garage), .Open(.Settings), .Open(.Photo), .Open(.Credits), .Open(.Quit), .Open(.Talk), .Open(.Journal), .Open(.Shop), .Open(.Slots)
 ]
 
 const WRONG_BACK: u8 = 1
@@ -52,7 +52,7 @@ impl verify.Model<Watched, u8> for FlowModel {
     fn init(_m: Self, mut out: Vec<Watched>) { out.push(Watched { f: Flow {}, trail: [.Boot; 3], len: 0, writers: 0, owed: false, ticking: false, wrong: 0 }) }
 
     fn actions(m: Self, s: Watched, mut out: Vec<u8>) {
-        for i in 0..45u8 { if verify.Model.step(m, s, i).is_some() { out.push(i) } }
+        for i in 0..48u8 { if verify.Model.step(m, s, i).is_some() { out.push(i) } }
     }
 
     fn step(m: Self, s: Watched, a: u8) -> Option<Watched> {
@@ -61,7 +61,7 @@ impl verify.Model<Watched, u8> for FlowModel {
         let n = planted(m, s, e, honest)
         let t = s
         t.f = n.f
-        if s.f.modal is .None && (e is .Open(_) | .AnyKey || e is .PauseKey && n.f.screen is .Pause) {
+        if s.f.modal is .None && (e is .Open(_) | .AnyKey || e is .PauseKey && n.f.screen is .Pause && !(s.f.screen is .Talk)) {
             t.trail[s.len.to_u64()] = s.f.screen
             t.len = s.len + 1
         } else {
@@ -70,7 +70,7 @@ impl verify.Model<Watched, u8> for FlowModel {
                 t.len = s.len - 1
                 t.trail[t.len.to_u64()] = .Boot
             } else {
-                if n.f.screen != s.f.screen || n.f.depth == 0 {
+                if n.f.screen != s.f.screen && !(s.f.screen is .Talk && n.f.screen is .Pause) || n.f.depth == 0 {
                     t.trail = [.Boot; 3]
                     t.len = 0
                 }
@@ -95,7 +95,7 @@ impl verify.Model<Watched, u8> for FlowModel {
         if s.wrong == WRONG_EXIT || s.f.gone && s.writers > 0 { broken.push(verify.FailureId.invariant("flow", .Custom("left during a save"))) }
         if s.writers > 1 || s.f.saving != (s.writers == 1) { broken.push(verify.FailureId.invariant("flow", .Custom("not one writer"))) }
         if s.len != s.f.depth { broken.push(verify.FailureId.invariant("flow", .Custom("depth"))) }
-        if s.ticking && !(s.f.modal is .None && s.f.world && s.f.screen is .Drive | .Countdown) {
+        if s.ticking && !(s.f.modal is .None && s.f.world && s.f.screen is .Drive | .Countdown | .Talk) {
             broken.push(verify.FailureId.invariant("flow", .Custom("time runs in a menu")))
         }
         if !s.f.gone && !leads_out(m, s) { broken.push(verify.FailureId.invariant("flow", .Custom("no exit"))) }
@@ -104,7 +104,7 @@ impl verify.Model<Watched, u8> for FlowModel {
 
 /// Some event moves on: to another screen, another dialog, or a finished save.
 priv fn leads_out(m: FlowModel, s: Watched) -> bool {
-    for i in 0..45u8 {
+    for i in 0..48u8 {
         // Losing a device is no way out.
         if EVENTS[i.to_u64()] is .PadLost | .FocusLost | .SaveAsk { continue }
         if verify.Model.step(m, s, i) is .Some(t) && (t.f.screen != s.f.screen || t.f.modal != s.f.modal || t.f.leave != s.f.leave || t.f.again != s.f.again || t.f.gone) { return true }

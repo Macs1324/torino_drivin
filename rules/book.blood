@@ -1,0 +1,676 @@
+/// The stories as data: `Book.read` turns the text of rules/tales/ into flat records. The language is described in docs/STORY.md.
+/// Every fact of a game is one whole number with a name; `Tale` in tale.blood holds their values.
+namespace rules
+
+/// Two texts, Italian and English, as places in the pool.
+@derive(Copy)
+pub struct Text { priv it: u32 = 0, priv it_n: u32 = 0, priv en: u32 = 0, priv en_n: u32 = 0 }
+
+@derive(Copy)
+pub struct Span { pub at: u32 = 0, pub n: u32 = 0 }
+
+@derive(Copy)
+pub struct Spot { pub x: f32 = 0.0, pub z: f32 = 0.0, pub r: f32 = 8.0, pub name: Text = Text {}, pub shown: u32 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Ask { Fact, Near, Hour, Money, Night, Rain, Mode, Talked }
+
+/// One condition: `a` is a fact, a spot or a mode; `lo` to `hi` what it may be.
+@derive(Copy)
+pub struct Term { pub ask: Ask = .Fact, pub a: u32 = 0, pub lo: i32 = 1, pub hi: i32 = 0x7fff_ffff, pub not: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Do { Set, Add, Money, Page, Mark, Quest, Next, Time, Sleep, Wait, Job, Go, Sky, Parcel, Drop, Shop, Wear }
+
+@derive(Copy)
+pub struct Deed { pub what: Do = .Set, pub a: u32 = 0, pub n: i32 = 0 }
+
+/// Where a person stands from minute `from` to minute `to`.
+@derive(Copy)
+pub struct Post { pub spot: u32 = 0, pub from: u16 = 0, pub to: u16 = 1440, pub cond: Span = Span {}, pub turn: f32 = 0.0, pub clip: u16 = 5 }
+
+@derive(Copy)
+pub struct Person { pub name: Text = Text {}, pub look: u16 = 0, pub posts: Span = Span {}, pub mood: u32 = 0, pub met: u32 = 0 }
+
+@derive(Copy)
+pub struct Page { pub title: Text = Text {}, pub sketch: u16 = 0, pub lines: Span = Span {}, pub fact: u32 = 0, pub kind: u8 = 0 }
+
+@derive(Copy)
+pub struct Step { pub text: Text = Text {}, pub to: Aim = .Nowhere, pub cond: Span = Span {}, pub auto: bool = false, pub deeds: Span = Span {} }
+
+@derive(Copy, Eq)
+pub enum Aim { Nowhere, Spot(u32), Person(u32), Parcel }
+
+/// `order` 1 to 8 for the chapters, 0 for everything beside them.
+@derive(Copy)
+pub struct Quest { pub title: Text = Text {}, pub order: u8 = 0, pub fact: u32 = 0, pub steps: Span = Span {} }
+
+@derive(Copy)
+pub struct Choice { pub text: Text = Text {}, pub cond: Span = Span {}, pub to: u32 = 0 }
+
+@derive(Copy)
+pub enum Op {
+    /// `who` is a person, or `YOU` or `NOBODY`.
+    Say { who: u32, text: Text }
+    Choose(Span)
+    Carry(Span)
+    Jump(u32)
+    /// Go on at `to` unless the condition holds.
+    Unless { cond: Span, to: u32 }
+    End
+}
+
+/// The look of something that is no person: it is there to be looked at.
+pub const THING: u16 = 0xffff
+pub const YOU: u32 = 0xffff_fffe
+pub const NOBODY: u32 = 0xffff_ffff
+
+@derive(Copy)
+pub struct Speech { pub person: u32 = 0, pub cond: Span = Span {}, pub at: u32 = 0 }
+
+@derive(Copy)
+pub struct Item { pub key: u32 = 0, pub price: u32 = 0, pub name: Text = Text {}, pub text: Text = Text {}, pub cond: Span = Span {}, pub deeds: Span = Span {} }
+
+@derive(Copy)
+pub struct Shop { pub name: Text = Text {}, pub spot: u32 = 0, pub from: u16 = 0, pub to: u16 = 1440, pub items: Span = Span {} }
+
+/// A picture to take: from within `r` of `x, z`, with the point `at` in it.
+@derive(Copy)
+pub struct Sight { pub x: f32 = 0.0, pub z: f32 = 0.0, pub r: f32 = 15.0, pub at: math.Vec3 = math.Vec3 {}, pub fact: u32 = 0, pub cond: Span = Span {} }
+
+pub struct Book {
+    priv pool: str = ""
+    pub facts: Vec<str> = []
+    pub spots: Vec<Spot> = []
+    pub people: Vec<Person> = []
+    pub posts: Vec<Post> = []
+    pub pages: Vec<Page> = []
+    pub lines: Vec<Text> = []
+    pub quests: Vec<Quest> = []
+    pub steps: Vec<Step> = []
+    pub talks: Vec<Speech> = []
+    pub ops: Vec<Op> = []
+    pub choices: Vec<Choice> = []
+    pub shops: Vec<Shop> = []
+    pub items: Vec<Item> = []
+    pub sights: Vec<Sight> = []
+    pub torets: Vec<math.Vec2> = []
+    /// Doors that parcels go to, as spots.
+    pub doors: Vec<u32> = []
+    pub terms: Vec<Term> = []
+    pub deeds: Vec<Deed> = []
+    /// What is wrong with the text. Empty in every build that passed its tests.
+    pub faults: Vec<str> = []
+    /// Numbers of everything by kind and key, "person:adelina".
+    priv keys: Map<str, u32>
+    /// Facts that something reads and that something writes.
+    priv read: Vec<bool> = []
+    priv written: Vec<bool> = []
+}
+
+/// A book with nothing in it.
+pub fn Book.blank() -> Book { Book { keys: Map.new<str, u32>() } }
+
+/// Everything there is to tell.
+pub fn Book.torino() -> Book { Book.read([PLACES_TEXT, MAIN_A_TEXT, MAIN_B_TEXT, SIDE_TEXT]) }
+
+pub fn Book.text(b: Book, t: Text, english: bool) -> view str {
+    let (at, n) = if english { (t.en.to_u64(), t.en_n.to_u64()) } else { (t.it.to_u64(), t.it_n.to_u64()) }
+    b.pool[at..at + n]
+}
+
+pub fn Book.find(b: Book, kind: str, key: str) -> Option<u32> { b.keys.lookup_str("$kind:$key") }
+
+/// The key of a quest, and the quest that shares its key with page `i`.
+pub fn Book.quest_key(b: Book, i: u32) -> str { b.facts[b.quests[i.to_u64()].fact.to_u64()][2..].clone() }
+
+pub fn Book.quest_of(b: Book, i: u32) -> Option<u32> { b.find("quest", b.facts[b.pages[i.to_u64()].fact.to_u64()][5..].clone()) }
+
+/// Every character of every text, for the test of the typeface.
+pub fn Book.letters(b: Book) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < b.pool.len() {
+        let c = b.pool.byte(i).to_u32()
+        let n: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+        let v = if n == 1 { c } else if n == 2 { c & 0x1f } else { c & 0x0f }
+        for k in 1..n { v = v << 6 | b.pool.byte(i + k).to_u32() & 0x3f }
+        out.push(v)
+        i += n
+    }
+    out
+}
+
+/// The number of a fact, or `None` for a name that no story knows.
+pub fn Book.fact(b: Book, name: str) -> Option<u32> { b.find("fact", name) }
+
+// ---- reading ----------------------------------------------------------------------------------------
+
+/// Blocks in the order they are read; the state of the reader between two lines.
+@derive(Copy, Eq)
+priv enum In { Nothing, Person, Page, Quest, Talk, Shop }
+
+priv struct Reader { b: Book, inside: In = .Nothing, line: u64 = 0, file: str = "", now: u64 = 0, labels: Map<str, u32>, jumps: Vec<(u32, bool, str)> = [], asking: bool = false }
+
+pub fn Book.read(files: [view str]) -> Book {
+    let r = Reader { b: Book { keys: Map.new<str, u32>() }, labels: Map.new<str, u32>() }
+    // Keys first, so that the order of the text does not matter.
+    for f in files { for l in f.lines() { r.declare(l.trim_view()) } }
+    for f in files {
+        r.line = 0
+        r.file = f[0..std.num.min(f.find("\n") ?? 0, 40)].clone()
+        for l in f.lines() {
+            r.line += 1
+            let t = l.trim_view()
+            if !t.is_empty() && !t.starts_with("//") { r.take(t) }
+        }
+        r.close()
+    }
+    r.settle()
+    let Reader { b, .. } = move r
+    b
+}
+
+priv fn Reader.fault(mut r: Reader, why: str) { r.b.faults.push("${r.file} line ${r.line}: $why") }
+
+priv fn word(s: str, n: u64) -> str {
+    let k: u64 = 0
+    for w in s.split(" ") {
+        if w.is_empty() { continue }
+        if k == n { return w.clone() }
+        k += 1
+    }
+    ""
+}
+
+/// Everything after the first `n` words.
+priv fn after(s: str, n: u64) -> str {
+    let t = s.trim()
+    for _ in 0..n {
+        let k = t.find(" ") ?? t.len()
+        t = t[k..].trim()
+    }
+    t
+}
+
+priv fn Reader.number(mut r: Reader, s: str) -> f32 { (std.num.parse_f64(s) catch { _ => { r.fault("no number: $s"); 0.0f64 } }).to_f32() }
+
+priv fn Reader.whole(mut r: Reader, s: str) -> i32 { (std.num.parse_i64(s) catch { _ => { r.fault("no whole number: $s"); 0i64 } }).to_i32() }
+
+/// "18:30" as minutes after midnight.
+priv fn Reader.clock(mut r: Reader, s: str) -> u16 {
+    let k = s.find(":") ?? s.len()
+    let m = r.whole(s[0..k].clone()) * 60 + (if k < s.len() { r.whole(s[k + 1..].clone()) } else { 0 })
+    std.num.clamp(m, 0, 1440).to_u16()
+}
+
+/// "7:30-20:00".
+priv fn Reader.hours(mut r: Reader, s: str) -> (u16, u16) {
+    let k = s.find("-") ?? 0
+    if k == 0 { r.fault("hours want 8:00-19:30, not $s"); return (0, 1440) }
+    (r.clock(s[0..k].clone()), r.clock(s[k + 1..].clone()))
+}
+
+priv fn Reader.put(mut r: Reader, s: str) -> (u32, u32) {
+    let at = r.b.pool.len()
+    let t = s.trim_view()
+    let from: u64 = 0
+    // The typeface has a real apostrophe, and quotes that open and close.
+    let open = false
+    for i in 0..t.len() { if t.byte(i) == '\'' || t.byte(i) == '"' {
+        r.b.pool.push(t[from..i])
+        if t.byte(i) == '"' { open = !open }
+        r.b.pool.push(if t.byte(i) == '\'' { "’" } else if open { "“" } else { "”" })
+        from = i + 1
+    } }
+    r.b.pool.push(t[from..])
+    (at.to_u32(), (r.b.pool.len() - at).to_u32())
+}
+
+/// "italiano | english".
+priv fn Reader.both(mut r: Reader, s: str) -> Text {
+    let k = s.find("|") ?? s.len()
+    if k == s.len() { r.fault("a text without its second language: $s"); return Text {} }
+    let (it, en) = (s[0..k].trim(), s[k + 1..].trim())
+    if it.is_empty() || en.is_empty() { r.fault("an empty text: $s") }
+    let a = r.put(it)
+    let b = r.put(en)
+    Text { it: a.0, it_n: a.1, en: b.0, en_n: b.1 }
+}
+
+priv fn Reader.fact(mut r: Reader, name: str, write: bool) -> u32 {
+    let i = r.b.fact(name) ?? {
+        let n = r.b.facts.len().to_u32()
+        r.b.facts.push(name.clone())
+        r.b.keys.insert("fact:$name", n)
+        r.b.read.push(false)
+        r.b.written.push(false)
+        n
+    }
+    if write { r.b.written[i.to_u64()] = true } else { r.b.read[i.to_u64()] = true }
+    i
+}
+
+priv fn Reader.known(mut r: Reader, kind: str, key: str) -> u32 {
+    r.b.find(kind, key) ?? {
+        r.fault("no $kind called $key")
+        0u32
+    }
+}
+
+priv fn Reader.enter(mut r: Reader, kind: str, key: str, n: u64) {
+    if r.b.find(kind, key).is_some() { r.fault("$kind $key twice") }
+    r.b.keys.insert("$kind:$key", n.to_u32())
+}
+
+/// First pass: only the names.
+priv fn Reader.declare(mut r: Reader, t: str) {
+    if !t.starts_with("@") { return }
+    let key = word(t, 1)
+    match word(t, 0) {
+        "@spot" | "@door" => {
+            r.enter("spot", key, r.b.spots.len())
+            r.b.spots.push(Spot {})
+        }
+        "@person" => {
+            r.enter("person", key, r.b.people.len())
+            r.b.people.push(Person { mood: r.fact("mood.$key", true), met: r.fact("met.$key", true) })
+        }
+        "@page" => {
+            r.enter("page", key, r.b.pages.len())
+            r.b.pages.push(Page { fact: r.fact("page.$key", true) })
+        }
+        "@quest" => {
+            r.enter("quest", key, r.b.quests.len())
+            r.b.quests.push(Quest { fact: r.fact("q.$key", true) })
+        }
+        "@shop" => {
+            r.enter("shop", key, r.b.shops.len())
+            r.b.shops.push(Shop {})
+        }
+        "@sight" => { let _ = r.fact("photo.$key", true) }
+        _ => ()
+    }
+}
+
+priv fn Reader.take(mut r: Reader, t: str) {
+    if t.starts_with("@") {
+        r.close()
+        r.head(t)
+        return
+    }
+    match r.inside {
+        .Person => r.in_person(t)
+        .Page => r.in_page(t)
+        .Quest => r.in_quest(t)
+        .Talk => r.in_talk(t)
+        .Shop => r.in_shop(t)
+        .Nothing => r.fault("a line outside any block: $t")
+    }
+}
+
+priv fn Reader.head(mut r: Reader, t: str) {
+    let key = word(t, 1)
+    match word(t, 0) {
+        "@spot" | "@door" => {
+            let i = r.known("spot", key).to_u64()
+            let s = Spot { x: r.number(word(t, 2)), z: r.number(word(t, 3)), shown: r.fact("mark.$key", true) }
+            let rest = after(t, 4)
+            if rest.starts_with("r ") {
+                s.r = r.number(word(rest, 1))
+                rest = after(rest, 2)
+            }
+            if rest.starts_with("|") { s.name = r.both(rest[1..].clone()) } else if word(t, 0) == "@door" { r.fault("a door needs its name") }
+            r.b.spots[i] = s
+            if word(t, 0) == "@door" { r.b.doors.push(i.to_u32()) }
+        }
+        "@toret" => { r.b.torets.push(math.Vec2 { x: r.number(key), y: r.number(word(t, 2)) }) }
+        "@sight" => {
+            // @sight KEY x z r tx ty tz [if ...]
+            let v = Sight { x: r.number(word(t, 2)), z: r.number(word(t, 3)), r: r.number(word(t, 4)), fact: r.fact("photo.$key", true) }
+            v.at = math.Vec3 { x: r.number(word(t, 5)), y: r.number(word(t, 6)), z: r.number(word(t, 7)) }
+            let rest = after(t, 8)
+            if rest.starts_with("if ") { v.cond = r.cond(after(rest, 1)) }
+            r.b.sights.push(v)
+        }
+        "@person" => {
+            r.inside = .Person
+            let i = r.known("person", key).to_u64()
+            r.b.people[i].name = r.both(tail(t))
+            r.b.people[i].posts = Span { at: r.b.posts.len().to_u32() }
+            r.now = i
+        }
+        "@page" => {
+            r.inside = .Page
+            r.now = r.known("page", key).to_u64()
+            r.b.pages[r.now].title = r.both(tail(t))
+            r.b.pages[r.now].lines = Span { at: r.b.lines.len().to_u32() }
+        }
+        "@quest" => {
+            r.inside = .Quest
+            r.now = r.known("quest", key).to_u64()
+            r.b.quests[r.now].title = r.both(tail(t))
+            let n = word(t, 2)
+            if n != "|" { r.b.quests[r.now].order = r.whole(n).to_u8() }
+            r.b.quests[r.now].steps = Span { at: r.b.steps.len().to_u32() }
+        }
+        "@talk" => {
+            r.inside = .Talk
+            let s = Speech { person: r.known("person", key), at: r.b.ops.len().to_u32() }
+            let rest = after(t, 2)
+            if rest.starts_with("if ") { s.cond = r.cond(after(rest, 1)) } else if !rest.is_empty() { r.fault("@talk PERSON [if ...], not $rest") }
+            r.b.talks.push(s)
+        }
+        "@shop" => {
+            r.inside = .Shop
+            r.now = r.known("shop", key).to_u64()
+            r.b.shops[r.now].name = r.both(tail(t))
+            r.b.shops[r.now].items = Span { at: r.b.items.len().to_u32() }
+        }
+        _ => r.fault("unknown block $t")
+    }
+}
+
+/// What follows the first bar.
+priv fn tail(t: str) -> str { t[std.num.min((t.find("|") ?? t.len()) + 1, t.len())..].clone() }
+
+/// Splits "a if b" into both halves.
+priv fn part_if(t: str) -> (str, str) {
+    let k = t.find(" if ") ?? t.len()
+    (t[0..k].clone(), if k < t.len() { t[k + 4..].clone() } else { "" })
+}
+
+/// Clips of traffic/people.blood that somebody who waits to be spoken to can hold.
+priv fn clip_of(name: str) -> Option<u16> {
+    match name {
+        "idle" => .Some(0)
+        "look" => .Some(3)
+        "sit" => .Some(4)
+        "talk" => .Some(5)
+        "phone" => .Some(6)
+        "listen" => .Some(8)
+        "table" => .Some(9)
+        _ => .None
+    }
+}
+
+priv fn Reader.in_person(mut r: Reader, t: str) {
+    let i = r.now
+    match word(t, 0) {
+        "look" => r.b.people[i].look = if word(t, 1) == "none" { THING } else { r.whole(word(t, 1)).to_u16() }
+        "at" => {
+            let (left, cond) = part_if(t)
+            let p = Post { spot: r.known("spot", word(left, 1)) }
+            let h = r.hours(word(left, 2))
+            p.from = h.0
+            p.to = h.1
+            if !cond.is_empty() { p.cond = r.cond(cond) }
+            let rest = after(left, 3)
+            while !rest.is_empty() {
+                match word(rest, 0) {
+                    "turn" => p.turn = r.number(word(rest, 1)) * 0.017453292
+                    "clip" => { if clip_of(word(rest, 1)) is .Some(c) { p.clip = c } else { r.fault("no clip in $rest") } }
+                    _ => r.fault("at SPOT HOURS [turn DEG] [clip NAME] [if ...], not $rest")
+                }
+                rest = after(rest, 2)
+            }
+            r.b.posts.push(p)
+            r.b.people[i].posts.n += 1
+        }
+        _ => r.fault("a person has look and at, not $t")
+    }
+}
+
+/// Drawings of the journal, in the order of front's `sketch`.
+pub const SKETCHES: [str; 20] = ["none", "key", "cup", "tram", "market", "toret", "triangle", "camera", "woman", "hill", "arcade", "mole", "cat", "letter", "flower", "lamp", "bull", "bread", "cello", "car"]
+
+priv fn Reader.in_page(mut r: Reader, t: str) {
+    let i = r.now
+    if t.starts_with(">") {
+        let x = r.both(t[1..].clone())
+        r.b.lines.push(x)
+        r.b.pages[i].lines.n += 1
+        return
+    }
+    let w = word(t, 1)
+    match word(t, 0) {
+        "sketch" => {
+            let k: u64 = 0
+            while k < SKETCHES.len() && SKETCHES[k] != w { k += 1 }
+            if k == SKETCHES.len() { r.fault("no drawing called $w") } else { r.b.pages[i].sketch = k.to_u16() }
+        }
+        "kind" => r.b.pages[i].kind = match w { "story" => 0, "taste" => 1, "place" => 2, "person" => 3, "secret" => 4, _ => { r.fault("no kind $w"); 0u8 } }
+        _ => r.fault("a page has sketch, kind and > lines, not $t")
+    }
+}
+
+priv fn Reader.in_quest(mut r: Reader, t: str) {
+    if t.starts_with("- ") {
+        let x = r.both(t[2..].clone())
+        r.b.steps.push(Step { text: x })
+        r.b.quests[r.now].steps.n += 1
+        return
+    }
+    if r.b.quests[r.now].steps.n == 0 { r.fault("a quest begins with a step"); return }
+    let k = r.b.steps.len() - 1
+    match word(t, 0) {
+        "to" => {
+            let w = word(t, 1)
+            r.b.steps[k].to = if w == "parcel" { .Parcel } else if r.b.find("person", w) is .Some(p) { .Person(p) } else { .Spot(r.known("spot", w)) }
+        }
+        "when" => {
+            r.b.steps[k].cond = r.cond(after(t, 1))
+            r.b.steps[k].auto = true
+        }
+        "do" => r.b.steps[k].deeds = r.effects(after(t, 1))
+        _ => r.fault("a step has to, when and do, not $t")
+    }
+}
+
+priv fn Reader.in_shop(mut r: Reader, t: str) {
+    match word(t, 0) {
+        "at" => {
+            r.b.shops[r.now].spot = r.known("spot", word(t, 1))
+            let h = r.hours(word(t, 2))
+            r.b.shops[r.now].from = h.0
+            r.b.shops[r.now].to = h.1
+        }
+        "item" => {
+            // item KEY PRICE | it | en | it text | en text
+            let part = t.split("|")
+            if part.len() != 5 { r.fault("item KEY PRICE | it | en | it text | en text"); return }
+            let q = Item { key: r.fact("got.${word(t, 1)}", true), price: r.whole(word(t, 2)).to_u32() }
+            q.name = r.both("${part[1]}|${part[2]}")
+            q.text = r.both("${part[3]}|${part[4]}")
+            r.b.items.push(q)
+            r.b.shops[r.now].items.n += 1
+        }
+        "only" => if r.b.shops[r.now].items.n > 0 { r.b.items[r.b.items.len() - 1].cond = r.cond(after(t, 1)) } else { r.fault("only follows an item") }
+        "do" => if r.b.shops[r.now].items.n > 0 { r.b.items[r.b.items.len() - 1].deeds = r.effects(after(t, 1)) } else { r.fault("do follows an item") }
+        _ => r.fault("a shop has at, item, only and do, not $t")
+    }
+}
+
+priv fn Reader.in_talk(mut r: Reader, t: str) {
+    if t.starts_with("? ") {
+        // ? it | en -> label [if ...]
+        let k = t.rfind("->") ?? 0
+        if k == 0 { r.fault("a choice leads somewhere: $t"); return }
+        let (to, cond) = part_if(t[k + 2..].trim())
+        let c = Choice { text: r.both(t[2..k].clone()) }
+        if !cond.is_empty() { c.cond = r.cond(cond) }
+        r.jumps.push((r.b.choices.len().to_u32(), true, to.trim()))
+        if !r.asking { r.b.ops.push(.Choose(Span { at: r.b.choices.len().to_u32() })) }
+        r.asking = true
+        r.b.choices.push(c)
+        let last = r.b.ops.len() - 1
+        if r.b.ops[last] is .Choose(s) {
+            r.b.ops[last] = .Choose(Span { at: s.at, n: s.n + 1 })
+            if s.n + 1 > 4 { r.fault("at most four choices") }
+        }
+        return
+    }
+    r.asking = false
+    if t.starts_with(":") {
+        if r.labels.contains_str(t[1..]) { r.fault("label $t twice") }
+        r.labels.insert(t[1..].clone(), r.b.ops.len().to_u32())
+        return
+    }
+    if t.starts_with("! ") {
+        let s = r.effects(t[2..].clone())
+        r.b.ops.push(.Carry(s))
+        return
+    }
+    if t.starts_with("->") {
+        r.jumps.push((r.b.ops.len().to_u32(), false, t[2..].trim()))
+        r.b.ops.push(.Jump(0))
+        return
+    }
+    if t.starts_with("if ") {
+        // if COND -> label
+        let k = t.rfind("->") ?? 0
+        if k == 0 { r.fault("if COND -> label"); return }
+        let c = r.cond(t[3..k].trim())
+        // Jump over the jump when it does not hold.
+        r.b.ops.push(.Unless { cond: c, to: r.b.ops.len().to_u32() + 2 })
+        r.jumps.push((r.b.ops.len().to_u32(), false, t[k + 2..].trim()))
+        r.b.ops.push(.Jump(0))
+        return
+    }
+    let k = t.find(":") ?? 0
+    let key = t[0..k].clone()
+    let who = if key == "you" { YOU } else if key == "note" { NOBODY } else { r.known("person", key) }
+    let x = r.both(t[std.num.min(k + 1, t.len())..].clone())
+    r.b.ops.push(.Say { who, text: x })
+}
+
+/// The end of a block: labels are known only inside their own talk.
+priv fn Reader.close(mut r: Reader) {
+    if r.inside is .Talk {
+        r.b.ops.push(.End)
+        let end = r.b.ops.len().to_u32() - 1
+        for i in 0..r.jumps.len() {
+            let (at, choice, name) = (r.jumps[i].0.to_u64(), r.jumps[i].1, r.jumps[i].2.clone())
+            let to = if name == "end" { end } else { r.labels.lookup_str(name) ?? {
+                r.fault("no label $name")
+                end
+            } }
+            if choice { r.b.choices[at].to = to } else { r.b.ops[at] = .Jump(to) }
+        }
+        r.jumps.clear()
+        r.labels.clear()
+    }
+    r.asking = false
+    r.inside = .Nothing
+}
+
+priv fn Reader.cond(mut r: Reader, s: str) -> Span {
+    let at = r.b.terms.len().to_u32()
+    for p in s.split("&") {
+        let t = p.trim()
+        let q = Term {}
+        if t.starts_with("!") {
+            q.not = true
+            t = t[1..].trim()
+        }
+        match word(t, 0) {
+            "near" => { q.ask = .Near; q.a = if word(t, 1) == "parcel" { NOBODY } else { r.known("spot", word(t, 1)) } }
+            "hour" => {
+                let h = r.hours(word(t, 1))
+                q.ask = .Hour
+                q.lo = h.0.to_i32()
+                q.hi = h.1.to_i32()
+            }
+            "night" => q.ask = .Night
+            "rain" => q.ask = .Rain
+            "car" => { q.ask = .Mode; q.a = MODE_CAR }
+            "foot" => { q.ask = .Mode; q.a = MODE_FOOT }
+            "bike" => { q.ask = .Mode; q.a = MODE_BIKE }
+            "tram" => { q.ask = .Mode; q.a = MODE_TRAM }
+            "done" if !word(t, 1).is_empty() => { q.a = r.fact("q.${r.quest_key(word(t, 1))}", false); q.lo = DONE }
+            "on" => { q.a = r.fact("q.${r.quest_key(word(t, 1))}", false); q.hi = DONE - 1 }
+            _ => {
+                let (name, lo, hi) = r.compare(t)
+                q.lo = lo
+                q.hi = hi
+                if name == "money" { q.ask = .Money } else { q.a = r.fact(name, false) }
+            }
+        }
+        r.b.terms.push(q)
+    }
+    Span { at, n: r.b.terms.len().to_u32() - at }
+}
+
+priv fn Reader.quest_key(mut r: Reader, key: str) -> str {
+    let _ = r.known("quest", key)
+    key.clone()
+}
+
+/// "name", "name=3", "name>=3", "name<3".
+priv fn Reader.compare(mut r: Reader, t: str) -> (str, i32, i32) {
+    for (sign, kind) in [(">=", 0u8), ("<", 1u8), ("=", 2u8)] {
+        let k = t.find(sign) ?? t.len()
+        if k == t.len() { continue }
+        let n = r.whole(t[k + sign.len()..].trim())
+        let name = t[0..k].trim()
+        return match kind { 0 => (name, n, 0x7fff_ffff), 1 => (name, -0x7fff_ffff, n - 1), _ => (name, n, n) }
+    }
+    (t.trim(), 1, 0x7fff_ffff)
+}
+
+priv fn Reader.effects(mut r: Reader, s: str) -> Span {
+    let at = r.b.deeds.len().to_u32()
+    for p in s.split("&") {
+        let t = p.trim()
+        let w = word(t, 1)
+        let d = match word(t, 0) {
+            "set" => Deed { a: r.fact(w, true), n: 1 }
+            "clear" => Deed { a: r.fact(w, true) }
+            "money" => Deed { what: .Money, n: r.whole(w) }
+            "mood" => Deed { what: .Add, a: r.fact("mood.$w", true), n: r.whole(word(t, 2)) }
+            "page" => Deed { what: .Page, a: r.known("page", w) }
+            "mark" => Deed { what: .Mark, a: r.known("spot", w) }
+            "quest" => Deed { what: .Quest, a: r.known("quest", w) }
+            "next" => Deed { what: .Next, a: r.known("quest", w) }
+            "drop" => Deed { what: .Drop, a: r.known("quest", w) }
+            "shop" => Deed { what: .Shop, a: r.known("shop", w) }
+            "go" => Deed { what: .Go, a: r.known("spot", w) }
+            "time" => Deed { what: .Time, n: r.clock(w).to_i32() }
+            "sleep" => Deed { what: .Sleep }
+            "wait" => Deed { what: .Wait, n: r.whole(w) }
+            "job" => Deed { what: .Job, n: r.whole(w) }
+            "sky" => Deed { what: .Sky, n: r.whole(w) }
+            "wear" => Deed { what: .Wear, n: r.whole(w) }
+            "parcel" => Deed { what: .Parcel, a: match w { "foot" => MODE_FOOT, "bike" => MODE_BIKE, "car" => MODE_CAR, _ => { r.fault("parcel foot, bike or car"); 0u32 } } }
+            _ => {
+                let k = t.find("=") ?? t.len()
+                let plus = t.find("+") ?? t.len()
+                if k < t.len() { Deed { a: r.fact(t[0..k].trim(), true), n: r.whole(t[k + 1..].trim()) } }
+                else if plus < t.len() { Deed { what: .Add, a: r.fact(t[0..plus].trim(), true), n: r.whole(t[plus + 1..].trim()) } }
+                else { r.fault("unknown effect $t"); Deed {} }
+            }
+        }
+        r.b.deeds.push(d)
+    }
+    Span { at, n: r.b.deeds.len().to_u32() - at }
+}
+
+/// Facts that the program itself writes; the stories may read them.
+const GIVEN: [str; 27] = [
+    "carry", "torets", "parcels", "sights", "tastes", "days", "won.1", "won.2", "won.3", "won.4", "won.5", "won.6", "won.7", "won.8", "won.9", "won.10", "won.11", "won.12", "own.1", "own.2", "own.3", "fares", "rode.tram", "rode.bike", "slept", "late", "fast",
+]
+
+/// Whether everything that is asked for can ever be true.
+priv fn Reader.settle(mut r: Reader) {
+    for g in GIVEN { let _ = r.fact(g.clone(), true) }
+    for i in 0..r.b.torets.len() { let _ = r.fact("toret.$i", true) }
+    for i in 0..r.b.facts.len() { if r.b.read[i] && !r.b.written[i] { r.b.faults.push("nothing ever sets ${r.b.facts[i]}") } }
+}
+
+// How the player gets about, as the stories ask for it.
+pub const MODE_CAR: u32 = 0
+pub const MODE_FOOT: u32 = 1
+pub const MODE_BIKE: u32 = 2
+pub const MODE_TRAM: u32 = 3
+/// The value of a quest that is over.
+pub const DONE: i32 = 100

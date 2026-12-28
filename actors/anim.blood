@@ -91,16 +91,19 @@ pub const HAND: [u64; 2] = [9, 32]
 @derive(Copy)
 struct Key { at: u64, t: f32, size: f32 }
 
-priv fn Clips.key(c: Clips, id: u32, phase: f32, pelvis: f32) -> Key {
+fn Clips.key(c: Clips, id: u32, phase: f32, pelvis: f32) -> Key {
     let k = c.clips[id.to_u64()]
     let at = (phase - phase.floor()) * (k.frames - 1).to_f32()
     let f = std.num.min(at.to_u32(), k.frames - 2)
     Key { at: (k.first + f).to_u64(), t: at - f.to_f32(), size: pelvis / k.pelvis }
 }
 
-priv fn Clips.turn(c: Clips, k: Key, j: u64) -> math.Quat { unquant(c.rot[k.at * JOINTS + j]).nlerp(unquant(c.rot[(k.at + 1) * JOINTS + j]), k.t) }
+fn Clips.turn(c: Clips, k: Key, j: u64) -> math.Quat { unquant(c.rot[k.at * JOINTS + j]).nlerp(unquant(c.rot[(k.at + 1) * JOINTS + j]), k.t) }
 
-priv fn Clips.hips(c: Clips, k: Key) -> math.Vec3 { c.root[k.at].pelvis.lerp(c.root[k.at + 1].pelvis, k.t).scale(k.size) }
+fn Clips.hips(c: Clips, k: Key) -> math.Vec3 { c.root[k.at].pelvis.lerp(c.root[k.at + 1].pelvis, k.t).scale(k.size) }
+
+/// Metres of the hips above the ground in a clip, for a body of this skeleton.
+pub fn Clips.hip_height(c: Clips, clip: u32, phase: f32, s: Skeleton) -> f32 { c.hips(c.key(clip, phase, s.pelvis)).y }
 
 /// Joint matrices for skinning: `v' = sum(weight * out[joint] * v)`. The body stays over its own origin; move the
 /// instance by `Clip.speed`. Without `fingers` they keep their place at rest in the hand. `grip` gets both hands.

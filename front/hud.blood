@@ -61,26 +61,32 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.clip = Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }
     let r = Rect { x: edge_x / k + 48.0, y: edge_y / k + 48.0, w: p.w - edge_x / k * 2.0 - 96.0, h: p.h - edge_y / k * 2.0 - 96.0 }
     let base = p.alpha
-    p.alpha = base * m.shown[SHOW_SPEED]
+    p.alpha = base * m.shown[SHOW_SPEED] * (if v.afoot { 0.0f32 } else { 1.0f32 })
     if p.alpha > 0.004 { speed_cluster(mut p, mut m, s, h, r) }
     p.alpha = base * m.shown[SHOW_MAP]
     if p.alpha > 0.004 { minimap(mut p, mut m, city, v, r) }
     p.alpha = base * m.shown[SHOW_TURN]
     if p.alpha > 0.004 { next_turn(mut p, city, s, h, r) }
     p.alpha = base * m.shown[SHOW_OBJ]
-    if p.alpha > 0.004 { objective(mut p, s, h, r, age[0], m.still) }
+    if p.alpha > 0.004 { objective(mut p, s, h, v.tale.goal, r, age[0], m.still) }
     p.alpha = base * m.shown[SHOW_TIMER]
     if p.alpha > 0.004 { timer(mut p, h, r) }
     p.alpha = base * m.shown[SHOW_HEAT]
     if p.alpha > 0.004 { heat_row(mut p, m, s, h, r) }
     p.alpha = base * m.shown[SHOW_RADIO]
     if p.alpha > 0.004 { radio(mut p, h, r) }
-    p.alpha = base * m.shown[SHOW_DAMAGE]
+    p.alpha = base * m.shown[SHOW_DAMAGE] * (if v.afoot { 0.0f32 } else { 1.0f32 })
     if p.alpha > 0.004 { damage(mut p, h, r) }
     p.alpha = base * m.shown[SHOW_NOTE]
-    if p.alpha > 0.004 { toast(mut p, v.note, r) }
+    if p.alpha > 0.004 { toast(mut p, v.note, v.tale.news, r) }
     p.alpha = base * m.shown[SHOW_PROMPT]
     if p.alpha > 0.004 { prompt(mut p, s, h, r, dev, v.line != 0) }
+    p.alpha = base * v.reach.shown
+    if p.alpha > 0.004 { within(mut p, s, v.reach, r, dev, v.line != 0) }
+    p.alpha = base * v.tip_shown * (1.0 - v.dress)
+    if p.alpha > 0.004 { tip(mut p, v, r, dev) }
+    p.alpha = base * v.dress
+    if p.alpha > 0.004 { wardrobe(mut p, s, v, r, dev) }
     p.alpha = base
     if s.set.get(SET_HUD) != 0 || h.drift > 0.0 { flair(mut p, h, r) }
     if h.caption != 0 && s.set.on(SET_CAPTIONS) { caption(mut p, h, r) }
@@ -307,28 +313,34 @@ priv fn next_turn(mut p: Pen, city: CityMap, s: UiState, h: Hud, r: Rect) {
     p.buf = move b
 }
 
-priv fn objective(mut p: Pen, s: UiState, h: Hud, r: Rect, age: f32, still: bool) {
-    // Two lines when new; after five seconds only the distance stays with a short line.
+/// The text of string `id`, where the stories have a text of their own for one of them.
+priv fn say_goal(p: Pen, mut b: std.bytes.Bytes, id: u16, goal: str) { if id == S_TALE_GOAL { b.push_str(goal) } else { p.say(mut b, id) } }
+
+priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, r: Rect, age: f32, still: bool) {
+    // Up to three lines when new; after five seconds only the distance stays with a short line.
     let open = if still { if age < 5.0 { 1.0 } else { 0.0 } } else { 1.0 - ease((age - 5.0) / 0.4) }
     let w: f32 = 460.0
-    let long = p.height_of(h.objective, w - 60.0, T_BODY)
-    let two = std.f32.min(long, p.lead(T_BODY) * 2.0)
+    let words = p.take_buf()
+    say_goal(p, mut words, h.objective, goal)
+    let two = std.f32.min(p.block_height(words, w - 60.0, T_BODY), p.lead(T_BODY) * 3.0)
     let one = p.lead(T_LABEL)
     let tall = 26.0 + one + (two - one) * open + p.lead(T_LABEL) * open
     p.round_rect(Rect { x: r.x, y: r.y, w, h: tall }, 2.0, plate(p))
     p.rect(r.x + 20.0, r.y + 14.0, 3.0, tall - 28.0, p.pal.accent)
-    let b = p.take_buf()
+    let b = std.mem.replace(mut p.spare, std.bytes.Bytes.new())
+    b.clear()
     if h.target_m >= 0.0 { push_distance(mut b, h.target_m, s.set.get(SET_UNITS) == 1, p.lang) }
     let keep = p.alpha
     let old = p.clip_to(Rect { x: r.x, y: r.y, w, h: tall })
     let ly = r.y + 13.0 + p.lead(T_LABEL) * 0.74
     let dw = p.raw(b, r.x + w - 20.0, ly, Face { tabular: true, ..T_LABEL }, CALCE, RIGHT)
-    p.buf = move b
+    p.spare = move b
     p.alpha = keep * std.f32.max(open * 2.0 - 1.0, 0.0)
     let _ = p.text(S_HUD_TARGET, r.x + 38.0, ly, T_LABEL, PIETRA, LEFT)
-    if open > 0.01 { let _ = p.block_of(h.objective, r.x + 38.0, ly + p.lead(T_BODY), w - 60.0, T_BODY, CALCE, LEFT, 2) }
+    if open > 0.01 { let _ = p.block(words, r.x + 38.0, ly + p.lead(T_BODY), w - 60.0, T_BODY, CALCE, LEFT, 3) }
     p.alpha = keep * std.f32.max(1.0 - open * 2.0, 0.0)
-    if open < 0.99 { short_line(mut p, h.objective, r.x + 38.0, ly, w - 76.0 - dw) }
+    p.buf = move words
+    if open < 0.99 { short_line(mut p, h.objective, goal, r.x + 38.0, ly, w - 76.0 - dw) }
     p.alpha = keep
     p.unclip(old)
 }
@@ -336,9 +348,9 @@ priv fn objective(mut p: Pen, s: UiState, h: Hud, r: Rect, age: f32, still: bool
 const ELLIPSIS: [u8; 3] = [0xE2, 0x80, 0xA6]
 
 /// One line, cut at a word with an ellipsis when it is too long.
-priv fn short_line(mut p: Pen, id: u16, x: f32, y: f32, max: f32) {
+priv fn short_line(mut p: Pen, id: u16, goal: str, x: f32, y: f32, max: f32) {
     let b = p.take_buf()
-    p.say(mut b, id)
+    say_goal(p, mut b, id, goal)
     if p.wide_raw(T_LABEL, b) > max {
         let dots = p.wide_raw(T_LABEL, ELLIPSIS)
         p.pack.wrap(T_LABEL, b, max - dots, mut p.lines)
@@ -416,12 +428,12 @@ priv fn damage(mut p: Pen, h: Hud, r: Rect) {
     p.stroke(CALCE, 2.0, false)
 }
 
-priv fn toast(mut p: Pen, n: Note, r: Rect) {
+priv fn toast(mut p: Pen, n: Note, news: str, r: Rect) {
     if n.text == 0 { return }
     let b = p.take_buf()
     let c = std.mem.replace(mut p.spare, std.bytes.Bytes.new())
     c.clear()
-    if n.insert != 0 { p.say(mut c, n.insert) } else { push_money(mut c, n.amount, p.lang) }
+    if n.tale != 0 { c.push_str(news) } else if n.insert != 0 { p.say(mut c, n.insert) } else { push_money(mut c, n.amount, p.lang) }
     push_with(mut b, p.pack.string(n.text, p.lang), c)
     p.spare = move c
     let w = std.f32.min(p.wide_raw(T_BODY, b) + 58.0, 560.0)
@@ -447,6 +459,64 @@ priv fn prompt(mut p: Pen, s: UiState, h: Hud, r: Rect, dev: u8, talking: bool) 
     let g = p.symbol(dev, code, x + 22.0, y + 31.0, size, CALCE)
     let _ = p.text(h.prompt, x + 22.0 + g + 18.0, y + 31.0 + p.cap(T_BODY) * 0.5, T_BODY, CALCE, LEFT)
     if h.hold > 0.0 { p.rect(x, y + 59.0, w * h.hold.clamp(0.0, 1.0), 3.0, p.pal.accent) }
+}
+
+/// A line of help at the top, where it hides neither the person nor the way.
+priv fn tip(mut p: Pen, v: View, r: Rect, dev: u8) {
+    let gw = p.symbol_width(dev, v.tip_code, 34.0)
+    let w = gw + p.wide_raw(T_BODY, v.tip.b[0..v.tip.n]) + 58.0
+    let x = r.x + (r.w - w) * 0.5
+    p.round_rect(Rect { x, y: r.y, w, h: 56.0 }, 3.0, plate(p))
+    let g = p.symbol(dev, v.tip_code, x + 20.0, r.y + 28.0, 34.0, CALCE)
+    let _ = p.raw(v.tip.b[0..v.tip.n], x + 20.0 + g + 16.0, r.y + 28.0 + p.cap(T_BODY) * 0.5, T_BODY, CALCE, LEFT)
+}
+
+/// Clothes: one after the other, a mark for each, and the key that is done with it.
+priv fn wardrobe(mut p: Pen, s: UiState, v: View, r: Rect, dev: u8) {
+    let w: f32 = 640.0
+    let h: f32 = 132.0
+    let (x, y) = (r.x + (r.w - w) * 0.5, r.bottom() - h)
+    p.round_rect(Rect { x, y, w, h }, 3.0, plate(p))
+    let mid = y + 40.0
+    let _ = p.symbol(dev, s.binds.get(ACT_LEFT, dev), x + 22.0, mid, 36.0, CALCE)
+    let rw = p.symbol_width(dev, s.binds.get(ACT_RIGHT, dev), 36.0)
+    let _ = p.symbol(dev, s.binds.get(ACT_RIGHT, dev), x + w - 22.0 - rw, mid, 36.0, CALCE)
+    let _ = p.raw(v.dress_name.b[0..v.dress_name.n], x + w * 0.5, mid + p.cap(T_BODY) * 0.5, T_BODY, CALCE, CENTRE)
+    let step = (w - 160.0) / std.f32.max(v.dress_of.to_f32(), 1.0)
+    for i in 0..v.dress_of { p.rect(x + 80.0 + i.to_f32() * step + 2.0, y + 72.0, step - 4.0, 3.0, if i == v.dress_at { p.pal.accent } else { fade(PIETRA, 0.35) }) }
+    let line = y + 102.0
+    choice(mut p, dev, s.binds.get(ACT_GAS, dev), v.dress_coat, x + 80.0, line)
+    let gw = p.symbol_width(dev, s.binds.get(ACT_USE, dev), 28.0)
+    choice(mut p, dev, s.binds.get(ACT_USE, dev), v.dress_done, x + w - 80.0 - gw - 12.0 - p.wide_raw(T_LABEL, v.dress_done.b[0..v.dress_done.n]), line)
+}
+
+priv fn choice(mut p: Pen, dev: u8, code: u16, words: Words, x: f32, y: f32) {
+    let g = p.symbol(dev, code, x, y, 28.0, CALCE)
+    let _ = p.raw(words.b[0..words.n], x + g + 12.0, y + p.cap(T_LABEL) * 0.5, T_LABEL, PIETRA, LEFT)
+}
+
+/// The key and what it does, close under the thing itself; at the foot of the picture when the thing is out of sight.
+priv fn within(mut p: Pen, s: UiState, q: Within, r: Rect, dev: u8, talking: bool) {
+    let size: f32 = 32.0
+    let code = s.binds.get(ACT_USE, dev)
+    let gw = p.symbol_width(dev, code, size)
+    let verb = p.wide_raw(T_BODY, q.verb.b[0..q.verb.n])
+    let name = if q.name.n > 0 { p.wide_raw(T_LABEL, q.name.b[0..q.name.n]) + 16.0 } else { 0.0 }
+    let w = 16.0 + gw + 14.0 + verb + name + 20.0
+    let h: f32 = 50.0
+    let rise = 10.0 * (1.0 - ease(q.age / 0.18))
+    let (x, y) = if q.floats && q.seen { ((q.x * p.w - w * 0.5).clamp(r.x, r.right() - w), (q.y * p.h + 26.0 + rise).clamp(r.y, r.bottom() - h)) } else { (r.x + (r.w - w) * 0.5, r.bottom() - (if talking { 250.0f32 } else { 50.0f32 }) + rise) }
+    if q.floats && q.seen {
+        let (cx, cy) = (q.x * p.w, q.y * p.h)
+        p.disc(cx, cy, 7.0, fade(NOTTE, 0.55))
+        p.disc(cx, cy, 4.0, CALCE)
+    }
+    p.round_rect(Rect { x, y, w, h }, 3.0, plate(p))
+    p.rect(x, y + h - 2.0, w, 2.0, fade(p.pal.accent, 0.85))
+    let line = y + h * 0.5 + p.cap(T_BODY) * 0.5 - 1.0
+    let g = p.symbol(dev, code, x + 16.0, y + h * 0.5 - 1.0, size, CALCE)
+    let _ = p.raw(q.verb.b[0..q.verb.n], x + 16.0 + g + 14.0, line, T_BODY, CALCE, LEFT)
+    if q.name.n > 0 { let _ = p.raw(q.name.b[0..q.name.n], x + 16.0 + g + 14.0 + verb + 16.0, line, T_LABEL, PIETRA, LEFT) }
 }
 
 /// Marks every 15 degrees and the four letters, over 90 degrees of view.

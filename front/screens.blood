@@ -62,16 +62,25 @@ priv fn draw_pause(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
     let base = title_at(mut p, S_PAUSED)
     // As many rows as are shown must fit, with their hint, above the bar.
     let foot = p.h - bar_height(mut p, dev, HELP_MENU)
-    let step = std.f32.min(24.0 + 32.0 * p.ts, (foot - base - 60.0 - p.lead(T_LABEL)) / (if s.flow.mission { 9.6f32 } else { 7.6f32 }))
+    let step = std.f32.min(24.0 + 32.0 * p.ts, (foot - base - 60.0 - p.lead(T_LABEL)) / (if s.flow.mission { 10.6f32 } else { 8.6f32 }))
     let end = menu(mut p, mut m, s, v.know, PAUSE_LABELS, MARGIN, base + 88.0, step)
     let _ = p.block_of(PAUSE_HINTS[s.item().to_u64()], MARGIN + 34.0, end + 6.0 + p.cap(T_LABEL), 520.0 + 160.0 * (p.ts - 1.0), T_LABEL, PIETRA, LEFT, 3)
+    if s.afoot && !s.flow.mission {
+        let y = foot - 58.0
+        let words = Words.of(if s.set.get(SET_LANG) == 1 { "Change clothes" } else { "Cambia vestiti" })
+        let tw = p.wide_raw(T_BODY, words.b[0..words.n])
+        let gw = p.symbol_width(dev, s.binds.get(ACT_RIGHT, dev), 34.0)
+        let x = p.w - MARGIN - tw - gw - 16.0
+        let _ = p.symbol(dev, s.binds.get(ACT_RIGHT, dev), x, y, 34.0, CALCE)
+        let _ = p.raw(words.b[0..words.n], x + gw + 16.0, y + p.cap(T_BODY) * 0.5, T_BODY, CALCE, LEFT)
+    }
     // What the player was doing, on the right.
     if s.flow.mission && p.w > 1500.0 {
         let x = p.w - MARGIN - 560.0
         let id = mission_text(s.mission, 0)
         p.double_rule(x - 34.0, MARGIN + 6.0, 170.0, fade(PIETRA, 0.4))
         let y = p.block_of(id, x, MARGIN + p.cap(T_CARD) + 6.0, 560.0, T_CARD, CALCE, LEFT, 2)
-        if v.hud.objective != 0 { let _ = p.block_of(v.hud.objective, x, y + 6.0, 560.0, T_BODY, PIETRA, LEFT, 3) }
+        if v.hud.objective != 0 && v.hud.objective != S_TALE_GOAL { let _ = p.block_of(v.hud.objective, x, y + 6.0, 560.0, T_BODY, PIETRA, LEFT, 3) }
     }
     bottom_bar(mut p, dev, HELP_MENU)
 }
@@ -491,6 +500,7 @@ priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
             let a = l.place(k.place_at[i.to_u64()])
             place_mark(mut p, a.x, a.y, (k.places >> i) & 1 == 1, s.map_tab == MAP_PLACES && s.item() == i)
         }
+        tale_marks(mut p, l, v, free)
     }
     if s.filters & 1 != 0 || s.map_tab <= MAP_JOBS {
         // The page that is open shows its own marks; the others show the missions.

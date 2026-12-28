@@ -3,9 +3,9 @@
 namespace front
 
 @derive(Copy, Eq, Hash, Show)
-pub enum Screen { Boot, FirstRun, Title, Main, Slots, Load, Drive, Pause, Map, Brief, Countdown, Results, Garage, Settings, Photo, Credits, Quit }
+pub enum Screen { Boot, FirstRun, Title, Main, Slots, Load, Drive, Pause, Map, Brief, Countdown, Results, Garage, Settings, Photo, Credits, Quit, Talk, Journal, Shop }
 
-pub const SCREENS: u8 = 17
+pub const SCREENS: u8 = 20
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Modal { None, PadLost, FocusLost, SaveFailed, LoadFailed, Overwrite, KeepVideo, Bind, Swap }
@@ -96,19 +96,19 @@ priv fn just(f: Flow) -> Option<Next> { .Some(Next { f, fx: 0 }) }
 
 priv fn with(f: Flow, fx: u32) -> Option<Next> { .Some(Next { f, fx }) }
 
-/// The simulation runs only here. Menus, photo mode and dialogs freeze it.
-pub fn Flow.ticks(f: Flow) -> bool { f.modal is .None && f.screen is .Drive | .Countdown }
+/// The simulation runs only here. Menus, photo mode and dialogs freeze it; a talk happens in the living street.
+pub fn Flow.ticks(f: Flow) -> bool { f.modal is .None && f.screen is .Drive | .Countdown | .Talk }
 
 /// The car obeys the player here.
-pub fn Flow.driving(f: Flow) -> bool { f.ticks() }
+pub fn Flow.driving(f: Flow) -> bool { f.ticks() && !(f.screen is .Talk) }
 
 /// A screen may be opened from here.
 pub fn can_open(from: Screen, to: Screen) -> bool {
     match from {
         .Title => to is .Main | .Settings
         .Main => to is .Slots | .Map | .Garage | .Settings | .Credits | .Quit
-        .Drive => to is .Map | .Photo | .Brief
-        .Pause => to is .Map | .Garage | .Settings | .Photo | .Quit
+        .Drive => to is .Map | .Photo | .Brief | .Talk | .Journal | .Shop
+        .Pause => to is .Map | .Journal | .Garage | .Settings | .Photo | .Quit
         .Map => to is .Brief
         _ => false
     }
@@ -170,7 +170,7 @@ pub fn Flow.step(f: Flow, e: Ev) -> Option<Next> {
         // Menus are still already; only a moving car needs the message.
         .FocusLost => return if f.ticks() { just(ask(f, .FocusLost)) } else { .None }
         // Over the road the player presses a button first, so the car never sets off by surprise.
-        .PadFound => return if f.modal is .PadLost && !(f.screen is .Drive | .Countdown) { just(close(f)) } else { .None }
+        .PadFound => return if f.modal is .PadLost && !(f.screen is .Drive | .Countdown | .Talk) { just(close(f)) } else { .None }
         .LoadDone => return if f.screen is .Load {
             let g = root(Flow { world: true, ..f }, .Drive)
             if f.aim is .Mission { with(Flow { aim: .Drive, mission: true, ..root(g, .Countdown) }, FX_MISSION) } else { just(g) }
@@ -202,7 +202,9 @@ pub fn Flow.step(f: Flow, e: Ev) -> Option<Next> {
         .Back => if f.depth > 0 { just(pop(f)) } else { .None }
         .PauseKey => match f.screen {
             .Drive | .Countdown => just(push(f, .Pause))
-            .Pause | .Map | .Garage | .Settings | .Photo | .Quit | .Brief => if f.world { just(root(f, if f.back[0] is .Countdown { .Countdown } else { .Drive })) } else { .None }
+            // The talk waits below; its place on the way back goes to the pause screen.
+            .Talk => just(Flow { screen: .Pause, ..f })
+            .Pause | .Journal | .Shop | .Map | .Garage | .Settings | .Photo | .Quit | .Brief => if f.world { just(root(f, if f.back[0] is .Countdown { .Countdown } else { .Drive })) } else { .None }
             _ => .None
         }
         .Start => if f.screen is .Main | .Slots || f.screen is .Garage && !f.world { with(Flow { aim: .Drive, ..root(f, .Load) }, FX_LOAD) } else { .None }

@@ -37,7 +37,18 @@ pub struct Know {
     pub colours: [u8; 4] = [1, 1, 1, 1]
     pub paint_price: u32 = 0
     pub repair_price: u32 = 0
+    /// Answers that the talk offers, lines on each page of the journal, goods on the counter and one bit for each that can be bought.
+    pub answers: u8 = 0
+    pub leaves: [u8; 3] = [0; 3]
+    pub goods: u8 = 0
+    pub wanted: u32 = 0
+    /// Nobody sits in the car: the radio buttons open the journal.
+    pub on_foot: bool = false
 }
+
+pub const BOOK_NOW: u8 = 0
+pub const BOOK_PAGES: u8 = 1
+pub const BOOK_PURSE: u8 = 2
 
 @derive(Copy, Eq)
 pub enum UiEvent {
@@ -79,6 +90,13 @@ pub const SND_COUNT: u8 = 5
 pub const SND_GO: u8 = 6
 pub const SND_SHUTTER: u8 = 7
 
+/// `Fx.Story`: go on or answer, walk away, buy, close the counter, follow.
+pub const TALK_ANSWER: u8 = 1
+pub const TALK_LEAVE: u8 = 2
+pub const TALK_BUY: u8 = 3
+pub const TALK_SHUT: u8 = 4
+pub const TALK_FOLLOW: u8 = 6
+
 /// Work for the game, in the order it must be done.
 @derive(Copy, Eq)
 pub enum Fx {
@@ -105,6 +123,10 @@ pub enum Fx {
     Camera
     Radio(i8)
     Shoot
+    /// Change clothes, on foot.
+    Dress
+    /// STORY_* of the game, and the line of the screen that it is about.
+    Story { what: u8, item: u8 }
     Sound(u8)
 }
 
@@ -113,11 +135,13 @@ pub struct Garage { pub car: u8 = 0, pub paint: [i16; 4] = [0, 3, 4, 5], pub yaw
 
 @derive(Copy)
 pub struct UiState {
+    /// The player is on foot, where clothes can be changed.
+    pub afoot: bool = false
     pub flow: Flow = Flow {}
     pub set: Settings
     pub binds: Binds = Binds {}
     /// The focused item of every screen, by Screen order, and of the open dialog.
-    pub focus: [u8; 17] = [0; 17]
+    pub focus: [u8; 20] = [0; 20]
     pub modal_focus: u8 = 0
     pub tab: u8 = 0
     pub page: u8 = 0
@@ -150,6 +174,9 @@ pub struct UiState {
     pub photo: [i16; 12] = [0; 12]
     pub photo_hidden: bool = false
     pub fast: bool = false
+    pub book_tab: u8 = 0
+    /// How many lines the talk, the pages of the journal and the counter have: `Know` at the last event.
+    rows: [u8; 5] = [0; 5]
 }
 
 pub fn UiState.new(set: Settings, binds: Binds) -> UiState {
@@ -218,9 +245,9 @@ pub fn UiState.crop(s: UiState, w: f32, h: f32) -> Rect {
 const MENU_LABELS: [u16; 7] = [S_MENU_CONTINUE, S_MENU_NEW, S_MENU_MISSIONS, S_MENU_GARAGE, S_MENU_SETTINGS, S_MENU_CREDITS, S_MENU_EXIT]
 const MENU_HINTS: [u16; 7] = [S_HINT_CONTINUE, S_HINT_NEW, S_HINT_MISSIONS, S_HINT_GARAGE, S_HINT_SETTINGS, S_HINT_CREDITS, S_HINT_EXIT]
 
-/// Pause lists nine entries; the two about the running mission are hidden outside one.
-const PAUSE_LABELS: [u16; 9] = [S_MENU_RESUME, S_MENU_RETRY, S_MENU_ABANDON, S_MENU_MAP, S_MENU_MISSIONS, S_MENU_GARAGE, S_MENU_PHOTO, S_MENU_SETTINGS, S_MENU_TITLE]
-const PAUSE_HINTS: [u16; 9] = [S_HINT_RESUME, S_HINT_RETRY, S_HINT_ABANDON, S_HINT_MAP, S_HINT_MISSIONS, S_HINT_GARAGE, S_HINT_PHOTO, S_HINT_SETTINGS, S_HINT_TITLE]
+/// Pause lists ten entries; the two about the running mission are hidden outside one.
+const PAUSE_LABELS: [u16; 10] = [S_MENU_RESUME, S_MENU_RETRY, S_MENU_ABANDON, S_JR_TITLE, S_MENU_MAP, S_MENU_MISSIONS, S_MENU_GARAGE, S_MENU_PHOTO, S_MENU_SETTINGS, S_MENU_TITLE]
+const PAUSE_HINTS: [u16; 10] = [S_HINT_RESUME, S_HINT_RETRY, S_HINT_ABANDON, S_JR_HINT, S_HINT_MAP, S_HINT_MISSIONS, S_HINT_GARAGE, S_HINT_PHOTO, S_HINT_SETTINGS, S_HINT_TITLE]
 
 pub const MAP_MISSIONS: u8 = 0
 pub const MAP_JOBS: u8 = 1
@@ -239,7 +266,10 @@ pub fn item_count(s: UiState) -> u8 {
     match s.flow.screen {
         .Main => 7
         .Slots => 3
-        .Pause => 9
+        .Pause => 10
+        .Talk => s.rows[0]
+        .Journal => s.rows[1 + s.book_tab.to_u64()]
+        .Shop => s.rows[4]
         .Map => MAP_ROWS[s.map_tab.to_u64()]
         .Brief | .Results | .Quit => 2
         .Garage => 4
@@ -256,7 +286,7 @@ pub fn is_enabled(s: UiState, k: Know, item: u8) -> bool {
         .Pause => match item {
             1 | 2 => s.flow.mission
             // Changing cars or missions waits until the running one is over.
-            4 | 5 => !s.flow.mission
+            5 | 6 => !s.flow.mission
             _ => true
         }
         .Map => match s.map_tab {
@@ -264,6 +294,7 @@ pub fn is_enabled(s: UiState, k: Know, item: u8) -> bool {
             MAP_JOBS => k.mission[(MISSIONS + item).to_u64()] != 0
             _ => true
         }
+        .Shop => k.wanted >> item.to_u32() & 1 == 1
         .Garage => item != GAR_REPAIR || k.damage > 0 && s.garage.car == k.drives
         .Settings => if s.tab == TAB_BINDS { true } else {
             let row = first_row(s.tab) + item
@@ -278,7 +309,7 @@ pub fn UiState.item(s: UiState) -> u8 { s.focus[screen_index(s.flow.screen)] }
 pub fn screen_index(c: Screen) -> u64 {
     match c {
         .Boot => 0, .FirstRun => 1, .Title => 2, .Main => 3, .Slots => 4, .Load => 5, .Drive => 6, .Pause => 7, .Map => 8, .Brief => 9, .Countdown => 10
-        .Results => 11, .Garage => 12, .Settings => 13, .Photo => 14, .Credits => 15, .Quit => 16
+        .Results => 11, .Garage => 12, .Settings => 13, .Photo => 14, .Credits => 15, .Quit => 16, .Talk => 17, .Journal => 18, .Shop => 19
     }
 }
 
@@ -320,7 +351,7 @@ priv fn go(mut s: UiState, k: Know, e: Ev, mut fx: Vec<Fx>) -> bool {
             if s.flow.world { put_focus(mut s, if s.mission >= MISSIONS { s.mission - MISSIONS } else { s.mission }) }
         }
         if n.f.screen is .Results { put_focus(mut s, 0) }
-        if deeper && n.f.screen is .Pause | .Brief | .Quit | .Main { put_focus(mut s, 0) }
+        if deeper && n.f.screen is .Pause | .Brief | .Quit | .Main | .Talk | .Shop { put_focus(mut s, 0) }
         if deeper && n.f.screen is .Slots {
             // A new game goes into the first empty slot if there is one.
             s.afresh = false
@@ -451,19 +482,23 @@ priv fn accept(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
                 0 => { let _ = go(mut s, k, .PauseKey, mut fx) }
                 1 => { let _ = go(mut s, k, .Retry, mut fx) }
                 2 => { let _ = go(mut s, k, .Abandon, mut fx) }
-                3 | 4 => {
+                3 => {
+                    open(mut s, k, .Journal, mut fx)
+                    return
+                }
+                4 | 5 => {
                     open(mut s, k, .Map, mut fx)
                     return
                 }
-                5 => {
+                6 => {
                     open(mut s, k, .Garage, mut fx)
                     return
                 }
-                6 => {
+                7 => {
                     open(mut s, k, .Photo, mut fx)
                     return
                 }
-                7 => {
+                8 => {
                     open(mut s, k, .Settings, mut fx)
                     return
                 }
@@ -535,6 +570,19 @@ priv fn accept(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
             fx.push(.Sound(SND_SHUTTER))
         }
         .Credits => s.fast = !s.fast
+        .Talk => {
+            fx.push(.Story { what: TALK_ANSWER, item: i })
+            fx.push(.Sound(SND_MOVE))
+            put_focus(mut s, 0)
+        }
+        .Shop => if s.rows[4] > 0 {
+            fx.push(.Story { what: TALK_BUY, item: i })
+            fx.push(.Sound(SND_OK))
+        }
+        .Journal => if s.book_tab == BOOK_NOW && s.rows[1] > 0 {
+            fx.push(.Story { what: TALK_FOLLOW, item: i })
+            fx.push(.Sound(SND_CHANGE))
+        }
         .Quit => if i == 0 {
             let _ = go(mut s, k, .SaveAndLeave, mut fx)
             fx.push(.Sound(SND_OK))
@@ -574,7 +622,12 @@ priv fn back(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
         s.photo_hidden = false
         return
     }
-    if go(mut s, k, .Back, mut fx) { fx.push(.Sound(SND_BACK)) }
+    let was = s.flow.screen
+    if go(mut s, k, .Back, mut fx) {
+        fx.push(.Sound(SND_BACK))
+        if was is .Talk { fx.push(.Story { what: TALK_LEAVE, item: 0 }) }
+        if was is .Shop { fx.push(.Story { what: TALK_SHUT, item: 0 }) }
+    }
 }
 
 priv fn turn(v: i16, by: i16, n: i16) -> i16 { (v + by + n) % n }
@@ -651,6 +704,10 @@ priv fn change(mut s: UiState, k: Know, by: i16, mut fx: Vec<Fx>) {
             s.photo[i] = if v > r.hi { if r.wrap { r.lo } else { r.hi } } else { if v < r.lo { if r.wrap { r.hi } else { r.lo } } else { v } }
             fx.push(.Sound(SND_CHANGE))
         }
+        .Pause => if s.afoot && !s.flow.mission && go(mut s, k, .PauseKey, mut fx) {
+            fx.push(.Dress)
+            fx.push(.Sound(SND_OK))
+        }
         // Dialogs and choices side by side.
         .Results | .Quit | .Brief => step_focus(mut s, k, by, mut fx)
         .Slots => {
@@ -673,6 +730,8 @@ priv fn step_focus(mut s: UiState, k: Know, by: i16, mut fx: Vec<Fx>) {
         put_focus(mut s, at.to_u8())
         fx.push(.Sound(SND_MOVE))
         if s.flow.screen is .Map { choose_spot(mut s, k) }
+        // The pencil draws the new page.
+        if s.flow.screen is .Journal { s.shown = 0.0 }
     }
 }
 
@@ -685,6 +744,11 @@ priv fn turn_tab(mut s: UiState, k: Know, by: i8, mut fx: Vec<Fx>) {
         .Map => {
             s.map_tab = turn(s.map_tab.to_i16(), by.to_i16(), 4).to_u8()
             put_focus(mut s, 0)
+        }
+        .Journal => {
+            s.book_tab = turn(s.book_tab.to_i16(), by.to_i16(), 3).to_u8()
+            put_focus(mut s, 0)
+            s.shown = 0.0
         }
         .Garage => {
             put_focus(mut s, 0)
@@ -799,6 +863,7 @@ priv fn tick(mut s: UiState, k: Know, dt: f32, pan: PanEvent, mut fx: Vec<Fx>) {
 /// One event. Never fails: an event with no meaning here leaves the state as it was.
 pub fn ui_step(old: UiState, k: Know, e: UiEvent, mut fx: Vec<Fx>) -> UiState {
     let s = old
+    s.rows = [k.answers, k.leaves[0], k.leaves[1], k.leaves[2], k.goods]
     // The dialog takes everything except time and the outside world.
     if !(s.flow.modal is .None) {
         match e {
@@ -839,7 +904,10 @@ pub fn ui_step(old: UiState, k: Know, e: UiEvent, mut fx: Vec<Fx>) -> UiState {
             if s.flow.screen is .Title | .FirstRun | .Results | .Main { accept(mut s, k, mut fx) } else { if go(mut s, k, .PauseKey, mut fx) { fx.push(.Sound(SND_OK)) } }
         }
         .Do(act) => if s.flow.driving() { act_on(mut s, k, act, mut fx) }
-        .Hover { item, .. } => if item < item_count(s) && item != s.item() && is_enabled(s, k, item) { put_focus(mut s, item) }
+        .Hover { item, .. } => if item < item_count(s) && item != s.item() && is_enabled(s, k, item) {
+            put_focus(mut s, item)
+            if s.flow.screen is .Journal { s.shown = 0.0 }
+        }
         .Press { item, part } => press(mut s, k, item, part, mut fx)
         .Wheel(v) => if s.flow.screen is .Map { s.map_span = (s.map_span * (-v * 0.15).exp()).clamp(300.0, 2600.0) } else { step_focus(mut s, k, if v > 0.0 { -1 } else { 1 }, mut fx) }
         _ => ()
@@ -867,6 +935,7 @@ pub const PART_PAD: u8 = 5
 priv fn press(mut s: UiState, k: Know, item: u8, part: u8, mut fx: Vec<Fx>) {
     if part == PART_TAB {
         if s.flow.screen is .Settings && item < TABS { turn_tab(mut s, k, item.to_i8() - s.tab.to_i8(), mut fx) }
+        if s.flow.screen is .Journal && item < 3 { turn_tab(mut s, k, item.to_i8() - s.book_tab.to_i8(), mut fx) }
         if s.flow.screen is .Map && item < 4 { turn_tab(mut s, k, item.to_i8() - s.map_tab.to_i8(), mut fx) }
         return
     }
@@ -895,8 +964,9 @@ priv fn act_on(mut s: UiState, k: Know, act: u8, mut fx: Vec<Fx>) {
         ACT_MAP => if s.flow.screen is .Drive { open(mut s, k, .Map, mut fx) }
         ACT_PHOTO => if s.flow.screen is .Drive { open(mut s, k, .Photo, mut fx) }
         ACT_CAMERA => fx.push(.Camera)
-        ACT_RADIO_PREV => fx.push(.Radio(-1))
-        ACT_RADIO_NEXT => fx.push(.Radio(1))
+        ACT_BOOK => if s.flow.screen is .Drive { open(mut s, k, .Journal, mut fx) }
+        // There is no radio in the street.
+        ACT_RADIO_PREV | ACT_RADIO_NEXT => if k.on_foot { if s.flow.screen is .Drive { open(mut s, k, .Journal, mut fx) } } else { fx.push(.Radio(if act == ACT_RADIO_PREV { -1 } else { 1 })) }
         ACT_USE => if k.near < TASKS && s.flow.screen is .Drive && !s.flow.mission {
             s.mission = k.near
             open(mut s, k, .Brief, mut fx)

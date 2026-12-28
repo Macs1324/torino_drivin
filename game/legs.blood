@@ -1,0 +1,226 @@
+/// The player's side of walking: hands to strides, the camera over the shoulder, prompts for what is within reach, and an autopilot on foot.
+namespace game
+
+/// Follows a line of points on foot, for scripts and tests.
+pub struct Legs {
+    pub on: bool = false
+    pub run: bool = false
+    /// Where to go in the end, and the corners on the way.
+    pub goals: Vec<math.Vec2> = []
+    way: Vec<math.Vec3> = []
+    at: u64 = 0
+    /// Seconds without getting on, and the worst of them.
+    pub stuck: f32 = 0.0
+    pub worst: f32 = 0.0
+    pub done: bool = false
+    last: math.Vec3 = math.Vec3 {}
+    /// Press the key once.
+    pub key: bool = false
+}
+
+pub fn Legs.walk(mut l: Legs, goals: Vec<math.Vec2>, run: bool) {
+    l.goals = goals.clone()
+    l.run = run
+    l.on = goals.len() > 0
+    l.done = false
+    l.way.clear()
+    l.at = 0
+    l.stuck = 0.0
+    l.worst = 0.0
+}
+
+/// One tick of the autopilot on foot.
+pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickInput {
+    let press: u32 = if l.key { contract.BTN_INTERACT } else { 0 }
+    l.key = false
+    let none = contract.TickInput { buttons: contract.BTN_FEET | press }
+    if !l.on { return none }
+    if q.stance != contract.ON_FOOT || !(q.errand is .None) { return none }
+    if l.at >= l.way.len() {
+        if l.goals.is_empty() { l.on = false; l.done = true; return none }
+        let g = l.goals[0]
+        let to = math.Vec3.new(g.x, q.pos.y, g.y)
+        let gone = to.sub(q.pos)
+        let far = gone.x.hypot(gone.z)
+        if far < 0.4 { let _ = l.goals.try_remove(0); return none }
+        // A long way is found piece by piece.
+        let here = if far > 36.0 { q.pos.add(gone.scale(32.0 / far)) } else { to }
+        let g2 = world.ground(w, here.x, here.z, q.pos.y + 1.5)
+        here.y = g2.y
+        let ok = walk.find_way(w, q.pos, here, mut l.way)
+        l.at = 0
+        if far <= 36.0 && ok { let _ = l.goals.try_remove(0) } else if l.way.is_empty() { l.stuck += 1.0; l.worst = std.f32.max(l.worst, l.stuck); if l.stuck > 8.0 { l.on = false }; return none }
+    }
+    let to = l.way[l.at].sub(q.pos)
+    let far = to.x.hypot(to.z)
+    let last = l.at + 1 == l.way.len()
+    if far < (if last { 0.18 } else { 0.35 }) { l.at += 1; return none }
+    if flat_gap(q.pos, l.last) > 0.25 { l.last = q.pos; l.stuck = 0.0 } else { l.stuck += walk.DT; l.worst = std.f32.max(l.worst, l.stuck) }
+    // Somebody or something new stands there: look for another way.
+    if l.stuck > 1.6 && l.stuck % 1.6 < walk.DT { let _ = l.goals.insert(0, math.Vec2.new(l.way[l.way.len() - 1].x, l.way[l.way.len() - 1].z)) catch { _ => () }; l.way.clear(); l.at = 0; return contract.with_stride(none, contract.Stride { heading: walk.heading_of(to) + 1.9, push: 0.7 }) }
+    let push = if last { std.f32.min(0.35 + far, 1.0) } else { 1.0 }
+    contract.with_stride(contract.TickInput { buttons: press | (if l.run && far > 2.0 { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: walk.heading_of(to), push })
+}
+
+/// The hands of somebody on foot, for one tick.
+fn Game.feet(mut g: Game) -> contract.TickInput {
+    let set = g.f.ui.set
+    let raw = g.f.input.ask(g.f.ui.binds, set)
+    if g.dressing {
+        // Both hands are busy with buttons.
+        let s = g.f.input.stride(g.f.ui.binds, set, 0.0)
+        let hand: i32 = if s.push < 0.5 { 0 } else if s.heading.sin() > 0.5 { 1 } else if s.heading.sin() < -0.5 { -1 } else { 2 }
+        let use = raw.buttons & contract.BTN_INTERACT != 0
+        g.hurry = hand != 0 || use
+        if g.opening < 0.0 {
+            if hand.abs() == 1 && g.dress_hand == 0 { g.try_on(hand, 0) }
+            if hand == 2 && g.dress_hand == 0 { g.try_on(0, 1) }
+            g.dress_hand = hand
+            if use && !g.dress_use { g.dress(false) }
+            g.dress_use = use
+        }
+        return contract.TickInput { buttons: contract.BTN_FEET }
+    }
+    let keep = raw.buttons & (contract.BTN_INTERACT | contract.BTN_HORN)
+    if g.f.input.runs(g.f.ui.binds) { keep = keep | contract.BTN_RUN }
+    if g.stroll.eyes { keep = keep | contract.BTN_EYES }
+    let s = g.f.input.stride(g.f.ui.binds, set, g.stroll.yaw)
+    g.hurry = s.push > 0.3
+    contract.with_stride(contract.TickInput { buttons: keep }, s)
+}
+
+/// The camera on foot, and the move between it and the driver's.
+fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bool) -> contract.Camera {
+    let (was, now) = (g.town.was.walker, g.town.now.walker)
+    if g.drove { g.drove = false; if g.rig_fresh { g.stroll.snap() } else { let last = g.cam; g.stroll.snap(); g.stroll.yaw_from(last); g.stroll.leave(last) } }
+    else if g.rig_fresh { g.stroll.snap() }
+    if !live && !g.rig_fresh { return g.cam }
+    if g.dressing {
+        // From the front and a little from the side, turning slowly.
+        let from = front.heading_of(now.pose.rot) + 0.42 + (g.dress_s * 0.35).sin() * 0.4
+        let foot = now.pose.pos
+        let out = math.Vec3.new(from.sin(), 0.0, -from.cos())
+        let far = 3.5 * g.town.probe.sweep(foot.add(math.Vec3.new(0.0, 1.2, 0.0)), foot.add(out.scale(3.5)).add(math.Vec3.new(0.0, 1.2, 0.0)), 0.17)
+        let pos = foot.add(out.scale(far)).add(math.Vec3.new(0.0, 1.15, 0.0))
+        let rot = math.Quat.from_rotation_y(-(from + std.f32.PI)).mul(math.Quat.from_rotation_x(-0.05))
+        g.stroll.solid = 1.0
+        return g.stroll.settle(contract.Camera { pose: contract.Pose { pos, rot }, vfov: 38.0, near: 0.06, cut: g.rig_fresh }, 0.9, dt)
+    }
+    let head = if g.scenery.figure.shown { g.scenery.figure.head } else { now.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)) }
+    front.stroll_step(mut g.stroll, mut g.town.probe, was, now, head, alpha, look, g.f.ui.set, g.f.input.device == front.DEV_KEYS, dt)
+}
+
+/// What the key does now, for the display: written in the language of the player, with the place of the thing on the screen.
+fn Game.within_reach(mut g: Game, dt: f32) {
+    let w = g.town.now.walker
+    let q = w.reach
+    let r = g.v.reach
+    let on = g.f.ui.flow.screen is .Drive && !g.town.sim.drives() && g.town.sim.life.door.stage is .None && (q.id != 0 || w.stance == contract.IN_SEAT && !w.leaving && w.since > walk.SIT_DOWN)
+    if on {
+        let english = g.f.ui.set.get(front.SET_LANG) == 1
+        let (verb, name) = if q.id != 0 { words_of(q, english) } else { let u = word(1); (if english { u.1 } else { u.0 }, "") }
+        if q.id != r.id || !r.on { r.age = 0.0 }
+        r.id = q.id
+        r.on = true
+        r.verb = front.Words.of(verb)
+        r.name = front.Words.of(name)
+        r.floats = q.id != 0
+        r.at = q.at
+    } else { r.on = false }
+    r.age += dt
+    r.shown += ((if r.on { 1.0f32 } else { 0.0f32 }) - r.shown) * front.decay(dt, 0.06)
+    if r.floats {
+        // From the world to the picture: the thing's place in the camera, and what of it falls on the lens.
+        let c = g.cam
+        let p = c.pose.rot.conjugate().mul_vec3(r.at.sub(c.pose.pos))
+        let k = 1.0 / (c.vfov * 0.5 * 0.017453292).tan()
+        let aspect = g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0)
+        r.seen = p.z < -0.2
+        if r.seen {
+            let x = 0.5 + 0.5 * p.x / -p.z * k / aspect
+            let y = 0.5 - 0.5 * p.y / -p.z * k
+            r.seen = x > 0.03 && x < 0.97 && y > 0.06 && y < 0.94
+            if r.seen { r.x = x; r.y = y }
+        }
+    }
+    g.v.reach = r
+}
+
+/// Facts about the person for `assert`, `wait` and `dump`.
+fn Game.foot_facts(g: Game, mut out: Vec<Fact>) {
+    let l = g.town.sim.life
+    let q = l.walker
+    let gd = world.ground(g.town.probe.city, q.pos.x, q.pos.z, q.pos.y)
+    for (n, x) in [
+        ("foot.stance", q.stance.to_f32()), ("foot.x", q.pos.x), ("foot.y", q.pos.y), ("foot.z", q.pos.z), ("foot.heading", q.heading * 57.29578), ("foot.speed", q.vel.x.hypot(q.vel.z)), ("foot.gait", q.gait.to_f32()), ("foot.metres", q.gone)
+        ("foot.room", q.room.to_f32()), ("foot.reach", l.reach.id.to_f32()), ("foot.kind", l.reach.kind.to_f32()), ("foot.using", l.using.kind.to_f32()), ("foot.doing", q.doing.to_f32()), ("foot.over_ground", q.pos.y - gd.y), ("foot.model", q.model.to_f32())
+        ("foot.stuck", g.legs.worst), ("foot.left", g.legs.goals.len().to_f32()), ("foot.car_m", flat_gap(q.pos, g.town.sim.cars[0].position())), ("foot.rooms", l.rooms.len().to_f32()), ("foot.spots", l.spots.fixed.len().to_f32())
+    ] { out.push(Fact { name: n.clone(), value: real(x) }) }
+    out.push(Fact { name: "foot.drives", value: "${g.town.sim.drives()}" })
+    out.push(Fact { name: "foot.busy", value: "${g.legs.on || !(q.errand is .None) || !(l.door.stage is .None)}" })
+    out.push(Fact { name: "foot.there", value: "${l.there}" })
+    out.push(Fact { name: "foot.done", value: "${g.legs.done}" })
+}
+
+/// Put the person on foot at a place, as an order that replays hold. `height` 0 looks from the sky down.
+pub fn afoot(x: f32, z: f32, degrees: f32, height: f32) -> contract.TickInput {
+    contract.TickInput { cmd: contract.CMD_FOOT, a: (x * 1000.0).round().to_i32(), b: (z * 1000.0).round().to_i32(), c: (degrees * 1000.0).round().to_i32(), d: (height * 1000.0).round().to_i32() }
+}
+
+/// Who the player can be, by the model of the body, and the seeds of the colours of the coat.
+const LOOKS: [u16; 12] = [41, 35, 42, 37, 46, 38, 44, 40, 43, 39, 45, 36]
+const COATS: [u32; 9] = [7, 6, 14, 22, 1, 10, 18, 2, 11]
+
+/// Open or close the choice of clothes.
+pub fn Game.dress(mut g: Game, on: bool) {
+    g.dressing = on
+    g.dress_s = 0.0
+    g.dress_hand = 1
+    g.dress_use = true
+    if g.opening < 0.0 { let c = g.cam; g.stroll.leave(c) }
+    if on { return }
+    g.stroll.snap()
+    let q = g.town.now.walker
+    g.stroll.face(front.heading_of(q.pose.rot))
+}
+
+fn Game.look_at(g: Game) -> u64 {
+    let m = g.town.now.walker.model
+    for i in 0..LOOKS.len() { if LOOKS[i] == m { return i } }
+    0
+}
+
+/// Somebody else by one step, or the same person in the next colour.
+fn Game.try_on(mut g: Game, by: i32, coat: i32) {
+    let n = LOOKS.len().to_i32()
+    let at: i32 = 0
+    for i in 0..COATS.len() { if COATS[i] == g.town.now.walker.tint { at = i.to_i32() } }
+    g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: LOOKS[((g.look_at().to_i32() + by + n) % n).to_u64()].to_i32(), b: COATS[((at + coat) % COATS.len().to_i32()).to_u64()].to_i32() })
+    g.ears.press = g.ears.press | press_bit(front.SND_CHANGE)
+}
+
+/// Help and the choice of clothes, for the display.
+fn Game.foot_help(mut g: Game, dt: f32) {
+    let english = g.f.ui.set.get(front.SET_LANG) == 1
+    let live = g.f.ui.flow.screen is .Drive && g.opening < 0.0
+    if g.dressing && g.town.sim.drives() { g.dressing = false }
+    if g.dressing && live { g.dress_s += dt }
+    g.v.dress += ((if g.dressing && live { 1.0f32 } else { 0.0f32 }) - g.v.dress) * front.decay(dt, 0.08)
+    if g.dressing {
+        let i = g.look_at()
+        g.v.dress_at = i.to_u32()
+        g.v.dress_of = LOOKS.len().to_u32()
+        g.v.dress_name = front.Words.of(if english { "Who are you today?" } else { "Chi sei oggi?" })
+        g.v.dress_coat = front.Words.of(if english { "Colour" } else { "Colore" })
+        g.v.dress_done = front.Words.of(if english { "Done" } else { "Fatto" })
+    }
+    let s = g.town.sim.rules.save
+    let q = g.town.now.walker
+    let (words, what) = if live && g.v.afoot && !g.dressing && s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, english, dt) } else { ("", 0u8) }
+    if what != 0 {
+        g.v.tip = front.Words.of(words)
+        let dev = g.f.input.device
+        g.v.tip_code = if what == 2 { if dev == front.DEV_KEYS { 225 } else { 7 } } else { g.f.ui.binds.get(if what == 1 { front.ACT_GAS } else { front.ACT_CAMERA }, dev) }
+    }
+    g.v.tip_shown += ((if what != 0 { 1.0f32 } else { 0.0f32 }) - g.v.tip_shown) * front.decay(dt, 0.08)
+}

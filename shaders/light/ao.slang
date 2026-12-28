@@ -1,5 +1,6 @@
-// Ambient occlusion after GTAO (Jimenez 2016): one slice a pixel, turned every frame, then a 4 x 4 filter that keeps edges.
-#include "../material/surface.slang"
+// Ambient occlusion after GTAO (Jimenez 2016) at half size: one slice for every four pixels, for another of the four and turned in every
+// frame, then a filter of 4 x 4 of them that keeps the edges of the full picture.
+#include "light.slang"
 //# pipe ao compute=ao
 //# pipe ao_blur compute=ao_blur
 
@@ -8,12 +9,14 @@ float arc(float h, float n) { return 0.25 * (-cos(2 * h - n) + cos(n) + 2 * h * 
 [shader("compute")] [numthreads(8, 8, 1)]
 void ao(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
-    if (any(id.xy >= f.size)) return;
+    if (any(id.xy >= (f.size + 1) / 2)) return;
+    uint2 full = half_pixel(f, id.xy);
     Texture2D<float4> depth = tex2d[IMG_DEPTH];
-    float d = depth[id.xy].r;
+    float d = depth[full].r;
     if (d == 0) { rw_r[IMG_AO_RAW][id.xy] = 1; return; }
-    float2 px = 1.0 / f.size, uv = (id.xy + 0.5) * px;
-    float3 p = rel_at(f, uv, d), v = normalize(-p), n = unpack(id.xy).normal;
+    float2 px = 1.0 / f.size, uv = (full + 0.5) * px;
+    uint bent = tex_u[IMG_GB1][full];
+    float3 p = rel_at(f, uv, d), v = normalize(-p), n = oct_decode(float2(bent & 4095, bent >> 12 & 4095) / 4095 * 2 - 1);
     float z = dot(p, f.ahead), radius = 1.6;
     float turn = (ign(id.xy, f.frame)) * PI, step0 = frac(ign(id.yx + 17, f.frame));
     float2 dir = float2(cos(turn), sin(turn));
@@ -53,11 +56,13 @@ void ao_blur(uint3 id: SV_DispatchThreadID) {
     if (any(id.xy >= f.size)) return;
     Texture2D<float4> depth = tex2d[IMG_DEPTH], raw = tex2d[IMG_AO_RAW];
     float d = depth[id.xy].r, sum = 0, weight = 0;
-    for (int y = -2; y < 3; y++) for (int x = -2; x < 3; x++) {
-        int2 q = clamp(int2(id.xy) + int2(x, y), 0, int2(f.size) - 1);
-        float w = exp(-abs(depth[q].r / max(d, 1e-9) - 1) * 40);
+    if (d == 0) { rw_r[IMG_AO][id.xy] = 1; return; }
+    int2 low = (int2(id.xy) - 3) >> 1, last = int2((f.size + 1) / 2) - 1;
+    for (uint i = 0; i < 16; i++) {
+        int2 q = clamp(low + int2(i & 3, i >> 2), 0, last);
+        float w = exp(-abs(depth[half_pixel(f, q)].r / d - 1) * 40) + 1e-5;
         sum += raw[q].r * w;
         weight += w;
     }
-    rw_r[IMG_AO][id.xy] = sum / max(weight, 1e-4);
+    rw_r[IMG_AO][id.xy] = sum / weight;
 }

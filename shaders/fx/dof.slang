@@ -33,5 +33,5 @@ void dof(uint3 id: SV_DispatchThreadID) {
         sum += lerp(sum / n, min(lit[q].rgb, 400), smoothstep(r - 0.7, r + 0.7, c));
         n++;
     }
-    rw2d[pc.a.x][id.xy] = float4(sum / n, 1);
+    rw2d[pc.a.x][id.xy] = float4(sum / n, lit[id.xy].a);
 }

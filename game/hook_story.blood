@@ -1,0 +1,363 @@
+/// Where STORY joins the life on foot. This file belongs to STORY; the calls come from life.blood and words.blood. docs/ONFOOT.md explains them.
+namespace game
+
+// `TickInput.a` of a `CMD_STORY`.
+/// Go on in the talk, or give answer `b`.
+pub const STORY_ANSWER: i32 = 1
+pub const STORY_LEAVE: i32 = 2
+/// Buy row `b` of the counter that is open.
+pub const STORY_BUY: i32 = 3
+pub const STORY_SHUT: i32 = 4
+/// Sight `b` is in the picture that was just taken from `c, d` (centimetres).
+pub const STORY_PHOTO: i32 = 5
+/// Follow quest `b`.
+pub const STORY_TRACK: i32 = 6
+/// For scripts and tests: begin quest `b` at step `c`, with everything before it done; talk to person `b`.
+pub const STORY_SKIP: i32 = 7
+pub const STORY_MEET: i32 = 8
+
+const SPOT_PERSON: u32 = 0x3000_1000
+const SPOT_COUNTER: u32 = 0x3000_2000
+/// Ids of the people of the stories among those of a picture. Their low bits are places in tables of 2048: the crowd has the first 2000,
+/// the player the last.
+pub const FOLK_ID: u32 = 0x5700_07d0
+/// The scarf, the blue coat and the cap of the tailor, as seeds of the colour that the player wears.
+const COATS_BOUGHT: [u32; 4] = [7, 18, 22, 10]
+/// People come and go only where nobody sees it: farther than this, or behind the back.
+const UNSEEN: f32 = 55.0
+
+/// Somebody of the stories as he stands in the city.
+@derive(Copy)
+struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false }
+
+/// What STORY has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
+pub struct Story {
+    pub book: rules.Book = rules.Book.blank()
+    pub tale: rules.Tale = rules.Tale.blank()
+    folk: Vec<Folk> = []
+    /// Places of the book on ground where somebody can stand, found when they are first needed.
+    ground: Vec<Option<math.Vec3>> = []
+    keeper: Vec<bool> = []
+    near: Vec<u32> = []
+    /// What happened in this tick, for whoever shows it.
+    pub told: Vec<rules.News> = []
+    stock: vehicle.CarParams = vehicle.CarParams {}
+    parts: i32 = 0
+    /// Nobody has seen this hour or this place yet: everybody may take his place at once.
+    fresh: bool = true
+}
+
+/// Once, while a game starts: rooms, and spots that stay where they are.
+fn story_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<contract.Spot>) {}
+
+/// Once, when a game starts from `save`. `Sim.story_save` puts back what has to stay.
+fn Sim.story_start(mut s: Sim, save: rules.Save) {
+    let b = rules.Book.torino()
+    let t = rules.Tale.new(b)
+    t.read_facts(b, save.tale)
+    if b.find("quest", "chiave") is .Some(q) { t.begin(b, q) }
+    t.news.clear()
+    let keeper = Vec.filled(b.shops.len(), false)
+    for d in b.deeds { if d.what is .Shop { keeper[d.a.to_u64()] = true } }
+    s.life.story = Story { folk: Vec.filled(b.people.len(), Folk {}), ground: Vec.filled(b.spots.len(), Option<math.Vec3>.None), keeper, near: Vec.with_capacity(64), told: Vec.with_capacity(64), stock: s.params[0], book: move b, tale: move t }
+    s.fit_parts()
+}
+
+/// `save` is about to be written.
+fn Sim.story_save(s: Sim, mut save: rules.Save) { save.tale = s.life.story.tale.write_facts(s.life.story.book) }
+
+fn Sim.moment(s: Sim) -> rules.Now {
+    let q = s.life.walker
+    let mode = if q.stance == contract.IN_CAR { rules.MODE_CAR } else if q.stance == contract.IN_RIDE { if s.life.using.kind == contract.USE_BIKE { rules.MODE_BIKE } else { rules.MODE_TRAM } } else { rules.MODE_FOOT }
+    rules.Now { pos: s.person_pos(), minute: s.minute.to_f32(), rain: s.weather.rain > 0.15, mode, money: s.rules.save.money, speed: if s.drives() { s.cars[0].vel.length() } else { q.vel.length() } }
+}
+
+priv fn Sim.dice(s: Sim) -> u32 { (s.tick ^ (s.tick >> 7)) & 0xffff }
+
+priv fn Sim.purse(mut s: Sim, money: i32) { s.rules.save.money = std.num.clamp(s.rules.save.money.to_i64() + money.to_i64(), 0, 9_999_999).to_u32() }
+
+/// Every tick, before the person moves. `key` is true in the tick in which the key went down.
+fn Sim.story_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, key: bool) {
+    if s.life.story.tale.talk.on && s.life.using.id >> 12 != SPOT_PERSON >> 12 { s.life.story.tale.leave() }
+    if s.tick % 12 == 5 && !(s.rules.run.phase is .Run | .Countdown) {
+        let money: i32 = 0
+        let n = s.moment()
+        s.life.story.tale.step(s.life.story.book, n, 0.1, mut money, s.dice())
+        // What the rest of the game did is news to the stories.
+        if n.mode == rules.MODE_TRAM && !s.life.story.has("rode.tram") || n.mode == rules.MODE_BIKE && !s.life.story.has("rode.bike") { s.life.story.tale.rode(n.mode) }
+        for c in 1..4u32 { if s.rules.save.cars[c.to_u64()].owned && !s.life.story.has("own.$c") { s.life.story.tale.owns(c) } }
+        s.purse(money)
+        s.cast(w)
+    }
+    s.carry_news(w, net)
+}
+
+/// Carries out what the stories changed in the world, and passes everything on to whoever shows it.
+priv fn Sim.carry_news(mut s: Sim, w: world.World, net: traffic.Net) {
+    if s.life.story.tale.news.is_empty() { return }
+    for k in 0..s.life.story.tale.news.len() {
+        let n = s.life.story.tale.news[k]
+        match n {
+            .Clock { minute, next } => {
+                let to = if minute >= 1500 { s.minute.to_i32() + minute.to_i32() - 2000 } else { minute.to_i32() }
+                if next || to >= 1440 || to.to_f64() < s.minute { s.day = if s.day >= 365 { 1 } else { s.day + 1 } }
+                s.minute = (to % 1440).to_f64()
+                if next && s.sky != rules.SKY_CLEAR { s.sky = rules.SKY_CLEAR; s.weather = sky_of(s.sky) }
+                // The streets as they are at that hour.
+                if s.density > 0.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+                for f in 0..s.life.story.folk.len() { s.life.story.folk[f].on = false }
+                s.life.story.fresh = true
+            }
+            .Sky(k) => { s.sky = k; s.sky_left = 72000 }
+            .Job(id) => s.rules.save.story[0] = s.rules.save.story[0] | 1u32 << id.to_u32()
+            .Go(spot) => if s.standing(w, spot) is .Some(p) {
+                s.set_down(w, p.x, p.z, p.y + 0.3, 0.0)
+                s.life.story.fresh = true
+            }
+            .Wear(k) => s.life.walker.tint = COATS_BOUGHT[std.num.min(k, 3u8).to_u64()]
+            _ => ()
+        }
+        if s.life.story.told.len() < 64 { s.life.story.told.push(n) }
+    }
+    s.life.story.tale.news.clear()
+    s.fit_parts()
+}
+
+fn Story.has(x: Story, fact: str) -> bool { x.tale.of(x.book, fact) > 0 }
+
+/// Every part of the Pulce that Beppe has mended makes it drive better.
+priv fn Sim.fit_parts(mut s: Sim) {
+    let has: [bool; 5] = [s.life.story.has("part.candele"), s.life.story.has("part.freni"), s.life.story.has("part.gomme"), s.life.story.has("part.marmitta"), s.life.story.has("part.molle")]
+    let sum: i32 = 1
+    for i in 0..5u32 { if has[i.to_u64()] { sum += 2 << i.to_i32() } }
+    if sum == s.life.story.parts { return }
+    s.life.story.parts = sum
+    let p = s.life.story.stock
+    let push: f32 = (if has[0] { 1.1f32 } else { 1.0 }) * (if has[3] { 1.06f32 } else { 1.0 })
+    for i in 0..7u64 { p.curve_nm[i] *= push }
+    if has[1] { p.brake *= 1.15 }
+    if has[2] { p.mux *= 1.07; p.muy *= 1.07 }
+    if has[4] { p.arb = [p.arb[0] * 1.35, p.arb[1] * 1.35] }
+    s.params[0] = p.finish()
+}
+
+// ---- who stands where -------------------------------------------------------------------------------
+
+/// Ground near place `k` of the book where a person can stand, off the lanes of the cars. Looked for once.
+priv fn Sim.standing(mut s: Sim, w: world.World, k: u32) -> Option<math.Vec3> {
+    let i = k.to_u64()
+    if s.life.story.ground[i] is .Some(p) { return .Some(p) }
+    let q = s.life.story.book.spots[i]
+    let p = place_by(w, q.x, q.z)
+    s.life.story.ground[i] = p
+    p
+}
+
+/// The nearest pavement or square to `x, z`: somebody fits there, has room before him, and is not in the way of cars.
+pub fn place_by(w: world.World, x: f32, z: f32) -> Option<math.Vec3> {
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    let r: f32 = 0.0
+    while r <= 16.0 {
+        let n: u32 = if r == 0.0 { 1 } else { 16 }
+        for k in 0..n {
+            let a = k.to_f32() / n.to_f32() * std.f32.TAU
+            let g = world.ground(w, x + a.sin() * r, z - a.cos() * r, 1000.0)
+            if !g.found { continue }
+            let q = math.Vec3.new(x + a.sin() * r, g.y, z - a.cos() * r)
+            if world.lane_near(w, q, math.Vec3 {}) is .Some(l) { if flat_gap(l.pos, q) < 2.6 && (l.pos.y - q.y).abs() < 3.0 { continue } }
+            if !walk.fits(w, q, mut walls) || walk.gap(w, q, 0.5, mut walls) < 0.3 { continue }
+            return .Some(q)
+        }
+        r += 0.5
+    }
+    .None
+}
+
+/// The way somebody at `p` looks: into the open, where the player will come from.
+priv fn open_side(w: world.World, p: math.Vec3) -> f32 {
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    let best: f32 = -1.0
+    let at: f32 = 0.0
+    for k in 0..16u32 {
+        let h = k.to_f32() * 0.3927
+        let free: f32 = 0.0
+        for d in [1.0f32, 2.0, 3.5, 5.0] {
+            let q = p.add(walk.ahead(h).scale(d))
+            if !walk.fits(w, q, mut walls) { break }
+            free = d
+        }
+        if free > best { best = free; at = h }
+    }
+    at
+}
+
+/// Ten times a second: people of the stories take their places, unseen.
+priv fn Sim.cast(mut s: Sim, w: world.World) {
+    let me = s.person_pos()
+    let look = s.focus()
+    let n = s.moment()
+    let fresh = s.life.story.fresh
+    s.life.story.fresh = false
+    s.life.story.near.clear()
+    for k in 0..s.life.story.folk.len() {
+        let f = s.life.story.folk[k]
+        let who = s.life.story.book.people[k]
+        let thing = who.look == rules.THING
+        let post = s.life.story.tale.post(s.life.story.book, k.to_u32(), n)
+        let busy = s.life.story.tale.talk.on && s.life.story.tale.talk.person == k.to_u32()
+        let same = if post is .Some(p) { f.on && f.spot == p.spot } else { !f.on }
+        if !same && !busy && (thing || fresh || !f.on || !seen_by(look, f.pos)) {
+            f.on = false
+            if post is .Some(p) {
+                let q = s.life.story.book.spots[p.spot.to_u64()]
+                // Only the ones close enough to matter are looked for on the ground.
+                if (q.x - me.x).hypot(q.z - me.z) < 160.0 { if s.standing(w, p.spot) is .Some(at) { if thing || fresh || !seen_by(look, at) {
+                    f = Folk { on: true, spot: p.spot, pos: at, heading: if p.turn != 0.0 { p.turn } else { open_side(w, at) }, clip: p.clip, thing }
+                } } }
+            }
+            s.life.story.folk[k] = f
+        }
+        if f.on && flat_gap(f.pos, me) < 12.0 { s.life.story.near.push(k.to_u32()) }
+    }
+}
+
+/// Whether somebody who appeared or left at `p` would be noticed.
+priv fn seen_by(f: traffic.Focus, p: math.Vec3) -> bool {
+    let d = p.sub(f.eye)
+    d.y = 0.0
+    let far = d.length()
+    far < UNSEEN && d.x * f.look.x + d.z * f.look.z > far * 0.15
+}
+
+/// Every tick in which the hands are free: push spots that move into `s.life.spots.moving`.
+fn Sim.story_spots(mut s: Sim, net: traffic.Net) {
+    if !(s.rules.run.phase is .Free) { return }
+    for k in s.life.story.near {
+        let f = s.life.story.folk[k.to_u64()]
+        let kind = if f.thing { contract.USE_READ } else { contract.USE_TALK }
+        s.life.spots.moving.push(contract.Spot { id: SPOT_PERSON + k, kind, flags: contract.SPOT_ANY_SIDE, name: 1000 + k.to_u16(), at: f.pos.add(math.Vec3.new(0.0, 1.35, 0.0)), reach: if f.thing { 3.2 } else { 2.3 }, arg: k })
+    }
+    let n = s.moment()
+    if s.life.story.tale.counter(s.life.story.book, n) is .Some(k) {
+        if s.life.story.keeper[k.to_u64()] { return }
+        let q = s.life.story.book.spots[s.life.story.book.shops[k.to_u64()].spot.to_u64()]
+        let at = math.Vec3.new(q.x, n.pos.y + 1.2, q.z)
+        s.life.spots.moving.push(contract.Spot { id: SPOT_COUNTER + k, kind: contract.USE_SHOP, flags: contract.SPOT_ANY_SIDE, name: 1500 + k.to_u16(), at, reach: 6.0, arg: k })
+    }
+}
+
+/// The person used `q`, one of the spots with ids from 0x3000_0000, and stands or sits where it wanted.
+/// To keep the person there, call `s.life.walker.begin(contract.DOING_*)`; `s.finish()` ends it.
+fn Sim.story_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
+    if q.id >> 12 == SPOT_COUNTER >> 12 {
+        s.life.story.tale.shop = .Some(q.arg)
+        return
+    }
+    let money: i32 = 0
+    if !s.life.story.tale.speak(s.life.story.book, q.arg, s.moment(), mut money, s.dice()) { return }
+    s.purse(money)
+    s.face_talk(q.arg)
+    s.carry_news(w, net)
+    if !s.life.story.tale.talk.on { s.life.walker.begin(contract.DOING_NOTHING) }
+}
+
+/// Both turn to each other.
+priv fn Sim.face_talk(mut s: Sim, k: u32) {
+    let f = s.life.story.folk[k.to_u64()]
+    let d = s.life.walker.pos.sub(f.pos)
+    if !f.thing && d.length() > 0.3 { s.life.story.folk[k.to_u64()].heading = walk.heading_of(d) }
+    s.life.walker.begin(if f.thing { contract.DOING_READ } else { contract.DOING_TALK })
+}
+
+/// The face that the player's person looks at in a talk.
+fn Story.mind(x: Story) -> Option<math.Vec3> {
+    if !x.tale.talk.on { return .None }
+    let f = x.folk[x.tale.talk.person.to_u64()]
+    if !f.on || f.thing { return .None }
+    .Some(f.pos.add(math.Vec3.new(0.0, 1.6, 0.0)))
+}
+
+/// `contract.CMD_STORY`: what a menu of STORY asked for.
+fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {
+    let money: i32 = 0
+    let n = s.moment()
+    let dice = s.dice()
+    match i.a {
+        STORY_ANSWER => {
+            let _ = s.life.story.tale.answer(s.life.story.book, std.num.max(i.b, 0).to_u32(), n, mut money, dice)
+            if !s.life.story.tale.talk.on && s.life.using.id >> 12 == SPOT_PERSON >> 12 { s.finish() }
+        }
+        STORY_LEAVE => {
+            s.life.story.tale.leave()
+            if s.life.using.id >> 12 == SPOT_PERSON >> 12 { s.finish() }
+        }
+        STORY_BUY => { if s.life.story.tale.shop is .Some(k) {
+            let _ = s.life.story.tale.buy(s.life.story.book, s.life.story.book.shops[k.to_u64()].items.at + std.num.max(i.b, 0).to_u32(), n, mut money, dice)
+        } }
+        STORY_SHUT => s.life.story.tale.shop = .None
+        STORY_PHOTO => {
+            let at = rules.Now { pos: math.Vec3.new(i.c.to_f32() * 0.01, 0.0, i.d.to_f32() * 0.01), ..n }
+            let _ = s.life.story.tale.took(s.life.story.book, std.num.max(i.b, 0).to_u32(), at)
+        }
+        STORY_TRACK => if i.b >= 0 && i.b.to_u64() < s.life.story.book.quests.len() { s.life.story.tale.track = .Some(i.b.to_u32()) }
+        STORY_SKIP => { if i.b >= 0 && i.b.to_u64() < s.life.story.book.quests.len() { s.skip(i.b.to_u64(), std.num.max(i.c, 1)) } }
+        STORY_MEET => { if i.b >= 0 && i.b.to_u64() < s.life.story.folk.len() {
+            // Beside a person, wherever he is at this hour.
+            if s.life.story.tale.post(s.life.story.book, i.b.to_u32(), n) is .Some(p) { if s.standing(w, p.spot) is .Some(at) {
+                let h = if p.turn != 0.0 { p.turn } else { open_side(w, at) }
+                let from = s.person_pos()
+                s.life.story.folk[i.b.to_u64()] = Folk { on: true, spot: p.spot, pos: at, heading: h, clip: p.clip, thing: s.life.story.book.people[i.b.to_u64()].look == rules.THING }
+                let to = at.add(walk.ahead(h).scale(1.5))
+                s.set_down(w, to.x, to.z, at.y + 0.3, h + std.f32.PI)
+                s.settle_in(net, from)
+                s.cast(w)
+            } }
+        } }
+        _ => ()
+    }
+    s.purse(money)
+    s.carry_news(w, net)
+}
+
+/// Everything up to step `step` of quest `q` has happened.
+priv fn Sim.skip(mut s: Sim, q: u64, step: i32) {
+    let k = s.life.story.book.quests[q]
+    for o in s.life.story.book.quests { if o.order > 0 && o.order < k.order { s.life.story.tale.facts[o.fact.to_u64()] = rules.DONE } }
+    s.life.story.tale.facts[k.fact.to_u64()] = step
+    s.life.story.tale.track = .Some(q.to_u32())
+}
+
+fn Story.won(mut x: Story, mission: u8) {
+    if mission == rules.TAXI { x.tale.fare() } else { x.tale.won(mission) }
+}
+
+/// The people of the stories among those of the streets.
+fn Story.views(x: Story, tick: u32, mut out: Vec<contract.ActorView>) {
+    for k in 0..x.folk.len() {
+        let f = x.folk[k]
+        if !f.on || f.thing { continue }
+        let on = x.tale.talk.on && x.tale.talk.person == k.to_u32()
+        let clip = if on { if x.tale.talk.who == k.to_u32() { traffic.CLIP_TALK } else { traffic.CLIP_LISTEN } } else { f.clip }
+        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip, phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: 0x3b17u32 + k.to_u32() * 0x2f5 })
+    }
+}
+
+@overflow(wrap)
+fn Story.hash(x: Story, h: u64) -> u64 {
+    let k = h
+    for v in x.tale.facts { k = (k ^ (v.to_i64() + 0x8000_0000).to_u64()) * 0x9e37_79b9_7f4a_7c15 }
+    for f in x.folk { if f.on { k = (k ^ f.pos.x.to_bits().to_u64()) * 0x9e37_79b9_7f4a_7c15 } }
+    k ^ (x.tale.talk.count.to_u64() << 20 | x.tale.parcel.door.to_u64())
+}
+
+/// Words with numbers from 1000 to 1999, Italian and English: `Sim.word_of` knows the names of the people and counters.
+fn story_word(id: u16) -> (str, str) { ("", "") }
+
+/// The name of what is within reach, with the names of the stories.
+pub fn Sim.word_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {
+    let w = words_of(q, english)
+    let b = s.life.story.book
+    if q.name >= 1000 && (q.name - 1000).to_u64() < b.people.len() { return (w.0, b.text(b.people[(q.name - 1000).to_u64()].name, english).to_owned()) }
+    if q.name >= 1500 && (q.name - 1500).to_u64() < b.shops.len() { return (w.0, b.text(b.shops[(q.name - 1500).to_u64()].name, english).to_owned()) }
+    w
+}

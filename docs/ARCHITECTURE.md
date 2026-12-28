@@ -557,7 +557,7 @@ Gate thresholds live in `tests/gates.json`. A pass more than 20 % over its row f
 
 The fixed speed scenes are the bridge stretch and the views 04, 15, 17 and 18: `BIN=build/torino bash tests/run/speed/run.sh OUT [--hero]` prints a table per scene and pass and fails at a p99 over 14 ms, a frame over 16 ms, or a full culling list. `overflow` counts the lists over full; `meshlets` lists those drawn for the camera, the five cascades and the part of a far cascade in the making; the program's last line names the fullest list.
 
-After a jump the last picture stays for ten frames: five draw the clouds and shadows, one the light of the sky, two the probes, two the finished picture. `Renderer.holding` says so.
+After a jump the last picture stays for twelve frames: five draw the clouds and shadows, one the light of the sky, four the probes, two the finished picture. `Renderer.holding` says so.
 
 ### 9.5 Recipes
 

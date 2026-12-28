@@ -202,7 +202,7 @@ void debug(uint3 id: SV_DispatchThreadID) {
     }
     if (hit && (what == DBG_CASCADE || what == DBG_SHADOW)) {
         uint k;
-        float lit = sun_shadow(f, at, s.normal, p, k);
+        float passing, lit = sun_shadow(f, at, s.normal, p, k, passing);
         c = what == DBG_SHADOW ? float3(lit) : heat(k / 5.0) * (0.3 + 0.7 * lit);
     }
     if (what == DBG_SKY) c = tone(sky_light(skyview_dir(uv, f.sun_dir), f.sun_dir) * f.exposure.now);

@@ -53,7 +53,8 @@ step tex_faces "tools/tex/faces.py tools/tex/draw.py $T data/cooked/torino.world
 all
 step geo_city "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh city data/cooked" &
 ( step textures "build/cook-asset data/cooked/tex" "build/cook-asset textures" && step people_tex "build/cook-asset build/people/tex" "build/cook-asset people" &&
-  step actors "build/cook-asset data/cooked/tex data/cooked/work/people build/people cook/asset" "build/cook-asset actors anim" ) &
+  step moves "tools/tex/unpack_glb.py data/raw/assets/m2m" "python3 -I tools/tex/unpack_glb.py build/moves data/raw/assets/m2m/*.glb" &&
+  step actors "build/cook-asset data/cooked/tex data/cooked/work/people build/people build/moves cook/asset" "build/cook-asset actors anim" ) &
 step geo_land "build/cook-mesh build/land/hill.bin data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh land data/cooked" &
 step land_tex "build/cook-asset build/land/tex" "build/cook-asset land" &
 step mat_tex "build/cook-asset build/mat/tex" "build/cook-asset mat" &

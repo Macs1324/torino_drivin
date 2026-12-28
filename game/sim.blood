@@ -61,6 +61,8 @@ pub struct Sim {
     pub shapes: Vec<CarShape>
     pub assist: vehicle.Assist = vehicle.Assist {}
     pub present: bool = true
+    /// The player as a person.
+    pub life: Life
     /// Share of the usual traffic: the setting, and what a mission asks for.
     pub density: f32 = 0.7
     pub mission_density: f32 = 1.0
@@ -86,6 +88,7 @@ pub struct Sim {
     priv turned: f32 = 0.0
     priv loose: Vec<Loose>
     priv held: u32 = 0
+    priv pressed: u32 = 0
     priv nose: math.Vec3 = math.Vec3 {}
     priv scratch: vehicle.Scratch
     priv movers: Vec<vehicle.Mover>
@@ -114,7 +117,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
         loose: Vec.with_capacity(LOOSE_MOST + 1), scratch: vehicle.Scratch.new(), movers: Vec.with_capacity(256), obstacles: Vec.with_capacity(64)
         raw: Vec.with_capacity(s.cars.to_u64() + 8), others: Vec.with_capacity(16), trams: Vec.with_capacity(s.trams.to_u64() * 3 + 3)
         boxes: Vec.with_capacity(512), reds: Vec.with_capacity(256), still: Vec.with_capacity(1024), around: Vec.with_capacity(2048)
-        rolled: Vec.filled(s.cars.to_u64() + 1, 0.0), rng: std.rand.seeded(s.seed ^ 0xca11), present: s.player, density: s.density
+        rolled: Vec.filled(s.cars.to_u64() + 1, 0.0), rng: std.rand.seeded(s.seed ^ 0xca11), present: s.player, density: s.density, life: Life.new(w)
     }
     q.day = s.save.day
     q.minute = s.save.minute.to_f64()
@@ -129,15 +132,21 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
         heading = 1.99
     }
     if s.player { q.stand(w, at, heading) } else { q.put(w, at.x, at.z, heading, 0.0) }
+    q.board_car()
+    q.life.walker.model = s.save.model
+    q.life.walker.tint = s.save.tint
+    q.story_start(s.save)
+    q.places_start(s.save)
+    q.ride_start(s.save)
+    if s.player && s.save.foot { q.set_down(w, s.save.fx, s.save.fz, s.save.fy, s.save.fheading * 0.017453292) }
     q.dark = q.is_dark()
     q.lamps = q.dark
     traffic.populate_at(mut q.traffic, net, q.focus(), s.per_line, q.clock())
-    q.traffic.parked_views(net, q.cars[0].position(), 260.0, mut q.parked)
+    q.traffic.parked_views(net, q.person_pos(), 260.0, mut q.parked)
     q
 }
 
-/// `Save` holds no list, so a field by field copy is whole.
-pub fn copy_save(s: rules.Save) -> rules.Save { rules.Save { ..s } }
+pub fn copy_save(s: rules.Save) -> rules.Save { rules.Save { tale: s.tale.clone(), ..s } }
 
 fn Sim.is_dark(s: Sim) -> bool { s.minute > 1090.0 || s.minute < 470.0 || s.weather.fog > 0.3 || s.weather.rain > 0.5 }
 
@@ -187,7 +196,7 @@ pub fn Sim.look_from(mut s: Sim, net: traffic.Net, e: contract.Pose) -> bool {
 pub fn Sim.look_after_driver(mut s: Sim, net: traffic.Net) -> bool {
     let .Some(o) = s.watch else { return false }
     s.watch = .None
-    if s.density <= 0.0 || flat_gap(o.pos, s.cars[0].position()) < 80.0 { return false }
+    if s.density <= 0.0 || flat_gap(o.pos, s.person_pos()) < 80.0 { return false }
     s.crowd = s.clock().crowd
     traffic.move_to(mut s.traffic, net, s.focus(), s.clock())
     s.traffic.views(net, s.dark, mut s.raw)
@@ -215,6 +224,11 @@ fn Sim.focus(s: Sim) -> traffic.Focus {
         let look = e.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
         return traffic.Focus { pos: e.pos, eye: e.pos, look, cos_half: 0.62, keep: 4.0 }
     }
+    if !s.drives() {
+        let q = s.life.walker
+        let on = walk.ahead(q.heading)
+        return traffic.Focus { pos: q.pos, vel: q.vel, eye: q.pos.sub(on.scale(3.0)).add(math.Vec3.new(0.0, 1.8, 0.0)), look: on, cos_half: 0.4 }
+    }
     traffic.Focus { pos: p, vel: vehicle.to_world(v.vel), eye: p.sub(ahead.scale(7.0)).add(math.Vec3.new(0.0, 2.0, 0.0)), look: ahead, cos_half: 0.62 }
 }
 
@@ -236,7 +250,7 @@ fn Sim.stand(mut s: Sim, w: world.World, at: math.Vec3, heading: f32) {
 
 /// After a jump the new streets are as busy as the old ones were.
 fn Sim.settle_in(mut s: Sim, net: traffic.Net, from: math.Vec3) {
-    if s.density > 0.0 && s.watch.is_none() && flat_gap(from, s.cars[0].position()) > 60.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+    if s.density > 0.0 && s.watch.is_none() && flat_gap(from, s.person_pos()) > 60.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
     s.make_room(net)
 }
 
@@ -251,7 +265,7 @@ fn Sim.make_room(mut s: Sim, net: traffic.Net) {
     s.cars.truncate(1)
     s.loose.truncate(1)
     s.parked.clear()
-    s.traffic.parked_views(net, p, 260.0, mut s.parked)
+    s.traffic.parked_views(net, s.person_pos(), 260.0, mut s.parked)
 }
 
 fn flat_gap(a: math.Vec3, b: math.Vec3) -> f32 { (a.x - b.x).hypot(a.z - b.z) }
@@ -348,10 +362,24 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
     match i.cmd {
         contract.CMD_TELEPORT => {
             s.present = true
-            let from = s.cars[0].position()
+            let from = s.person_pos()
             s.put(w, i.a.to_f32() * 0.001, i.b.to_f32() * 0.001, i.c.to_f32() * 0.001 * 0.017453292, i.d.to_f32() * 0.001)
+            s.board_car()
             s.settle_in(net, from)
         }
+        contract.CMD_FOOT => {
+            s.present = true
+            let from = s.person_pos()
+            s.set_down(w, i.a.to_f32() * 0.001, i.b.to_f32() * 0.001, i.d.to_f32() * 0.001, i.c.to_f32() * 0.001 * 0.017453292)
+            s.settle_in(net, from)
+        }
+        contract.CMD_LOOKS => {
+            s.life.walker.model = std.num.clamp(i.a, 0, 255).to_u16()
+            s.life.walker.tint = std.num.max(i.b, 0).to_u32()
+        }
+        contract.CMD_STORY => s.story_command(w, net, i)
+        contract.CMD_PLACES => s.places_command(w, net, i)
+        contract.CMD_RIDE => s.ride_command(w, net, i)
         contract.CMD_TIME => {
             s.minute = (i.a.to_f64() * 0.001).clamp(0.0, 1439.999)
             if i.b > 0 && i.b <= 366 { s.day = i.b.to_u16() }
@@ -399,8 +427,9 @@ fn Sim.carry_out(mut s: Sim, w: world.World, net: traffic.Net) {
     for k in 0..s.asked.len() {
         match s.asked[k] {
             .Teleport { x, z, heading } => {
-                let from = s.cars[0].position()
+                let from = s.person_pos()
                 s.put(w, x, z, heading * 0.017453292, 0.0)
+                s.board_car()
                 s.settle_in(net, from)
                 s.metres = 0.0
                 s.top = 0.0
@@ -413,6 +442,7 @@ fn Sim.carry_out(mut s: Sim, w: world.World, net: traffic.Net) {
             .SetCar { model, paint } => s.change_car(w, model, paint)
             .Repair => s.cars[0].damage = vehicle.Damage {}
             .Density(d) => s.mission_density = d
+            .Won { mission, .. } => s.life.story.won(mission)
             _ => ()
         }
     }
@@ -610,7 +640,7 @@ fn Sim.collect(mut s: Sim, net: traffic.Net, k: u64) -> vehicle.Controls {
 
 /// Loose cars brake to a halt with their hazard lights on. They drive on when they stand well, and go when nobody looks.
 fn Sim.tidy(mut s: Sim, net: traffic.Net) {
-    let me = s.cars[0].position()
+    let me = s.person_pos()
     let look = s.focus()
     // The place of the car among this tick's obstacles, which does not move up when one before it goes.
     let own: u32 = if s.present { 1 } else { 0 }
@@ -648,12 +678,14 @@ fn Sim.tidy(mut s: Sim, net: traffic.Net) {
 fn Sim.switches(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {
     let hit = i.buttons & ~s.held
     s.held = i.buttons
+    s.pressed = hit
     let dark = s.is_dark()
     if dark != s.dark {
         s.dark = dark
         s.lamps = dark
         s.high_beam = false
     }
+    if !s.drives() { return }
     if hit & contract.BTN_LIGHTS != 0 {
         if !s.lamps { s.lamps = true } else if !s.high_beam { s.high_beam = true } else {
             s.high_beam = false
@@ -683,6 +715,7 @@ fn Sim.switches(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
 pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, clock: || -> u64) {
     s.events.clear()
     s.asked.clear()
+    s.life.story.told.clear()
     if i.cmd != contract.CMD_NONE { s.command(w, net, i) }
     if i.buttons & BTN_STILL != 0 {
         s.carry_out(w, net)
@@ -705,6 +738,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     }
     if s.tick % 12 == 0 { turn_sky(mut s.weather, sky_of(s.sky), 0.1) }
     s.switches(w, net, i)
+    if s.present { s.live(w, net, i, s.pressed) }
 
     // 3. Traffic. The player leads the list of obstacles.
     s.obstacles.clear()
@@ -714,6 +748,10 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         let h = c.heading()
         let q = s.params[c.model.to_u64()]
         s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
+    }
+    if s.present && (s.life.walker.stance == contract.ON_FOOT || s.life.walker.stance == contract.FALLEN) && s.life.walker.room == contract.OUTSIDE {
+        let q = s.life.walker
+        s.obstacles.push(traffic.Obstacle { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: 0.3, half_width: 0.3, walks: true })
     }
     for v in s.others { s.obstacles.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
     traffic.step(mut s.traffic, net, s.focus(), s.obstacles, s.clock(), mut s.events)
@@ -728,7 +766,13 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     let road = vehicle.Road { wet: s.weather.wet, water_mm: s.weather.puddle * 3.5 }
     let m = s.cars[0].model.to_u64()
     if s.present {
-        let ctl = vehicle.assist(i, mut s.cars[0], s.params[m], s.assist, road)
+        let ctl = vehicle.assist(if s.drives() { i } else { contract.TickInput {} }, mut s.cars[0], s.params[m], s.assist, road)
+        if !s.drives() {
+            // Nobody at the wheel: the car stands with its brake on.
+            ctl.handbrake = 1.0
+            ctl.brake = 1.0
+            ctl.clutch = 1.0
+        }
         if s.rules.run.phase is .Countdown {
             // The driver may rev on the start line.
             ctl.handbrake = 1.0
@@ -787,6 +831,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
 pub fn Sim.fingerprint(s: Sim) -> u64 {
     let h: u64 = 0x7091_0000 + s.tick.to_u64()
     for c in s.cars { h = c.hash(h) }
+    h = s.life.hash(h)
     let r = s.rules.run
     for x in [
         s.traffic.hash(), s.minute.to_bits(), s.weather.wet.to_bits().to_u64() << 32 | s.weather.cloud.to_bits().to_u64(), s.rules.save.money.to_u64() << 32 | s.rules.save.done.to_u64()
@@ -806,6 +851,12 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.time = sky_time(s.day, s.minute.to_f32())
     v.weather = s.weather
     v.player = if s.present { s.player() } else { contract.VehicleView {} }
+    v.walker = s.life.walker.view()
+    v.walker.reach = s.life.reach
+    if s.life.story.mind() is .Some(m) { v.walker.mind = m; v.walker.minded = true }
+    v.walker.using = if s.life.there { s.life.using } else { contract.Spot {} }
+    v.walker.door = s.life.door.open
+    v.walker.door_side = s.life.door.side
     v.rules = s.rules.view()
     v.vehicles.clear()
     for k in 1..s.cars.len() { v.vehicles.push(s.view_of(s.cars[k], contract.LAMP_LEFT | contract.LAMP_RIGHT | (if s.dark { contract.LAMP_LOW } else { 0 }))) }
@@ -836,6 +887,7 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.trams.clear()
     for t in s.trams { v.trams.push(t) }
     s.traffic.people_views(net, mut v.people)
+    s.life.story.views(s.tick, mut v.people)
     s.traffic.head_colours(net, mut v.signals)
     v.events.clear()
     for e in s.events { v.events.push(e) }

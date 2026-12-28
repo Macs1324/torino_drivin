@@ -1,0 +1,218 @@
+/// The player as a person, and the things within reach. docs/ONFOOT.md says how to use all this.
+namespace contract
+
+// ---- the person ----
+
+// `WalkerView.stance`.
+pub const ON_FOOT: u8 = 0
+/// On a chair or a bench.
+pub const IN_SEAT: u8 = 1
+/// At the wheel of the own car.
+pub const IN_CAR: u8 = 2
+/// Aboard something that somebody else moves: a tram, a taxi, a bicycle.
+pub const IN_RIDE: u8 = 3
+/// Between the pavement and the seat of the own car, either way.
+pub const AT_DOOR: u8 = 4
+/// Knocked over, or getting up again.
+pub const FALLEN: u8 = 5
+
+// `WalkerView.gait`.
+pub const GAIT_STAND: u8 = 0
+pub const GAIT_WALK: u8 = 1
+pub const GAIT_JOG: u8 = 2
+pub const GAIT_RUN: u8 = 3
+
+// `WalkerView.doing`: what the hands and the head are at while the feet stand still.
+pub const DOING_NOTHING: u8 = 0
+pub const DOING_TALK: u8 = 1
+pub const DOING_LISTEN: u8 = 2
+/// Bent over a fountain.
+pub const DOING_FOUNTAIN: u8 = 3
+pub const DOING_CUP: u8 = 4
+pub const DOING_PHONE: u8 = 5
+pub const DOING_READ: u8 = 6
+/// Eyes at a coin telescope.
+pub const DOING_SCOPE: u8 = 7
+pub const DOING_PICK: u8 = 8
+pub const DOING_DOOR: u8 = 9
+pub const DOING_WAIT: u8 = 10
+
+/// No room: under the sky or under an arcade.
+pub const OUTSIDE: u16 = 0
+
+/// The player's person as everybody may see it. `pose.pos` is the ground between the feet, or the hips' place on the floor of a seat.
+@derive(Copy)
+pub struct WalkerView {
+    pub stance: u8 = 2
+    pub gait: u8 = 0
+    pub doing: u8 = 0
+    /// Row of the people in actors.geo, and what seeds the colours of the clothes.
+    pub model: u16 = 41
+    pub tint: u32 = 7
+    pub pose: Pose = Pose {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    /// Radians a second, to the right positive.
+    pub turn: f32 = 0.0
+    /// Seconds in this stance and at this doing.
+    pub since: f32 = 0.0
+    pub busy_s: f32 = 0.0
+    /// Metres walked: what the legs of the picture follow.
+    pub gone: f32 = 0.0
+    /// Getting up from a seat.
+    pub leaving: bool = false
+    pub room: u16 = 0
+    /// The vehicle of IN_CAR, AT_DOOR and IN_RIDE.
+    pub vehicle: u32 = 0
+    /// 0 on the pavement, 1 in the seat of the car.
+    pub into: f32 = 0.0
+    /// How far the car's door is open, and which: -1 left, 1 right.
+    pub door: f32 = 0.0
+    pub door_side: f32 = -1.0
+    /// Height of the seat above `pose.pos`, when seated.
+    pub seat: f32 = 0.0
+    /// The hands are not the player's: a talk, a door, a fall.
+    pub held: bool = false
+    /// What is being used.
+    pub using: Spot = Spot {}
+    /// What a press of the key would use, and how it is written: `Spot` 0 is nothing.
+    pub reach: Spot = Spot {}
+    /// Somebody or something that the camera and the eyes turn to.
+    pub mind: math.Vec3 = math.Vec3 {}
+    pub minded: bool = false
+    /// 0 to 1: how dark the picture is while a door leads elsewhere.
+    pub dark: f32 = 0.0
+}
+
+// ---- things within reach ----
+
+// `Spot.kind`. A kind has a usual word, an owner who carries it out, and a rank among others within reach.
+pub const USE_NONE: u16 = 0
+/// FOOT: sit down at `stand`; `arg` is the height of the seat in millimetres.
+pub const USE_SIT: u16 = 1
+/// FOOT: walk through a door. `arg` is the `Spot` on its other side, `arg2` 1 for a short fade.
+pub const USE_DOOR: u16 = 2
+/// FOOT: the own car; `arg` is its row in the garage.
+pub const USE_CAR: u16 = 3
+/// STORY: talk to somebody.
+pub const USE_TALK: u16 = 4
+/// PLACES: order at a counter or a table.
+pub const USE_ORDER: u16 = 5
+/// PLACES, STORY: a plaque, a poster, a newspaper.
+pub const USE_READ: u16 = 6
+/// FOOT: a toret.
+pub const USE_FOUNTAIN: u16 = 7
+/// STORY: something that goes into the pocket.
+pub const USE_PICK: u16 = 8
+/// RIDE: a tram, a taxi, a bus.
+pub const USE_BOARD: u16 = 9
+/// FOOT: a coin telescope. `face` is where it looks.
+pub const USE_SCOPE: u16 = 10
+/// FOOT: the start of a driving mission; `arg` is its number from 0.
+pub const USE_MISSION: u16 = 11
+/// RIDE: a bicycle.
+pub const USE_BIKE: u16 = 12
+/// PLACES: buy something.
+pub const USE_SHOP: u16 = 13
+/// Kinds from here on are free: PLACES 32 to 63, STORY 64 to 95, RIDE 96 to 127, MAP 128 to 159.
+pub const USE_PLACES: u16 = 32
+pub const USE_STORY: u16 = 64
+pub const USE_RIDE: u16 = 96
+pub const USE_MAP: u16 = 128
+
+/// Ids tell things apart from tick to tick. Each owner counts from his own first one.
+pub const SPOT_FOOT: u32 = 0x1000_0000
+pub const SPOT_PLACES: u32 = 0x2000_0000
+pub const SPOT_STORY: u32 = 0x3000_0000
+pub const SPOT_RIDE: u32 = 0x4000_0000
+pub const SPOT_MAP: u32 = 0x5000_0000
+
+// `Spot.flags`.
+/// Not to be used now; the prompt is not shown.
+pub const SPOT_OFF: u16 = 1
+/// Usable from behind as well: no need to look at it.
+pub const SPOT_ANY_SIDE: u16 = 2
+/// Offered to somebody who sits here already (order at the table, open the newspaper).
+pub const SPOT_SEATED: u16 = 4
+
+/// One thing that can be used. Plain data; a list of them is all that the game needs to know.
+@derive(Copy)
+pub struct Spot {
+    pub id: u32 = 0
+    pub kind: u16 = 0
+    pub flags: u16 = 0
+    /// Texts: what the key does (0 is the usual word of the kind) and the name of the thing (0 is none).
+    pub verb: u16 = 0
+    pub name: u16 = 0
+    /// Only from within this room.
+    pub room: u16 = 0
+    /// Where the mark floats, and from where it counts as within reach.
+    pub at: math.Vec3 = math.Vec3 {}
+    pub reach: f32 = 1.5
+    /// Where the person comes to stand or sit, and the heading then, radians clockwise from north. `poised` says that they matter.
+    pub stand: math.Vec3 = math.Vec3 {}
+    pub face: f32 = 0.0
+    pub poised: bool = false
+    pub arg: u32 = 0
+    pub arg2: u32 = 0
+}
+
+// ---- a tick of walking, inside a `TickInput` ----
+
+/// This tick's input is that of somebody on foot: read it with `stride_of`.
+pub const BTN_FEET: u32 = 0x2000_0000
+pub const BTN_RUN: u32 = 1024
+/// First person: the body faces where the eyes look.
+pub const BTN_EYES: u32 = 2048
+
+/// Where the person wants to go: a heading, how much of the way from standing to a brisk walk (0 to 1), and where the eyes look.
+@derive(Copy)
+pub struct Stride { pub heading: f32 = 0.0, pub push: f32 = 0.0, pub eyes: f32 = 0.0 }
+
+/// Heading as a share of the circle, so that every direction has its own whole number.
+priv fn turn_16(a: f32) -> i32 { ((a / 6.283_185_5).rem_euclid(1.0) * 65535.0).round().to_i32() }
+
+/// `i` with this stride in it. The camera is not part of the simulation, so headings are those of the world.
+pub fn with_stride(i: TickInput, s: Stride) -> TickInput {
+    TickInput { steer: (turn_16(s.heading) - 32768).to_i16(), throttle: (s.push.clamp(0.0, 1.0) * 65535.0).round().to_u16(), brake: 0, clutch: turn_16(s.eyes).to_u16(), buttons: i.buttons | BTN_FEET, ..i }
+}
+
+pub fn stride_of(i: TickInput) -> Stride {
+    if i.buttons & BTN_FEET == 0 { return Stride {} }
+    Stride { heading: (i.steer.to_i32() + 32768).to_f32() / 65535.0 * 6.283_185_5, push: i.throttle.to_f32() / 65535.0, eyes: i.clutch.to_f32() / 65535.0 * 6.283_185_5 }
+}
+
+// ---- rooms ----
+
+/// The inside of a place. The box says who is inside; floors, walls and furniture go into the world's own tables (`world.Map.add_floor`,
+/// `add_wall`, `add_post`), so that everybody collides with the same things.
+@derive(Copy)
+pub struct Room {
+    pub id: u16 = 0
+    pub name: u16 = 0
+    pub kind: u16 = 0
+    /// Middle of the floor, half width, height and half depth, and the turn about y in radians.
+    pub floor: math.Vec3 = math.Vec3 {}
+    pub half: math.Vec3 = math.Vec3 {}
+    pub yaw: f32 = 0.0
+}
+
+/// Whether `p`, a place of feet, is inside.
+pub fn Room.holds(r: Room, p: math.Vec3) -> bool {
+    let d = p.sub(r.floor)
+    let (s, c) = std.f32.sin_cos(r.yaw)
+    (d.x * c - d.z * s).abs() <= r.half.x && (d.x * s + d.z * c).abs() <= r.half.z && d.y > -0.6 && d.y < r.half.y
+}
+
+test "a stride survives its trip through the input" {
+    for k in 0..64u32 {
+        let s = Stride { heading: k.to_f32() * 0.0981, push: k.to_f32() / 64.0, eyes: 6.2 - k.to_f32() * 0.09 }
+        let q = stride_of(with_stride(TickInput { buttons: BTN_RUN }, s))
+        assert (q.heading - s.heading).abs() < 2.0e-4 && (q.push - s.push).abs() < 1.0e-4 && (q.eyes - s.eyes).abs() < 2.0e-4
+    }
+    assert stride_of(TickInput { throttle: 65535 }).push == 0.0
+}
+
+test "who is in a turned room" {
+    let r = Room { floor: math.Vec3.new(10.0, 2.0, 5.0), half: math.Vec3.new(4.0, 3.0, 1.0), yaw: 1.5707964 }
+    assert r.holds(math.Vec3.new(10.5, 2.0, 8.5)) && !r.holds(math.Vec3.new(13.0, 2.0, 5.0)) && !r.holds(math.Vec3.new(10.0, 6.0, 5.0))
+}

@@ -87,6 +87,20 @@ pub struct Game {
     hand: bool = false
     mapped: bool = false
     pub tuner: Tuner = Tuner {}
+    pub stroll: front.Stroll = front.Stroll.new()
+    pub legs: Legs = Legs {}
+    /// The last picture was that of a driver.
+    drove: bool = false
+    use_s: f32 = 0.0
+    /// Choosing clothes: open or not, seconds of it, and what the hands did last.
+    pub dressing: bool = false
+    dress_s: f32 = 0.0
+    dress_hand: i32 = 0
+    dress_use: bool = true
+    walked: WalkTeacher = WalkTeacher {}
+    /// The way to the first mission has been offered.
+    led: bool = false
+    tell: Tell = Tell {}
 }
 
 pub fn Shelf.open(dir: str) -> Shelf needs { std.sys.Fs } {
@@ -204,6 +218,7 @@ fn Game.arrive(mut g: Game) {
     g.heat = 0
     g.talk = Talk {}
     g.teacher = Teacher {}
+    g.tell = Tell {}
     g.opening = -1.0
     g.v.hud.flair_age = 100.0
     g.tape.begin(g.town.start)
@@ -233,6 +248,7 @@ pub fn Game.tick(mut g: Game, i: contract.TickInput) needs { native.Native } {
         if e.kind <= contract.EVT_RAIL && g.blows.len() < 60 { g.blows.push(e) }
     }
     for k in 0..g.town.sim.asked.len() { g.heard(g.town.sim.asked[k]) }
+    for k in 0..g.town.sim.life.story.told.len() { g.hear_tale(g.town.sim.life.story.told[k]) }
     if g.town.jumped { g.cut() }
     g.ran += 1
     g.spent[0] += native.Native.now_ns() - a
@@ -288,6 +304,17 @@ fn Game.snapshot(g: Game) -> rules.Save {
         s.x = p.pose.pos.x
         s.z = p.pose.pos.z
         s.heading = front.heading_of(p.pose.rot) * 57.29578
+        let q = g.town.now.walker
+        s.foot = !g.town.sim.drives()
+        s.fx = q.pose.pos.x
+        s.fy = q.pose.pos.y
+        s.fz = q.pose.pos.z
+        s.fheading = front.heading_of(q.pose.rot) * 57.29578
+        s.model = q.model
+        s.tint = q.tint
+        g.town.sim.story_save(mut s)
+        g.town.sim.places_save(mut s)
+        g.town.sim.ride_save(mut s)
         s.day = g.town.sim.day
         s.minute = g.town.sim.minute.to_f32()
     }
@@ -320,11 +347,16 @@ pub fn Game.obey(mut g: Game, clerk: Clerk) needs { native.Native } fails { rend
                 let p = g.v.know.place_at[std.num.min(n, 9u8).to_u64()]
                 if world.lane_near(g.town.probe.city, math.Vec3.new(p.x, 0.0, p.y), math.Vec3 {}) is .Some(q) { g.town.order(teleport(q.pos.x, q.pos.z, q.dir.x.atan2(-q.dir.z) * 57.29578)) }
             }
-            .Camera => g.rig.next(g.town.now.player.model)
+            .Camera => if g.town.sim.drives() { g.rig.next(g.town.now.player.model) } else { g.stroll.eyes = !g.stroll.eyes; let c = g.cam; g.stroll.leave(c) }
             .Radio(by) => {
                 g.station = ((g.station.to_i32() + by.to_i32() + 4) % 4).to_u8()
             }
-            .Shoot => g.shoot = true
+            .Dress => g.dress(true)
+            .Shoot => {
+                g.shoot = true
+                g.snap_tale()
+            }
+            .Story { what, item } => g.order_tale(what, item)
             .Sound(k) => g.ears.press = g.ears.press | press_bit(k)
             _ => ()
         }
@@ -417,7 +449,9 @@ pub fn Game.care(mut g: Game, dt: f32, clerk: Clerk) needs { native.Native } {
             g.fresh_slot = false
             if fresh && g.f.ui.flow.aim is .Drive {
                 if !g.f.ui.set.on(front.SET_REDUCE) { g.opening = 0.0 }
-                g.guide.wish = .Some(g.v.know.mission_at[0])
+                g.led = false
+                g.walked = WalkTeacher {}
+                g.dress(true)
                 g.f.ui.route = 0
             }
             g.loading = 2
@@ -449,6 +483,7 @@ pub fn Game.care(mut g: Game, dt: f32, clerk: Clerk) needs { native.Native } {
     // The result was read, so the rules are free again.
     if flow.screen is .Drive && !flow.mission && run.phase is .Won | .Failed && g.end_in < 0.0 && g.town.orders.is_empty() { g.town.order(mission(rules.DO_QUIT, 0, 0)) }
     if g.f.ui.flow.screen != g.last_screen { g.enters() }
+    g.tell_tale(dt)
     if g.f.ui.flow.ticks() {
         let heat = g.town.now.rules.heat
         if g.heat > 0 && heat == 0 && !(g.town.sim.rules.pursuit.phase is .Busted) { g.note(front.S_TOAST_LOST, 0, 0) }
@@ -456,7 +491,7 @@ pub fn Game.care(mut g: Game, dt: f32, clerk: Clerk) needs { native.Native } {
         g.discover()
         if g.note_s > 0.0 {
             g.note_s -= dt
-            if g.note_s <= 0.0 { g.v.note = front.Note {} }
+            if g.note_s <= 0.0 || g.note_s < 2.4 && !g.tell.notes.is_empty() { g.v.note = front.Note {} }
         }
     }
 }
@@ -489,7 +524,7 @@ fn Game.enters(mut g: Game) {
 
 /// Places are found by driving past.
 fn Game.discover(mut g: Game) {
-    let p = g.town.now.player.pose.pos
+    let p = g.town.sim.person_pos()
     for i in 0..g.v.know.place_at.len() {
         let q = g.v.know.place_at[i]
         if g.town.sim.rules.save.places >> i.to_u32() & 1 == 0 && (q.x - p.x).hypot(q.y - p.z) < 60.0 {
@@ -549,7 +584,7 @@ pub fn Game.learn(mut g: Game) {
     let p = g.town.sim.cars[0].position()
     k.car_at = math.Vec2.new(p.x, p.z)
     k.near = 255
-    if g.in_world() && s.run.phase is .Free && !s.chased() && g.town.now.player.vel.length() < 4.0 {
+    if g.in_world() && g.town.sim.drives() && s.run.phase is .Free && !s.chased() && g.town.now.player.vel.length() < 4.0 {
         // Where several begin on one spot: a mission that is still to do, then a trial, then an old one.
         let rank: u8 = 0
         for i in 0..17u64 {
@@ -569,7 +604,7 @@ pub fn Game.learn(mut g: Game) {
 /// Keeps the line to the goal up to date.
 fn Game.lead(mut g: Game, dt: f32) {
     let now = g.town.now
-    let p = now.player.pose.pos
+    let p = g.town.sim.person_pos()
     let to: Option<math.Vec2> = if now.rules.has_target { .Some(math.Vec2.new(now.rules.target.x, now.rules.target.z)) } else { g.guide.wish }
     g.guide.age += dt
     let changed = match (to, g.guide.to) { (.Some(a), .Some(b)) => (a.x - b.x).hypot(a.y - b.y) > 5.0, (.None, .None) => false, _ => true }
@@ -609,6 +644,15 @@ pub fn Game.instruments(mut g: Game, dt: f32) {
     let h = front.Hud.of(g.town.now, q.redline)
     h.speed = c.speed().abs()
     h.electric = q.electric
+    g.v.afoot = !s.drives()
+    if g.v.afoot {
+        h.heading = front.heading_of(g.cam.pose.rot)
+        h.speed = 0.0
+        let at = s.person_pos()
+        if h.target_m >= 0.0 { h.target_m = (h.target.x - at.x).hypot(h.target.y - at.z) }
+    }
+    g.within_reach(dt)
+    g.foot_help(dt)
     h.damage = s.hurt()
     h.indicate = s.indicate
     h.station = g.station
@@ -626,6 +670,7 @@ pub fn Game.instruments(mut g: Game, dt: f32) {
         }
         if h.target_m < 0.0 && g.guide.to is .Some(t) { h.target = t }
     }
+    if g.v.afoot { h.turn = front.TURN_NONE }
     h.hold = std.f32.min(g.reset_s / 0.8, 1.0)
     let last = g.v.hud
     h.flair = last.flair
@@ -634,7 +679,9 @@ pub fn Game.instruments(mut g: Game, dt: f32) {
     h.flair_age = std.f32.min(last.flair_age + (if g.f.ui.flow.ticks() { dt } else { 0.0 }), 100.0)
     h.drift = s.rules.flair.drift
     let free = s.rules.run.phase is .Free
-    if free && s.rules.save.done == 0 && h.objective == 0 && g.in_world() {
+    if free && g.in_world() { g.goal_of_tale(mut h) }
+    if free && s.rules.save.done == 0 && h.objective == 0 && g.in_world() && !g.v.afoot {
+        if !g.led { g.led = true; g.guide.wish = .Some(g.v.know.mission_at[0]) }
         h.objective = if g.v.know.near == 0 { front.S_GOAL_START } else { front.S_GOAL_FIRST }
         h.target = g.v.know.mission_at[0]
         h.target_m = (h.target.x - g.v.know.car_at.x).hypot(h.target.y - g.v.know.car_at.y)
@@ -644,10 +691,11 @@ pub fn Game.instruments(mut g: Game, dt: f32) {
     if g.f.ui.flow.screen is .Drive && s.rules.pursuit.phase is .Busted { g.stuck_s = 0.0 } else if g.f.ui.flow.screen is .Drive {
         let stuck = h.speed < 0.6 && (g.town.now.player.throttle > 0.3 || c.up.z < 0.6)
         g.stuck_s = if stuck { g.stuck_s + dt } else { 0.0 }
-        let hint = if s.rules.save.done == 0 && s.rules.save.played_s < 900 && g.opening < 0.0 {
+        let hint = if s.rules.save.done == 0 && s.rules.save.played_s < 900 && g.opening < 0.0 && !g.v.afoot {
             g.teacher.step(Pupil { speed: h.speed, heading: h.heading, brake: if g.town.now.player.lights & contract.LAMP_BRAKE != 0 { 1.0 } else { 0.0 }, hand: g.hand, camera: g.rig.kind, map: g.mapped, turn_m: if h.turn == front.TURN_LEFT || h.turn == front.TURN_RIGHT { h.turn_m } else { 1.0e9 } }, dt)
         } else { (0u16, 0u8) }
-        if c.damage.wrecked() { h.prompt = front.S_PROMPT_TOW; h.prompt_act = front.ACT_RESET }
+        if g.v.afoot { g.stuck_s = 0.0 }
+        else if c.damage.wrecked() { h.prompt = front.S_PROMPT_TOW; h.prompt_act = front.ACT_RESET }
         else if g.stuck_s > 4.0 || g.reset_s > 0.05 { h.prompt = front.S_PROMPT_RESET; h.prompt_act = front.ACT_RESET }
         else if g.v.know.near != 255 { h.prompt = front.S_PROMPT_MISSION; h.prompt_act = front.ACT_USE }
         else if g.stuck_s > 1.3 && c.speed() >= -0.3 { h.prompt = front.S_PROMPT_REVERSE; h.prompt_act = front.ACT_BRAKE }
@@ -687,12 +735,17 @@ fn Game.caption(mut g: Game, mut h: front.Hud, dt: f32) {
 
 /// The player's hands for one tick. Putting the car back needs the button for 0.8 s.
 pub fn Game.hands(mut g: Game) -> contract.TickInput {
+    if !g.town.sim.drives() { return g.feet() }
     let i = g.f.input.ask(g.f.ui.binds, g.f.ui.set)
     let down = i.buttons & contract.BTN_RESET != 0
     g.hand = i.buttons & contract.BTN_HANDBRAKE != 0
     g.hurry = i.throttle > 8000 || i.brake > 8000 || i.steer.to_i32().abs() > 8000
     g.reset_s = if down { g.reset_s + 1.0 / 120.0 } else { 0.0 }
     if g.reset_s < 0.8 { i.buttons = i.buttons & ~contract.BTN_RESET }
+    // The use key starts a mission where one begins; held for longer it opens the door there too.
+    let uses = i.buttons & contract.BTN_INTERACT != 0
+    g.use_s = if uses { g.use_s + 1.0 / 120.0 } else { 0.0 }
+    if g.v.know.near != 255 && g.use_s < 0.7 { i.buttons = i.buttons & ~contract.BTN_INTERACT }
     i
 }
 

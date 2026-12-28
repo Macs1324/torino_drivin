@@ -56,6 +56,8 @@ pub struct Hud {
     pub heat: u8 = 0
     pub seen: bool = false
     pub objective: u16 = 0
+    /// Counts the goals of the stories, so that a new one opens the plate.
+    pub goal: u32 = 0
     /// Distance to the target; below 0 when there is none.
     pub target_m: f32 = -1.0
     pub target: math.Vec2 = math.Vec2 {}
@@ -104,11 +106,94 @@ pub fn Hud.of(sim: contract.SimView, redline: f32) -> Hud {
     }
 }
 
-/// A short message. `insert` is a string, or `amount` of money when it is 0.
+/// A short message. `insert` is a string, or `amount` of money when it is 0. `tale` counts the notes about stories: their insert is `TaleView.news`.
 @derive(Copy, Eq)
-pub struct Note { pub text: u16 = 0, pub insert: u16 = 0, pub amount: u32 = 0 }
+pub struct Note { pub text: u16 = 0, pub insert: u16 = 0, pub amount: u32 = 0, pub tale: u32 = 0 }
+
+/// One line of the notebook and the page behind it.
+pub struct Leaf {
+    pub head: str = ""
+    pub body: str = ""
+    /// A string of the pack above the title, with a number in it when `n` is not 0.
+    pub over: u16 = 0
+    pub n: u32 = 0
+    pub sketch: u8 = 0
+    /// 1 followed, 2 over.
+    pub mark: u8 = 0
+}
+
+/// `state`: 0 to be had, 1 too dear, 2 bought before.
+pub struct Ware { pub name: str = "", pub about: str = "", pub price: u32 = 0, pub state: u8 = 0 }
+
+pub const MARK_PLACE: u8 = 0
+pub const MARK_TORET: u8 = 1
+pub const MARK_GOAL: u8 = 2
+
+pub struct MapMark { pub at: math.Vec2 = math.Vec2 {}, pub kind: u8 = 0, pub name: str = "" }
+
+/// What the stories say. The game writes it anew only when it changes.
+pub struct TaleView {
+    pub who: str = ""
+    pub text: str = ""
+    pub choices: Vec<str> = []
+    pub leaves: Vec<Leaf> = []
+    pub counter: str = ""
+    pub wares: Vec<Ware> = []
+    pub marks: Vec<MapMark> = []
+    /// What `S_TALE_GOAL` stands for on the display, and the insert of a note about a story.
+    pub goal: str = ""
+    pub news: str = ""
+}
+
+/// A few words that are not in the string pack.
+@derive(Copy)
+pub struct Words { pub b: [u8; 64] = [0; 64], pub n: u64 = 0 }
+
+pub fn Words.of(s: str) -> Words {
+    let w = Words {}
+    let from = std.bytes.of_str(s)
+    // Cut between letters, never inside one.
+    let n = std.num.min(from.len(), 64u64)
+    while n < from.len() && n > 0 && from[n] & 0xc0 == 0x80 { n -= 1 }
+    for i in 0..n { w.b[i] = from[i] }
+    w.n = n
+    w
+}
+
+/// The thing within reach of somebody on foot and what the key does with it.
+@derive(Copy)
+pub struct Within {
+    pub on: bool = false
+    pub id: u32 = 0
+    pub verb: Words = Words {}
+    pub name: Words = Words {}
+    /// The thing's place in the world, and on the screen from 0 to 1.
+    pub floats: bool = false
+    pub at: math.Vec3 = math.Vec3 {}
+    pub seen: bool = false
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    pub age: f32 = 0.0
+    /// How much of it shows.
+    pub shown: f32 = 0.0
+}
 
 pub struct View {
+    pub reach: Within = Within {}
+    /// Help for somebody on foot, and the key or the button that it names.
+    pub tip: Words = Words {}
+    pub tip_code: u16 = 0
+    pub tip_shown: f32 = 0.0
+    /// The choice of clothes: open or not, which one of how many, and its words.
+    pub dress: f32 = 0.0
+    pub dress_at: u32 = 0
+    pub dress_of: u32 = 0
+    pub dress_name: Words = Words {}
+    pub dress_done: Words = Words {}
+    pub dress_coat: Words = Words {}
+    /// Somebody on foot sees no speed and no gears.
+    pub afoot: bool = false
+    pub tale: TaleView = TaleView {}
     pub know: Know = Know {}
     pub hud: Hud = Hud {}
     pub slots: [SlotInfo; 3] = [SlotInfo {}; 3]

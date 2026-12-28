@@ -1,0 +1,266 @@
+/// Plays every story to its end the way a reader would: goes where the journal points, talks, answers by chance, buys, takes pictures.
+/// Whatever a step waits for must be found somewhere in the text, at an hour when somebody is there.
+namespace rules
+
+priv struct Reading { b: Book, t: Tale, now: Now = Now { money: 60 }, rng: std.rand.Rng, spent: u32 = 0, talks: u32 = 0, waited: u32 = 0 }
+
+priv fn Reading.new(seed: u64) -> Reading {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    Reading { b, t, rng: std.rand.seeded(seed) }
+}
+
+priv fn Reading.pay(mut r: Reading, money: i32) { r.now.money = std.num.max(r.now.money.to_i32() + money, 0).to_u32() }
+
+/// Let the stories run on for a while. A driving job is won at once, and sleep passes the night.
+priv fn Reading.live(mut r: Reading) {
+    let q = std.mem.take(mut r.t.news)
+    for n in q {
+        match n {
+            .Job(k) => r.t.won(k)
+            .Clock { minute, .. } => { if minute < 1440 { r.now.minute = minute.to_f32() } }
+            .Shop(_) => r.t.shop = .None
+            _ => ()
+        }
+    }
+    for _ in 0..12u32 {
+        let money: i32 = 0
+        r.t.step(r.b, r.now, 0.1, mut money, 7)
+        r.pay(money)
+    }
+}
+
+priv fn Reading.stand(mut r: Reading, spot: u32) {
+    let s = r.b.spots[spot.to_u64()]
+    r.now.pos = math.Vec3 { x: s.x, y: 0.0, z: s.z }
+}
+
+/// Bring about what can be brought about at will. False for facts, which a story has to give.
+priv fn Reading.arrange(mut r: Reading, q: Term) -> bool {
+    match q.ask {
+        .Near => { if !q.not { r.stand(if q.a == NOBODY { r.t.parcel.door } else { q.a }) } }
+        .Hour => { if !q.not { r.now.minute = q.lo.to_f32() + 1.0 } else { r.now.minute = q.hi.to_f32() + 1.0 } }
+        .Night => r.now.minute = if q.not { 700.0 } else { 1300.0 }
+        .Rain => r.now.rain = !q.not
+        .Mode => r.now.mode = q.a
+        .Money => { if r.now.money.to_i32() < q.lo { r.now.money = q.lo.to_u32() } }
+        _ => return false
+    }
+    true
+}
+
+/// Meet person `p` at one of the hours when he is somewhere, and talk to the end.
+priv fn Reading.meet(mut r: Reading, p: u32) -> bool {
+    let l = r.b.people[p.to_u64()].posts
+    for i in l.at..l.at + l.n {
+        let q = r.b.posts[i.to_u64()]
+        // The middle of the hours, or a minute at random, so that talks for one hour only come up too.
+        let long = if q.to >= q.from { q.to - q.from } else { q.to + 1440 - q.from }
+        r.now.minute = ((q.from.to_u32() + r.rng.below(std.num.max(long.to_u64(), 1)).to_u32()) % 1440).to_f32()
+        let .Some(at) = r.t.post(r.b, p, r.now) else { continue }
+        r.stand(at.spot)
+        let money: i32 = 0
+        if !r.t.speak(r.b, p, r.now, mut money, 11) { return false }
+        r.talks += 1
+        for _ in 0..200u32 {
+            if !r.t.talk.on { break }
+            let k = if r.t.talk.n > 0 { r.rng.below(r.t.talk.n.to_u64()).to_u32() } else { 0 }
+            assert r.t.answer(r.b, k, r.now, mut money, 13)
+        }
+        assert !r.t.talk.on
+        r.pay(money)
+        r.live()
+        return true
+    }
+    false
+}
+
+priv fn Reading.carries(r: Reading, s: Span, f: u32) -> bool {
+    for i in s.at..s.at + s.n {
+        let d = r.b.deeds[i.to_u64()]
+        match d.what {
+            .Set | .Add => if d.a == f && d.n != 0 { return true }
+            .Page => if r.b.pages[d.a.to_u64()].fact == f { return true }
+            .Quest | .Next => if r.b.quests[d.a.to_u64()].fact == f { return true }
+            .Parcel => if r.b.fact("carry") == .Some(f) { return true }
+            .Job => if r.b.fact("won.${d.n}") == .Some(f) { return true }
+            .Sleep => if r.b.fact("slept") == .Some(f) { return true }
+            _ => ()
+        }
+    }
+    false
+}
+
+/// One attempt at making fact `f` true: a purchase, a picture, a drink, a parcel, or a talk that sets it.
+priv fn Reading.pursue(mut r: Reading, f: u32) {
+    let name = r.b.facts[f.to_u64()].clone()
+    if name == "torets" {
+        for q in r.b.torets.clone() {
+            r.now.pos = math.Vec3 { x: q.x, y: 0.0, z: q.y }
+            r.live()
+        }
+        return
+    }
+    if name == "parcels" {
+        if r.t.parcel.on { r.stand(r.t.parcel.door); r.live() } else if r.b.find("person", "ines") is .Some(p) { let _ = r.meet(p) }
+        return
+    }
+    for i in 0..r.b.sights.len() {
+        let s = r.b.sights[i]
+        if s.fact != f { continue }
+        for k in s.cond.at..s.cond.at + s.cond.n { let _ = r.arrange(r.b.terms[k.to_u64()]) }
+        let from = math.Vec3 { x: s.x, y: 1.6, z: s.z }
+        assert r.t.photo(r.b, from, s.at.sub(from).normalize_or_zero(), 0.5, r.now)
+        r.live()
+        return
+    }
+    for i in 0..r.b.shops.len() {
+        let s = r.b.shops[i]
+        for k in s.items.at..s.items.at + s.items.n {
+            let q = r.b.items[k.to_u64()]
+            if q.key != f && !r.carries(q.deeds, f) { continue }
+            r.stand(s.spot)
+            r.now.minute = s.from.to_f32() + 1.0
+            if !r.t.sold(r.b, k, r.now) { continue }
+            assert r.t.counter(r.b, r.now) == .Some(i.to_u32())
+            r.t.shop = .Some(i.to_u32())
+            r.now.money = std.num.max(r.now.money, q.price)
+            let money: i32 = 0
+            assert r.t.buy(r.b, k, r.now, mut money, 3)
+            r.spent += q.price
+            r.t.shop = .None
+            r.pay(money)
+            r.live()
+            return
+        }
+    }
+    for i in 0..r.b.talks.len() {
+        let s = r.b.talks[i]
+        let end = if i + 1 < r.b.talks.len() { r.b.talks[i + 1].at } else { r.b.ops.len().to_u32() }
+        for k in s.at..end {
+            if r.b.ops[k.to_u64()] is .Carry(d) {
+                if !r.carries(d, f) { continue }
+                for c in s.cond.at..s.cond.at + s.cond.n { let _ = r.arrange(r.b.terms[c.to_u64()]) }
+                let _ = r.meet(s.person)
+                break
+            }
+        }
+    }
+}
+
+/// One try at the step where quest `q` stands.
+priv fn Reading.press(mut r: Reading, q: u32) {
+    let .Some(s) = r.t.step_of(r.b, q) else { return }
+    if s.auto {
+        for i in s.cond.at..s.cond.at + s.cond.n {
+            let c = r.b.terms[i.to_u64()]
+            if !r.arrange(c) && !r.t.holds(r.b, Span { at: i, n: 1 }, r.now) { r.pursue(c.a) }
+        }
+        // All of it at once: places and hours again after the facts.
+        for i in s.cond.at..s.cond.at + s.cond.n { let _ = r.arrange(r.b.terms[i.to_u64()]) }
+        r.live()
+    } else if s.to is .Person(p) { let _ = r.meet(p) } else { r.live() }
+}
+
+priv fn Reading.finish(mut r: Reading, q: u32, tries: u32) -> bool {
+    let f = r.b.quests[q.to_u64()].fact
+    for _ in 0..tries {
+        if r.t.fact(f) == DONE { return true }
+        if r.t.fact(f) == 0 { r.pursue(f) } else { r.press(q) }
+    }
+    r.t.fact(f) == DONE
+}
+
+/// Nothing when quest `q` came to its end, else where it stopped.
+priv fn Reading.stuck(mut r: Reading, q: u32, tries: u32) -> str {
+    if r.finish(q, tries) { return "" }
+    let k = r.b.quests[q.to_u64()]
+    "${r.b.text(k.title, true)} at step ${r.t.fact(k.fact)}"
+}
+
+test "the text of the stories has no faults" {
+    let b = Book.torino()
+    // Compared as text, so that a failure prints the reason.
+    let all: str = ""
+    for f in b.faults { all.push("$f\n") }
+    assert all == ""
+    assert b.torets.len() == 30 && b.doors.len() == 16
+    for q in b.quests { assert q.steps.n > 0 }
+    // Every person can say something at any time.
+    for p in 0..b.people.len() {
+        assert b.people[p].posts.n > 0
+    }
+}
+
+test "the main thread plays from the first scene to the last page" {
+    for seed in 1..9u64 {
+        let r = Reading.new(seed)
+        r.t.begin(r.b, r.b.find("quest", "chiave") ?? 99)
+        let order = ["chiave", "posto", "debiti", "toro", "magia", "foto", "emme", "monte"]
+        for i in 0..order.len() {
+            let q = r.b.find("quest", order[i].clone()) ?? 999
+            assert r.b.quests[q.to_u64()].order.to_u64() == i + 1
+            // Each chapter opens the next one by itself.
+            assert r.t.fact(r.b.quests[q.to_u64()].fact) > 0
+            assert r.stuck(q, 60) == ""
+        }
+        assert r.t.of(r.b, "chiave22") == 1
+    }
+}
+
+test "every side story can be begun and ended after the main thread, and pages come in order" {
+    for seed in 1..5u64 {
+        let r = Reading.new(seed)
+        r.t.begin(r.b, r.b.find("quest", "chiave") ?? 99)
+        // The chapters first, the rest in the order of the text.
+        for main in [true, false] {
+            for q in 0..r.b.quests.len() {
+                if (r.b.quests[q].order > 0) != main { continue }
+                assert r.stuck(q.to_u32(), 160) == ""
+            }
+        }
+        for p in r.b.pages.clone() { if r.t.fact(p.fact) == 0 { r.pursue(p.fact) } }
+        let blank: str = ""
+        for p in r.b.pages { if r.t.fact(p.fact) == 0 { blank.push(r.b.text(p.title, true)) } }
+        assert blank == ""
+        // Somebody asks for every driving mission, one of them only after another.
+        for _ in 0..30u32 { for m in 1..13u8 { if r.t.of(r.b, "won.$m") == 0 { r.pursue(r.b.fact("won.$m") ?? 0) } } }
+        let never: str = ""
+        for m in 1..13u8 { if r.t.of(r.b, "won.$m") == 0 { never.push("$m ") } }
+        assert never == ""
+    }
+}
+
+test "facts survive a save by name, and names nobody knows are dropped" {
+    let r = Reading.new(3)
+    r.t.begin(r.b, r.b.find("quest", "chiave") ?? 99)
+    let _ = r.finish(r.b.find("quest", "chiave") ?? 99, 40)
+    if r.b.find("person", "ines") is .Some(p) { for _ in 0..20u32 { if !r.t.parcel.on { let _ = r.meet(p) } } }
+    assert r.t.parcel.on
+    let text = r.t.write_facts(r.b)
+    let t = Tale.new(r.b)
+    t.read_facts(r.b, "nobody.knows=4;$text")
+    for i in 0..t.facts.len() { assert t.facts[i] == r.t.facts[i] }
+    assert t.track == r.t.track && t.parcel.on && t.parcel.door == r.t.parcel.door
+    t.read_facts(r.b, "=;;a=b;money")
+}
+
+test "hours reach over midnight" {
+    assert in_hours(1430.0, 1200, 120) && in_hours(60.0, 1200, 120) && !in_hours(700.0, 1200, 120)
+    assert in_hours(600.0, 540, 1080) && !in_hours(1080.0, 540, 1080)
+}
+
+test "a parcel pays less when it is late or goes the wrong way" {
+    let r = Reading.new(5)
+    let pay: [u32; 2] = [0, 0]
+    for k in 0..2u64 {
+        let money: i32 = 0
+        r.t.parcel = Parcel { on: true, mode: MODE_BIKE, door: r.b.doors[2], left: if k == 0 { 50.0 } else { 0.05 }, pay: 20 }
+        r.stand(r.b.doors[2])
+        r.now.mode = MODE_BIKE
+        r.t.step(r.b, r.now, 0.1, mut money, 1)
+        pay[k] = money.to_u32()
+        assert !r.t.parcel.on
+    }
+    assert pay[0] == 20 && pay[1] == 10
+}

@@ -232,3 +232,22 @@ test "losing the window releases every key" {
     for _ in 0..30u32 { let _ = i.drive(u.binds, u.set, DriveState {}) }
     assert i.drive(u.binds, u.set, DriveState {}).throttle == 0
 }
+
+test "a talk is answered, left and paused; the notebook turns its pages; a counter sells what can be paid" {
+    let s = at(.Drive)
+    s.flow.world = true
+    let k = Know { answers: 3, leaves: [2, 5, 1], goods: 3, wanted: 5, on_foot: true }
+    let fx = go_all(mut s, k, [.Flow(.Open(.Talk)), .Move(.Down), .Accept])
+    assert s.flow.screen is .Talk && fx.contains(Fx.Story { what: TALK_ANSWER, item: 1 }) && s.flow.ticks() && !s.flow.driving()
+    let _ = go_all(mut s, k, [.Pause])
+    assert s.flow.screen is .Pause && s.flow.depth == 1
+    let _ = go_all(mut s, k, [.Back, .Flow(.Open(.Talk))])
+    assert go_all(mut s, k, [.Back]).contains(Fx.Story { what: TALK_LEAVE, item: 0 }) && s.flow.screen is .Drive
+    let book = go_all(mut s, k, [.Do(ACT_RADIO_PREV), .Move(.Down), .Accept, .Tab(1), .Accept])
+    assert s.flow.screen is .Journal && s.book_tab == BOOK_PAGES && s.item() == 0 && item_count(s) == 5
+    assert book.contains(Fx.Story { what: TALK_FOLLOW, item: 1 }) && !book.contains(Fx.Story { what: TALK_FOLLOW, item: 0 })
+    let shop = go_all(mut s, k, [.Back, .Flow(.Open(.Shop)), .Move(.Down), .Accept, .Back])
+    assert shop.contains(Fx.Story { what: TALK_BUY, item: 2 }) && shop.contains(Fx.Story { what: TALK_SHUT, item: 0 }) && s.flow.screen is .Drive
+    // With nobody on foot the same button is the radio's.
+    assert go_all(mut s, Know {}, [.Do(ACT_RADIO_PREV)]).contains(Fx.Radio(-1))
+}

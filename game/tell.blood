@@ -1,0 +1,289 @@
+/// Between the stories in the city and the screens: opens talks and counters, writes their words into the view, and shows the news.
+namespace game
+
+/// A note that waits for the one before it.
+struct TaleNote { text: u16 = 0, words: str = "", euro: u32 = 0 }
+
+struct Tell {
+    notes: Vec<TaleNote> = []
+    count: u32 = 0
+    /// The player has left this talk or this counter; the city learns of it with the next tick.
+    left: bool = false
+    /// A driving job that somebody has just offered.
+    job: u8 = 0
+    /// What the words in the view were written for.
+    talk: u32 = 0
+    lang: i16 = -1
+    money: u32 = 0
+    page: u32 = 0xffff_ffff
+    ids: Vec<u32> = []
+    goal: math.Vec2 = math.Vec2 { x: 1.0e9, y: 0.0 }
+    step: u32 = 0xffff_ffff
+    wait: f32 = 0.0
+}
+
+fn Game.english(g: Game) -> bool { g.f.ui.set.get(front.SET_LANG) == 1 }
+
+fn tale_order(what: i32, b: i32) -> contract.TickInput { contract.TickInput { cmd: contract.CMD_STORY, a: what, b } }
+
+/// `front.Fx.Story`.
+fn Game.order_tale(mut g: Game, what: u8, item: u8) {
+    if what == front.TALK_LEAVE || what == front.TALK_SHUT { g.tell.left = true }
+    let b = if what == front.TALK_FOLLOW { if item.to_u64() < g.tell.ids.len() { g.tell.ids[item.to_u64()].to_i32() } else { return } } else { item.to_i32() }
+    g.town.order(tale_order(what.to_i32(), b))
+    g.tell.page = 0xffff_ffff
+}
+
+/// The photo that is being taken may be one that a story waits for.
+fn Game.snap_tale(mut g: Game) {
+    let b = g.town.sim.life.story.book
+    let (p, d) = (g.cam.pose.pos, g.cam.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)))
+    let half = g.cam.vfov * 0.5 * 0.017453292
+    for i in 0..b.sights.len() { if rules.shows(b.sights[i], p, d, half) { g.town.orders.push(contract.TickInput { c: (p.x * 100.0).to_i32(), d: (p.z * 100.0).to_i32(), ..tale_order(STORY_PHOTO, i.to_i32()) }) } }
+}
+
+/// `{"do":"story"}` of a script. Returns what is wrong with it.
+fn Game.script_tale(mut g: Game, meet: str, quest: str, step: u32) -> str {
+    let b = g.town.sim.life.story.book
+    if quest != "" {
+        let .Some(q) = b.find("quest", quest) else { return "no quest $quest" }
+        g.town.orders.push(contract.TickInput { c: step.to_i32(), ..tale_order(STORY_SKIP, q.to_i32()) })
+    }
+    if meet != "" {
+        let .Some(p) = b.find("person", meet) else { return "nobody is called $meet" }
+        g.town.orders.push(tale_order(STORY_MEET, p.to_i32()))
+    }
+    ""
+}
+
+fn Game.queue_tale(mut g: Game, text: u16, words: str, euro: u32) { if g.tell.notes.len() < 12 { g.tell.notes.push(TaleNote { text, words: words.clone(), euro }) } }
+
+/// Something happened in a story during the tick that has just run.
+fn Game.hear_tale(mut g: Game, n: rules.News) {
+    let en = g.english()
+    let b = g.town.sim.life.story.book
+    let (text, words, euro) = match n {
+        .Page(i) => (front.S_TOAST_PAGE, b.text(b.pages[i.to_u64()].title, en).to_owned(), 0u32)
+        .Quest { quest, over } => {
+            // Every step shows on the display; only beginnings and ends are news.
+            if !over && g.town.sim.life.story.tale.fact(b.quests[quest.to_u64()].fact) != 1 { return }
+            (if over { front.S_TOAST_OVER } else { front.S_TOAST_QUEST }, b.text(b.quests[quest.to_u64()].title, en).to_owned(), 0u32)
+        }
+        .Mark(i) => (front.S_TOAST_MARK, b.text(b.spots[i.to_u64()].name, en).to_owned(), 0u32)
+        .Paid(k) => if k > 0 { (front.S_TOAST_GOT, "", k.to_u32()) } else if k < 0 { (front.S_TOAST_SPENT, "", (0 - k).to_u32()) } else { return }
+        .Toret(_) => (front.S_TOAST_TORET, "${g.town.sim.life.story.tale.of(b, "torets")}", 0u32)
+        .Sight(_) => (front.S_TOAST_SIGHT, " ", 0u32)
+        .Parcel { late, euro } => (if late { front.S_TOAST_LATE } else { front.S_TOAST_ONTIME }, "", euro)
+        .Job(id) => { g.tell.job = id; return }
+        .Go(_) => { g.town.jumped = true; return }
+        .Clock { .. } => { g.town.jumped = true; return }
+        _ => return
+    }
+    g.queue_tale(text, words, euro)
+}
+
+/// Once a picture, before the devices are read.
+fn Game.tell_tale(mut g: Game, dt: f32) {
+    if !g.in_world() { return }
+    let en = g.english()
+    let k = g.v.know
+    let x = g.town.sim.life.story
+    let flow = g.f.ui.flow
+    let (talking, buying) = (x.tale.talk.on, x.tale.shop.is_some())
+    if !talking && !buying { g.tell.left = false }
+    k.on_foot = !g.town.sim.drives()
+    // The words first, so that a screen never opens empty.
+    let lang = g.f.ui.set.get(front.SET_LANG)
+    let fresh = lang != g.tell.lang
+    g.tell.lang = lang
+    if talking && (fresh || g.tell.talk != x.tale.talk.count) { g.write_talk(en) }
+    k.answers = if talking { x.tale.talk.n.to_u8() } else { 0 }
+    if buying && (fresh || flow.screen is .Drive || g.tell.page == 0xffff_ffff || g.tell.money != g.town.sim.rules.save.money) { g.write_counter(en) }
+    if buying {
+        k.goods = std.num.min(g.v.tale.wares.len(), 32u64).to_u8()
+        k.wanted = 0
+        for i in 0..k.goods { if g.v.tale.wares[i.to_u64()].state == 0 { k.wanted = k.wanted | 1u32 << i.to_u32() } }
+    }
+    if flow.screen is .Drive | .Pause | .Journal {
+        let page = g.f.ui.book_tab.to_u32() + (if flow.screen is .Journal { 16u32 } else { 0u32 })
+        if fresh || page != g.tell.page || flow.screen is .Journal && !g.town.orders.is_empty() { g.write_leaves(en); g.tell.page = page }
+        k.leaves[g.f.ui.book_tab.to_u64()] = std.num.min(g.v.tale.leaves.len(), 200u64).to_u8()
+    }
+    if flow.screen is .Map { if g.tell.page != 99 { g.write_marks(en); g.tell.page = 99 } }
+    g.v.know = k
+    if flow.modal is .None && !g.tell.left {
+        if flow.screen is .Drive {
+            if talking { g.f.step(k, .Flow(.Open(.Talk))) }
+            else if buying { g.f.step(k, .Flow(.Open(.Shop))) }
+            else if g.tell.job != 0 {
+                g.f.ui.mission = g.tell.job - 1
+                g.tell.job = 0
+                g.f.step(k, .Flow(.Open(.Brief)))
+            }
+        }
+        if flow.screen is .Talk && !talking || flow.screen is .Shop && !buying { g.f.step(k, .Flow(.Back)); g.f.fx.clear() }
+    }
+    // One note after the other.
+    if flow.ticks() && g.note_s <= 0.0 && !g.tell.notes.is_empty() {
+        let n = g.tell.notes.remove(0) catch { _ => return }
+        g.tell.count += 1
+        g.v.tale.news = n.words.clone()
+        g.v.note = front.Note { text: n.text, amount: n.euro, tale: if n.words == "" { 0 } else { g.tell.count } }
+        g.note_s = 5.0
+    }
+    if flow.ticks() { g.follow_tale(dt, en) }
+}
+
+fn Game.write_talk(mut g: Game, en: bool) {
+    let b = g.town.sim.life.story.book
+    let t = g.town.sim.life.story.tale.talk
+    g.tell.talk = t.count
+    g.v.tale.text = b.text(t.text, en).to_owned()
+    g.v.tale.who = if t.who == rules.NOBODY { "" } else if t.who == rules.YOU { if en { "You" } else { "Tu" } } else { b.text(b.people[t.who.to_u64()].name, en).to_owned() }
+    g.v.tale.choices.clear()
+    for i in 0..t.n { g.v.tale.choices.push(b.text(t.choices[i.to_u64()].text, en).to_owned()) }
+}
+
+fn Game.write_counter(mut g: Game, en: bool) {
+    let x = g.town.sim.life.story
+    let .Some(k) = x.tale.shop else { return }
+    let b = x.book
+    let s = b.shops[k.to_u64()]
+    let n = g.town.sim.moment()
+    g.tell.money = n.money
+    g.tell.page = 0
+    g.v.tale.counter = b.text(s.name, en).to_owned()
+    g.v.tale.wares.clear()
+    for i in s.items.at..s.items.at + s.items.n {
+        let q = b.items[i.to_u64()]
+        g.v.tale.wares.push(front.Ware { name: b.text(q.name, en).to_owned(), about: b.text(q.text, en).to_owned(), price: q.price, state: if !x.tale.sold(b, i, n) { 2 } else if q.price > n.money { 1 } else { 0 } })
+    }
+}
+
+/// The open page of the notebook.
+fn Game.write_leaves(mut g: Game, en: bool) {
+    let x = g.town.sim.life.story
+    let b = x.book
+    g.v.tale.leaves.clear()
+    g.tell.ids.clear()
+    match g.f.ui.book_tab {
+        front.BOOK_NOW => for pass in 0..2u8 {
+            // The chapters first.
+            for i in 0..b.quests.len() {
+                let q = b.quests[i]
+                if (q.order > 0) != (pass == 0) { continue }
+                let .Some(step) = x.tale.step_of(b, i.to_u32()) else { continue }
+                g.tell.ids.push(i.to_u32())
+                g.v.tale.leaves.push(front.Leaf { head: b.text(q.title, en).to_owned(), body: b.text(step.text, en).to_owned(), over: if q.order > 0 { front.S_JR_CHAPTER } else { front.S_JR_ASIDE }, n: q.order.to_u32(), sketch: g.quest_sketch(i.to_u32()), mark: if x.tale.track == .Some(i.to_u32()) { 1 } else { 0 } })
+            }
+        }
+        front.BOOK_PAGES => {
+            // The newest lies on top: a page's fact is its place in the order in which they became legible.
+            let last: i32 = 0
+            for q in b.pages { last = std.num.max(last, x.tale.fact(q.fact)) }
+            while last > 0 {
+                for q in b.pages {
+                    if x.tale.fact(q.fact) != last { continue }
+                    let body: str = ""
+                    for j in q.lines.at..q.lines.at + q.lines.n {
+                        if body != "" { body.push(" ") }
+                        body.push(b.text(b.lines[j.to_u64()], en))
+                    }
+                    g.v.tale.leaves.push(front.Leaf { head: b.text(q.title, en).to_owned(), body: move body, over: front.S_JR_STORY + std.num.min(q.kind, 4u8).to_u16(), sketch: q.sketch.to_u8() })
+                }
+                last -= 1
+            }
+        }
+        _ => g.write_purse(en)
+    }
+}
+
+/// The drawing of the page that shares the quest's name.
+fn Game.quest_sketch(g: Game, quest: u32) -> u8 {
+    let b = g.town.sim.life.story.book
+    for i in 0..b.pages.len() { if b.quest_of(i.to_u32()) == .Some(quest) { return b.pages[i].sketch.to_u8() } }
+    0
+}
+
+/// Money, what is carried, and what has been found; only what there is.
+fn Game.write_purse(mut g: Game, en: bool) {
+    let x = g.town.sim.life.story
+    let b = x.book
+    let euro = g.town.sim.rules.save.money
+    let put: Vec<front.Leaf> = []
+    put.push(front.Leaf { head: if en { "Money: €$euro" } else { "Soldi: $euro €" }, body: if en { "Counted twice. It is the same both times." } else { "Contati due volte. Vengono sempre uguali." }, sketch: 20 })
+    if x.tale.parcel.on {
+        let d = b.text(b.spots[x.tale.parcel.door.to_u64()].name, en)
+        let min = std.num.max((x.tale.parcel.left / 60.0).ceil().to_i32(), 0)
+        put.push(front.Leaf { head: if en { "A parcel" } else { "Un pacco" }, body: if en { "For $d. Another $min minutes, and the string holds." } else { "Per $d. Ancora $min minuti, e lo spago tiene." }, sketch: 14 })
+    }
+    for (name, k, it, eng, more_it, more_en) in [
+        ("torets", 5u8, "Toret trovati", "Toret found", "Verdi, di ghisa, con la testa di toro. L’acqua è quella buona.", "Green, cast iron, with the head of a bull. The water is the good kind.")
+        ("tastes", 2, "Cose assaggiate", "Things tasted", "Zia Nella avrebbe detto che è un inizio.", "Aunt Nella would have called it a start.")
+        ("sights", 7, "Fotografie per il taccuino", "Photographs for the notebook", "Storte il giusto.", "As crooked as they should be.")
+        ("parcels", 14, "Pacchi consegnati", "Parcels delivered", "Nessuno ha chiesto cosa ci fosse dentro. A Torino non si fa.", "Nobody asked what was inside. In Turin one does not.")
+    ] {
+        let n = x.tale.of(b, name)
+        if n > 0 { put.push(front.Leaf { head: "${if en { eng } else { it }}: $n", body: if en { more_en.clone() } else { more_it.clone() }, sketch: k }) }
+    }
+    for q in b.items {
+        if q.key != 0 && x.tale.fact(q.key) > 0 { put.push(front.Leaf { head: b.text(q.name, en).to_owned(), body: b.text(q.text, en).to_owned(), sketch: 0 }) }
+    }
+    g.v.tale.leaves = move put
+}
+
+fn Game.write_marks(mut g: Game, en: bool) {
+    let x = g.town.sim.life.story
+    let b = x.book
+    g.v.tale.marks.clear()
+    for q in b.spots { if q.shown != 0 && x.tale.fact(q.shown) > 0 { g.v.tale.marks.push(front.MapMark { at: math.Vec2.new(q.x, q.z), kind: front.MARK_PLACE, name: b.text(q.name, en).to_owned() }) } }
+    for i in 0..b.torets.len() { if x.has("toret.$i") { g.v.tale.marks.push(front.MapMark { at: b.torets[i], kind: front.MARK_TORET }) } }
+    if x.tale.track is .Some(q) { if x.tale.target(b, q, g.town.sim.moment()) is .Some(p) { g.v.tale.marks.push(front.MapMark { at: p, kind: front.MARK_GOAL }) } }
+}
+
+/// The way to the next step of the story that the player follows.
+fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
+    g.tell.wait -= dt
+    if g.tell.wait > 0.0 { return }
+    g.tell.wait = 0.25
+    let x = g.town.sim.life.story
+    let b = x.book
+    let to = math.Vec2 { x: 1.0e9, y: 0.0 }
+    let step: u32 = 0xffff_ffff
+    if x.tale.track is .Some(q) { if x.tale.step_of(b, q) is .Some(s) {
+        step = q * 256 + x.tale.fact(b.quests[q.to_u64()].fact).to_u32()
+        if step != g.tell.step { g.v.tale.goal = b.text(s.text, en).to_owned() }
+        if x.tale.target(b, q, g.town.sim.moment()) is .Some(p) { to = p }
+    } }
+    let moved = (to.x - g.tell.goal.x).hypot(to.y - g.tell.goal.y) > 20.0
+    if step != g.tell.step || moved {
+        // A way that the player has chosen himself is left alone, until the story goes on.
+        if step != g.tell.step || g.f.ui.route == 255 {
+            g.guide.wish = if to.x < 1.0e8 { .Some(to) } else { .None }
+            g.f.ui.route = 255
+        }
+    }
+    g.tell.step = step
+    g.tell.goal = to
+}
+
+fn Game.goal_of_tale(g: Game, mut h: front.Hud) {
+    if h.objective != 0 || g.tell.step == 0xffff_ffff { return }
+    h.objective = front.S_TALE_GOAL
+    h.goal = g.tell.step
+    if g.tell.goal.x < 1.0e8 {
+        let p = g.town.sim.person_pos()
+        h.target = g.tell.goal
+        h.target_m = (h.target.x - p.x).hypot(h.target.y - p.z)
+    }
+}
+
+fn Game.tale_facts(g: Game, mut out: Vec<Fact>) {
+    let x = g.town.sim.life.story
+    let t = x.tale
+    let (quest, step) = if t.track is .Some(q) { (x.book.quest_key(q), t.fact(x.book.quests[q.to_u64()].fact)) } else { ("", 0i32) }
+    out.push(Fact { name: "story.quest", value: quoted(quest) })
+    for (n, v) in [("story.step", step), ("story.talk", t.talk.count.to_i32()), ("story.answers", t.talk.n.to_i32()), ("story.torets", t.of(x.book, "torets")), ("story.parcels", t.of(x.book, "parcels")), ("story.sights", t.of(x.book, "sights"))] { out.push(Fact { name: n.clone(), value: "$v" }) }
+    out.push(Fact { name: "story.talking", value: "${t.talk.on}" })
+    out.push(Fact { name: "story.counter", value: "${t.shop.is_some()}" })
+}

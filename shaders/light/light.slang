@@ -55,9 +55,10 @@ float3 flat_normal(FrameData* f, uint2 p, float d, float3 at, float3 fallback) {
     return dot(n, at) > 0 ? -n : n;
 }
 
-// Layers 0 to 4 hold what stands, 5 to 7 what moves in the three near cascades.
-float sun_at(FrameData* f, uint k, float2 uv, float z) {
+// Layers 0 to 4 hold what stands, 5 to 7 what moves in the three near cascades. `fixed` is the light without what moves.
+float sun_at(FrameData* f, uint k, float2 uv, float z, out float fixed) {
     float lit = tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uv, still_layer(f, k)), z);
+    fixed = lit;
     if (k < 3 && f.dyn_count != 0) lit *= tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uv, 5 + k), z);
     return lit;
 }
@@ -67,13 +68,14 @@ float sun_tap(FrameData* f, float3 p, float3 n) {
     float3 c;
     uint k = cascade_of(f, p + n * 0.05, c);
     if (k == CASCADES) return -1;
-    float texel = f.cascade_texel[k];
+    float texel = f.cascade_texel[k], fixed;
     c = mul(f.views[k + 1].clip_from_rel, float4(p + n * max(texel * 2, 0.04), 1)).xyz;
-    return sun_at(f, k, c.xy * 0.5 + 0.5, c.z);
+    return sun_at(f, k, c.xy * 0.5 + 0.5, c.z, fixed);
 }
 
-// Sunlight that arrives, with a penumbra that grows with the distance to the caster.
-float sun_shadow(FrameData* f, float3 p, float3 n, float2 pixel, out uint cascade) {
+// Sunlight that arrives, with a penumbra that grows with the distance to the caster. `passing` is the part that only moving things hide.
+float sun_shadow(FrameData* f, float3 p, float3 n, float2 pixel, out uint cascade, out float passing) {
+    passing = 0;
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir, c;
     cascade = cascade_of(f, p, c);
     if (cascade == CASCADES) return 1;
@@ -99,14 +101,20 @@ float sun_shadow(FrameData* f, float3 p, float3 n, float2 pixel, out uint cascad
         // The sun is 0.53 degrees wide.
         radius = clamp(gap / found * 0.0047, 1.2 * texel, search);
     }
-    float lit = 0;
+    float lit = 0, all = 0;
     static const uint COUNT[4] = { 4, 6, 10, 16 };
     const uint N = COUNT[level_of(f, 2) & 3];
-    for (uint i = 0; i < N; i++) {
+    // The widest four looks come first: where they agree on full light or full shade, the others would too.
+    for (uint n = 0; n < N; n++) {
+        if (n == 4 && (lit == 0 || lit == 4)) return lit / 4;
+        uint i = N - 1 - n;
         float r = sqrt((i + 0.5) / N), a = i * 2.399963;
         float2 o = (x * cos(a) + y * sin(a)) * r * radius * uv_m;
-        lit += sun_at(f, cascade, c.xy + o, c.z + r * radius * slope * 0.5 / range);
+        float fixed;
+        lit += sun_at(f, cascade, c.xy + o, c.z + r * radius * slope * 0.5 / range, fixed);
+        all += fixed;
     }
+    passing = (all - lit) / N;
     return lit / N;
 }
 
@@ -154,7 +162,7 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
     return c * share;
 }
 
-struct Lit { float3 colour; float shadow; uint cascade; };
+struct Lit { float3 colour; float shadow; float passing; uint cascade; };
 
 // `LightRec.tint` holds the same, ready made.
 float3 kelvin(float t) {
@@ -308,10 +316,10 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     Lit r;
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
     bool faces = dot(geo_n, key) > (s.model == 7 ? -0.3 : 0) || s.model == 3;
-    r.shadow = 0;
+    r.shadow = r.passing = 0;
     r.cascade = CASCADES;
     // The first metre of a crown lets the sun through.
-    if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : p, geo_n, pixel, r.cascade) * cloud_shade(f, p);
+    if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : p, geo_n, pixel, r.cascade, r.passing) * cloud_shade(f, p);
     if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, p, geo_n, key, pixel);
     float3 c = direct(s, v, key, f0, diffuse, r.shadow) * f.sky.sun;
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run.sh OUT_DIR [--hero] [game args]: times the program BIN at the bridge by day and with a low sun, and in the views 04, 15, 17 and 18, with --hero the whole hero
 # route too, and prints average, p50, p95, p99 and the slowest frame of every pass. Fails when a scene has p99 over 14 ms, a frame over
-# 16 ms, or a list of the culling that is over full. From the shared folder: BIN=build/torino bash tests/run/speed/run.sh captures/speed
+# 16 ms without the share of other programs, or a list of the culling that is over full. From the shared folder: BIN=build/torino bash tests/run/speed/run.sh captures/speed
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -11,8 +11,12 @@ BIN=$(realpath "${BIN:-$root/build/torino}"); export BIN
 hero=0; [ "${1:-}" = --hero ] && { hero=1; shift; }
 cd "$main"
 rm -f "$out"/*/*.frames.jsonl
+mkdir -p "$out"
+python3 -I "$here/others.py" "$out/others.txt" "$(basename "$BIN")" & others=$!
+trap 'kill $others 2>/dev/null || true' EXIT
 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/bridge" --autopilot tests/routes/bridge.json "$@" | tail -1
 SECS=150 bash build/gpu.sh "$here/views.jsonl" "$out/views" "$@" | tail -1
 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/dusk" --autopilot tests/routes/bridge_dusk.json "$@" | tail -1
 [ $hero = 1 ] && SECS=420 bash build/gpu.sh "$here/../G/hero.jsonl" "$out/hero" --autopilot tests/routes/hero.json "$@" | tail -1
-exec bash build/shared.sh python3 -I "$here/report.py" --gate 14 16 --passes "$out"/*/*.frames.jsonl
+kill $others
+bash build/shared.sh python3 -I "$here/report.py" --gate 14 16 --passes --others "$out/others.txt" "$out"/*/*.frames.jsonl

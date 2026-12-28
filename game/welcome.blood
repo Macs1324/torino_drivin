@@ -3,15 +3,18 @@ namespace game
 
 /// Piazza Castello before the front of Palazzo Madama, late on an October afternoon: the low sun stands behind the car.
 const FIRST: [f32; 3] = [-47.0, 14.0, 119.0]
+const FIRST_STEP: [f32; 3] = [-49.0, 18.0, 95.0]
 const FIRST_MINUTE: f32 = 975.0
 const FIRST_DAY: u16 = 290
 /// Seconds of the opening shot.
 pub const OPENING: f32 = 7.0
 
-pub fn first_save() -> rules.Save { rules.Save { x: FIRST[0], z: FIRST[1], heading: FIRST[2], minute: FIRST_MINUTE, day: FIRST_DAY } }
+/// The car stands before the palace, the player beside it, and the notary's clerk is waiting.
+pub fn first_save() -> rules.Save { rules.Save { foot: true, fx: FIRST_STEP[0], fz: FIRST_STEP[1], fheading: FIRST_STEP[2], ..title_save() } }
 
 /// The city behind the title: the same afternoon, whatever the hour of the saved game.
-pub fn title_save() -> rules.Save { first_save() }
+pub fn title_save() -> rules.Save { rules.Save { x: FIRST[0], z: FIRST[1], heading: FIRST[2], minute: FIRST_MINUTE, day: FIRST_DAY } }
+
 
 /// Where the opening shot begins, seen from the driving camera: metres back, to the right and up. It looks past the car at the palace.
 const OPEN_FROM: math.Vec3 = math.Vec3.new(8.0, 9.0, -1.15)
@@ -75,6 +78,30 @@ const LEARN_SLOW: u8 = 4
 const LEARN_HAND: u8 = 8
 const LEARN_CAMERA: u8 = 16
 const LEARN_MAP: u8 = 32
+
+/// The same for somebody on foot.
+@derive(Copy)
+pub struct WalkTeacher { now: u8 = 0, known: u8 = 0, rest: f32 = 1.2, shown: f32 = 0.0, eyes: bool = false }
+
+/// The help to show, in the player's language, and the key code or the pad code that it names; no words when there is nothing to say.
+pub fn WalkTeacher.step(mut t: WalkTeacher, gone: f32, gait: u8, eyes: bool, english: bool, dt: f32) -> (str, u8) {
+    if gone > 4.0 { t.known = t.known | 1 }
+    if gait > 1 { t.known = t.known | 2 }
+    if eyes { t.known = t.known | 4 }
+    t.rest = std.f32.max(t.rest - dt, 0.0)
+    if t.now != 0 {
+        t.shown += dt
+        if t.known & t.now != 0 && t.shown > 1.0 || t.shown > 7.0 && t.now != 1 { t.known = t.known | t.now; t.now = 0; t.rest = 2.5 }
+    } else if t.rest == 0.0 {
+        for w in [(1u8, gone < 1.0), (2, gone > 14.0), (4, gone > 60.0)] { if t.known & w.0 == 0 && w.1 { t.now = w.0; t.shown = 0.0; break } }
+    }
+    match t.now {
+        1 => (if english { "Walk" } else { "Cammina" }, 1)
+        2 => (if english { "Hold to run" } else { "Tieni premuto per correre" }, 2)
+        4 => (if english { "See through your own eyes" } else { "Guarda con i tuoi occhi" }, 4)
+        _ => ("", 0)
+    }
+}
 
 /// What the player does now, as far as the teacher cares.
 @derive(Copy)
@@ -141,6 +168,19 @@ test "help shows what is missing, goes when it is done, and never comes back" {
     }
     assert !seen.contains(front.S_PROMPT_TURN) && seen.contains(front.S_PROMPT_CAMERA) && seen.contains(front.S_PROMPT_MAP)
     for _ in 0..1000u32 { assert t.step(p, 0.05).0 == 0 }
+}
+
+/// The same for a new game on foot: down from over the heads of the piazza to the person.
+pub fn arrival_camera(rig: contract.Camera, t: f32) -> contract.Camera {
+    let w = smooth((t / OPENING).clamp(0.0, 1.0))
+    let ahead = rig.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+    let flat = math.Vec3.new(ahead.x, 0.0, ahead.z).normalize_or_zero()
+    let from = rig.pose.pos.sub(flat.scale(9.0)).add(math.Vec3.new(-flat.z * 4.0, 3.4, flat.x * 4.0))
+    let turn = flat.x.atan2(-flat.z) - 0.30
+    let c = rig
+    c.pose = contract.Pose { pos: from.lerp(rig.pose.pos, w), rot: math.Quat.from_rotation_y(-turn).mul(math.Quat.from_rotation_x(-0.10)).slerp(rig.pose.rot, w) }
+    c.vfov = 46.0 + (rig.vfov - 46.0) * w
+    c
 }
 
 test "the opening ends exactly in the driving camera" {

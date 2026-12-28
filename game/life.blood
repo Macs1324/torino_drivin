@@ -1,0 +1,507 @@
+/// The person in the simulated city: who walks, what is within reach, what a press of the key does, and the way in and out of the car.
+/// Everything here is part of the tick, so replays and saves hold it. docs/ONFOOT.md says how other parts of the game join in.
+namespace game
+
+/// Seconds of each part of getting in and out.
+const DOOR_OPEN: f32 = 0.65
+const DOOR_BODY: f32 = 1.25
+const DOOR_SHUT: f32 = 0.5
+/// How far from the side of the car a person stands to open the door.
+const DOOR_ROOM: f32 = 0.5
+
+/// Where the way in or out of the car has got to.
+@derive(Copy, Eq)
+pub enum Entry { None, Round, OpenIn, In, ShutIn, OpenOut, Out, ShutOut }
+
+@derive(Copy)
+pub struct CarDoor {
+    pub stage: Entry = .None
+    pub t: f32 = 0.0
+    /// 0 shut, 1 wide open: what a picture of the door shows.
+    pub open: f32 = 0.0
+    /// The door used: -1 the car's left, 1 its right.
+    pub side: f32 = -1.0
+    /// Corners still to walk round.
+    pub way: [math.Vec3; 3] = [math.Vec3 {}; 3]
+    pub left: u8 = 0
+}
+
+/// All that belongs to the person and not to a car.
+pub struct Life {
+    pub walker: walk.Walker
+    pub around: walk.Around
+    pub spots: walk.Spots
+    pub rooms: Vec<contract.Room>
+    /// People close by, as a picture shows them.
+    pub near: Vec<contract.ActorView>
+    /// What the key would use now, and what is being used. `there` once the feet have arrived.
+    pub reach: contract.Spot = contract.Spot {}
+    pub using: contract.Spot = contract.Spot {}
+    pub there: bool = false
+    pub door: CarDoor = CarDoor {}
+    /// Benches and chairs of the streets near the person, rows of `Net.nooks`.
+    priv seats: Vec<u32>
+    /// The one the person sits on.
+    pub nook: u32 = 0xffff_ffff
+    priv held: u32 = 0
+    /// Seconds the player has pushed the stick while seated or busy.
+    priv push_s: f32 = 0.0
+    pub story: Story = Story {}
+    pub places: Places = Places {}
+    pub rides: Rides = Rides {}
+}
+
+/// Rows of the seats of the street among the ids of FOOT.
+const SPOT_NOOK: u32 = 0x1001_0000
+const SPOT_CAR: u32 = 0x1000_0001
+const SPOT_TORET: u32 = 0x1002_0000
+
+fn Life.new(w: world.World) -> Life {
+    let l = Life { walker: walk.Walker.new(), around: walk.Around.new(), spots: walk.Spots.new(), rooms: Vec.with_capacity(64), near: Vec.with_capacity(64), seats: Vec.with_capacity(64) }
+    torets(w, mut l.spots.fixed)
+    story_rooms(w, mut l.rooms, mut l.spots.fixed)
+    places_rooms(w, mut l.rooms, mut l.spots.fixed)
+    ride_rooms(w, mut l.rooms, mut l.spots.fixed)
+    l
+}
+
+/// What the other parts of the game build into the map before anybody walks in it: floors, walls and furniture of rooms.
+pub fn furnish(mut w: world.World) {
+    let (tris, walls) = (w.map.tris.len(), w.map.walls.len())
+    places_build(mut w.map)
+    map_build(mut w.map)
+    if w.map.tris.len() != tris { w.map.index() } else if w.map.walls.len() != walls { w.map.index_walls() }
+}
+
+/// MAP: ground that is not in the cooked city.
+fn map_build(mut m: world.Map) {}
+
+/// Every toret of the city can be drunk from.
+fn torets(w: world.World, mut out: Vec<contract.Spot>) {
+    for i in 0..w.map.street_props.len() {
+        let p = w.map.street_props[i]
+        if p.kind != world.PROP_TORET { continue }
+        let at = math.Vec3.new(p.x, p.y, p.z)
+        // In front of the bull's head, or wherever there is room.
+        for k in 0..8u32 {
+            let h = -p.yaw + std.f32.PI + (if k % 2 == 0 { 1.0f32 } else { -1.0 }) * ((k + 1) / 2).to_f32() * 0.785
+            let q = at.add(walk.ahead(h).scale(0.72))
+            let g = world.ground(w, q.x, q.z, p.y + 0.4)
+            q.y = g.y
+            let walls: Vec<world.Wall> = []
+            if !g.found || !walk.fits(w, q, mut walls) { continue }
+            out.push(contract.Spot { id: SPOT_TORET + i.to_u32(), kind: contract.USE_FOUNTAIN, at: at.add(math.Vec3.new(0.0, 0.95, 0.0)), reach: 1.7, name: W_TORET, stand: q, face: walk.heading_of(at.sub(q)), poised: true })
+            break
+        }
+    }
+}
+
+/// Whether the player has the wheel: then the inputs are those of a driver.
+pub fn Sim.drives(s: Sim) -> bool { s.life.walker.stance == contract.IN_CAR }
+
+/// Where the eyes of the city are: with the person, who sits in the car while driving.
+pub fn Sim.person_pos(s: Sim) -> math.Vec3 { if s.drives() { s.cars[0].position() } else { s.life.walker.pos } }
+
+fn Sim.car_dir(s: Sim) -> math.Vec3 { let h = s.cars[0].heading(); math.Vec3.new(h.sin(), 0.0, -h.cos()) }
+
+/// Beside the door on `side` of the own car, on the ground.
+fn Sim.beside(s: Sim, side: f32) -> math.Vec3 {
+    let m = s.cars[0].model.to_u64()
+    let q = s.shapes[m].seat
+    let d = s.car_dir()
+    let c = s.cars[0].position()
+    let out = s.params[m].hull.y + DOOR_ROOM
+    // A little behind the hinge, before the seat.
+    let on = -q.z + 0.1
+    math.Vec3.new(c.x + d.x * on - d.z * side * out, c.y - s.params[m].cg, c.z + d.z * on + d.x * side * out)
+}
+
+/// The place of the driver's hips above the ground.
+fn Sim.wheel_seat(s: Sim) -> math.Vec3 {
+    let m = s.cars[0].model.to_u64()
+    let q = s.shapes[m].seat
+    let d = s.car_dir()
+    let c = s.cars[0].position()
+    math.Vec3.new(c.x - d.x * q.z - d.z * q.x, c.y - s.params[m].cg, c.z - d.z * q.z + d.x * q.x)
+}
+
+/// Put the person into the car at once, without a door. Jumps of the game use it.
+pub fn Sim.board_car(mut s: Sim) {
+    s.leave_spot()
+    s.life.walker.stance = contract.IN_CAR
+    s.life.walker.vehicle = PLAYER_ID
+    s.life.walker.room = contract.OUTSIDE
+    s.life.walker.errand = .None
+    s.life.walker.doing = contract.DOING_NOTHING
+    s.life.walker.dark = 0.0
+    s.life.walker.into = 1.0
+    s.life.door = CarDoor {}
+    s.follow_car()
+}
+
+/// Put the person on their feet at `x, z`; `y` is a height to look for the ground from, 0 for the highest.
+pub fn Sim.set_down(mut s: Sim, w: world.World, x: f32, z: f32, y: f32, heading: f32) {
+    let from = if y == 0.0 { 1000.0f32 } else { y }
+    let g = world.ground(w, x, z, from)
+    let at = math.Vec3.new(x, if g.found { g.y } else { 0.0 }, z)
+    s.leave_spot()
+    s.life.door = CarDoor {}
+    s.life.walker.put(walk.clear_place(w, at, 12.0) ?? at, heading)
+    s.life.walker.room = s.room_at(s.life.walker.pos)
+}
+
+/// The room around `p`, or OUTSIDE.
+pub fn Sim.room_at(s: Sim, p: math.Vec3) -> u16 {
+    for r in s.life.rooms { if r.holds(p) { return r.id } }
+    contract.OUTSIDE
+}
+
+/// Give up whatever the person uses.
+fn Sim.leave_spot(mut s: Sim) {
+    if s.life.nook != 0xffff_ffff { s.traffic.keep_nook(s.life.nook, false) }
+    s.life.nook = 0xffff_ffff
+    s.life.using = contract.Spot {}
+    s.life.there = false
+}
+
+fn Sim.follow_car(mut s: Sim) {
+    s.life.walker.pos = s.wheel_seat()
+    s.life.walker.shown = s.life.walker.pos.y
+    s.life.walker.heading = s.cars[0].heading()
+    s.life.walker.vel = vehicle.to_world(s.cars[0].vel)
+}
+
+/// One tick of the person. `hit` has the buttons that went down in it.
+fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, hit: u32) {
+    let key = hit & contract.BTN_INTERACT != 0
+    let go = contract.stride_of(i)
+    s.gather(net)
+    s.ride_step(w, net, i, key)
+    s.story_step(w, net, i, key)
+    s.places_step(w, net, i, key)
+
+    s.life.spots.moving.clear()
+    s.life.reach = contract.Spot {}
+    match s.life.walker.stance {
+        contract.IN_CAR => {
+            s.follow_car()
+            if key && s.cars[0].vel.length() < 1.5 && !(s.rules.run.phase is .Countdown) && !(s.rules.pursuit.phase is .Busted) { s.open_out(w) }
+            return
+        }
+        contract.AT_DOOR => { s.step_door(w); return }
+        _ => ()
+    }
+    if s.life.door.stage is .Round { s.step_round(w) }
+    let free = s.life.walker.free() && s.life.walker.doing == contract.DOING_NOTHING
+    let seated = s.life.walker.stance == contract.IN_SEAT && s.life.walker.errand is .None
+    if free || seated {
+        s.offer(net)
+        s.ride_spots(net)
+        s.story_spots(net)
+        s.places_spots(net)
+        let last = s.life.reach.id
+        s.life.reach = s.life.spots.pick(s.life.walker, last)
+        if key && s.life.reach.id != 0 { s.use_spot(w, net, s.life.reach) } else if key && seated { s.get_up() }
+    } else if key && s.life.there { s.finish() }
+    // Whoever wants to walk gets up and lets go.
+    s.life.push_s = if go.push > 0.5 && (seated || s.life.there) { s.life.push_s + walk.DT } else { 0.0 }
+    if s.life.push_s > 0.2 { if seated { s.get_up() } else { s.finish() } }
+    let busy = s.life.walker.busy_s
+    if s.life.there && s.life.using.kind == contract.USE_FOUNTAIN && busy > 4.2 { s.finish() }
+
+    let done = s.life.walker.step(w, go, i.buttons, mut s.life.around, s.tick, mut s.events)
+    if s.life.walker.stance == contract.FALLEN && s.life.using.id != 0 { s.leave_spot() }
+    if done { s.arrived(w, net) }
+    if s.tick % 6 == 0 && !(s.life.walker.errand is .Pass) { s.life.walker.room = s.room_at(s.life.walker.pos) }
+}
+
+/// What stands and moves around the person, from the last tick.
+fn Sim.gather(mut s: Sim, net: traffic.Net) {
+    let p = s.person_pos()
+    s.traffic.people_near(net, p, 7.0, mut s.life.near)
+    if s.drives() { return }
+    s.life.around.clear()
+    for q in s.life.near { if (q.pose.pos.y - p.y).abs() < 1.5 && s.life.around.people.len() < 60 { s.life.around.people.push(walk.Other { pos: q.pose.pos, vel: q.vel }) } }
+    for k in 0..s.cars.len() {
+        if k == 0 && !s.present { continue }
+        let c = s.cars[k]
+        if flat_gap(c.position(), p) > 9.0 { continue }
+        let h = c.heading()
+        let q = s.params[c.model.to_u64()]
+        s.life.around.solids.push(walk.Solid { id: c.id, pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
+    }
+    for part in 0..3u32 {
+        let list = if part == 0 { s.raw.view_of() } else if part == 1 { s.parked.view_of() } else { s.others.view_of() }
+        for v in list {
+            if (v.pose.pos.x - p.x).abs() > 12.0 || (v.pose.pos.z - p.z).abs() > 12.0 || s.life.around.solids.len() >= 60 { continue }
+            let q = s.params[(if part == 2 { if v.model == rules.MODEL_POLICE { MODEL_POLICE } else { v.model } } else { street_car(v.model, v.paint).0 }).to_u64()].hull
+            s.life.around.solids.push(walk.Solid { id: v.id, pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: q.x, half_width: q.y })
+        }
+    }
+    for t in s.trams {
+        if flat_gap(t.pose.pos, p) > 14.0 || s.life.around.solids.len() >= 64 || s.life.walker.vehicle == t.id { continue }
+        s.life.around.solids.push(walk.Solid { id: t.id, pos: t.pose.pos, dir: t.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: t.vel, half_len: 4.6, half_width: 1.2 })
+    }
+}
+
+/// FOOT's own moving spots: the car, and free benches and chairs.
+fn Sim.offer(mut s: Sim, net: traffic.Net) {
+    let p = s.life.walker.pos
+    if s.present && s.life.walker.room == contract.OUTSIDE && s.shapes[s.cars[0].model.to_u64()].seat.y > 0.0 {
+        // The nearest bit of the bodywork, so that the car can be had from any side.
+        let car = s.cars[0].position()
+        let hull = s.params[s.cars[0].model.to_u64()].hull
+        let f = s.car_dir()
+        let d = p.sub(car)
+        let along = (d.x * f.x + d.z * f.z).clamp(-hull.x + 0.3, hull.x - 0.3)
+        let across = (d.z * f.x - d.x * f.z).clamp(-hull.y, hull.y)
+        let at = car.add(math.Vec3.new(f.x * along - f.z * across, 0.0, f.z * along + f.x * across))
+        let still = s.cars[0].vel.length() < 0.4 && s.cars[0].up.z > 0.8
+        s.life.spots.moving.push(contract.Spot { id: SPOT_CAR, kind: contract.USE_CAR, flags: contract.SPOT_ANY_SIDE | (if still { 0 } else { contract.SPOT_OFF }), at: at.add(math.Vec3.new(0.0, 0.5, 0.0)), reach: 1.5, arg: s.cars[0].model.to_u32() })
+    }
+    if s.tick % 24 == 0 {
+        s.life.seats.clear()
+        for k in 0..net.nooks.len() {
+            let n = net.nooks[k]
+            if (n.why == traffic.NOOK_SIT || n.why == traffic.NOOK_CAFE) && flat_gap(n.pos, p) < 6.0 { s.life.seats.push(k.to_u32()) }
+        }
+    }
+    for k in s.life.seats {
+        if !s.traffic.nook_free(k) { continue }
+        let n = net.nooks[k.to_u64()]
+        s.life.spots.moving.push(contract.Spot { id: SPOT_NOOK + k, kind: contract.USE_SIT, at: n.pos.add(math.Vec3.new(0.0, 0.75, 0.0)), reach: 1.5, stand: n.pos, face: walk.heading_of(n.dir), poised: true, arg: 475, arg2: k + 1 })
+    }
+}
+
+/// A press of the key on `q`. The feet go first where the spot asks for a place to stand.
+fn Sim.use_spot(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
+    s.life.using = q
+    s.life.there = false
+    s.events.push(contract.SimEvent { kind: contract.EVT_USE, id: q.id, other: q.kind.to_u32(), tick: s.tick, pos: q.at, power: 1.0 })
+    match q.kind {
+        contract.USE_CAR => s.walk_round(w)
+        contract.USE_SIT => {
+            if s.life.walker.stance == contract.IN_SEAT { return }
+            // Before the seat, with the back to it; at a table there is no room for that, and one slips in from the side.
+            let front = q.stand.add(walk.ahead(q.face).scale(0.5))
+            if q.arg2 > 0 && q.id >= SPOT_NOOK && q.id < SPOT_TORET { s.life.nook = q.arg2 - 1; s.traffic.keep_nook(s.life.nook, true) }
+            if walk.footing(w, front.x, front.z, s.life.walker.pos.y) is .Some(g) {
+                front.y = g.y
+                let walls: Vec<world.Wall> = []
+                if walk.fits(w, front, mut walls) { s.life.walker.go(front, q.face); return }
+            }
+            s.life.walker.sit(q.stand, q.face, q.arg.to_f32() * 0.001)
+        }
+        _ => if q.poised { s.life.walker.go(q.stand, q.face) } else { s.arrived(w, net) }
+    }
+}
+
+/// An errand of the body ended: go on with what it was for.
+fn Sim.arrived(mut s: Sim, w: world.World, net: traffic.Net) {
+    let q = s.life.using
+    match q.kind {
+        contract.USE_NONE | contract.USE_CAR => ()
+        contract.USE_SIT => {
+            if s.life.walker.stance == contract.ON_FOOT {
+                // Up again: the bench is free.
+                if s.life.there { s.leave_spot() } else { s.life.walker.sit(q.stand, q.face, q.arg.to_f32() * 0.001) }
+                return
+            }
+            s.life.there = true
+            s.tell(w, net, q)
+        }
+        contract.USE_DOOR => {
+            if s.life.there { s.leave_spot(); s.life.walker.room = s.room_at(s.life.walker.pos); return }
+            let .Some(o) = s.life.spots.find(q.arg) else { s.leave_spot(); return }
+            s.life.there = true
+            s.life.walker.pass(o.stand, o.face + std.f32.PI, q.arg2 == 1)
+        }
+        contract.USE_FOUNTAIN => { s.life.there = true; s.life.walker.begin(contract.DOING_FOUNTAIN) }
+        contract.USE_SCOPE => { s.life.there = true; s.life.walker.begin(contract.DOING_SCOPE) }
+        _ => { s.life.there = true; s.tell(w, net, q) }
+    }
+}
+
+/// Hand a spot to the part of the game that offered it.
+fn Sim.tell(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
+    match q.id >> 28 {
+        2 => s.places_used(w, net, q)
+        3 => s.story_used(w, net, q)
+        4 => s.ride_used(w, net, q)
+        _ => ()
+    }
+    // Something that is over at once leaves the hands free.
+    if s.life.walker.stance == contract.ON_FOOT && s.life.walker.doing == contract.DOING_NOTHING && s.life.walker.errand is .None && s.life.using.id == q.id { s.leave_spot() }
+}
+
+/// Stop what the hands do. Its owner sees it by `life.using.id` becoming 0.
+pub fn Sim.finish(mut s: Sim) {
+    s.life.walker.begin(contract.DOING_NOTHING)
+    s.leave_spot()
+}
+
+pub fn Sim.get_up(mut s: Sim) { s.life.walker.stand_up() }
+
+// ---- in and out of the car ----
+
+/// Beside the own car, `on` metres before its middle.
+fn Sim.corner(s: Sim, on: f32, side: f32) -> math.Vec3 {
+    let m = s.cars[0].model.to_u64()
+    let d = s.car_dir()
+    let c = s.cars[0].position()
+    let out = s.params[m].hull.y + 0.45
+    math.Vec3.new(c.x + d.x * on - d.z * side * out, c.y - s.params[m].cg, c.z + d.z * on + d.x * side * out)
+}
+
+/// To the driver's door, round the nose or the tail when the person stands on the other side.
+fn Sim.walk_round(mut s: Sim, w: world.World) {
+    let p = s.life.walker.pos
+    let hull = s.params[s.cars[0].model.to_u64()].hull
+    let d = s.car_dir()
+    let c = s.cars[0].position()
+    let walls: Vec<world.Wall> = []
+    // One gets in where there is room, on the driver's side if that can be.
+    let side: f32 = if walk.fits(w, s.beside(-1.0), mut walls) { -1.0 } else { 1.0 }
+    let door = CarDoor { stage: .Round, side }
+    let r = p.sub(c)
+    if (-r.x * d.z + r.z * d.x) * side < 0.2 {
+        let on = (r.x * d.x + r.z * d.z) >= 0.0
+        let far = (hull.x + 0.45) * (if on { 1.0f32 } else { -1.0 })
+        door.way[1] = s.corner(far, -side)
+        door.way[0] = s.corner(far, side)
+        door.left = 2
+    }
+    s.life.door = door
+    let to = if door.left > 0 { door.way[1] } else { s.beside(side) }
+    s.life.walker.go(to, walk.heading_of(to.sub(p)))
+}
+
+/// The next corner once the feet are close to this one, so that nobody stops at it.
+fn Sim.step_round(mut s: Sim, w: world.World) {
+    let _ = w
+    let p = s.life.walker.pos
+    if s.life.walker.stance != contract.ON_FOOT || s.cars[0].vel.length() > 1.0 { s.life.door = CarDoor {}; s.leave_spot(); return }
+    let door = s.beside(s.life.door.side)
+    if s.life.door.left > 0 {
+        let k = (s.life.door.left - 1).to_u64()
+        if flat_gap(s.life.door.way[k], p) < 0.45 {
+            s.life.door.left -= 1
+            let to = if k > 0 { s.life.door.way[k - 1] } else { door }
+            s.life.walker.go(to, if k > 0 { walk.heading_of(to.sub(p)) } else { s.at_door() })
+        } else if s.life.walker.errand is .None { s.life.door = CarDoor {}; s.leave_spot() }
+        return
+    }
+    if !(s.life.walker.errand is .Go) || flat_gap(door, p) < 0.12 {
+        if flat_gap(door, p) > 0.7 { s.life.door = CarDoor {}; s.leave_spot(); return }
+        s.life.walker.errand = .None
+        s.life.walker.stance = contract.AT_DOOR
+        s.life.walker.vehicle = PLAYER_ID
+        s.life.walker.since = 0.0
+        s.life.walker.vel = math.Vec3 {}
+        s.life.walker.from = p
+        s.life.door.stage = .OpenIn
+        s.life.door.t = 0.0
+        s.door_event(0.0)
+    }
+}
+
+/// Heading of somebody who opens the door: along the car, turned a little to it.
+fn Sim.at_door(s: Sim) -> f32 { s.cars[0].heading() - s.life.door.side * 0.75 }
+
+fn Sim.door_event(mut s: Sim, shut: f32) { s.events.push(contract.SimEvent { kind: contract.EVT_DOOR, id: PLAYER_ID, tick: s.tick, pos: s.beside(s.life.door.side), power: shut }) }
+
+/// Out of the car where somebody can stand: the driver's side first.
+fn Sim.open_out(mut s: Sim, w: world.World) {
+    let walls: Vec<world.Wall> = []
+    for side in [-1.0f32, 1.0] {
+        let q = s.beside(side)
+        let g = world.ground(w, q.x, q.z, q.y)
+        q.y = g.y
+        if !g.found || !walk.fits(w, q, mut walls) || s.car_at(q) { continue }
+        s.life.door = CarDoor { stage: .OpenOut, side }
+        s.life.walker.stance = contract.AT_DOOR
+        s.life.walker.since = 0.0
+        s.life.walker.into = 1.0
+        s.life.walker.from = q
+        s.door_event(0.0)
+        return
+    }
+}
+
+/// Whether another car leaves no room for a body at `q`.
+fn Sim.car_at(s: Sim, q: math.Vec3) -> bool {
+    for v in s.parked {
+        if flat_gap(v.pose.pos, q) > 5.0 { continue }
+        let h = s.params[street_car(v.model, v.paint).0.to_u64()].hull
+        if boxes_meet(v.pose.pos, v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), h, q, math.Vec3.new(0.0, 0.0, -1.0), math.Vec3.new(0.2, 1.0, 0.2), 0.0) { return true }
+    }
+    false
+}
+
+/// One tick between pavement and seat.
+fn Sim.step_door(mut s: Sim, w: world.World) {
+    let t = s.life.door.t + walk.DT
+    s.life.door.t = t
+    let seat = s.wheel_seat()
+    s.life.walker.seat = s.shapes[s.cars[0].model.to_u64()].seat.y
+    let out = s.life.walker.from
+    let h = s.cars[0].heading()
+    let next = s.life.door.stage
+    match s.life.door.stage {
+        .OpenIn => {
+            s.life.door.open = smooth_to(t / DOOR_OPEN)
+            s.life.walker.into = 0.0
+            s.life.walker.heading += walk.turn_to(s.life.walker.heading, s.at_door()) * 0.06
+            if t >= DOOR_OPEN { next = .In }
+        }
+        .In => {
+            s.life.walker.into = smooth_to(t / DOOR_BODY)
+            s.life.walker.heading += walk.turn_to(s.life.walker.heading, h) * 0.05
+            if t >= DOOR_BODY { next = .ShutIn }
+        }
+        .ShutIn => {
+            s.life.walker.into = 1.0
+            s.life.door.open = 1.0 - smooth_to(t / DOOR_SHUT)
+            if t >= DOOR_SHUT { s.door_event(1.0); s.board_car(); return }
+        }
+        .OpenOut => {
+            s.life.door.open = smooth_to(t / DOOR_OPEN)
+            s.life.walker.into = 1.0
+            s.life.walker.heading = h
+            if t >= DOOR_OPEN { next = .Out }
+        }
+        .Out => {
+            s.life.walker.into = 1.0 - smooth_to(t / DOOR_BODY)
+            s.life.walker.heading += walk.turn_to(s.life.walker.heading, h + s.life.door.side * 0.9) * 0.03
+            if t >= DOOR_BODY { next = .ShutOut }
+        }
+        .ShutOut => {
+            s.life.walker.into = 0.0
+            s.life.door.open = 1.0 - smooth_to(t / DOOR_SHUT)
+            if t >= DOOR_SHUT {
+                s.door_event(1.0)
+                let turn = s.life.walker.heading
+                s.life.walker.put(walk.clear_place(w, out, 3.0) ?? out, turn)
+                s.life.door = CarDoor {}
+                return
+            }
+        }
+        _ => { s.life.door = CarDoor {}; s.life.walker.stance = contract.ON_FOOT; return }
+    }
+    if next != s.life.door.stage { s.life.door.stage = next; s.life.door.t = 0.0 }
+    s.life.walker.since += walk.DT
+    s.life.walker.vel = math.Vec3 {}
+    s.life.walker.pos = out.lerp(seat, s.life.walker.into)
+    s.life.walker.shown = s.life.walker.pos.y
+}
+
+fn smooth_to(t: f32) -> f32 { let x = t.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+
+@overflow(wrap)
+fn Life.hash(l: Life, h: u64) -> u64 {
+    let k = l.walker.hash(h)
+    k = l.story.hash(k)
+    k = l.places.hash(k)
+    k = l.rides.hash(k)
+    k ^ (l.using.id.to_u64() << 32 | l.door.t.to_bits().to_u64())
+}

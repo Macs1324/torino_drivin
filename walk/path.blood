@@ -1,0 +1,135 @@
+/// A way on foot to a point nearby: over pavements and stairs, round walls and furniture. For tests, scripts and people of the story.
+/// It allocates, so ask for a way when one is needed and not in every tick.
+namespace walk
+
+const MESH: f32 = 0.4
+const SIDE: i32 = 240
+
+@derive(Copy)
+priv struct Step { f: f32, at: u32 }
+
+/// Fills `out` with corners from `from` to `to`; both should be within 40 m. False when there is no way, then `out` leads as near as it gets.
+pub fn find_way(w: world.World, from: math.Vec3, to: math.Vec3, mut out: Vec<math.Vec3>) -> bool {
+    out.clear()
+    let n = (SIDE * SIDE).to_u64()
+    let mid = from.lerp(to, 0.5)
+    let (x0, z0) = (mid.x - SIDE.to_f32() * MESH * 0.5, mid.z - SIDE.to_f32() * MESH * 0.5)
+    let cost: Vec<f32> = Vec.filled(n, 1.0e9)
+    let high: Vec<f32> = Vec.filled(n, 0.0)
+    let back: Vec<u32> = Vec.filled(n, 0xffff_ffff)
+    let shut: Vec<bool> = Vec.filled(n, false)
+    let walls: Vec<world.Wall> = Vec.with_capacity(256)
+    let open: Vec<Step> = Vec.with_capacity(1024)
+    let (sx, sz) = (((from.x - x0) / MESH).floor().to_i32(), ((from.z - z0) / MESH).floor().to_i32())
+    let (gx, gz) = (((to.x - x0) / MESH).floor().to_i32(), ((to.z - z0) / MESH).floor().to_i32())
+    if sx < 0 || sz < 0 || sx >= SIDE || sz >= SIDE { return false }
+    let start = (sz * SIDE + sx).to_u32()
+    cost[start.to_u64()] = 0.0
+    high[start.to_u64()] = from.y
+    push_step(mut open, Step { f: 0.0, at: start })
+    let near = start
+    let least: f32 = 1.0e9
+    let found = false
+    while open.len() > 0 {
+        let s = pop_step(mut open)
+        let k = s.at.to_u64()
+        if shut[k] { continue }
+        shut[k] = true
+        let (cx, cz) = (s.at.to_i32() % SIDE, s.at.to_i32() / SIDE)
+        let left = ((cx - gx) * (cx - gx) + (cz - gz) * (cz - gz)).to_f32().sqrt() * MESH
+        if left < least { least = left; near = s.at }
+        if cx == gx && cz == gz && (high[k] - to.y).abs() < 1.2 { found = true; near = s.at; break }
+        for d in 0..8u32 {
+            let (dx, dz) = ([1i32, -1, 0, 0, 1, 1, -1, -1][d.to_u64()], [0i32, 0, 1, -1, 1, -1, 1, -1][d.to_u64()])
+            let (qx, qz) = (cx + dx, cz + dz)
+            if qx < 0 || qz < 0 || qx >= SIDE || qz >= SIDE { continue }
+            let q = (qz * SIDE + qx).to_u64()
+            if shut[q] { continue }
+            let a = math.Vec3.new(x0 + (cx.to_f32() + 0.5) * MESH, high[k], z0 + (cz.to_f32() + 0.5) * MESH)
+            let p = math.Vec3.new(a.x + dx.to_f32() * MESH, a.y, a.z + dz.to_f32() * MESH)
+            if s.at == start { a.x = from.x; a.z = from.z }
+            let .Some(g) = footing(w, p.x, p.z, p.y) else { continue }
+            p.y = g.y
+            // A hand's breadth of room, so that shoulders do not rub along walls.
+            let room = gap(w, p, 0.3, mut walls)
+            if room < 0.0 { continue }
+            let through = false
+            for x in walls { if crosses(x, a.x, a.z, p.x, p.z) { through = true } }
+            if through { continue }
+            let c = cost[k] + (if d < 4 { MESH } else { MESH * 1.4142 }) * (if room < 0.25 { 1.6f32 } else { 1.0f32 })
+            if c >= cost[q] { continue }
+            cost[q] = c
+            high[q] = p.y
+            back[q] = s.at
+            push_step(mut open, Step { f: c + ((qx - gx) * (qx - gx) + (qz - gz) * (qz - gz)).to_f32().sqrt() * MESH, at: q.to_u32() })
+        }
+    }
+    let rev: Vec<math.Vec3> = []
+    let k = near
+    while k != start && k != 0xffff_ffff {
+        rev.push(math.Vec3.new(x0 + ((k.to_i32() % SIDE).to_f32() + 0.5) * MESH, high[k.to_u64()], z0 + ((k.to_i32() / SIDE).to_f32() + 0.5) * MESH))
+        k = back[k.to_u64()]
+    }
+    // Only the corners: a point is left out while the straight line past it is free.
+    let at = from
+    let i = rev.len()
+    while i > 0 {
+        let j: u64 = 0
+        while j + 1 < i && !straight(w, at, rev[j], mut walls) { j += std.num.max((i - j) / 6, 1u64) }
+        if j >= i { j = i - 1 }
+        at = rev[j]
+        out.push(at)
+        i = j
+    }
+    if found { out.push(to) }
+    found
+}
+
+/// Whether one can walk from `a` to `b` in a line.
+fn straight(w: world.World, a: math.Vec3, b: math.Vec3, mut walls: Vec<world.Wall>) -> bool {
+    let d = b.sub(a)
+    let far = flat(d)
+    let n = (far / 0.2).ceil().to_u32()
+    let y = a.y
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let p = math.Vec3.new(a.x + d.x * t, y, a.z + d.z * t)
+        let .Some(g) = footing(w, p.x, p.z, y) else { return false }
+        p.y = g.y
+        if gap(w, p, 0.12, mut walls) < 0.04 { return false }
+        y = g.y
+    }
+    (y - b.y).abs() < 0.8
+}
+
+priv fn push_step(mut h: Vec<Step>, s: Step) {
+    h.push(s)
+    let i = h.len() - 1
+    while i > 0 {
+        let p = (i - 1) / 2
+        if h[p].f <= h[i].f { return }
+        let t = h[p]
+        h[p] = h[i]
+        h[i] = t
+        i = p
+    }
+}
+
+priv fn pop_step(mut h: Vec<Step>) -> Step {
+    let top = h[0]
+    let last = h.len() - 1
+    h[0] = h[last]
+    h.truncate(last)
+    let i: u64 = 0
+    while true {
+        let c = i * 2 + 1
+        if c >= last { break }
+        if c + 1 < last && h[c + 1].f < h[c].f { c += 1 }
+        if h[i].f <= h[c].f { break }
+        let t = h[c]
+        h[c] = h[i]
+        h[i] = t
+        i = c
+    }
+    top
+}

@@ -27,6 +27,13 @@ static const uint FX_TILES = 109;
 static const uint FX_LENS = 110;
 static const uint FX_LOCAL = 111;       // and 112
 
+// Alpha of the filtered picture: how many samples a place has had, 1 to 32, between two whole numbers how much of its sun something that
+// moves is hiding, and half of the range up whether what it shows moves by itself.
+float keep_age(float age, float shade, bool moves) { return (floor(age + 0.5) + 0.9 * saturate(shade)) / 80 + (moves ? 0.5 : 0); }
+bool moves_of(float a) { return a > 0.49; }
+float age_of(float a) { return floor((moves_of(a) ? a - 0.5 : a) * 80 + 0.02); }
+float shade_of(float a) { return saturate(((moves_of(a) ? a - 0.5 : a) * 80 - age_of(a)) / 0.9); }
+
 struct Weight { uint joints, weights; };
 struct DentRec { float3 pos; float radius; float3 dir; float depth; };
 struct TrailRec { float3 pos; float strength; float3 side; uint trail; };

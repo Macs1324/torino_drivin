@@ -99,6 +99,7 @@ fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, st
     let scenery = Scenery.new()
     scenery.load(bytes, if exists("${o.data}/anim.pak") { read("${o.data}/anim.pak")? } else { Vec.new<u8>() }, r.geo)?
     let w = world.World.load(read("${o.data}/torino.world")?, read("${o.data}/torino_osm.world")?)?
+    furnish(mut w)
     let net = traffic.city(w)
     let shapes = [q for q in scenery.cast.cars]
     let shelf = Shelf.open(dir)
@@ -301,6 +302,7 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                 return false
             }
             .Axis { input, hold } => { a.axis = input; a.axis_left = hold; t.finish(mut a, "", "") }
+            .Story { meet, quest, step } => { let why = a.g.script_tale(meet, quest, step); t.finish(mut a, "", why) }
             .Assert(q) => {
                 let got = ""
                 let why = try { if q.holds(a.g.facts(a.frame, a.pilot), mut got)? { "" } else { "not so: ${q.path} ${q.op} ${q.value}, it is $got" } } catch { Bad { why } => why }
@@ -312,6 +314,15 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                 t.finish(mut a, file, "")
             }
             .Pilot(file) => { let why = a.engage(file, false); t.finish(mut a, "", why) }
+            .Foot(p) => {
+                if !a.g.in_world() { let s = a.g.start_of(rules.Save {}, true); a.g.enter(move s) }
+                a.g.town.order(afoot(p[0], p[1], p[2], p[3]))
+                a.g.settle_orders()
+                t.finish(mut a, "", "")
+            }
+            .Walk { goals, run } => { a.g.legs.walk(goals, run); t.finish(mut a, "", "") }
+            .Dress { model, tint } => { a.g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: model.to_i32(), b: tint.to_i32() }); a.g.settle_orders(); t.finish(mut a, "", "") }
+            .Use => { a.g.legs.key = true; t.finish(mut a, "", "") }
             .Ui(on) => { a.g.show_ui = on; t.finish(mut a, "", "") }
             .Resize { width, height } => { let _ = native.Native.window(0, width, height); t.finish(mut a, "", "") }
             .PerfStart => { a.p.start(120_000); t.finish(mut a, "", "") }
@@ -407,6 +418,11 @@ fn App.hands(mut a: App) -> contract.TickInput {
     if a.axis_left > 0 {
         a.axis_left -= 1
         return a.axis
+    }
+    if a.g.legs.on || a.g.legs.key {
+        if a.g.town.sim.drives() { a.g.legs.key = false; return contract.TickInput { buttons: contract.BTN_INTERACT } }
+        let i = a.g.legs.step(a.g.town.probe.city, a.g.town.sim.life.walker)
+        return i
     }
     if a.pilot.on {
         let s = a.g.town.sim

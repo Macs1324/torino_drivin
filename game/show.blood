@@ -49,14 +49,24 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             for i in 0..2u64 { own.wheels[i].pose.rot = own.pose.rot.mul(turn) }
         } else if flow.world {
             let look = g.f.input.look(set)
-            if flow.ticks() || g.rig_fresh { cam = front.camera_step(mut g.rig, mut g.town.probe, g.town.was.player, now.player, alpha, look, set, dt) }
+            let afoot = !g.town.sim.drives()
+            g.f.ui.afoot = afoot
+            g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city)
+            if afoot { cam = g.stroll_look(alpha, look, dt, flow.ticks()) }
+            else if flow.ticks() || g.rig_fresh {
+                if !g.drove && !g.rig_fresh { g.rig.snap(); let c = g.cam; g.stroll.leave(c) }
+                cam = front.camera_step(mut g.rig, mut g.town.probe, g.town.was.player, now.player, alpha, look, set, dt)
+                if !g.rig_fresh { let c = g.stroll.settle(cam, 0.9, dt); cam = c } else { g.stroll.leave(cam); let _ = g.stroll.settle(cam, 0.001, 1.0) }
+                g.drove = true
+            }
             g.rig_fresh = false
-            solid = g.rig.solid
+            solid = if afoot { 1.0 } else { g.rig.solid }
+            g.scenery.body = if afoot { g.stroll.solid } else { 0.0 }
             if g.opening >= 0.0 {
                 // Whoever drives off gets the car at once, but never with a jump.
                 if flow.ticks() { g.opening += if g.hurry && g.opening > 0.5 { dt * 5.0 } else { dt } }
                 let t = g.opening
-                cam = opening_camera(cam, t)
+                cam = if afoot { arrival_camera(cam, t) } else { opening_camera(cam, t) }
                 solid = 1.0
                 g.v.veil = 1.0 - smooth((t / 1.2).clamp(0.0, 1.0))
                 g.v.intro = smooth(((t - 1.0) / 0.8).clamp(0.0, 1.0)) * (1.0 - smooth(((t - 4.6) / 0.8).clamp(0.0, 1.0)))
@@ -74,8 +84,8 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         if !(flow.screen is .Photo) { cam.ev_bias = set.stops() }
     } else { g.rig_fresh = true }
     // Life goes on around the driver, or around a camera that looks at another place than his.
-    if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.cars[0].position()) < 80.0) { g.town.look_after_driver() } else { g.town.look_from(cam.pose) }
-    if g.held && g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.cars[0].position()) < 80.0 { g.town.sim.watch = .None }
+    if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0) { g.town.look_after_driver() } else { g.town.look_from(cam.pose) }
+    if g.held && g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0 { g.town.sim.watch = .None }
     let now = g.town.now
     let cut = cam.cut || g.scenery.fresh || garage != g.in_garage
     g.in_garage = garage
@@ -93,12 +103,16 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.scene.quality.async_compute = g.o.async
     g.scene.debug_view = view
     let photo = flow.screen is .Photo
-    g.r.look = render.Look { sharpness: set.share(front.SET_SHARP), lens: set.share(front.SET_LENS), detail: set.get(front.SET_GEOM).to_u8(), wet_lens: flow.world && g.rig.kind == front.CAM_BONNET && !photo && !g.held, grade: if photo { shot.grade } else { 0 }, strength: if photo { shot.strength } else { 1.0 } }
+    g.r.look = render.Look { sharpness: set.share(front.SET_SHARP), lens: set.share(front.SET_LENS), detail: set.get(front.SET_GEOM).to_u8(), wet_lens: flow.world && g.town.sim.drives() && g.rig.kind == front.CAM_BONNET && !photo && !g.held, grade: if photo { shot.grade } else { 0 }, strength: if photo { shot.strength } else { 1.0 } }
     g.finish.apply(mut g.r.look, mut g.scene.quality)
     if g.held { own = blend_car(g.town.was.player, now.player, alpha) }
     g.scenery.frozen = flow.world && !flow.ticks()
-    g.scenery.from_seat = flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
-    g.scenery.follows = flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR
+    let drives = g.town.sim.drives()
+    g.scenery.at_wheel = drives || !flow.world
+    if g.held { g.scenery.body = 1.0; g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }
+    if garage || !flow.world { g.scenery.body = 0.0 }
+    g.scenery.from_seat = drives && flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
+    g.scenery.follows = drives && flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR
     g.scenery.compose(g.town.was, now, g.town.sim.parked, alpha, own, solid, mut g.scene)
     for e in g.blows { actors.contact_effects(e, now.player.vel, mut g.scene) }
     g.blows.clear()
@@ -120,7 +134,7 @@ pub fn Game.listen(mut g: Game, dt: f32) {
     }
     g.ears.minute = now.time.minute
     g.ears.listener = g.cam.pose
-    g.ears.listener_vel = if flow.world && flow.ticks() { now.player.vel } else { math.Vec3 {} }
+    g.ears.listener_vel = if flow.world && flow.ticks() { if g.town.sim.drives() { now.player.vel } else { now.walker.vel } } else { math.Vec3 {} }
     g.ears.player = now.player
     g.ears.weather = now.weather
     g.ears.near.clear()
@@ -133,13 +147,16 @@ pub fn Game.listen(mut g: Game, dt: f32) {
     if begins != 0 { g.ears.say = begins }
     g.v.speaker = if flow.ticks() { g.talk.now.who } else { 0 }
     g.v.line = if flow.ticks() { g.talk.now.line } else { 0 }
-    mix.interior = flow.world && g.rig.kind >= front.CAM_BONNET
+    mix.interior = flow.world && g.town.sim.drives() && g.rig.kind >= front.CAM_BONNET
+    // Nobody sits in a parked car: its engine is off, and the radio stays in it.
+    let walks = flow.world && !g.town.sim.drives()
+    if walks { mix.engine = 0.0 }
     if !g.focused && set.on(front.SET_MUTE_BG) { mix.master = 0.0 }
     g.ears.mix = mix
     let run = g.town.sim.rules.run
     g.ears.music = if !flow.world { contract.MusicCue { station: sound.STATION_MENU } } else if flow.screen is .Results { contract.MusicCue { station: sound.STATION_RESULTS } } else {
         if g.town.sim.rules.pursuit.phase is .Pursuit { contract.MusicCue { station: if now.rules.heat >= 3 { sound.STATION_PURSUIT } else { sound.STATION_CHASE }, intensity: (now.rules.heat.to_f32() / 5.0).clamp(0.2, 1.0) } } else {
-            let dial = DIAL[g.station.to_u64()]
+            let dial = if walks { sound.STATION_OFF } else { DIAL[g.station.to_u64()] }
             if dial == sound.STATION_OFF && run.phase is .Run { contract.MusicCue { station: sound.STATION_SCORE, intensity: (0.3 + now.player.vel.length() / 40.0).clamp(0.0, 1.0) } } else { contract.MusicCue { station: dial, english: set.get(front.SET_LANG) == 1 } }
         }
     }
@@ -148,7 +165,7 @@ pub fn Game.listen(mut g: Game, dt: f32) {
 /// Shakes the pad. Slips come as shares of the peak from the car's own wheels.
 pub fn Game.shake(mut g: Game, dt: f32) needs { native.Native } {
     if g.o.headless { return }
-    if !g.f.ui.flow.ticks() || !g.f.ui.flow.world {
+    if !g.f.ui.flow.ticks() || !g.f.ui.flow.world || !g.town.sim.drives() {
         if g.shaking {
             let q = g.hap.stop()
             native.Native.rumble(0, q.low, q.high, 0)

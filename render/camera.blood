@@ -122,6 +122,8 @@ pub fn Held.need(h: Held, e: Eye, key: math.Vec3, i: u64) -> f32 {
 /// Meshlets of shadow that a frame may draw: a millisecond or so. A cascade with more of them comes in parts.
 pub const SHADOW_STEP: u32 = 24000
 const PARTS_MOST: u32 = 12
+/// Parts of a far cascade while a new place is made ready.
+const COLD_PARTS: u32 = 3
 /// A near cascade with more than this is drawn beside the old picture, like the far ones.
 const AT_ONCE: u32 = 12000
 const NONE: u64 = 5
@@ -147,7 +149,7 @@ pub struct Cascades {
     pub into: u32 = 8
 }
 
-/// Gives every cascade its view for this frame. `cold`: nothing is on screen, so a far cascade a frame, whole.
+/// Gives every cascade its view for this frame. `cold`: nothing is on screen, so all far cascades within nine frames.
 pub fn Cascades.step(mut c: Cascades, e: Eye, key: math.Vec3, cold: bool) {
     let want: [f32; 5] = [0.0; 5]
     for i in 0..5u64 {
@@ -169,7 +171,7 @@ pub fn Cascades.step(mut c: Cascades, e: Eye, key: math.Vec3, cold: bool) {
         if c.which != NONE {
             c.next = Held.new(e, key, c.which)
             c.part = 0
-            c.parts = if cold { 1 } else { parts_of(c.load[c.which]) }
+            c.parts = if cold { COLD_PARTS } else { parts_of(c.load[c.which]) }
         }
     } else { c.part += 1 }
     c.draws = c.which != NONE
@@ -200,9 +202,9 @@ test "cascades take turns, and none is shown half drawn" {
     let at = contract.Camera { vfov: 50.0, pose: contract.Pose { pos: math.Vec3.new(10.0, 2.0, -7.0), rot: math.Quat.IDENTITY } }
     let e = eye_of(at, 1.78)
     let key = math.Vec3.new(0.4, 0.7, -0.3).normalize_or_zero()
-    // Behind the curtain: all within three frames.
-    for _ in 0..3u32 { c.step(e, key, true); c.close() }
-    for i in 0..5u64 { assert c.held[i].texel != 0.0 && c.held[i].age < 3 }
+    // Behind the curtain: all within nine frames.
+    for _ in 0..9u32 { c.step(e, key, true); c.close() }
+    for i in 0..5u64 { assert c.held[i].texel != 0.0 && c.held[i].age < 9 }
     assert c.which == NONE
     c.load = [3000, 26000, 90000, 80000, 85000]
     let renewed: [u32; 5] = [0; 5]
@@ -227,7 +229,7 @@ test "after the sun has jumped every cascade follows" {
     let c = Cascades {}
     let e = eye_of(contract.Camera {}, 1.78)
     let key = math.Vec3.new(0.4, 0.7, -0.3).normalize_or_zero()
-    for _ in 0..3u32 { c.step(e, key, true); c.close() }
+    for _ in 0..9u32 { c.step(e, key, true); c.close() }
     c.load = [3000, 5000, 90000, 80000, 85000]
     key = math.Vec3.new(0.5, 0.6, -0.3).normalize_or_zero()
     for _ in 0..14u32 { c.step(e, key, false); c.close() }

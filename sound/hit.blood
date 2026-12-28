@@ -12,13 +12,16 @@ pub const HIT_MOVE: u64 = 7
 pub const HIT_CONFIRM: u64 = 8
 pub const HIT_BACK: u64 = 9
 pub const HIT_ERROR: u64 = 10
+/// A heel on stone, and a shoe on gravel or grass.
+pub const HIT_STEP: u64 = 11
+pub const HIT_TREAD: u64 = 12
 
 /// `again` strikes per second for `span` seconds after the first; `burst` in seconds.
 @derive(Copy)
 priv struct HitSpec { hz: [f32; 6], t60: [f32; 6], g: [f32; 6], burst: f32, noise_hz: f32, noise: f32, again: f32 = 0.0, span: f32 = 0.0, stray: f32 = 0.04 }
 
 /// Buttons use D, F, A and C of D minor pentatonic.
-priv const HITS: [HitSpec; 11] = [
+priv const HITS: [HitSpec; 13] = [
     HitSpec { hz: [54.0, 83.0, 131.0, 212.0, 340.0, 517.0], t60: [0.24, 0.20, 0.15, 0.11, 0.08, 0.06], g: [1.0, 0.9, 0.7, 0.5, 0.35, 0.25], burst: 0.010, noise_hz: 420.0, noise: 0.9 },
     HitSpec { hz: [310.0, 590.0, 930.0, 1480.0, 2350.0, 3600.0], t60: [0.12, 0.10, 0.09, 0.07, 0.06, 0.05], g: [0.6, 0.6, 0.55, 0.45, 0.35, 0.3], burst: 0.006, noise_hz: 1500.0, noise: 0.8, again: 62.0, span: 0.32, stray: 0.25 },
     HitSpec { hz: [2870.0, 3910.0, 5230.0, 6890.0, 8650.0, 10400.0], t60: [0.20, 0.17, 0.14, 0.12, 0.10, 0.08], g: [0.4, 0.5, 0.5, 0.45, 0.4, 0.3], burst: 0.002, noise_hz: 6000.0, noise: 0.7, again: 48.0, span: 0.75, stray: 0.35 },
@@ -30,6 +33,8 @@ priv const HITS: [HitSpec; 11] = [
     HitSpec { hz: [880.0, 1318.5, 1760.0, 2794.0, 4400.0, 5920.0], t60: [0.16, 0.13, 0.10, 0.07, 0.04, 0.03], g: [0.5, 0.3, 0.25, 0.12, 0.06, 0.03], burst: 0.001, noise_hz: 2500.0, noise: 0.1, stray: 0.0 },
     HitSpec { hz: [440.0, 880.0, 1320.0, 2090.0, 3000.0, 4000.0], t60: [0.11, 0.08, 0.06, 0.04, 0.03, 0.02], g: [0.5, 0.3, 0.15, 0.08, 0.04, 0.02], burst: 0.001, noise_hz: 1800.0, noise: 0.12, stray: 0.0 },
     HitSpec { hz: [146.8, 174.6, 293.7, 440.0, 700.0, 1100.0], t60: [0.18, 0.18, 0.12, 0.08, 0.05, 0.03], g: [0.6, 0.6, 0.3, 0.2, 0.1, 0.05], burst: 0.004, noise_hz: 700.0, noise: 0.2, stray: 0.0 },
+    HitSpec { hz: [96.0, 174.0, 415.0, 890.0, 1630.0, 2750.0], t60: [0.055, 0.045, 0.030, 0.022, 0.015, 0.010], g: [0.75, 0.55, 0.30, 0.22, 0.14, 0.08], burst: 0.005, noise_hz: 1900.0, noise: 0.42, stray: 0.14 },
+    HitSpec { hz: [70.0, 120.0, 260.0, 520.0, 1400.0, 2600.0], t60: [0.05, 0.04, 0.02, 0.02, 0.02, 0.02], g: [0.5, 0.35, 0.15, 0.06, 0.03, 0.02], burst: 0.020, noise_hz: 2600.0, noise: 0.45, again: 110.0, span: 0.11, stray: 0.16 },
 ]
 
 @derive(Copy)
@@ -59,7 +64,7 @@ pub struct Hit {
 pub fn Hit.strike(mut h: Hit, kind: u64, power: f32, pos: math.Vec3, wait: u64, seed: u32) {
     let s = HITS[kind]
     let r = seeded(seed)
-    h = Hit { kind, pos, wait, rng: r, power, fall: audio.fast_exp2(-1.0 / (0.3 * s.burst * RATE)), ui: kind >= HIT_MOVE }
+    h = Hit { kind, pos, wait, rng: r, power, fall: audio.fast_exp2(-1.0 / (0.3 * s.burst * RATE)), ui: kind >= HIT_MOVE && kind <= HIT_ERROR }
     let longest: f32 = 0.0
     for m in 0..6u64 {
         let hz = s.hz[m] * (1.0 + s.stray * h.rng.next())

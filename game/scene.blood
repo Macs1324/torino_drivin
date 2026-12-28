@@ -41,6 +41,11 @@ pub struct Scenery {
     priv drawing: Vec<contract.VehicleView>
     priv rails: Vec<contract.ActorView>
     priv railing: Vec<contract.ActorView>
+    pub figure: Figure = Figure {}
+    /// How solid the player's body is drawn.
+    pub body: f32 = 1.0
+    /// Somebody sits at the wheel of the own car.
+    pub at_wheel: bool = true
     /// The next picture has no past.
     pub fresh: bool = true
 }
@@ -123,7 +128,7 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
     c.drawing.clear()
     if own.id != 0 {
         let v = if c.fresh || c.drawn.is_empty() || c.drawn[0].id != own.id || c.drawn[0].pose.pos.distance(own.pose.pos) > 8.0 { own } else { c.drawn[0] }
-        c.cast.put(own, v, Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1, crew: !c.from_seat, leans: !c.from_seat }, c.dents, mut r)
+        c.cast.put(own, v, Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1, crew: !c.from_seat && c.at_wheel, leans: !c.from_seat }, c.dents, mut r)
         // With the lamps on the instruments glow: one lamp under the hood of the dials, one over the middle.
         if c.from_seat && own.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
             for (at, lumens) in [(math.Vec3.new(-0.34, 0.99, -0.34), 40.0f32), (math.Vec3.new(0.02, 0.95, -0.28), 14.0)] {
@@ -319,6 +324,7 @@ pub fn Scenery.refused(c: Scenery) -> u32 { c.crowd.worst }
 fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, mut r: contract.RenderScene) {
     c.crowd.begin(mut r)
     if c.persons.is_empty() { return }
+    c.figure_put(c.body, mut r)
     let eye = r.cam.pose.pos
     let ahead = r.cam.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
     let at: u64 = 0

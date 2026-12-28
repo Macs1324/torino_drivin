@@ -581,17 +581,24 @@ pub fn Traffic.tram_views(t: Traffic, net: Net, mut out: Vec<contract.ActorView>
 /// cycle of the legs. The id changes when somebody else takes the row, so nobody is blended into a stranger.
 pub fn Traffic.people_views(t: Traffic, net: Net, mut out: Vec<contract.ActorView>) {
     out.clear()
-    for i in 0..t.people.state.len() {
-        if t.people.state[i] == WALK_GONE { continue }
-        let f = t.people.face[i]
-        let d = math.Vec3 { x: -f.sin(), y: 0.0, z: -f.cos() }
-        let k = t.people.nook[i]
-        let roofed = if k != NONE { net.nooks[k.to_u64()].roofed } else { net.lanes[t.people.lane[i].to_u64()].flags & LANE_COVERED != 0 }
-        out.push(contract.ActorView {
-            id: i.to_u32() | t.people.turn[i].to_u32() << 16, model: person_model(t.people.look[i]), clip: t.people.clip[i] | (if t.rain > 0.15 && !roofed { CLIP_WET } else { 0 }), phase: t.people.phase[i]
-            pose: contract.Pose { pos: t.person_at(net, i).pos, rot: math.Quat.from_rotation_y(f) }
-            vel: if t.people.state[i] == WALK_DODGE { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else { d.scale(t.people.v[i]) }, tint: t.people.look[i] >> 8
-        })
+    for i in 0..t.people.state.len() { if t.people.state[i] != WALK_GONE { out.push(t.person_view(net, i)) } }
+}
+
+/// The same for those within `far` of `p` in either axis.
+pub fn Traffic.people_near(t: Traffic, net: Net, p: math.Vec3, far: f32, mut out: Vec<contract.ActorView>) {
+    out.clear()
+    for i in 0..t.people.state.len() { if t.people.state[i] != WALK_GONE && t.person_by(i, p, far) { out.push(t.person_view(net, i)) } }
+}
+
+priv fn Traffic.person_view(t: Traffic, net: Net, i: u64) -> contract.ActorView {
+    let f = t.people.face[i]
+    let d = math.Vec3 { x: -f.sin(), y: 0.0, z: -f.cos() }
+    let k = t.people.nook[i]
+    let roofed = if k != NONE { net.nooks[k.to_u64()].roofed } else { net.lanes[t.people.lane[i].to_u64()].flags & LANE_COVERED != 0 }
+    contract.ActorView {
+        id: i.to_u32() | t.people.turn[i].to_u32() << 16, model: person_model(t.people.look[i]), clip: t.people.clip[i] | (if t.rain > 0.15 && !roofed { CLIP_WET } else { 0 }), phase: t.people.phase[i]
+        pose: contract.Pose { pos: t.person_at(net, i).pos, rot: math.Quat.from_rotation_y(f) }
+        vel: if t.people.state[i] == WALK_DODGE { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else { d.scale(t.people.v[i]) }, tint: t.people.look[i] >> 8
     }
 }
 

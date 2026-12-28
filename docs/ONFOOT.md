@@ -1,0 +1,82 @@
+# On foot
+
+The player is a person. Driving is one of the things that person does. Owner: FOOT. Code wins over this page.
+
+## The pieces
+
+| File | What |
+|---|---|
+| `contract/foot.blood` | types everybody may use: `WalkerView`, `Spot`, `Room`, `Stride`, stances, kinds, id ranges |
+| `walk/` | pure: the body (`walk.blood`), what the key would use (`reach.blood`). Knows ground, walls, cars and people, no game |
+| `game/life.blood` | the person inside the simulation: `Sim.life`, using a spot, the car door |
+| `game/words.blood` | words of prompts, Italian and English, as bytes of the program |
+| `game/hook_places.blood`, `hook_story.blood`, `hook_ride.blood` | **yours**: empty functions that life.blood calls. Fill them, call your own package from them |
+
+`SimView.walker` is the person, `SimView.player` stays the own car, wherever it stands. `Sim.drives()` says who gets the input.
+Everything in `Sim.life` belongs to the tick: replays, saves and the hash hold it. Never change it from the picture side; send a
+`TickInput` with `CMD_STORY`, `CMD_PLACES` or `CMD_RIDE` (`g.town.order(...)`), and your `Sim.*_command` gets it.
+
+`WalkerView.stance`: `ON_FOOT`, `IN_SEAT`, `IN_CAR`, `IN_RIDE`, `AT_DOOR`, `FALLEN`. `gait`: stand, walk, jog, run. `doing`: talk, listen, fountain,
+cup, phone, read, telescope, pick up, door, wait. `room`: 0 outside. `gone`: metres walked; legs follow it. `mind`: what eyes and camera turn to.
+
+## Spots: everything that can be used
+
+A `Spot` is one plain row: `id, kind, flags, verb, name, room, at, reach, stand, face, poised, arg, arg2`.
+
+* The best one within `reach` metres of the feet, in the same `room` and roughly ahead, shows a mark at `at` and a prompt with the key.
+* `poised: true`: the person first walks to `stand` and turns to `face` (radians, clockwise from north), then the use begins.
+* Fixed spots go into `spots` in `*_rooms(w, rooms, spots)`. Spots that move go into `s.life.spots.moving` in `*_spots`, anew each tick.
+* `verb` 0 is the usual word of the kind. Other words: a number in your range, answered by your `*_word`.
+* `SPOT_OFF` hides it, `SPOT_ANY_SIDE` works from behind, `SPOT_SEATED` is offered to somebody who sits (order at the table).
+
+| Kind | Who does it | `arg` |
+|---|---|---|
+| `USE_SIT` | FOOT | height of the seat in mm; `stand` is the hips' place on the floor |
+| `USE_DOOR` | FOOT | id of the spot on the other side; `arg2` 1 for a short fade |
+| `USE_CAR`, `USE_FOUNTAIN`, `USE_SCOPE`, `USE_MISSION` | FOOT | |
+| `USE_TALK`, `USE_READ`, `USE_PICK` | whoever offers it, mostly STORY | free |
+| `USE_ORDER`, `USE_SHOP` | PLACES | free |
+| `USE_BOARD`, `USE_BIKE` | RIDE | free |
+
+The id decides who is told: `SPOT_PLACES + n`, `SPOT_STORY + n`, `SPOT_RIDE + n`. Street benches, cafe chairs and every toret are there already.
+
+When a spot of yours is used, `Sim.*_used(w, net, q)` runs once. Return, and the hands are free again. To hold the person, call
+`s.life.walker.begin(contract.DOING_TALK)`; then `s.life.using` is your spot until you call `s.finish()`. The player ends it too, by
+walking off or with the key: look at `s.life.using.id` in `*_step`. Anybody may read it as `walker.using`.
+
+## Add a place (PLACES, MAP)
+
+1. Ground and walls: in `furnish(mut m)` of `game/life.blood` your function gets the map before the game starts. `m.add_floor(outline, world.Tri { mat, surface, roof })`
+   for floors, stairs and platforms at any height; `m.add_wall(world.Wall { ax, az, bx, bz, y0, y1, kind: world.WALL_BUILDING })` for walls; `m.add_post` for round
+   furniture. Set `roof` to the ceiling's height, or the camera goes through it. Everybody then collides with it.
+   People need 0.52 m of width, 1.75 m of height; steps up to 0.36 m.
+2. The room: `rooms.push(contract.Room { id, floor, half, yaw, name })` in `places_rooms`. Ids: PLACES 1 to 199, STORY 200 to 299, RIDE 300 to 399, MAP 400 on.
+3. The door is two spots that name each other in `arg`. Outside: `room: 0`, `stand` on the pavement, `face` towards the door. Inside: `room: id`, `stand` on the
+   floor, `face` towards the door. The person walks from one `stand` to the other in a straight line; walls between them do not count.
+   Verb of the inner one: 2, "Go out".
+4. Chairs: `USE_SIT` with `room: id`. What can be ordered there: a spot with `SPOT_SEATED` at the table.
+
+## Add a talker (STORY)
+
+Push a `USE_TALK` spot at the person's chest each tick in `story_spots`, `reach` 2.0. In `story_used` call `s.life.walker.begin(contract.DOING_TALK)`, set
+`s.life.walker.mind` to the other's head, and turn the pages by the key in `story_step` or by a `CMD_STORY` of your panel. `s.life.near` has the passers-by within 7 m
+(`ActorView`, the id is that of the picture).
+
+## Add a ride (RIDE)
+
+In `ride_used`: `s.life.walker.stance = contract.IN_RIDE`, `vehicle` to its id. Each tick in `ride_step` set `pos`, `heading`, `vel` and `seat` (0 stands).
+The camera follows `pos`. To get off, `s.set_down(w, x, z, y, heading)`. `contract.stride_of(i)` is what the player pushes, for a bicycle.
+
+## Input
+
+On foot a tick's input is a `Stride` (`contract.with_stride`): a heading in the world, how hard, where the eyes look; `BTN_RUN`, `BTN_INTERACT`.
+Keys: the driving keys walk, Shift runs, the use key (F, pad Y) does everything; V changes the view. In the car the use key gets out when nothing else is offered.
+
+## Saves
+
+`rules.Save` has words for each owner: `story[64]`, `shops[32]`, `rides[32]`. Read them in `*_start`, write them in `*_save`. 0 must mean a new game.
+
+## Scripts and facts
+
+`foot X Z [HEADING] [HEIGHT]` puts the person somewhere on foot. `walk X Z [run]` walks there, `use` presses the key, `wait foot.busy=false`.
+Facts: `foot.stance`, `foot.x`, `foot.z`, `foot.y`, `foot.speed`, `foot.room`, `foot.reach`, `foot.kind`, `foot.using`, `foot.doing`, `foot.busy`, `foot.there`.

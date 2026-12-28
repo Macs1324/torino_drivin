@@ -24,11 +24,17 @@ pub const GRADES: u8 = 8
 /// What a detail level does to the switch between levels of a mesh.
 fn detail_scale(level: u8) -> f32 { [0.6f32, 0.8, 1.0, 1.4][std.num.min(level, 3u8).to_u64()] }
 
+/// Pixels from which on every second ray of bounce light and of dull mirrors is saved: so many lie side by side then that it does not show.
+const DENSE: u32 = 3000000
+
+/// What of a level a picture of this size needs.
+fn ray_level(level: u8, size: (u32, u32)) -> u8 { if size.0 * size.1 > DENSE { std.num.min(level, 2u8) } else { level } }
+
 /// Four levels of 0 to 3 in one word: bounce light, mirrors, shadows, clouds. shaders/fx/fx.slang takes them apart.
-fn levels_of(q: contract.Quality) -> u32 {
+fn levels_of(q: contract.Quality, size: (u32, u32)) -> u32 {
     let out: u32 = 0
     let shift: u32 = 0
-    for x in [q.gi, q.reflections, q.shadows, q.clouds] {
+    for x in [ray_level(q.gi, size), ray_level(q.reflections, size), q.shadows, q.clouds] {
         out |= std.num.min(x, 3u8).to_u32() << shift
         shift += 4
     }
@@ -55,6 +61,6 @@ test "a wide lens hardly blurs, a long one does" {
 }
 
 test "levels stay in their places" {
-    assert levels_of(contract.Quality { gi: 1, reflections: 2, shadows: 3, clouds: 0 }) == 0x321
-    assert levels_of(contract.Quality { gi: 9 }) & 15 == 3
+    assert levels_of(contract.Quality { gi: 1, reflections: 2, shadows: 3, clouds: 0 }, (1920, 1080)) == 0x321
+    assert levels_of(contract.Quality { gi: 9 }, (1920, 1080)) & 15 == 3 && levels_of(contract.Quality { gi: 3, shadows: 3 }, (3440, 1440)) & 0xf0f == 0x302
 }

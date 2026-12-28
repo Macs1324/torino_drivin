@@ -1,0 +1,223 @@
+/// The player's body in the picture: which movements it shows, and how they change into each other. The simulation says where the body
+/// is and what it does; nothing here goes back to it.
+namespace game
+
+const FIGURE_ID: u32 = 0xfffe_07ff
+
+/// The clips of the body by what it does; `m_` ones serve both where there is no other.
+@derive(Copy)
+struct Moves {
+    stand: u32 = 0, walk: u32 = 0, jog: u32 = 0, sprint: u32 = 0, sitdown: u32 = 0, getup: u32 = 0, sit: u32 = 0, table: u32 = 0, door: u32 = 0, drive: u32 = 0, fall: u32 = 0
+    talk: u32 = 0, listen: u32 = 0, phone: u32 = 0, text: u32 = 0, wait: u32 = 0, umbrella: u32 = 0
+    /// Where in each of the four gaits the left foot is farthest ahead, and metres of a cycle.
+    lead: [f32; 3] = [0.0; 3], metres: [f32; 3] = [1.4; 3]
+}
+
+/// A movement that is going on, and how much of it is left to see.
+@derive(Copy)
+struct Going { clip: u32 = 0xffff_ffff, phase: f32 = 0.0, w: f32 = 0.0, drop: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Figure {
+    moves: Moves = Moves {}
+    model: u16 = 0xffff
+    /// Everything but the gaits, the latest last.
+    going: [Going; 3] = [Going {}; 3]
+    /// Shares of standing, walking, jogging and running.
+    gait: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    /// Of the step cycle.
+    step: f32 = 0.0
+    gone: f32 = 0.0
+    idle: f32 = 0.0
+    bow: f32 = 0.0
+    bank: f32 = 0.0
+    look: f32 = 0.0
+    nod: f32 = 0.0
+    speed: f32 = 0.0
+    rise: [f32; 2] = [0.0; 2]
+    normal: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }; 2]
+    plant: f32 = 1.0
+    pub bones: [math.Transform; 52] = [math.Transform {}; 52]
+    pub grip: [math.Transform; 2] = [math.Transform {}; 2]
+    pub view: contract.ActorView = contract.ActorView {}
+    pub shown: bool = false
+    /// The head in the world, for a view through the person's eyes.
+    pub head: math.Vec3 = math.Vec3 {}
+}
+
+fn Scenery.move_of(c: Scenery, sex: str, name: str) -> u32 { c.clips.find("${sex}_$name") ?? c.clips.find("m_$name") ?? 0 }
+
+fn Scenery.moves_of(c: Scenery, who: u64) -> Moves {
+    let sex = if c.men[who] { "m" } else { "f" }
+    let s = c.persons[who].skeleton
+    let m = Moves {
+        stand: c.move_of(sex, "idle"), walk: c.move_of(sex, "walk_2"), jog: c.move_of(sex, "run"), sprint: c.move_of(sex, "jog"), sitdown: c.move_of(sex, "sitdown"), getup: c.move_of(sex, "getup"), sit: c.move_of(sex, "sit"), table: c.move_of(sex, "table"), door: c.move_of(sex, "door"), drive: c.move_of(sex, "drive"), fall: c.move_of(sex, "fall")
+        talk: c.move_of(sex, "talk"), listen: c.move_of(sex, "listen"), phone: c.move_of(sex, "phone"), text: c.move_of(sex, "text"), wait: c.move_of(sex, "arms"), umbrella: c.move_of(sex, "umbrella")
+    }
+    for k in 0..3u64 {
+        let id = [m.walk, m.jog, m.sprint][k]
+        m.lead[k] = c.clips.lead(id, s)
+        m.metres[k] = std.f32.max(c.clips.cycle(id, s), 0.5)
+    }
+    m
+}
+
+fn toward(mut x: f32, to: f32, dt: f32, tau: f32) { x += (to - x) * (1.0 - (-dt / tau).exp()) }
+
+/// How much of each gait a speed shows.
+fn gait_mix(v: f32) -> [f32; 4] {
+    let walk = smooth_to((v - 0.05) / 0.75)
+    let jog = smooth_to((v - 2.0) / 0.9)
+    let run = smooth_to((v - 3.5) / 1.2)
+    [1.0 - walk, walk * (1.0 - jog), jog * (1.0 - run), run]
+}
+
+/// Makes the body of this picture. `w` is the ground that the feet look for.
+pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contract.WalkerView, alpha: f32, dt0: f32, rain: f32, w: world.World) {
+    c.figure.shown = false
+    let who = now.model.to_u64()
+    if who >= c.persons.len() || c.person_mesh.len() <= who || now.stance == contract.IN_CAR { c.figure.model = 0xffff; return }
+    let f = c.figure
+    let first = f.model != now.model || c.fresh
+    if f.model != now.model { f = Figure { moves: c.moves_of(who), model: now.model, gone: now.gone } }
+    let p = c.persons[who]
+    let dt = if c.frozen { 0.0 } else { dt0 }
+    let near = was.pose.pos.distance(now.pose.pos) < 2.0
+    let pose = if near { blend(was.pose, now.pose, alpha) } else { now.pose }
+    let m = f.moves
+    let size: f32 = 1.0
+    let v = if near { was.vel.lerp(now.vel, alpha) } else { now.vel }
+    let speed = v.x.hypot(v.z)
+    let gone = if near { was.gone + (now.gone - was.gone) * alpha } else { now.gone }
+
+    // What it is at, beside the feet.
+    let want = Going {}
+    let quick: f32 = 0.28
+    let afoot = true
+    let since = now.since - (1.0 - alpha) / 120.0
+    let sunk = p.skeleton.pelvis * size - 0.59
+    match now.stance {
+        contract.IN_SEAT => {
+            afoot = false
+            let at_table = now.using.kind == contract.USE_ORDER || now.seat > 0.4749
+            let sit = Going { clip: if at_table { m.table } else { m.sit }, drop: sunk - (now.seat - 0.475) }
+            if now.leaving { want = Going { clip: m.getup, phase: (since / walk.STAND_UP).clamp(0.0, 0.998) } } else if since < walk.SIT_DOWN { want = Going { clip: m.sitdown, phase: (since / walk.SIT_DOWN).clamp(0.0, 0.998) } } else { want = sit; quick = 0.4 }
+        }
+        contract.IN_RIDE => { if now.seat > 0.1 { afoot = false; want = Going { clip: m.sit, drop: sunk - (now.seat - 0.475) } } }
+        contract.AT_DOOR => {
+            if now.into > 0.02 { afoot = false; want = Going { clip: m.drive, drop: c.clips.hip_height(m.drive, 0.0, p.skeleton) - now.seat } } else { want = Going {} }
+            quick = 0.5
+        }
+        contract.FALLEN => {
+            afoot = false
+            quick = 0.12
+            let down = (since / 1.25).clamp(0.0, 1.0)
+            let back = ((since - walk.LIE) / walk.RISE).clamp(0.0, 1.0)
+            want = Going { clip: m.fall, phase: (if back > 0.0 { 1.0 - smooth_to(back) } else { down }) * 0.55 }
+        }
+        _ => {
+            match now.doing {
+                contract.DOING_TALK => want.clip = m.talk
+                contract.DOING_LISTEN => want.clip = m.listen
+                contract.DOING_PHONE => want.clip = m.phone
+                contract.DOING_READ => want.clip = m.text
+                contract.DOING_WAIT => want.clip = m.wait
+                _ => ()
+            }
+        }
+    }
+    // The newest movement comes in on top of what is leaving.
+    let top = f.going[2]
+    if want.clip != top.clip {
+        if top.w > 0.01 && top.clip != NONE { f.going[0] = f.going[1]; f.going[1] = top }
+        f.going[2] = Going { w: 0.0, ..want }
+    }
+    if want.clip != NONE {
+        let held = now.stance == contract.IN_SEAT && since < walk.SIT_DOWN || now.leaving || now.stance == contract.FALLEN
+        f.going[2].drop = want.drop
+        if held { f.going[2].phase = want.phase } else { f.going[2].phase = (f.going[2].phase + dt / std.f32.max(c.clips.clips[want.clip.to_u64()].seconds(), 0.2)).fract() }
+    }
+    let rate = if first { 1.0f32 } else { dt / quick }
+    f.going[2].w = if want.clip == NONE { std.f32.max(f.going[2].w - rate, 0.0) } else { std.f32.min(f.going[2].w + rate, 1.0) }
+    for k in 0..2u64 { f.going[k].w = std.f32.max(f.going[k].w - rate, 0.0) }
+
+    // The feet: shares of the gaits, and one step cycle that all of them keep.
+    let mix = gait_mix(speed)
+    let shuffle = if speed < 0.3 && afoot { smooth_to((now.turn.abs() - 0.6) / 2.0) * 0.55 } else { 0.0 }
+    if shuffle > mix[1] { mix = [1.0 - shuffle, shuffle, 0.0, 0.0] }
+    for k in 0..4u64 { if first { f.gait[k] = mix[k] } else { toward(mut f.gait[k], mix[k], dt, 0.07) } }
+    let moving = f.gait[1] + f.gait[2] + f.gait[3]
+    let metres = if moving > 0.001 { (f.gait[1] * m.metres[0] + f.gait[2] * m.metres[1] + f.gait[3] * m.metres[2]) / moving } else { m.metres[0] }
+    let d = if first || c.frozen { 0.0 } else { (gone - f.gone).clamp(0.0, 0.5) + (if shuffle > 0.0 { now.turn.abs() * dt * 0.16 } else { 0.0 }) }
+    f.gone = gone
+    f.step = (f.step + d / metres).fract()
+    f.idle = (f.idle + dt / std.f32.max(c.clips.clips[m.stand.to_u64()].seconds(), 0.2)).fract()
+
+    let b = actors.Bearing { size }
+    let hold: f32 = 1.0
+    for g in f.going { hold *= 1.0 - g.w }
+    let n: u64 = 0
+    for (clip, phase, share) in [(m.stand, f.idle, f.gait[0]), (m.walk, f.step + m.lead[0], f.gait[1]), (m.jog, f.step + m.lead[1], f.gait[2]), (m.sprint, f.step + m.lead[2], f.gait[3])] { b.layers[n] = actors.Layer { clip, phase: phase.fract(), w: share * hold }; n += 1 }
+    let left: f32 = 1.0
+    for k in 0..3u64 {
+        let g = f.going[2 - k]
+        if g.w <= 0.0 || g.clip == NONE { continue }
+        b.layers[n] = actors.Layer { clip: g.clip, phase: g.phase, w: g.w * left, drop: g.drop }
+        left *= 1.0 - g.w
+        n += 1
+    }
+
+    // Weight: into a start, back from a stop, inwards in a bend.
+    let on = pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let push = if near { now.vel.sub(was.vel).dot(on) * 120.0 } else { 0.0 }
+    toward(mut f.speed, push.clamp(-6.0, 6.0), dt, 0.12)
+    let bow = f.speed * 0.025 + speed * 0.018
+    if now.doing == contract.DOING_FOUNTAIN { bow = 1.05 } else if now.doing == contract.DOING_SCOPE { bow = 0.32 } else if now.doing == contract.DOING_PICK { bow = 1.2 }
+    toward(mut f.bow, if afoot { bow } else { 0.0 }, dt, if now.doing != 0 { 0.28 } else { 0.12 })
+    toward(mut f.bank, if afoot { (now.turn * speed * 0.028).clamp(-0.22, 0.22) } else { 0.0 }, dt, 0.14)
+    // Eyes lead a turn, and go to whoever is spoken to.
+    let look = (now.turn * 0.16).clamp(-0.6, 0.6)
+    let nod: f32 = 0.0
+    if now.minded {
+        let to = now.mind.sub(pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)))
+        look = walk.turn_to(walk.heading_of(on), walk.heading_of(to)).clamp(-1.1, 1.1)
+        nod = to.y.atan2(std.f32.max(to.x.hypot(to.z), 0.3)).clamp(-0.5, 0.5)
+    }
+    toward(mut f.look, look, dt, 0.16)
+    toward(mut f.nod, nod, dt, 0.16)
+    b.bow = f.bow
+    b.bank = f.bank
+    b.look = f.look
+    b.nod = f.nod - f.bow * 0.4
+
+    // The ground under each foot, looked for where the last picture had it.
+    let ground = now.pose.pos.y
+    let seen = pose.rot.conjugate()
+    for k in 0..2u64 {
+        let t = 27 + k * 23
+        let ankle = f.bones[t].transform_point3(p.skeleton.joints[t].inverse_bind.inverse().translation)
+        let at = pose.rot.mul_vec3(ankle).add(pose.pos)
+        let g = world.ground(w, at.x, at.z, ground)
+        let rise: f32 = 0.0
+        let normal = math.Vec3.Y
+        if g.found && (g.y - pose.pos.y).abs() < 0.42 { rise = g.y - pose.pos.y; normal = g.normal }
+        toward(mut f.rise[k], if first { 0.0 } else { rise }, dt, 0.055)
+        f.normal[k] = f.normal[k].lerp(seen.mul_vec3(normal), 1.0 - (-dt / 0.08).exp()).normalize_or_zero()
+        b.feet[k] = actors.Tread { rise: f.rise[k], normal: if f.normal[k].y > 0.5 { f.normal[k] } else { math.Vec3.Y } }
+    }
+    toward(mut f.plant, if afoot { 1.0 } else { 0.0 }, dt, 0.12)
+    b.plant = if f.plant > 0.02 { f.plant } else { 0.0 }
+    // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
+    let _ = rain
+    c.clips.bear(b, p.skeleton, mut f.bones, mut f.grip)
+    f.head = pose.rot.mul_vec3(f.bones[5].transform_point3(p.skeleton.joints[5].inverse_bind.inverse().translation)).add(pose.pos)
+    f.view = contract.ActorView { id: FIGURE_ID, model: now.model, pose, vel: v, tint: now.tint }
+    f.shown = true
+    c.figure = f
+}
+
+/// Puts the body into the picture; `fade` 0 leaves it out, as in a view through its own eyes.
+fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
+    if !c.figure.shown || fade <= 0.0 { return }
+    let _ = c.crowd.add_bones(c.figure.bones, c.figure.view, c.person_mesh[c.figure.view.model.to_u64()], fade, mut r)
+}

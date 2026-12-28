@@ -397,7 +397,7 @@ priv fn keep_apart(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) -> f
     let most: f32 = 1.4
     for o in obstacles {
         let (rx, rz) = (o.pos.x - px, o.pos.z - pz)
-        if rx * rx + rz * rz > 64.0 || o.vel.x * o.vel.x + o.vel.z * o.vel.z >= 2.0 { continue }
+        if rx * rx + rz * rz > 64.0 || (!o.walks && o.vel.x * o.vel.x + o.vel.z * o.vel.z >= 2.0) { continue }
         // The box of a standing car as the walker sees it: how deep ahead and how far to each side.
         let along = (o.dir.x * dx + o.dir.z * dz).abs()
         let across = (o.dir.x * dz - o.dir.z * dx).abs()
@@ -552,7 +552,7 @@ priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Cl
         let rx = p.x - o.pos.x
         let rz = p.z - o.pos.z
         let v2 = o.vel.x * o.vel.x + o.vel.z * o.vel.z
-        if rx * rx + rz * rz > 40.0 * 40.0 || v2 < 2.0 { continue }
+        if rx * rx + rz * rz > 40.0 * 40.0 || v2 < (if o.walks { 12.0f32 } else { 2.0 }) { continue }
         let t_near = std.f32.clamp((rx * o.vel.x + rz * o.vel.z) / v2, 0.0, 1.6)
         let cx = rx - o.vel.x * t_near
         let cz = rz - o.vel.z * t_near
@@ -861,3 +861,18 @@ priv fn take_nook(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anyw
     stand_out(mut t, i)
     1
 }
+
+// ---- places that the player takes ----
+
+/// In `People.taken`: kept by somebody who is not of the crowd.
+const KEPT: u32 = 0xffff_fffe
+
+pub fn Traffic.nook_free(t: Traffic, k: u32) -> bool { t.people.taken[k.to_u64()] == NONE }
+
+/// Keep nook `k` for the player, or give it back.
+pub fn Traffic.keep_nook(mut t: Traffic, k: u32, keep: bool) {
+    let was = t.people.taken[k.to_u64()]
+    if keep && was == NONE { t.people.taken[k.to_u64()] = KEPT } else if !keep && was == KEPT { t.people.taken[k.to_u64()] = NONE }
+}
+
+fn Traffic.person_by(t: Traffic, i: u64, p: math.Vec3, far: f32) -> bool { (t.people.px[i] - p.x).abs() <= far && (t.people.pz[i] - p.z).abs() <= far }

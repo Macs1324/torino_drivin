@@ -1,0 +1,106 @@
+namespace game
+
+/// What the ground must always be under somebody on foot.
+fn stands_well(w: world.World, q: walk.Walker, mut walls: Vec<world.Wall>) -> Option<str> {
+    let g = world.ground(w, q.pos.x, q.pos.z, q.pos.y)
+    if !g.found { return .Some("no ground") }
+    if g.flags & world.TRI_WATER != 0 { return .Some("in the river") }
+    if q.pos.y - g.y > 0.6 || g.y - q.pos.y > 0.06 { return .Some("${q.pos.y - g.y} m over the ground") }
+    let gap = walk.gap(w, q.pos, 0.3, mut walls)
+    if gap < -0.02 { return .Some("${gap} m into a wall") }
+    .None
+}
+
+test "kilometres of wandering never leave the walkable city" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, _, _)) = test_city()? else { return }
+    let walls: Vec<world.Wall> = Vec.with_capacity(256)
+    let a = walk.Around.new()
+    let ev: Vec<contract.SimEvent> = Vec.with_capacity(64)
+    let r = std.rand.seeded(11)
+    let far: f32 = 0.0
+    let bad: u32 = 0
+    let stuck: u32 = 0
+    // Starts all over the city: squares, arcades, quays, bridges, the hill.
+    for start in 0..48u32 {
+        let l = w.map.lanes[r.below(w.map.lanes.len())]
+        let p0 = w.map.lane_points[l.first.to_u64()]
+        let .Some(at) = walk.clear_place(w, math.Vec3.new(p0.x, p0.y, p0.z), 20.0) else { continue }
+        let q = walk.Walker.new()
+        q.put(at, 0.0)
+        let heading: f32 = r.unit_f32() * 6.28
+        let push: f32 = 1.0
+        let run: u32 = contract.BTN_RUN
+        let been = at
+        for t in 0..12000u32 {
+            if t % 90 == 0 {
+                heading += (r.unit_f32() - 0.5) * 2.4
+                if r.below(5) == 0 { heading = r.unit_f32() * 6.28 }
+                run = if r.below(4) == 0 { 0 } else { contract.BTN_RUN }
+                push = if r.below(12) == 0 { 0.0 } else { 1.0 }
+            }
+            let was = q.pos
+            let _ = q.step(w, contract.Stride { heading, push }, run, mut a, t, mut ev)
+            ev.clear()
+            far += flat_gap(was, q.pos)
+            if stands_well(w, q, mut walls) is .Some(why) {
+                bad += 1
+                if bad < 12 { std.sys.Stdio.eprintln("start $start tick $t at ${q.pos.x} ${q.pos.y} ${q.pos.z} from ${was.x} ${was.y} ${was.z}: $why") }
+                break
+            }
+            if t % 2400 == 2399 {
+                if flat_gap(been, q.pos) < 0.5 { stuck += 1; std.sys.Stdio.eprintln("hardly moved: start $start at ${q.pos.x} ${q.pos.y} ${q.pos.z}") }
+                been = q.pos
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("${far * 0.001} km walked, $bad faults, $stuck times stuck")
+    assert bad == 0 && far > 10000.0
+} }
+
+/// Presses the key once, then lets `n` ticks pass.
+fn use_it(mut s: Sim, w: world.World, net: traffic.Net, n: u32) {
+    s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET | contract.BTN_INTERACT }, { => 0u64 })
+    for _ in 0..n { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+}
+
+test "out of the car, away, back and in again" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 40, people: 60, trams: 2 })
+    for _ in 0..240u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    assert s.drives()
+    let car = s.cars[0].position()
+    s.step(w, net, contract.TickInput { buttons: contract.BTN_INTERACT }, { => 0u64 })
+    for _ in 0..420u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    std.sys.Stdio.eprintln("stance ${s.life.walker.stance} at ${s.life.walker.pos.x} ${s.life.walker.pos.z}, car ${car.x} ${car.z}")
+    assert s.life.walker.stance == contract.ON_FOOT && flat_gap(s.life.walker.pos, car) < 2.6
+    // Round the tail to the other side, as somebody who has been away.
+    let d = s.car_dir()
+    let far = car.add(math.Vec3.new(-d.z * 3.0, 0.0, d.x * 3.0))
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_FOOT, a: (far.x * 1000.0).to_i32(), b: (far.z * 1000.0).to_i32(), d: (car.y * 1000.0).to_i32(), buttons: contract.BTN_FEET }, { => 0u64 })
+    for _ in 0..240u32 { s.step(w, net, contract.with_stride(contract.TickInput {}, contract.Stride { heading: walk.heading_of(car.sub(s.life.walker.pos)), push: 1.0 }), { => 0u64 }) }
+    std.sys.Stdio.eprintln("reach ${s.life.reach.kind}, ${flat_gap(s.life.walker.pos, car)} m from the car")
+    assert s.life.reach.kind == contract.USE_CAR
+    // Left alone it stands like a rock.
+    assert flat_gap(car, s.cars[0].position()) < 0.01
+    use_it(mut s, w, net, 1600)
+    std.sys.Stdio.eprintln("stance ${s.life.walker.stance}, car moved ${flat_gap(car, s.cars[0].position())} m")
+    // With somebody at the wheel the brakes come off and it may settle on its tyres and the slope.
+    assert s.drives() && flat_gap(car, s.cars[0].position()) < 0.6
+} }
+
+test "a life on foot repeats exactly from its inputs" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let hash: [u64; 2] = [0; 2]
+    for run in 0..2u64 {
+        let s = Sim.new(w, net, shapes, Start { cars: 60, people: 200, trams: 4, save: rules.Save { foot: true, fx: -47.0, fy: 14.0, fz: 119.0 } })
+        assert !s.drives()
+        for t in 0..2400u32 {
+            let b: u32 = (if t % 400 > 200 { contract.BTN_RUN } else { 0 }) | (if t % 300 == 7 { contract.BTN_INTERACT } else { 0 })
+            s.step(w, net, contract.with_stride(contract.TickInput { buttons: b }, contract.Stride { heading: (t / 200).to_f32() * 1.3, push: if t % 200 < 170 { 1.0 } else { 0.0 } }), { => 0u64 })
+        }
+        hash[run] = s.fingerprint()
+        std.sys.Stdio.eprintln("${s.life.walker.gone} m walked")
+        assert s.life.walker.gone > 20.0
+    }
+    assert hash[0] == hash[1]
+} }

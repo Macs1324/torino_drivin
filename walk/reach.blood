@@ -1,0 +1,56 @@
+/// What is within reach, and which of it the key would use.
+namespace walk
+
+/// Every spot of the city. Fixed ones are pushed once while loading; `moving` is filled anew each tick by its owners.
+pub struct Spots {
+    pub fixed: Vec<contract.Spot>
+    pub moving: Vec<contract.Spot>
+    priv near: Vec<contract.Spot>
+    priv at: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }
+}
+
+const KEEP: f32 = 14.0
+const SHIFT: f32 = 6.0
+
+pub fn Spots.new() -> Spots { Spots { fixed: Vec.with_capacity(4096), moving: Vec.with_capacity(64), near: Vec.with_capacity(256) } }
+
+/// After changing `fixed`.
+pub fn Spots.renew(mut s: Spots) { s.at.x = 1.0e9 }
+
+pub fn Spots.find(s: Spots, id: u32) -> Option<contract.Spot> {
+    for q in s.near { if q.id == id { return .Some(q) } }
+    for q in s.moving { if q.id == id { return .Some(q) } }
+    for q in s.fixed { if q.id == id { return .Some(q) } }
+    .None
+}
+
+/// The spot for the key, or one of id 0. `last` is the one of the tick before: it stays a little longer than its rank, so the mark does not jump.
+pub fn Spots.pick(mut s: Spots, p: Walker, last: u32) -> contract.Spot {
+    if flat(p.pos.sub(s.at)) > SHIFT {
+        s.at = p.pos
+        s.near.clear()
+        for q in s.fixed { if flat(q.at.sub(p.pos)) < KEEP { s.near.push(q) } }
+    }
+    let best = contract.Spot {}
+    let least: f32 = 1.0e9
+    for k in 0..s.near.len() + s.moving.len() {
+        let q = if k < s.near.len() { s.near[k] } else { s.moving[k - s.near.len()] }
+        let score = rank(p, q) - (if q.id == last { 0.35 } else { 0.0 })
+        if score < least { least = score; best = q }
+    }
+    best
+}
+
+/// How far and how much aside; lower is better, 1e9 is out of reach.
+fn rank(p: Walker, q: contract.Spot) -> f32 {
+    let no: f32 = 1.0e9
+    let seated = p.stance == contract.IN_SEAT
+    if q.id == 0 || q.flags & contract.SPOT_OFF != 0 || q.room != p.room || (seated && q.flags & contract.SPOT_SEATED == 0) { return no }
+    let d = q.at.sub(p.pos)
+    let far = flat(d)
+    if far > q.reach || d.y < -1.2 || d.y > 2.6 { return no }
+    if q.flags & contract.SPOT_ANY_SIDE != 0 || seated || far < 0.35 { return far }
+    let off = turn_to(p.heading, heading_of(d)).abs()
+    if off > 1.75 { return no }
+    far + off * 0.7
+}

@@ -1,0 +1,164 @@
+/// The camera of somebody on foot: over the shoulder, or through the eyes. It belongs to the player's hand; left alone it comes round
+/// behind a walker by itself, slowly.
+namespace front
+
+/// Drawn nearer than this, the body in front of the lens fades.
+const NEAR_BODY: f32 = 0.95
+
+@derive(Copy)
+pub struct Stroll {
+    /// Through the eyes.
+    pub eyes: bool = false
+    /// Clockwise from north: where the player looks, and so which way is "ahead".
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = -0.15
+    /// How solid the body is drawn, 0 to 1.
+    pub solid: f32 = 1.0
+    priv fresh: bool = true
+    priv rest: f32 = 10.0
+    priv arm: f32 = 1.0
+    priv back: f32 = 3.3
+    priv side: f32 = 0.42
+    priv high: f32 = 1.52
+    priv foot: math.Vec3 = math.Vec3 {}
+    priv inside: f32 = 0.0
+    priv fov: f32 = 46.0
+    priv sway: f32 = 0.0
+    priv drop: f32 = 0.0
+    /// A change of rig is a move of the camera, not a cut: where it came from and how far it has got.
+    priv from: contract.Camera = contract.Camera {}
+    priv glide: f32 = 1.0
+    priv turned: bool = false
+    priv turn_to: f32 = 0.0
+}
+
+pub fn Stroll.new() -> Stroll { Stroll {} }
+
+/// Start behind the person.
+pub fn Stroll.snap(mut r: Stroll) { r.fresh = true }
+
+/// The next pictures move from `c` to where the rig wants to be.
+pub fn Stroll.leave(mut r: Stroll, c: contract.Camera) { r.from = c; r.glide = 0.0 }
+
+/// Between two rigs: `to` is where the camera ends.
+pub fn Stroll.settle(mut r: Stroll, to: contract.Camera, seconds: f32, dt: f32) -> contract.Camera {
+    if r.glide >= 1.0 { return to }
+    r.glide = std.f32.min(r.glide + dt / seconds, 1.0)
+    let t = smooth(0.0, 1.0, r.glide)
+    if r.from.pose.pos.distance(to.pose.pos) > 14.0 { r.glide = 1.0; return to }
+    let c = to
+    c.pose = contract.Pose { pos: r.from.pose.pos.lerp(to.pose.pos, t), rot: r.from.pose.rot.slerp(to.pose.rot, t).normalize_or_identity() }
+    c.vfov = r.from.vfov + (to.vfov - r.from.vfov) * t
+    c.cut = false
+    c
+}
+
+/// One picture. `eye` is where the head of the body is; `mouse` says that a mouse turns the view.
+pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b: contract.WalkerView, eye: math.Vec3, alpha: f32, look: Look, set: Settings, mouse: bool, dt: f32) -> contract.Camera {
+    let near = a.pose.pos.distance(b.pose.pos) < 2.0
+    let pos = if near { a.pose.pos.lerp(b.pose.pos, alpha) } else { b.pose.pos }
+    let rot = if near { a.pose.rot.slerp(b.pose.rot, alpha) } else { b.pose.rot }
+    let body = heading_of(rot)
+    let vel = b.vel
+    let speed = vel.x.hypot(vel.z)
+    let cut = r.fresh || !near
+    if cut {
+        r.yaw = if r.turned { r.turn_to } else { body }
+        r.pitch = -0.15
+        r.foot = pos
+        r.arm = 1.0
+        r.fresh = false
+        if !r.turned { r.glide = 1.0 }
+        r.turned = false
+        r.drop = 0.0
+    }
+    let turned = look.x.abs() + look.y.abs() > 0.02 || look.mouse_x.abs() + look.mouse_y.abs() > 0.0005
+    r.rest = if turned { 0.0 } else { std.f32.min(r.rest + dt, 60.0) }
+    r.yaw += look.x * look.x.abs() * 3.4 * look.speed * dt + look.mouse_x
+    r.pitch = (r.pitch - look.y * look.y.abs() * 2.2 * look.speed * dt - look.mouse_y).clamp(-1.25, if r.eyes { 1.3 } else { 0.75 })
+    let seated = b.stance == contract.IN_SEAT || b.stance == contract.AT_DOOR
+    let wait: f32 = if mouse { 3.0 } else { 1.1 }
+    if !r.eyes && r.rest > wait && speed > 0.7 {
+        // Round behind the walker, but never against somebody who walks towards the lens.
+        let off = angle_between(r.yaw, body)
+        let pull = off.sin() * (if off.cos() < -0.5 { 0.25f32 } else { 1.0f32 })
+        r.yaw += pull * (if mouse { 0.55f32 } else { 1.05f32 }) * std.f32.min(speed / 1.6, 1.8) * smooth(wait, wait + 1.2, r.rest) * dt
+        r.pitch += (-0.15 - r.pitch) * decay(dt, 1.6)
+    }
+    if b.minded && !r.eyes {
+        // In a talk both faces should be seen: the lens goes a little to the side of the line between them.
+        let to = b.mind.sub(pos)
+        let want = to.x.atan2(-to.z) + 0.42
+        if r.rest > 0.6 { r.yaw += angle_between(r.yaw, want) * decay(dt, 0.6); r.pitch += (-0.04 - r.pitch) * decay(dt, 0.6) }
+    }
+    r.yaw = r.yaw.rem_euclid(std.f32.TAU)
+    r.foot.x = pos.x
+    r.foot.z = pos.z
+    r.foot.y += (pos.y - r.foot.y) * decay(dt, 0.10)
+    if (r.foot.y - pos.y).abs() > 1.5 { r.foot.y = pos.y }
+
+    let (floor, roof) = w.room(math.Vec3.new(pos.x, pos.y + 0.3, pos.z))
+    let covered = roof - pos.y < 7.0
+    r.inside += ((if b.room != 0 { 1.0f32 } else if covered { 0.5f32 } else { 0.0f32 }) - r.inside) * decay(dt, 0.35)
+    let still = set.on(SET_REDUCE)
+    let want_fov = 46.0 + set.get(SET_FOV).to_f32() + 6.0 * r.inside + (if still { 0.0f32 } else { 4.0 * smooth(2.4, 4.8, speed) })
+    r.fov += (want_fov - r.fov) * decay(dt, 0.3)
+    let shutter = 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) })
+
+    if r.eyes {
+        r.solid = 0.0
+        let ahead = math.Vec3.new(r.yaw.sin(), 0.0, -r.yaw.cos())
+        // The head of the body, less most of its swing.
+        r.drop += ((eye.y - pos.y) - r.drop) * decay(dt, if r.drop == 0.0 { 0.001 } else { 0.08 })
+        let at = math.Vec3.new(pos.x + (eye.x - pos.x) * 0.5, r.foot.y + r.drop + 0.09, pos.z + (eye.z - pos.z) * 0.5).add(ahead.scale(0.10))
+        let pose = aim(at, r.yaw, if b.doing == contract.DOING_FOUNTAIN { std.f32.min(r.pitch, -0.35) } else { r.pitch }, 0.0)
+        return r.settle(contract.Camera { pose, vfov: r.fov + 8.0, near: 0.05, cut, shutter }, 0.55, dt)
+    }
+
+    // Over the right shoulder; nearer in a room, farther at a run and when seated so that the place is seen.
+    let dist = set.share(SET_CAM_DIST)
+    let back = (3.35 - 1.05 * r.inside + 0.5 * smooth(2.4, 4.8, speed) + (if seated { 0.35f32 } else { 0.0f32 })) * dist
+    if b.minded { back = std.f32.min(back, 2.1) }
+    r.back += (back - r.back) * decay(dt, 0.35)
+    r.high += ((if seated { 1.12f32 } else if b.stance == contract.FALLEN { 0.7f32 } else { 1.52f32 }) - r.high) * decay(dt, 0.35)
+    r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 }) - r.side) * decay(dt, 0.4)
+    let dir = math.Vec3.new(r.yaw.sin() * r.pitch.cos(), r.pitch.sin(), -r.yaw.cos() * r.pitch.cos())
+    let right = math.Vec3.new(r.yaw.cos(), 0.0, r.yaw.sin())
+    let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high, r.foot.z)
+    // First out to the shoulder, then back: both only as far as nothing is in the way.
+    let shoulder = pivot.add(right.scale(r.side))
+    let reach = w.sweep(pivot, shoulder, 0.16)
+    let start = pivot.lerp(shoulder, reach)
+    let full = start.sub(dir.scale(r.back)).add(math.Vec3.new(0.0, 0.16, 0.0))
+    let free = w.sweep(start, full, 0.17)
+    // Floors and ceilings are not walls.
+    let end = start.lerp(full, free)
+    let (low, over) = w.room(math.Vec3.new(end.x, pivot.y - 0.6, end.z))
+    let top = std.f32.min(over, roof) - 0.22
+    let bottom = std.f32.max(low, floor - 3.0) + 0.24
+    if full.y > top && full.y > start.y { free = std.f32.min(free, std.f32.max((top - start.y) / (full.y - start.y), 0.12)) }
+    if full.y < bottom && full.y < start.y { free = std.f32.min(free, std.f32.max((bottom - start.y) / (full.y - start.y), 0.12)) }
+    r.arm += (free - r.arm) * (if cut { 1.0 } else { decay(dt, if free < r.arm { 0.035 } else { 0.38 }) })
+    let at = start.lerp(full, r.arm)
+    let gap = at.distance(pivot)
+    r.solid = smooth(0.45, NEAR_BODY, gap)
+    r.settle(contract.Camera { pose: aim(at, r.yaw, r.pitch, 0.0), vfov: r.fov, near: 0.06, cut, shutter }, 0.8, dt)
+}
+
+/// Where the player wants to walk, by the stick or the keys, seen from the camera: a heading in the world and how hard.
+pub fn Input.stride(i: Input, b: Binds, set: Settings, yaw: f32) -> contract.Stride {
+    let s = radial(i.axes[0], i.axes[1], set)
+    let k = math.Vec2.new(two(i.key(b.get(ACT_LEFT, DEV_KEYS)), i.key(b.get(ACT_RIGHT, DEV_KEYS))), two(i.key(b.get(ACT_GAS, DEV_KEYS)), i.key(b.get(ACT_BRAKE, DEV_KEYS))))
+    let v = if s.x != 0.0 || s.y != 0.0 { s } else { k }
+    let push = std.f32.min(v.x.hypot(v.y), 1.0)
+    contract.Stride { heading: (yaw + (if push > 0.01 { v.x.atan2(-v.y) } else { 0.0 })).rem_euclid(std.f32.TAU), push, eyes: yaw.rem_euclid(std.f32.TAU) }
+}
+
+/// Shift, or the button of the handbrake: a run for as long as it is held.
+pub fn Input.runs(i: Input, b: Binds) -> bool { i.key(225) || i.key(229) || i.held(b, ACT_HANDBRAKE) || i.pads & (1u64 << 7) != 0 }
+
+/// Look on where `c` looks, for a rig that takes over from another.
+pub fn Stroll.yaw_from(mut r: Stroll, c: contract.Camera) { r.turn_to = heading_of(c.pose.rot); r.turned = true }
+
+/// Start behind the person, looking along `yaw`, and let the picture move there from where it is.
+pub fn Stroll.face(mut r: Stroll, yaw: f32) { r.turn_to = yaw; r.turned = true }

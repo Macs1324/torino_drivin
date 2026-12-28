@@ -31,19 +31,20 @@ void taa(uint3 id: SV_DispatchThreadID) {
     float scale = float(f.out_size.x) / f.size.x;
     float3 sum = 0, m1 = 0, m2 = 0, lo = 1e9, hi = -1e9;
     float3 soft = 0;
-    float weight = 0, soft_weight = 0, best = -1, closest = 1e9;
+    float weight = 0, soft_weight = 0, best = -1, passing = 0;
     int2 front = near;
     for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
         int2 q = clamp(near + int2(x, y), 0, last);
-        float3 c = to_ycc(squeeze(tex2d[pc.a.z][q].rgb));
+        float4 lit = tex2d[pc.a.z][q];
+        float3 c = to_ycc(squeeze(lit.rgb));
         float2 o = (near + int2(x, y) + 0.5 - at) * scale;
         float w = exp(-2.29 * dot(o, o));
-        closest = min(closest, dot(o, o));
         sum += c * w;
         weight += w;
         // A wider kernel for places without a past, where single pixels of the small picture would show as blocks.
         w = exp(-0.8 * dot(o, o));
         soft += c * w;
+        passing += (1 - lit.a) * w;
         soft_weight += w;
         m1 += c;
         m2 += c * c;
@@ -54,10 +55,12 @@ void taa(uint3 id: SV_DispatchThreadID) {
     }
     float3 now = weight > 1e-4 ? sum / weight : m1 / 9;
     soft /= soft_weight;
+    passing /= soft_weight;
     float2 motion = tex2d[IMG_MOTION][front].rg, old = uv + motion;
     float4 result = float4(soft, 1);
     // What something hid a picture ago has no past here: taking it would drag a ghost behind every car.
     bool fresh = false;
+    float strays = best > 0 ? 1e6 : 0; // pixels that the thing itself moved
     if (best > 0 && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float2 half = float2(fx_of(f).prev_size + 1) / 2, g = old * half;
         float2 mid = (front + 0.5) / f.size;
@@ -65,35 +68,57 @@ void taa(uint3 id: SV_DispatchThreadID) {
         float expect = dot(then, f.prev_ahead), far = 0;
         // What stands still was as far away before, to a hand's breadth. A car that drives off was nearer.
         float4 k4 = mul(f.prev_clip_from_rel, float4(then, 1));
-        bool stands = k4.w > 0 && length((k4.xy / k4.w * 0.5 + 0.5 - mid + f.jitter / f.size - motion) * f.out_size) < 0.3;
+        if (k4.w > 0) strays = length((k4.xy / k4.w * 0.5 + 0.5 - mid + f.jitter / f.size - motion) * f.out_size);
+        bool stands = strays < 0.3;
         for (uint k = 0; k < 5; k++) {
             float2 o = k == 0 ? 0 : float2(k == 1 ? 0.6 : k == 2 ? -0.6 : 0, k == 3 ? 0.6 : k == 4 ? -0.6 : 0);
             float z = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(clamp(g + o, 0, half - 1))].x;
             far = max(far, z == 0 ? 1e6 : z);
         }
         fresh = far < (stands ? expect * 0.98 - 0.05 : expect * 0.93 - 0.3);
+        // Under a resting eye only what moves can uncover something. Railings finer than a pixel are now before the wall and now not.
+        if (fresh && length(motion * f.out_size) < 0.25) {
+            fresh = false;
+            for (uint k = 0; k < 5; k++) {
+                float2 o = k == 0 ? 0 : float2(k < 3 ? 1.5 : -1.5, (k & 1) != 0 ? 1.5 : -1.5);
+                fresh = fresh || moves_of(tex2d[pc.a.x][uint2(clamp(old * f.out_size + o, 0, float2(f.out_size) - 1))].a);
+            }
+        }
     }
     if (!fresh && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float4 h = sharp(tex2d[pc.a.x], old, f.out_size);
+        float kept = tex2d[pc.a.x][uint2(old * f.out_size)].a;
+        h.a = age_of(kept);
         float3 c = to_ycc(squeeze(h.rgb * f.exposure.ratio)), mean = m1 / 9, dev = sqrt(max(m2 / 9 - mean * mean, 0));
-        float speed = length(motion * f.out_size);
-        // Where nothing moves, louvres and railings finer than a pixel need all their samples: nine of one picture do not bound them.
+        float speed = length(motion * f.out_size), shade = shade_of(kept), change = abs(shade - passing);
+        // At a resting edge each picture finds another share: a mean of some pictures tells that from a shadow that moves.
+        passing = lerp(shade, passing, 0.35);
+        // Where nothing moves, louvres and railings finer than a pixel need all their samples: nine of one picture do not bound them,
+        // and where all nine fall between two bars they would wipe out the bars.
         // Only where nothing has moved for a while: a walker's past would stay behind him as a ghost. What moves never gets older than 22.
-        float still = saturate(1 - speed * 4) * saturate((h.a * 32 - 22) / 8);
-        float3 span = dev * lerp(lerp(2.2, 1.35, saturate(speed / 4)), 5, still) + 1e-5, slack = (hi - lo) * lerp(0.25, 1.2, still), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
+        // The sky has no motion of its own, so a moving eye never counts as rest: every wire would stay in it.
+        float still = smoothstep(0.004, 0.001, length(f.eye_step)) * (moves_of(kept) ? 0 : 1) * saturate(1 - speed * 4) * smoothstep(0.08, 0.03, strays) * saturate((h.a - 13) / 8) * smoothstep(0.1, 0.02, change);
+        float3 span = dev * lerp(lerp(2.2, 1.35, saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(0.25, 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
         // Clip towards the mean.
         float3 e = (b + a) * 0.5, r = max((b - a) * 0.5, 1e-5), v = c - e, k = abs(v / r);
         float m = max(k.x, max(k.y, k.z));
         if (m > 1) c = e + v / m;
-        // Trust in the history grows with its age, and a sample far from this output pixel says little about it.
-        float age = min(min(h.a * 32, 31) + 1, speed > 0.25 ? 22 : 32);
+        // Trust in the history grows with its age, and a sample far from this output pixel says little about it: it counts, and adds to the
+        // age, by how near it lies. The age is kept in whole numbers, so a part of one is added by chance.
+        float near_by = lerp(1, clamp(weight, 0.12, 1), saturate(scale * 2 - 2));
+        float age = min(floor(h.a + near_by + ign(id.xy, f.frame + 7)), speed > 0.25 ? 22 : 32);
+        // Where the shadow of a walker comes or goes the past is wrong over a whole patch. What the clip leaves of it would break up into
+        // dots, so it goes at once.
+        age = lerp(age, 1, smoothstep(0.06, 0.25, change));
+        // Something that moves was here and has gone, off the sky too, which has no depth to tell it by.
+        if (moves_of(kept) && strays < 0.03) age = 1;
         // The rim of ground beside something that moves took its past along with it: forget it soon, or it stays as a comb.
         int2 own = clamp(near, 0, last);
-        if (tex2d[IMG_DEPTH][own].r < best * 0.98 && length(tex2d[IMG_MOTION][own].rg - motion) * f.out_size.x > 0.7) age = min(age, 3);
-        float blend = max(1 / age, 0.045) * lerp(1, saturate(exp(-1.2 * closest) + 0.1), saturate(scale - 1));
+        if (tex2d[IMG_DEPTH][own].r < best * 0.98 && length(tex2d[IMG_MOTION][own].rg - motion) * f.out_size.x > 0.12) age = 1;
+        float blend = max(1 / max(age, 1), lerp(0.045, 0.03, still)) * near_by;
         blend = max(blend, saturate(speed / 60) * 0.12);
         // The younger the past, the more a single picture counts, and the smoother it has to be.
         result = float4(lerp(c, lerp(now, soft, saturate(blend * 6 - 0.4 + speed * 0.25)), blend), age);
     }
-    rw2d[pc.a.y][id.xy] = float4(max(stretch(from_ycc(result.rgb)), 0), result.a / 32);
+    rw2d[pc.a.y][id.xy] = float4(max(stretch(from_ycc(result.rgb)), 0), keep_age(result.a, passing, strays > 0.1));
 }

@@ -59,6 +59,22 @@ pub struct Save {
     pub places: u32 = 0
     /// Counts up over all slots with every write, so the last one played is known.
     pub written: u32 = 0
+    /// The person: on foot or in the car, where, and in which clothes.
+    pub foot: bool = false
+    pub fx: f32 = 0.0
+    pub fy: f32 = 0.0
+    pub fz: f32 = 0.0
+    pub fheading: f32 = 0.0
+    pub model: u16 = 41
+    pub tint: u32 = 7
+    /// Where each car of the garage was left: x, z and degrees. All 0 is its place at the garage.
+    pub left: [[f32; 3]; 4] = [[0.0; 3]; 4]
+    /// Words that only their owner reads: STORY, PLACES and RIDE. 0 is a new game.
+    pub story: [u32; 64] = [0; 64]
+    pub shops: [u32; 32] = [0; 32]
+    pub rides: [u32; 32] = [0; 32]
+    /// Everything the stories remember, by name: `Tale.write_facts`. Empty is a new game.
+    pub tale: str = ""
 }
 
 @overflow(wrap)
@@ -81,8 +97,44 @@ pub fn Save.to_json(s: Save) -> str {
         o.push("[${s.best[i].ticks},${s.best[i].medal}]")
     }
     o.push("],\"x\":${s.x},\"z\":${s.z},\"heading\":${s.heading},\"day\":${s.day},\"minute\":${s.minute},\"metres\":${s.metres},\"played_s\":${s.played_s}")
-    o.push(",\"fares\":${s.fares},\"deliveries\":${s.deliveries},\"busts\":${s.busts},\"escapes\":${s.escapes},\"places\":${s.places},\"written\":${s.written}}")
+    o.push(",\"fares\":${s.fares},\"deliveries\":${s.deliveries},\"busts\":${s.busts},\"escapes\":${s.escapes},\"places\":${s.places},\"written\":${s.written}")
+    o.push(",\"foot\":${s.foot},\"at\":[${s.fx},${s.fy},${s.fz},${s.fheading}],\"model\":${s.model},\"tint\":${s.tint},\"left\":[")
+    for i in 0..4u64 { o.push("${if i > 0 { "," } else { "" }}${s.left[i][0]},${s.left[i][1]},${s.left[i][2]}") }
+    o.push("]")
+    put_words(mut o, "story", s.story)
+    put_words(mut o, "shops", s.shops)
+    put_words(mut o, "rides", s.rides)
+    // Names, digits, dots, signs and semicolons only: nothing to escape.
+    o.push(",\"tale\":\"${s.tale}\"}")
     "{\"v\":$SAVE_VERSION,\"sum\":${checksum(std.bytes.of_str(o).view_of())},\"save\":$o}\n"
+}
+
+priv fn put_words(mut o: str, name: str, words: [u32]) {
+    o.push(",\"$name\":[")
+    for i in 0..words.len() { o.push("${if i > 0 { "," } else { "" }}${words[i]}") }
+    o.push("]")
+}
+
+priv fn read_words(body: std.json.Cursor, name: str, mut out: [u32]) fails { std.json.Bad } {
+    let list = body.field(name)?
+    for i in 0..out.len() { out[i] = list.index(i)?.as_u64()?.to_u32() }
+}
+
+/// What came with walking. A save from before it has none, and its player sits in the car.
+priv fn read_person(body: std.json.Cursor, mut s: Save) fails { std.json.Bad } {
+    s.foot = body.field("foot")?.as_bool()?
+    let at = body.field("at")?
+    s.fx = at.index(0)?.as_f64()?.to_f32()
+    s.fy = at.index(1)?.as_f64()?.to_f32()
+    s.fz = at.index(2)?.as_f64()?.to_f32()
+    s.fheading = at.index(3)?.as_f64()?.to_f32()
+    s.model = body.field("model")?.as_u64()?.to_u16()
+    s.tint = body.field("tint")?.as_u64()?.to_u32()
+    let left = body.field("left")?
+    for i in 0..12u64 { s.left[i / 3][i % 3] = left.index(i)?.as_f64()?.to_f32() }
+    read_words(body, "story", mut s.story)?
+    read_words(body, "shops", mut s.shops)?
+    read_words(body, "rides", mut s.rides)?
 }
 
 /// The save in `text`, or `None` when it is torn, altered or from a later version.
@@ -103,6 +155,8 @@ priv fn read_save(text: [u8]) -> Option<Save> fails { std.json.Bad } {
     }
     // Saves from before this field have none.
     s.written = (try { body.field("written")?.as_u64()? } catch { _ => 0u64 }).to_u32()
+    try { read_person(body, mut s)? } catch { _ => () }
+    s.tale = try { body.field("tale")?.as_str()? } catch { _ => "" }
     let cars = body.field("cars")?
     let best = body.field("best")?
     for i in 0..4u64 {
@@ -124,6 +178,31 @@ test "a save from before `written` still loads" {
     let old = "{\"v\":1,\"sum\":${checksum(std.bytes.of_str(body).view_of())},\"save\":$body}\n"
     let .Some(q) = Save.from_json(std.bytes.of_str(old).view_of()) else { assert false; return }
     assert q.money == 77 && q.places == 5 && q.written == 0
+}
+
+test "a save from before there were people on foot puts the player into the car" {
+    let s = Save { money: 77, foot: true, model: 38, fx: 4.0 }
+    s.story[63] = 9
+    let text = s.to_json()
+    let .Some(whole) = Save.from_json(std.bytes.of_str(text).view_of()) else { assert false; return }
+    assert whole == s
+    let from = (text.find("\"save\":") ?? 0) + 7
+    let body = "${text[from..text.find(",\"foot\"") ?? 0]}}"
+    let old = "{\"v\":1,\"sum\":${checksum(std.bytes.of_str(body).view_of())},\"save\":$body}\n"
+    let .Some(q) = Save.from_json(std.bytes.of_str(old).view_of()) else { assert false; return }
+    assert q.money == 77 && !q.foot && q.model == 41
+}
+
+test "what the stories remember goes through a save, and a save from before them still loads" {
+    let s = Save { money: 5, foot: true, tale: "q.chiave=3;mark.casa=1;" }
+    let text = s.to_json()
+    let .Some(a) = Save.from_json(std.bytes.of_str(text).view_of()) else { assert false; return }
+    assert a.tale == s.tale && a == s
+    let short = text.replace(",\"tale\":\"q.chiave=3;mark.casa=1;\"", "")
+    let body = short[(short.find("\"save\":") ?? 0) + 7..short.len() - 2].clone()
+    let old = "{\"v\":1,\"sum\":${checksum(std.bytes.of_str(body).view_of())},\"save\":$body}\n"
+    let .Some(b) = Save.from_json(std.bytes.of_str(old).view_of()) else { assert false; return }
+    assert b.money == 5 && b.foot && b.tale == ""
 }
 
 /// Where slot `slot` lives, without its ending.

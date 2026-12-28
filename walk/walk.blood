@@ -1,0 +1,514 @@
+/// One tick of the person: from what the player wants to where the feet are. Whatever happens, the person stands on
+/// ground that can be walked on and outside every wall: a move that would end elsewhere is bent, and if it cannot be bent it does not happen.
+namespace walk
+
+pub const DT: f32 = 1.0 / 120.0
+/// Half the width of the body, and its height.
+pub const RADIUS: f32 = 0.26
+pub const TALL: f32 = 1.75
+/// The highest step that legs take without a jump, and the deepest one down.
+pub const STEP_UP: f32 = 0.36
+pub const STEP_DOWN: f32 = 0.55
+
+const WALK: f32 = 1.72
+const JOG: f32 = 3.2
+const RUN: f32 = 4.9
+/// Seconds of jogging before it turns into a run.
+const WARM: f32 = 1.4
+
+/// Seconds of the movements that take their time.
+pub const SIT_DOWN: f32 = 1.25
+pub const STAND_UP: f32 = 1.0
+pub const LIE: f32 = 1.7
+pub const RISE: f32 = 1.9
+
+/// A car or tram as the walker meets it.
+@derive(Copy)
+pub struct Solid { pub id: u32 = 0, pub pos: math.Vec3 = math.Vec3 {}, pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, pub vel: math.Vec3 = math.Vec3 {}, pub half_len: f32 = 2.2, pub half_width: f32 = 0.9 }
+
+/// Somebody else on foot.
+@derive(Copy)
+pub struct Other { pub pos: math.Vec3 = math.Vec3 {}, pub vel: math.Vec3 = math.Vec3 {} }
+
+/// What is close by, filled anew each tick into the same memory.
+pub struct Around { pub solids: Vec<Solid>, pub people: Vec<Other>, priv walls: Vec<world.Wall> }
+
+pub fn Around.new() -> Around { Around { solids: Vec.with_capacity(64), people: Vec.with_capacity(64), walls: Vec.with_capacity(256) } }
+
+pub fn Around.clear(mut a: Around) { a.solids.clear(); a.people.clear() }
+
+/// What the body is led to do before the player has it back.
+@derive(Copy, Eq)
+pub enum Errand {
+    None
+    /// To a place, then to a heading.
+    Go
+    /// Straight on from here to `to`, through whatever is there: a door.
+    Pass
+    /// Down onto a seat, and up again to `from`.
+    Sit
+    Rise
+}
+
+@derive(Copy)
+pub struct Walker {
+    pub pos: math.Vec3 = math.Vec3 {}
+    /// Along the ground.
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub turn: f32 = 0.0
+    pub stance: u8 = 2
+    pub gait: u8 = 0
+    pub doing: u8 = 0
+    pub since: f32 = 0.0
+    pub busy_s: f32 = 0.0
+    pub model: u16 = 41
+    pub tint: u32 = 7
+    pub room: u16 = 0
+    pub vehicle: u32 = 0
+    pub seat: f32 = 0.0
+    /// Metres walked so far; feet and clips follow it.
+    pub gone: f32 = 0.0
+    /// Height of the body as it is seen: steps are climbed, not jumped.
+    pub shown: f32 = 0.0
+    pub errand: Errand = .None
+    pub to: math.Vec3 = math.Vec3 {}
+    pub face: f32 = 0.0
+    pub from: math.Vec3 = math.Vec3 {}
+    pub dark: f32 = 0.0
+    pub fade: bool = false
+    /// How far into the car.
+    pub into: f32 = 0.0
+    /// Whom the last fall was by.
+    pub by: u32 = 0
+    pub mat: u8 = 0
+    priv drop: f32 = 0.0
+    priv warm: f32 = 0.0
+    priv step_left: f32 = 0.5
+    priv foot: bool = false
+    priv held: f32 = 0.0
+    priv spare: f32 = 0.0
+}
+
+pub fn Walker.new() -> Walker { Walker {} }
+
+pub fn ahead(heading: f32) -> math.Vec3 { math.Vec3.new(heading.sin(), 0.0, -heading.cos()) }
+
+pub fn heading_of(d: math.Vec3) -> f32 { d.x.atan2(-d.z) }
+
+/// From `a` to `b` the short way round, -pi to pi.
+pub fn turn_to(a: f32, b: f32) -> f32 { (b - a + std.f32.PI).rem_euclid(std.f32.TAU) - std.f32.PI }
+
+fn flat(v: math.Vec3) -> f32 { v.x.hypot(v.z) }
+
+/// Ground that a person at height `y` may stand on at `x, z`.
+pub fn footing(w: world.World, x: f32, z: f32, y: f32) -> Option<world.GroundHit> {
+    let g = world.ground(w, x, z, y)
+    if !g.found || g.flags & world.TRI_WATER != 0 || g.y - y > STEP_UP || y - g.y > STEP_DOWN || g.normal.y < 0.7 || g.roof - g.y < TALL { return .None }
+    .Some(g)
+}
+
+/// Squared distance from `x, z` to a wall, and the nearest point on it.
+fn nearest(s: world.Wall, x: f32, z: f32) -> (f32, f32, f32) {
+    let ex = s.bx - s.ax
+    let ez = s.bz - s.az
+    let l = ex * ex + ez * ez
+    let u = if l > 0.0 { (((x - s.ax) * ex + (z - s.az) * ez) / l).clamp(0.0, 1.0) } else { 0.0 }
+    let px = s.ax + ex * u
+    let pz = s.az + ez * u
+    ((px - x) * (px - x) + (pz - z) * (pz - z), px, pz)
+}
+
+fn crosses(s: world.Wall, ax: f32, az: f32, bx: f32, bz: f32) -> bool {
+    let d1 = (s.bx - s.ax) * (az - s.az) - (s.bz - s.az) * (ax - s.ax)
+    let d2 = (s.bx - s.ax) * (bz - s.az) - (s.bz - s.az) * (bx - s.ax)
+    let d3 = (bx - ax) * (s.az - az) - (bz - az) * (s.ax - ax)
+    let d4 = (bx - ax) * (s.bz - az) - (bz - az) * (s.bx - ax)
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// Gap between a body at `p` and the nearest wall that it cannot step over; negative inside one. No more than `most`.
+pub fn gap(w: world.World, p: math.Vec3, most: f32, mut walls: Vec<world.Wall>) -> f32 {
+    gather(w, p, most + RADIUS, mut walls)
+    let best = most + RADIUS
+    for s in walls { best = std.f32.min(best, nearest(s, p.x, p.z).0.sqrt()) }
+    best - RADIUS
+}
+
+fn gather(w: world.World, p: math.Vec3, far: f32, mut walls: Vec<world.Wall>) {
+    walls.clear()
+    world.walls(w, math.Aabb { min: math.Vec3.new(p.x - far, p.y + STEP_UP, p.z - far), max: math.Vec3.new(p.x + far, p.y + TALL, p.z + far) }, mut walls)
+}
+
+/// Whether somebody can stand at `p`: ground underfoot and no wall in the body.
+pub fn fits(w: world.World, p: math.Vec3, mut walls: Vec<world.Wall>) -> bool { footing(w, p.x, p.z, p.y).is_some() && gap(w, p, 0.05, mut walls) > -0.004 }
+
+/// The nearest place to `p` where somebody can stand, looked for in rings up to `most` metres.
+pub fn clear_place(w: world.World, p: math.Vec3, most: f32) -> Option<math.Vec3> {
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    let r: f32 = 0.0
+    while r <= most {
+        let n: u32 = if r == 0.0 { 1 } else { 16 }
+        for k in 0..n {
+            let a = k.to_f32() / n.to_f32() * std.f32.TAU
+            let q = math.Vec3.new(p.x + a.sin() * r, p.y, p.z - a.cos() * r)
+            let g = world.ground(w, q.x, q.z, p.y)
+            if !g.found { continue }
+            q.y = g.y
+            if fits(w, q, mut walls) { return .Some(q) }
+        }
+        r += 0.3
+    }
+    .None
+}
+
+/// `q` pushed out of walls and cars, seen from `p`. None if no place was found.
+fn settle(w: world.World, p: math.Vec3, q0: math.Vec3, a: Around) -> Option<(math.Vec3, world.GroundHit)> {
+    let q = q0
+    for _ in 0..5u32 {
+        let moved = false
+        for c in a.solids {
+            let (nx, nz, deep) = into(c, q)
+            if deep > 0.0 { q.x += nx * deep; q.z += nz * deep; moved = true }
+        }
+        for s in a.walls {
+            let (d2, px, pz) = nearest(s, q.x, q.z)
+            if d2 >= RADIUS * RADIUS || d2 < 1.0e-9 { continue }
+            let d = d2.sqrt()
+            let k = (RADIUS + 0.001 - d) / d
+            q.x += (q.x - px) * k
+            q.z += (q.z - pz) * k
+            moved = true
+        }
+        if !moved { break }
+    }
+    for s in a.walls {
+        if nearest(s, q.x, q.z).0 < (RADIUS - 0.003) * (RADIUS - 0.003) || crosses(s, p.x, p.z, q.x, q.z) { return .None }
+    }
+    let g = footing(w, q.x, q.z, p.y)?
+    .Some((q, g))
+}
+
+/// How deep the body at `p` is in a car, and the way out.
+fn into(c: Solid, p: math.Vec3) -> (f32, f32, f32) {
+    let (dx, dz) = (p.x - c.pos.x, p.z - c.pos.z)
+    if (p.y - c.pos.y).abs() > 2.6 { return (0.0, 0.0, 0.0) }
+    let f = dx * c.dir.x + dz * c.dir.z
+    let r = -dx * c.dir.z + dz * c.dir.x
+    let of = c.half_len + RADIUS - f.abs()
+    let or = c.half_width + RADIUS - r.abs()
+    if of <= 0.0 || or <= 0.0 { return (0.0, 0.0, 0.0) }
+    // The corners are round.
+    let (cf, cr) = (RADIUS - of, RADIUS - or)
+    if cf > 0.0 && cr > 0.0 {
+        let l = cf.hypot(cr)
+        if l >= RADIUS { return (0.0, 0.0, 0.0) }
+        let (sf, sr) = (std.f32.copysign(cf / l, f), std.f32.copysign(cr / l, r))
+        return (c.dir.x * sf - c.dir.z * sr, c.dir.z * sf + c.dir.x * sr, RADIUS - l)
+    }
+    if or <= of {
+        let k = std.f32.copysign(1.0, r)
+        return (-c.dir.z * k, c.dir.x * k, or)
+    }
+    let k = std.f32.copysign(1.0, f)
+    (c.dir.x * k, c.dir.z * k, of)
+}
+
+/// Move by `d` along the ground, sliding along whatever is in the way.
+fn Walker.slide(mut p: Walker, w: world.World, d: math.Vec3, mut a: Around) {
+    gather(w, p.pos, RADIUS + 0.3, mut a.walls)
+    let len = flat(d)
+    if len < 1.0e-6 && a.solids.is_empty() { p.keep_ground(w); return }
+    // Bend the way more and more until it leads somewhere: an edge or a corner is walked along.
+    let h = heading_of(d)
+    for turn in [0.0f32, 0.5, -0.5, 0.95, -0.95, 1.35, -1.35] {
+        let e = if turn == 0.0 { d } else { ahead(h + turn).scale(len * turn.cos()) }
+        let .Some((q, g)) = settle(w, p.pos, p.pos.add(e), a) else { continue }
+        p.mat = g.mat
+        p.pos.x = q.x
+        p.pos.z = q.z
+        p.stand_on(g.y)
+        return
+    }
+    p.keep_ground(w)
+}
+
+fn Walker.keep_ground(mut p: Walker, w: world.World) { if footing(w, p.pos.x, p.pos.z, p.pos.y) is .Some(g) { p.stand_on(g.y) } }
+
+/// Up at once, down by gravity.
+fn Walker.stand_on(mut p: Walker, y: f32) {
+    if p.pos.y <= y + 0.03 {
+        p.pos.y = y
+        p.drop = 0.0
+        return
+    }
+    p.drop += 9.81 * DT
+    p.pos.y = std.f32.max(p.pos.y - p.drop * DT, y)
+}
+
+/// A car hits: the person goes over, gets carried a little and gets up again.
+pub fn Walker.knock(mut p: Walker, vel: math.Vec3, by: u32) {
+    let v = flat(vel)
+    p.stance = contract.FALLEN
+    p.since = 0.0
+    p.errand = .None
+    p.doing = contract.DOING_NOTHING
+    p.busy_s = 0.0
+    p.by = by
+    p.dark = 0.0
+    p.vel = if v > 0.1 { vel.scale(std.f32.min(v * 0.55, 6.0) / v) } else { math.Vec3 {} }
+    p.vel.y = 0.0
+    // On the back, feet towards what came.
+    if v > 0.1 { p.heading = heading_of(vel.neg()) }
+}
+
+/// Put the person somewhere, standing.
+pub fn Walker.put(mut p: Walker, at: math.Vec3, heading: f32) {
+    p = Walker { pos: at, heading, stance: contract.ON_FOOT, shown: at.y, model: p.model, tint: p.tint, gone: p.gone }
+}
+
+pub fn Walker.free(p: Walker) -> bool { p.stance == contract.ON_FOOT && p.errand is .None }
+
+/// Lead the body to `to`, then turn it to `face`.
+pub fn Walker.go(mut p: Walker, to: math.Vec3, face: f32) { p.errand = .Go; p.to = to; p.face = face; p.held = 0.0 }
+
+/// Straight through to `to`, in the dark if `fade`.
+pub fn Walker.pass(mut p: Walker, to: math.Vec3, face: f32, fade: bool) { p.errand = .Pass; p.from = p.pos; p.to = to; p.face = face; p.fade = fade; p.held = 0.0 }
+
+/// Down onto the seat whose hips' place on the floor is `to`.
+pub fn Walker.sit(mut p: Walker, to: math.Vec3, face: f32, height: f32) {
+    p.errand = .Sit
+    p.from = p.pos
+    p.to = to
+    p.face = face
+    p.seat = height
+    p.stance = contract.IN_SEAT
+    p.since = 0.0
+    p.vel = math.Vec3 {}
+}
+
+pub fn Walker.stand_up(mut p: Walker) {
+    if p.stance != contract.IN_SEAT || p.errand != .None { return }
+    p.errand = .Rise
+    p.since = 0.0
+    p.doing = contract.DOING_NOTHING
+}
+
+/// Do something with hands and eyes for a while; `DOING_NOTHING` ends it.
+pub fn Walker.begin(mut p: Walker, doing: u8) { p.doing = doing; p.busy_s = 0.0 }
+
+/// One tick. Says whether an errand came to its end in it.
+pub fn Walker.step(mut p: Walker, w: world.World, s: contract.Stride, buttons: u32, mut a: Around, tick: u32, mut ev: Vec<contract.SimEvent>) -> bool {
+    p.since += DT
+    if p.doing != contract.DOING_NOTHING { p.busy_s += DT }
+    let was = p.heading
+    let old = p.pos
+    let done = false
+    match p.stance {
+        contract.ON_FOOT => done = p.on_foot(w, s, buttons, mut a, tick, mut ev)
+        contract.IN_SEAT => done = p.seated()
+        contract.FALLEN => p.fallen(w, mut a)
+        _ => ()
+    }
+    p.turn += (turn_to(was, p.heading) / DT - p.turn) * 0.15
+    // Eyes and body follow the feet over a step; on the level and in a lift they are one.
+    p.shown += (p.pos.y - p.shown) * 0.13
+    if (p.pos.y - p.shown).abs() > 1.2 || p.stance == contract.IN_RIDE { p.shown = p.pos.y }
+    if p.stance == contract.ON_FOOT && !(p.errand is .Pass) { p.feet(old, tick, mut ev) }
+    done
+}
+
+fn Walker.on_foot(mut p: Walker, w: world.World, s0: contract.Stride, buttons: u32, mut a: Around, tick: u32, mut ev: Vec<contract.SimEvent>) -> bool {
+    let s = s0
+    let eyes = buttons & contract.BTN_EYES != 0
+    let run = buttons & contract.BTN_RUN != 0
+    if p.doing != contract.DOING_NOTHING { s.push = 0.0 }
+    match p.errand {
+        .Pass => return p.passing()
+        .Go => {
+            let to = p.to.sub(p.pos)
+            let far = flat(to)
+            p.held += DT
+            run = false
+            eyes = false
+            if far < 0.05 || p.held > 3.0 {
+                s = contract.Stride { heading: p.face }
+                p.vel = math.Vec3 {}
+                let left = turn_to(p.heading, p.face)
+                p.heading += left.clamp(-5.0 * DT, 5.0 * DT)
+                if left.abs() < 0.06 || p.held > 4.5 { p.errand = .None; return true }
+                p.slide(w, math.Vec3 {}, mut a)
+                return false
+            }
+            s = contract.Stride { heading: heading_of(to), push: std.f32.min(far * 1.6 + 0.12, 0.85) }
+        }
+        _ => ()
+    }
+    // How fast, and with how much weight.
+    p.warm = if run && s.push > 0.5 { std.f32.min(p.warm + DT, WARM + 1.0) } else { std.f32.max(p.warm - DT * 3.0, 0.0) }
+    let top = if run { JOG + (RUN - JOG) * ((p.warm - WARM).clamp(0.0, 1.0)) } else { WALK }
+    let speed = flat(p.vel)
+    let off = turn_to(p.heading, s.heading)
+    let want = s.push * top
+    if eyes {
+        want = std.f32.min(want, 1.3 + (want - 1.3) * ((turn_to(s.eyes, s.heading).cos() + 0.2).clamp(0.0, 1.0)))
+    } else {
+        // Nobody walks sideways: a turn comes first, and it costs way.
+        want *= (0.3 + 0.7 * off.cos()).clamp(0.05, 1.0)
+    }
+    let to = ahead(if eyes { s.heading } else { p.heading + off * 0.55 }).scale(if s.push > 0.02 { want } else { 0.0 })
+    let diff = to.sub(p.vel)
+    let pull: f32 = if want < speed { 7.5 } else if run { 5.0 } else { 5.5 }
+    let gap = flat(diff)
+    if gap > 1.0e-5 { p.vel = p.vel.add(diff.scale(std.f32.min(pull * DT / gap, 1.0))) }
+    if eyes { p.heading += turn_to(p.heading, s.eyes) * 0.3 } else if s.push > 0.02 {
+        let most = if speed > 2.4 { 5.0 } else { 7.5 }
+        p.heading += (off * 11.0 * DT).clamp(-most * DT, most * DT)
+    }
+    p.heading = p.heading.rem_euclid(std.f32.TAU)
+    // Shoulders give way to other people.
+    let aside = math.Vec3 {}
+    for o in a.people {
+        let d = p.pos.sub(o.pos)
+        let far = flat(d)
+        if far < 0.52 && far > 0.001 && d.y.abs() < 1.5 { aside = aside.add(d.scale((0.52 - far) / far * 0.12)) }
+    }
+    let l = flat(aside)
+    if l > 0.012 { aside = aside.scale(0.012 / l) }
+    let from = p.pos
+    p.slide(w, p.vel.scale(DT).add(math.Vec3.new(aside.x, 0.0, aside.z)), mut a)
+    // What a wall takes away is gone.
+    let real = p.pos.sub(from).sub(math.Vec3.new(aside.x, 0.0, aside.z)).scale(1.0 / DT)
+    let v = flat(p.vel)
+    if v > 0.01 {
+        let along = ((real.x * p.vel.x + real.z * p.vel.z) / v).clamp(0.0, v)
+        if along < v * 0.98 { p.vel = p.vel.scale((along / v) * 0.2 + 0.8) }
+    }
+    for c in a.solids {
+        let rel = c.vel.sub(p.vel)
+        let (nx, nz, _) = into(Solid { half_len: c.half_len + 0.12, half_width: c.half_width + 0.04, ..c }, p.pos)
+        if nx == 0.0 && nz == 0.0 { continue }
+        if rel.x * nx + rel.z * nz > 2.4 {
+            p.knock(c.vel, c.id)
+            ev.push(contract.SimEvent { kind: contract.EVT_FALL, id: 1, other: c.id, tick, pos: p.pos, power: flat(c.vel) })
+            return false
+        }
+    }
+    let now = flat(p.vel)
+    p.gait = if now < 0.12 { contract.GAIT_STAND } else if now < 2.2 { contract.GAIT_WALK } else if now < 3.9 { contract.GAIT_JOG } else { contract.GAIT_RUN }
+    false
+}
+
+/// Through a door at an easy pace. The way was checked when the door was made, so nothing is asked on it.
+fn Walker.passing(mut p: Walker) -> bool {
+    let to = p.to.sub(p.pos)
+    let far = flat(to)
+    let all = std.f32.max(p.to.sub(p.from).length(), 0.01)
+    p.held += DT
+    if p.fade {
+        // Half a second to dark, the jump, half a second back.
+        p.dark = if p.held < 0.35 { p.held / 0.35 } else { ((0.85 - p.held) / 0.35).clamp(0.0, 1.0) }
+        if p.held < 0.42 {
+            p.pos = p.pos.add(ahead(p.heading).scale(0.4 * DT))
+            p.gone += 0.4 * DT
+            return false
+        }
+        p.pos = p.to
+        p.shown = p.to.y
+        p.heading = p.face
+        p.vel = math.Vec3 {}
+        if p.held < 0.85 { return false }
+        p.dark = 0.0
+        p.errand = .None
+        return true
+    }
+    if far < 0.03 || p.held > 6.0 {
+        p.pos = p.to
+        p.errand = .None
+        p.vel = ahead(p.heading).scale(0.8)
+        return true
+    }
+    let v = std.f32.min(flat(p.vel) + 4.0 * DT, 1.15)
+    let d = std.f32.min(v * DT, far)
+    p.vel = to.scale(v / far)
+    p.pos.x += to.x / far * d
+    p.pos.z += to.z / far * d
+    p.pos.y = p.to.y + (p.from.y - p.to.y) * (flat(p.to.sub(p.pos)) / all).clamp(0.0, 1.0)
+    p.heading += turn_to(p.heading, heading_of(to)) * 0.08
+    p.vel.y = 0.0
+    p.gait = contract.GAIT_WALK
+    p.gone += d
+    false
+}
+
+fn ease(t: f32) -> f32 { let x = t.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+
+fn Walker.seated(mut p: Walker) -> bool {
+    match p.errand {
+        .Sit => {
+            let t = p.since / SIT_DOWN
+            p.heading += turn_to(p.heading, p.face) * 0.09
+            p.pos = p.from.lerp(p.to, ease(t * 1.25 - 0.1))
+            if t < 1.0 { return false }
+            p.pos = p.to
+            p.heading = p.face
+            p.errand = .None
+            return true
+        }
+        .Rise => {
+            let t = p.since / STAND_UP
+            p.pos = p.to.lerp(p.from, ease(t * 1.2 - 0.2))
+            if t < 1.0 { return false }
+            p.pos = p.from
+            p.stance = contract.ON_FOOT
+            p.since = 0.0
+            p.errand = .None
+            return true
+        }
+        _ => ()
+    }
+    false
+}
+
+fn Walker.fallen(mut p: Walker, w: world.World, mut a: Around) {
+    let v = flat(p.vel)
+    p.vel = if v > 0.05 { p.vel.scale(std.f32.max(v - 7.0 * DT, 0.0) / v) } else { math.Vec3 {} }
+    p.slide(w, p.vel.scale(DT), mut a)
+    if p.since > LIE + RISE {
+        p.stance = contract.ON_FOOT
+        p.since = 0.0
+        p.vel = math.Vec3 {}
+    }
+}
+
+/// The feet come down where the way that was gone says so.
+fn Walker.feet(mut p: Walker, old: math.Vec3, tick: u32, mut ev: Vec<contract.SimEvent>) {
+    let d = flat(p.pos.sub(old))
+    if d > 0.5 { return }
+    p.gone += d
+    p.step_left -= d
+    let v = flat(p.vel)
+    if p.step_left > 0.0 { return }
+    p.step_left = stride(v) * 0.5
+    p.foot = !p.foot
+    ev.push(contract.SimEvent { kind: contract.EVT_STEP, id: if p.foot { 1 } else { 0 }, other: p.mat.to_u32(), tick, pos: p.pos, power: std.f32.min(0.25 + v * 0.17, 1.0) })
+}
+
+/// Metres of two steps at a speed.
+pub fn stride(v: f32) -> f32 { if v < 2.2 { 0.72 + 0.46 * v } else { 1.0 + 0.4 * v } }
+
+pub fn Walker.view(p: Walker) -> contract.WalkerView {
+    contract.WalkerView {
+        stance: p.stance, gait: if p.stance == contract.ON_FOOT { p.gait } else { 0 }, doing: p.doing, model: p.model, tint: p.tint
+        pose: contract.Pose { pos: math.Vec3.new(p.pos.x, p.shown, p.pos.z), rot: math.Quat.from_rotation_y(-p.heading) }
+        vel: p.vel, turn: p.turn, since: p.since, busy_s: p.busy_s, gone: p.gone, room: p.room, vehicle: p.vehicle, seat: p.seat
+        held: !p.free() || p.doing != contract.DOING_NOTHING, dark: p.dark, leaving: p.errand is .Rise, into: p.into
+    }
+}
+
+@overflow(wrap)
+pub fn Walker.hash(p: Walker, h0: u64) -> u64 {
+    let h = h0
+    for x in [p.pos.x, p.pos.y, p.pos.z, p.vel.x, p.vel.z, p.heading, p.since, p.gone] { h = (h ^ x.to_bits().to_u64()) * 0xff51_afd7_ed55_8ccd; h = h ^ (h >> 32) }
+    h ^ (p.stance.to_u64() << 8 | p.doing.to_u64() << 16 | p.room.to_u64() << 24)
+}

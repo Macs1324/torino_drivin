@@ -77,6 +77,49 @@ pub fn Map.index_walls(mut m: Map) {
 
 priv fn Map.wall_cell(m: Map, s: Wall) -> u64 { m.cell_of((s.ax + s.bx) * 0.5, (s.az + s.bz) * 0.5) }
 
+/// A floor, a stair or a platform: a flat convex outline `pts`, cut wherever it crosses into another 8 m cell. `t` gives the
+/// ground's kind; `TRI_FOOT` is added, so that people may walk there. Call `index` after the last one.
+pub fn Map.add_floor(mut m: Map, pts: [math.Vec3], t: Tri) {
+    let lo = math.Vec2.new(1.0e9, 1.0e9)
+    let hi = math.Vec2.new(-1.0e9, -1.0e9)
+    let area: f32 = 0.0
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()])
+        lo = math.Vec2.new(std.f32.min(lo.x, a.x), std.f32.min(lo.y, a.z))
+        hi = math.Vec2.new(std.f32.max(hi.x, a.x), std.f32.max(hi.y, a.z))
+        area += a.z * b.x - a.x * b.z
+    }
+    for r in line_of(lo.y - MIN_Z)..line_of(hi.y - MIN_Z) + 1 {
+        for c in line_of(lo.x - MIN_X)..line_of(hi.x - MIN_X) + 1 {
+            let (x, z) = (MIN_X + CELL * c.to_f32(), MIN_Z + CELL * r.to_f32())
+            let p = pts.to_vec()
+            p = cut(p, 1.0, 0.0, -x); p = cut(p, -1.0, 0.0, x + CELL); p = cut(p, 0.0, 1.0, -z); p = cut(p, 0.0, -1.0, z + CELL)
+            if p.len() < 3 { continue }
+            let at = m.verts.len().to_u32()
+            for q in p { m.verts.push(q) }
+            for k in 1..p.len().to_u32() - 1 {
+                let (b, d) = if area > 0.0 { (at + k, at + k + 1) } else { (at + k + 1, at + k) }
+                let (e, f) = (p[k.to_u64()].sub(p[0]), p[k.to_u64() + 1].sub(p[0]))
+                if (e.x * f.z - e.z * f.x).abs() > 1.0e-4 { m.tris.push(Tri { a: at, b, c: d, flags: t.flags | TRI_FOOT, ..t }) }
+            }
+        }
+    }
+}
+
+priv fn line_of(x: f32) -> i32 { (x / CELL).floor().to_i32() }
+
+/// The part of an outline where `nx * x + nz * z + d` is not below 0.
+priv fn cut(p: Vec<math.Vec3>, nx: f32, nz: f32, d: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()])
+        let (u, v) = (nx * a.x + nz * a.z + d, nx * b.x + nz * b.z + d)
+        if u >= 0.0 { out.push(a) }
+        if (u > 0.0 && v < 0.0) || (u < 0.0 && v > 0.0) { out.push(a.lerp(b, u / (u - v))) }
+    }
+    out
+}
+
 /// What a post belongs to: the top two bits of `Wall.id` say which table, the rest is the row.
 pub const POST_TREE: u32 = 0
 pub const POST_PROP: u32 = 0x4000_0000

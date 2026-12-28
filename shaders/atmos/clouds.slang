@@ -53,25 +53,33 @@ float2 cloud_floor(Fx* q) { float k = deck_of(q); return float2(lerp(1.35, 0.95 
 
 float4 noise(float3 p) { return tex3d[FX_NOISE].SampleLevel(samplers[WRAP], p, 0); }
 
-// Extinction a km at `p`, km from the eye's column with y above the sea.
-float cloud_density(Fx* q, float3 p, bool fine) {
-    float3 w = p + q.cloud_at / 1000;
-    float deck = deck_of(q);
-    float2 span = cloud_floor(q);
+// What the clouds are over one place of the ground: all that does not change with the height.
+struct Column { float2 span; float cover, tall, deck; };
+Column column_at(Fx* q, float2 at) {
+    float2 w = at + q.cloud_at.xz / 1000;
+    Column c;
+    c.deck = deck_of(q);
+    c.span = cloud_floor(q);
     // Under a deck hang rolls and rags, some hundred metres deep.
-    if (deck > 0) span.x += (noise(float3(w.x / 5.3, 0.29, w.z / 3.7)).a * 0.7 + noise(float3(w.x / 1.7, 0.83, w.z / 1.25)).a * 0.3 - 0.35) * 0.5 * deck;
-    float h = (p.y - span.x) / (span.y - span.x);
-    if (h <= 0 || h >= 1) return 0;
-    float patches = noise(float3(w.x / 38, 0.37, w.z / 38)).b;
+    if (c.deck > 0) c.span.x += (noise(float3(w.x / 5.3, 0.29, w.y / 3.7)).a * 0.7 + noise(float3(w.x / 1.7, 0.83, w.y / 1.25)).a * 0.3 - 0.35) * 0.5 * c.deck;
+    float patches = noise(float3(w.x / 38, 0.37, w.y / 38)).b;
     // Fair weather makes flat bases with towers; a front makes a deep even deck.
-    float cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, deck));
+    c.cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, c.deck));
     // The deck is thick and thin by turns, which is what gives a grey sky its folds.
-    float folds = deck > 0 ? noise(float3(w.x / 13, 0.71, w.z / 8.5)).a * 0.65 + noise(float3(w.x / 3.9, 0.13, w.z / 2.9)).a * 0.35 : 0.5;
-    float tall = lerp(0.3 + 0.55 * patches, 0.2 + 1.1 * saturate(folds * 2 - 0.55), deck);
-    float shape = smoothstep(0, 0.09, h) * (1 - smoothstep(tall * 0.45, tall, h));
+    float folds = c.deck > 0 ? noise(float3(w.x / 13, 0.71, w.y / 8.5)).a * 0.65 + noise(float3(w.x / 3.9, 0.13, w.y / 2.9)).a * 0.35 : 0.5;
+    c.tall = lerp(0.3 + 0.55 * patches, 0.2 + 1.1 * saturate(folds * 2 - 0.55), c.deck);
+    return c;
+}
+// Extinction a km at `p` in its column, km from the eye's column with y above the sea.
+float density_in(Fx* q, Column c, float3 p, bool fine) {
+    float3 w = p + q.cloud_at / 1000;
+    float deck = c.deck, h = (p.y - c.span.x) / (c.span.y - c.span.x);
+    if (h <= 0 || h >= 1) return 0;
+    float shape = smoothstep(0, 0.09, h) * (1 - smoothstep(c.tall * 0.45, c.tall, h)), least = (1 - c.cover) * 0.82;
+    if (shape <= 0) return 0;
     float billow = noise(w / float3(7.5, 6, 7.5)).r * shape;
-    float d = saturate((billow - (1 - cover) * 0.82) / max(1 - (1 - cover) * 0.82, 0.05));
-    d = lerp(d, max(d, shape * 0.45 * (0.6 + 0.8 * noise(w / float3(11, 9, 11)).a)), deck);
+    float d = saturate((billow - least) / max(1 - least, 0.05));
+    if (deck > 0) d = lerp(d, max(d, shape * 0.45 * (0.6 + 0.8 * noise(w / float3(11, 9, 11)).a)), deck);
     if (d <= 0) return 0;
     if (fine) {
         float4 e = noise(w / 1.55 + float3(0, q.cloud_at.y / 3000, 0));
@@ -82,6 +90,11 @@ float cloud_density(Fx* q, float3 p, bool fine) {
     }
     // Water clouds have hard rims.
     return lerp(smoothstep(0, 0.32, d) * 42, d * (18 + 26 * q.storm), deck);
+}
+float cloud_density(Fx* q, float3 p, bool fine) {
+    float2 span = cloud_floor(q);
+    if (p.y >= span.y || deck_of(q) <= 0 && p.y <= span.x) return 0;
+    return density_in(q, column_at(q, p.xz), p, fine);
 }
 
 float hg(float g, float c) { return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * c, 1e-4), 1.5)); }
@@ -130,14 +143,16 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
                 t += dt * 3;
                 continue;
             }
-            float e = cloud_density(q, p, true);
+            Column over = column_at(q, p.xz);
+            float e = density_in(q, over, p, true);
             if (e <= 0) { near--; t += dt; continue; }
             near = 6;
             float tau = 0, s = 0.04;
-            for (uint k = 0; k < 6; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
+            // A whole deck does not ask for the way to the sun: its light comes from above.
+            for (uint k = 0; k < 6 && deck < 1; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
             float2 span = cloud_floor(q);
             float h = saturate((up - span.x) / (span.y - span.x)), above = 0;
-            if (deck > 0) { for (uint k = 0; k < 4; k++) above += cloud_density(q, float3(p.x, up + (k + 0.5) * 0.35, p.z), false) * 0.35; }
+            if (deck > 0) { for (uint k = 0; k < 4; k++) above += density_in(q, over, float3(p.x, up + (k + 0.5) * 0.35, p.z), false) * 0.35; }
             // Many bounces as weaker, wider and deeper copies of one (Wrenninge).
             float lit = 0, a = 1, b = 1, g = 1;
             for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.82 * g, c), 0.55) * exp(-tau * b); a *= 0.62; b *= 0.26; g *= 0.5; }
