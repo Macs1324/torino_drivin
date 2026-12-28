@@ -72,6 +72,14 @@ The camera follows `pos`. To get off, `s.set_down(w, x, z, y, heading)`. `contra
 On foot a tick's input is a `Stride` (`contract.with_stride`): a heading in the world, how hard, where the eyes look; `BTN_RUN`, `BTN_INTERACT`.
 Keys: the driving keys walk, Shift runs, the use key (F, pad Y) does everything; V changes the view. In the car the use key gets out when nothing else is offered.
 
+## Light in rooms
+
+The picture has no list of rooms; it learns all it needs from the geometry, so a new room needs three things:
+
+- A closed ceiling and closed walls in the shell (`MASK_SHELL`). The roof map (`open_sky`) keeps out rain, fog and wet floors, and the eye adapts to the light around it when it stands under a roof (`ROOM_STOPS` in shaders/post/exposure.slang).
+- Coffers and vaults may reach above the plain ceiling the rays know, up to 1.5 m: `escaped` in shaders/light/gather.slang then takes the light of the room below. The ceiling must face down.
+- Lamps marked as lamps of a room (`dir.y` of -0.1 in the geo file): they burn at any hour, within 90 m of the eye. Daylight comes in by itself through window openings without a wall behind them.
+
 ## Saves
 
 `rules.Save` has words for each owner: `story[64]`, `shops[32]`, `rides[32]`. Read them in `*_start`, write them in `*_save`. 0 must mean a new game.
@@ -91,10 +99,10 @@ Keys: the driving keys walk, Shift runs, the use key (F, pad Y) does everything;
 ## Scripts and facts
 
     {"do":"foot","pose":[x, z, heading], "height":y}   stand there on foot; without height on the highest ground
-    {"do":"foot","near":KIND}                          stand before the nearest free thing of a USE_* kind out of doors
+    {"do":"foot","near":KIND}                          stand before the nearest free thing of a USE_* kind out of doors, or your car's door
     {"do":"walk","to":[x, z], "run":true}              or "along":[[x, z], ...]; finds its way round walls (walk/path.blood)
     {"do":"use"}                                       press the key once
     {"do":"dress","model":41,"tint":7}
     {"do":"wait","until":"foot.busy == false"}
 
-Facts: `foot.stance x y z heading speed gait metres room reach kind using doing over_ground model stuck missed left car_m rooms spots drives busy there done`. `missed` counts goals with no way to them, `over_ground` is metres above the floor below.
+Facts: `foot.stance x y z heading speed gait metres room reach kind using doing over_ground model stuck missed left car_m rooms spots drives busy there done dressing`. `missed` counts goals with no way to them, `over_ground` is metres above the floor below.

@@ -161,7 +161,7 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
         let local = math.Transform.from_translation(math.Vec3.new(0.0, q.height - 0.03, 0.05))
         s.instances.push(contract.DynInstance { mesh: c.sign, now: base.now.mul(local), prev: base.prev.mul(local), ..base })
     }
-    if d.crew && q.seat.y > 0.0 { c.crew(q, base, mut s) }
+    if d.crew && q.seat.y > 0.0 { c.crew(q, now.paint == PAINT_STREET + traffic.PAINT_TAXI, base, mut s) }
     if c.plates != NONE && d.detail > 1 {
         for (at, turn) in [(q.plate_front, half), (q.plate_rear, math.Transform.IDENTITY)] {
             if at == math.Vec3.ZERO { continue }
@@ -179,14 +179,14 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
     }
 }
 
-/// The people in a vehicle. Who they are follows from its number.
-fn Cast.crew(c: Cast, q: CarShape, car: contract.DynInstance, mut s: contract.RenderScene) {
+/// The people in a vehicle. Who they are follows from its number. Beside the driver of a taxi there is nobody.
+fn Cast.crew(c: Cast, q: CarShape, taxi: bool, car: contract.DynInstance, mut s: contract.RenderScene) {
     let dice = car.seed.wrapping_mul(0x9e37_79b1) >> 7
     let sit = seated(c.sitters[(if q.rides { 4 + dice % 3 } else { dice % 4 }).to_u64()], q.seat, q.lean, dice, car)
     if sit.mesh != NONE { s.instances.push(sit) }
     if q.rides { return }
     if q.rows == 0 {
-        if dice >> 4 & 7 < 3 { s.instances.push(seated(c.sitters[(7 + (dice >> 8) % 5).to_u64()], math.Vec3.new(-q.seat.x, q.seat.y, q.seat.z), q.lean, dice + 1, car)) }
+        if !taxi && dice >> 4 & 7 < 3 { s.instances.push(seated(c.sitters[(7 + (dice >> 8) % 5).to_u64()], math.Vec3.new(-q.seat.x, q.seat.y, q.seat.z), q.lean, dice + 1, car)) }
         return
     }
     for i in 0..q.rows * 4 {

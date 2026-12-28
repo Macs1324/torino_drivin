@@ -23,6 +23,8 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     float mist = q.fog * 0.055 * exp(-max(height, 0) / 28) * (0.35 + 1.3 * swirl) + q.rain * 0.0011;
     float roof = m < 60 ? 1 - open_sky(f, f.eye + p, true) : 0;
     mist *= 1 - roof;
+    // Under a roof the air is that of a clear day: fog stays in the street.
+    dust = lerp(dust, min(dust, 0.0003), roof);
     float e = dust + mist, c = dot(d, key);
     uint k;
     float3 uvz;

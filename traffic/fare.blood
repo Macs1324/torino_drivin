@@ -95,16 +95,40 @@ priv fn send(mut t: Traffic, net: Net, i: u64, goal: Hit) {
     }
 }
 
+/// A place on the way to `goal`, a street or two off and out of sight, where a taxi could come from: lane, metres along it, metres to go.
+priv fn round_the_corner(t: Traffic, net: Net, f: Focus, left: [f32], goal: Hit) -> Option<(u32, f32, f32)> {
+    let best: Option<(u32, f32, f32)> = .None
+    let least: f32 = 350.0
+    for k in 0..net.lanes.len() {
+        let l = net.lanes[k]
+        if left[k] >= least + l.len || k == goal.lane.to_u64() || l.kind != LANE_CAR || l.flags & (LANE_LINK | LANE_NO_SPAWN | LANE_CLOSED) != 0 || l.crossed || l.len < 24.0 { continue }
+        // Every ten metres from its end on back.
+        for m in 0..40u32 {
+            let s = l.len - 9.0 - m.to_f32() * 10.0
+            let d = left[k] + goal.s - s
+            if s < 7.0 || d >= least { break }
+            if d < 80.0 { continue }
+            let p = net.at(k.to_u32(), s).pos
+            let far = flat(p, f.pos)
+            if far < 45.0 || far < UNSEEN && sees(f, p) || !fits(t, net, k.to_u32(), s, body_of(MODEL_TAXI).len, 0.0) { continue }
+            least = d
+            best = .Some((k.to_u32(), s, d))
+            break
+        }
+    }
+    best
+}
+
 /// Calls a taxi to `goal`: the nearest free one that can get there. Says how many metres it has to come.
-pub fn Traffic.call_taxi(mut t: Traffic, net: Net, goal: Hit) -> Option<(u32, f32)> {
+pub fn Traffic.call_taxi(mut t: Traffic, net: Net, f: Focus, goal: Hit) -> Option<(u32, f32)> {
     let left = ways_to(net, goal.lane)
     let best: u64 = 0xffff_ffff
-    let least: f32 = 1500.0
+    let least: f32 = 250.0
     let p = net.at(goal.lane, goal.s).pos
     for pass in 0..2u32 {
         for i in 0..(t.max_cars - t.buses).to_u64() {
             if t.cars.mode[i] != MODE_DRIVE || t.cars.held[i] > 0 { continue }
-            // If no taxi is about, a car that nobody sees is one from now on.
+            // If no taxi is near, a car that nobody sees is one from now on.
             if t.cars.model[i] != MODEL_TAXI && (pass == 0 || t.cars.model[i] != MODEL_SEDAN || flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, p) < 90.0) { continue }
             let l = net.lanes[t.cars.lane[i].to_u64()]
             if l.is_link() { continue }
@@ -116,6 +140,17 @@ pub fn Traffic.call_taxi(mut t: Traffic, net: Net, goal: Hit) -> Option<(u32, f3
             if d < least && d > 25.0 { least = d; best = i }
         }
         if best != 0xffff_ffff { break }
+        // Nobody likes to wait: one comes round the corner.
+        if pass == 0 { if round_the_corner(t, net, f, left, goal) is .Some((lane, s, d)) {
+            let i = free_row(t)
+            if i < t.max_cars.to_u64() {
+                set_row(mut t, net, i, lane, s, 0.0, MODEL_TAXI, PAINT_TAXI)
+                t.live += 1
+                send(mut t, net, i, goal)
+                return .Some((t.cars.id[i], d))
+            }
+        } }
+        least = 1500.0
     }
     if best == 0xffff_ffff { return .None }
     t.cars.model[best] = MODEL_TAXI

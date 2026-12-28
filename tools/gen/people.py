@@ -367,6 +367,10 @@ def kinds(q, p, uv, t, w, at, hem, long, size):
     k[((F[:, 0] > .5) | (F[:, 1] > .5)) & like & (far(skin, (.6, 1, 1)) < far(mane, (.6, 1, 1)))] = 0
     # Eyes, brows and lips belong to the face.
     k[(F[:, 0] > .8) & (np.abs(P[:, 0]) < .05) & (P[:, 1] > head[1] + .1 * tall) & (P[:, 1] < head[1] + .58 * tall) & (P[:, 2] < np.quantile(P[face, 2], .9) + .02)] = 0
+    # A nostril or the corner of a mouth is no cloth, however low the head hangs: on the head whatever has the tint of skin is skin.
+    k[(F[:, 0] > .6) & (k > 85) & (far(skin, (0, 1, 1)) < np.minimum(far(coat, (0, 1, 1)), 16))] = 0
+    # On top of a dark head there is only hair, white as a spot may be.
+    if mane[0] < 90: k[(F[:, 0] > .75) & (P[:, 1] > head[1] + .74 * tall)] = 85
     m = np.zeros((size * size, 4), np.float32)
     for i, v in enumerate((0, 85, 170, 255)): m[:, i] = np.bincount(ix[k == v], minlength=size * size)
     m = m.reshape(size, size, 4)
@@ -376,12 +380,30 @@ def kinds(q, p, uv, t, w, at, hem, long, size):
     return np.where(known, np.array([0, 85, 170, 255], np.float32)[m.argmax(-1)], 170), ok
 
 
+def dyed(rgb, kind):
+    """The painter left white spots where curls overlap: in dark hair they take the colour of the hair around them. Returns how many texels did."""
+    hair = kind == 85
+    luma = rgb @ np.array([.2126, .7152, .0722], np.float32)
+    mean = np.median(luma[hair])
+    if mean > .10: return rgb, 0
+    spot = hair & (luma > max(4.5 * mean, .09)) & (rgb.min(-1) > .55 * rgb.max(-1))
+    # Their rims are half white.
+    wide = hair & (blur(spot.astype(np.float32), 2.0) > .04)
+    good = (hair & ~wide).astype(np.float32)
+    fill = np.stack([blur(rgb[..., i] * good, 10.0) for i in range(3)], -1) / np.maximum(blur(good, 10.0), 1e-4)[..., None]
+    fill = np.where(blur(good, 10.0)[..., None] > .02, fill, np.median(rgb[hair], 0))
+    # The strands stay visible as shade.
+    return np.where(wide[..., None], fill, rgb).astype(np.float32), int(wide.sum())
+
+
 def paint(name, src, q, p, uv, t, w, at, hem, long, size=2048):
     """The pictures of one person: colour with what it shows in alpha, normals, and occlusion, roughness, metal."""
     kind, _ = kinds(q, p, uv, t, w, at, hem, long, size)
     fit_ = lambda im: np.asarray(im.convert("RGB").resize((size, size), Image.LANCZOS))
     row = [f"gen/people/{src}.glb"]
     rgb = lin(fit_(q["col"]))
+    rgb, spots = dyed(rgb, kind)
+    if spots: print(f"{name}: {spots} white texels in the hair dyed", flush=True)
     levels = colour_mips(rgb)
     for l, m in zip(levels, chain(kind / 255)): l[..., 3] = to8(m)
     coat = (kind == 255)[..., None]

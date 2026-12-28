@@ -14,15 +14,24 @@ Stand stand_at(FrameData* f, float3 at, float3 n, float y) {
     uint level = far < 60 ? 0 : 1;
     float step = level == 0 ? 0.25 : 2.0, low = 1e6;
     float* map = f.light.cover + level * COVER_SIDE * COVER_SIDE;
+    // A ceiling is under a roof wherever it hangs. Elsewhere the squares of the map are blended, or their stairs show as an edge.
+    float roof = 1;
+    bool below = n.y < -0.6;
     for (uint i = 0; i < 3; i++) {
-        float2 q = (at.xz + out_ * (level == 0 ? (i == 0 ? 0.30 : i == 1 ? 0.8 : 2.2) : 2.2 + 1.5 * i)) / step;
-        uint2 k = uint2(int2(floor(q))) & (COVER_SIDE - 1);
-        float top = map[k.y * COVER_SIDE + k.x];
-        if (i == 0 && level == 0 && top > at.y) s.ledge = saturate(1 - (top - at.y) / 1.6);
-        low = min(low, top);
+        float2 q = (at.xz + out_ * (level == 0 ? (i == 0 ? 0.30 : i == 1 ? 0.8 : 2.2) : 2.2 + 1.5 * i)) / step - 0.5, t = frac(q);
+        float hid = 0, ledge = 0;
+        for (uint c = 0; c < 4; c++) {
+            uint2 k = uint2(int2(floor(q)) + int2(c & 1, c >> 1)) & (COVER_SIDE - 1);
+            float top = map[k.y * COVER_SIDE + k.x], share = ((c & 1) != 0 ? t.x : 1 - t.x) * ((c >> 1) != 0 ? t.y : 1 - t.y);
+            if (top > at.y) ledge += share * saturate(1 - (top - at.y) / 1.6);
+            if (top >= at.y + 0.05) hid += share;
+            if (share > 0.2) low = min(low, top);
+        }
+        if (i == 0 && level == 0 && !below) s.ledge = ledge;
+        roof *= hid;
     }
-    if (low < at.y + 0.05) s.foot = max(at.y - low, 0);
-    else s.roof = 1;
+    s.roof = below ? 1 : roof;
+    if (!below && low < at.y + 0.05) s.foot = max(at.y - low, 0);
     return s;
 }
 

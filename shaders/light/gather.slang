@@ -11,6 +11,16 @@ uint2 half_size(FrameData* f) { return (f.size + 1) / STEP; }
 #define full_of half_pixel
 float3 to_ycc(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 
+// What a ray brings that met nothing: the sky. Rays know rooms by their plain ceiling, and coffers and vaults reach above it, where every way up
+// leads out through the house. Such a place looks down on the back of that ceiling, and gets the light of the room below.
+float3 escaped(FrameData* f, float3 at, float3 from, float3 ray, float3 toward) {
+    if (ray.y > 0 && open_sky(f, at, true) < 0.01) {
+        Hit h = shoot(f, from, float3(0, -1, 0), 1.5, MASK_SHELL | MASK_THING, RAY_FLAG_NONE);
+        if (h.found && h.back) return probe_light(f, h.at - float3(0, 0.4, 0), float3(0, -1, 0), toward);
+    }
+    return sky_from(f, ray);
+}
+
 [shader("compute")] [numthreads(8, 8, 1)]
 void gather(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
@@ -45,7 +55,7 @@ void gather(uint3 id: SV_DispatchThreadID) {
     Hit h = shoot(f, from, ray, level == 1 ? 60 : 300, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     // What does not leave the recess meets its other side, which is lit about half as well.
     if (s.model == 11 && inside(f, from, ray, h.t)) c = probe_light(f, at, s.normal, -rel / away) * 0.12;
-    else if (h.found) { Stuff q; c = leaving(f, h, max(h.t * 0.5, 0.2), rng, true, false, q); } else if (level == 1) c = probe_light(f, at + ray * 20, ray, ray); else c = sky_from(f, ray);
+    else if (h.found) { Stuff q; c = leaving(f, h, max(h.t * 0.5, 0.2), rng, true, false, q); } else if (level == 1) c = probe_light(f, at + ray * 20, ray, ray); else c = escaped(f, at, from, ray, -rel / away);
     }
     // One bright spot must not own a pixel for a second.
     float cap = 0.02 + 0.3 * luma(irradiance(f.sky, s.normal)), l = luma(c);
