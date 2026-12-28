@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""people.py [PERSON ...]: gives the generated people of tools/gen/people.tsv the skeleton of the Rocketbox avatars.
+
+Reads data/raw/gen/people and data/cooked/work/people, writes build/people/PERSON.glb and PERSON.1.glb to .3.glb (coarser levels) for
+`cook-asset actors`, build/people/levels.tsv with the error of each level in metres, and the pictures in build/people/tex for `cook-asset people`.
+
+The joints of the donor avatar move into the new body: arms and legs along the middle of what is seen of them, spine and head as deep in the
+body as in the donor. Each vertex then takes the weights of the nearest donor skin that faces the same way. Skirts of coats hang between the thighs.
+Columns: metres tall; faces = where the raw model looks; bulk = degrees the arms hang further out than the donor's, for thick clothes.
+"""
+import json, os, struct, sys
+from concurrent.futures import ProcessPoolExecutor
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+import numpy as np
+from PIL import Image, ImageFilter
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from turn import ROOT, glb
+from prep import TURN, islands, level, nearest, pieces, reduce, write_glb
+sys.path.insert(0, os.path.join(ROOT, "tools/tex"))
+import texlib
+from texlib import blur, chain, colour_mips, lin, normal_arm_mips, save, to8
+
+OUT = os.path.join(ROOT, "build/people")
+texlib.OUT = os.path.join(OUT, "tex")
+TRIANGLES = 30000
+SIDES = ("L", "R")
+FINGERS = [f"Finger{k}{e}" for k in range(5) for e in ("", "1", "2")]
+CHAIN = ["Clavicle", "UpperArm", "Forearm", "Hand", *FINGERS, "Thigh", "Calf", "Foot", "Toe0"]
+JOINTS = ["Pelvis", "Spine", "Spine1", "Spine2", "Neck", "Head", *(f"{s} {n}" for s in SIDES for n in CHAIN)]
+
+
+def donor(name):
+    """The avatar at rest in the space of the game (metres, looking to -z): skin with weights over JOINTS, and the frame of each joint."""
+    b = open(os.path.join(ROOT, f"data/cooked/work/people/{name}.glb"), "rb").read()
+    n = struct.unpack_from("<I", b, 12)[0]
+    j, blob = json.loads(b[20:20 + n]), b[28 + n:]
+
+    def acc(i):
+        a = j["accessors"][i]; v = j["bufferViews"][a["bufferView"]]
+        t = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}[a["componentType"]]
+        w = {"SCALAR": 1, "VEC3": 3, "VEC4": 4, "MAT4": 16}[a["type"]]
+        at, step = v.get("byteOffset", 0) + a.get("byteOffset", 0), v.get("byteStride", 0) or w * np.dtype(t).itemsize
+        return np.ndarray((a["count"], w), t, blob, at, (step, np.dtype(t).itemsize)).astype(np.float64)
+
+    def local(q):
+        if "matrix" in q: return np.array(q["matrix"], float).reshape(4, 4).T
+        m = np.eye(4); x, y, z, w = q.get("rotation", [0, 0, 0, 1])
+        m[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+        m[:3, :3] *= np.array(q.get("scale", [1, 1, 1])); m[:3, 3] = q.get("translation", [0, 0, 0])
+        return m
+
+    world, up = {}, {}
+    todo = [(i, np.diag([-.01, .01, -.01, 1]), None) for i in j["scenes"][j.get("scene", 0)]["nodes"]]
+    while todo:
+        i, m, p = todo.pop()
+        world[i], up[i] = m @ local(j["nodes"][i]), p
+        todo += [(c, world[i], i) for c in j["nodes"][i].get("children", [])]
+    own = lambda i: j["nodes"][i]["name"].replace("Bip02", "Bip01").replace("Bip01 ", "")
+    frames = {}
+    for i, m in world.items():
+        if own(i) in JOINTS:
+            f = m.copy(); f[:3, :3] /= np.linalg.norm(f[:3, :3], axis=0); frames[own(i)] = f
+    kept = []
+    for i in j["skins"][0]["joints"]:
+        while own(i) not in JOINTS and up[i] is not None: i = up[i]
+        kept.append(JOINTS.index(own(i)) if own(i) in JOINTS else 0)
+    kept = np.array(kept)
+    P, N, W, T = [], [], [], []
+    for i, m in world.items():
+        if "mesh" not in j["nodes"][i]: continue
+        for q in j["meshes"][j["nodes"][i]["mesh"]]["primitives"]:
+            a = q["attributes"]
+            T.append(acc(q["indices"]).astype(int).reshape(-1, 3) + sum(map(len, P)))
+            P.append(acc(a["POSITION"]) @ m[:3, :3].T + m[:3, 3]); N.append(acc(a["NORMAL"]) @ np.linalg.inv(m[:3, :3]))
+            w = np.zeros((len(P[-1]), len(JOINTS)))
+            jo, we = kept[acc(a["JOINTS_0"]).astype(int)], acc(a["WEIGHTS_0"])
+            for k in range(4): np.add.at(w, (np.arange(len(w)), jo[:, k]), we[:, k])
+            W.append(w)
+    P, N, W = np.concatenate(P), np.concatenate(N), np.concatenate(W)
+    return P, N / np.linalg.norm(N, axis=1, keepdims=True), W / W.sum(1, keepdims=True), frames, spray(P, np.concatenate(T))
+
+
+def spray(p, t, count=200000):
+    """Points all over a surface."""
+    rng = np.random.default_rng(3)
+    a = np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1)
+    r = np.sort(rng.random((count, 2)), 1)
+    return (p[t[rng.choice(len(t), count, p=a / a.sum())]] * np.stack([r[:, 0], r[:, 1] - r[:, 0], 1 - r[:, 1]], 1)[..., None]).sum(1)
+
+
+def arc(a, b):
+    """The shortest turn from direction a to direction b."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    v, c = np.cross(a, b), a @ b
+    k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + k + k @ k / (1 + c)
+
+
+def about_z(deg):
+    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def slices(p, h):
+    """For every centimetre of height the runs of the body across x: (low, high, middle of z)."""
+    out = {}
+    order = np.argsort(p[:, 1]); y = p[order, 1]
+    for k in range(int(h * 100)):
+        q = p[order[np.searchsorted(y, k * .01 - .004):np.searchsorted(y, k * .01 + .014)]]
+        q = q[np.argsort(q[:, 0])]
+        cut = np.nonzero(np.diff(q[:, 0]) > .012)[0] + 1
+        out[k] = [(r[0, 0], r[-1, 0], (r[:, 2].min() + r[:, 2].max()) / 2) for r in np.split(q, cut) if len(r) > 5]
+    return out
+
+
+def along(line, at, step):
+    """The point `step` metres further along a polyline than its point number `at`."""
+    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+    return np.array([np.interp(d[at] + step, d, line[:, k]) for k in range(3)])
+
+
+def fit(p, h, D, F):
+    """Where each joint lies in the new body, and the height of the hem."""
+    k = h / (D[:, 1].max())                       # the donor's size
+    rows = slices(p, h)
+    dense = lambda y, r: (lambda q: (q[:, 2].min() + q[:, 2].max()) / 2)(r[np.abs(r[:, 1] - y) < .012])
+    at = {}
+    for n in ("Pelvis", "Spine", "Spine1", "Spine2", "Neck", "Head"):
+        d = F[n][:3, 3]
+        near = lambda r, w: r[np.abs(r[:, 0]) < w]
+        off = d[2] - dense(d[1], near(D, .09))
+        at[n] = np.array([0, d[1] * k, dense(d[1] * k, near(p, .09)) + off * k])
+    hem = max((r for r, runs in rows.items() if r < 62 * h / 1.7 and len([1 for a, b, _ in runs if a < 0 < b]) == 0 and sum(1 for a, b, _ in runs if abs(a + b) < .5) >= 2), default=0) * .01
+    for s, side in zip(SIDES, (-1, 1)):
+        # The donor looks to -z, so its left is -x.
+        side = 1 if F[f"{s} Hand"][0, 3] > 0 else -1
+        # The arm: the outermost run, from the finger tips up to where it meets the chest.
+        line = []
+        for r in sorted(rows):
+            if r < 35 * h / 1.7: continue
+            runs = [q for q in rows[r] if (q[0] + q[1]) * side > (.3 if line else .5)]
+            if not runs:
+                if line and r * .01 > line[-1][1] + .03: break
+                continue
+            a, b, z = max(runs, key=lambda q: (q[0] + q[1]) * side)
+            if len(rows[r]) < 3 and b - a > .2: break
+            line.append(((a + b) / 2, r * .01, z))
+        line = np.array(line)
+        for _ in range(8): line[1:-1] = (line[:-2] + line[1:-1] * 2 + line[2:]) / 4
+        A = {n: F[f"{s} {n}"][:3, 3] for n in ("Clavicle", "UpperArm", "Forearm", "Hand")}
+        fore, upper = np.linalg.norm(A["Hand"] - A["Forearm"]) * k, np.linalg.norm(A["Forearm"] - A["UpperArm"]) * k
+        tips = D[(D[:, 0] * side > 0)]
+        reach = (A["Hand"][1] - tips[np.abs(tips[:, 0]) > .45][:, 1].min()) * k
+        up = lambda y: np.array([np.interp(y, line[:, 1], line[:, c]) for c in range(3)])
+        wrist = up(line[0, 1] + reach * .97)
+        i = np.argmin(np.abs(line[:, 1] - wrist[1]))
+        room = np.linalg.norm(line[-1] - line[i])
+        elbow = along(line, i, min(fore, room * .9))
+        far = along(line, i, min(fore + upper * .6, room))
+        d = (far - elbow) / np.linalg.norm(far - elbow)
+        shoulder = elbow + d * upper
+        shoulder[1] = min(shoulder[1], A["UpperArm"][1] * k)
+        shoulder[0] = side * np.clip(shoulder[0] * side, .145 * h / 1.7, .2 * h / 1.7)
+        mid = dense(shoulder[1], p[np.abs(p[:, 0] - shoulder[0]) < .05])
+        shoulder[2] = (shoulder[2] + mid) / 2
+        at[f"{s} UpperArm"], at[f"{s} Forearm"], at[f"{s} Hand"] = shoulder, elbow, wrist
+        at[f"{s} Clavicle"] = np.array([A["Clavicle"][0] * k, A["Clavicle"][1] * k, at["Spine2"][2] + (A["Clavicle"][2] - F["Spine2"][2, 3]) * k])
+        low = p[(p[:, 1] < line[0, 1] + .03) & (np.abs(p[:, 0] - line[0, 0]) < .06)]
+        at[f"{s} tip"] = low.mean(0)
+        # The leg below the hem.
+        leg = np.array([((a + b) / 2, r * .01, z) for r in sorted(rows) if .06 * h < r * .01 < hem for a, b, z in rows[r] if (a + b) * side > 0 and abs(a + b) < .6])
+        fy = np.polyfit(leg[:, 1], leg[:, 0], 1), np.polyfit(leg[:, 1], leg[:, 2], 2)
+        hip, knee, foot = F[f"{s} Thigh"][:3, 3], F[f"{s} Calf"][:3, 3], F[f"{s} Foot"][:3, 3]
+        on = lambda y: np.array([np.polyval(fy[0], y), y, dense(y, p[(p[:, 0] * side > 0) & (np.abs(p[:, 0]) < .3)]) if y < hem else np.polyval(np.polyfit(leg[:, 1], leg[:, 2], 1), y)])
+        # As far before or behind the middle of the leg as in the donor.
+        depth = lambda q: q[2] - dense(q[1], D[(D[:, 0] * side > 0) & (np.abs(D[:, 0]) < .3)])
+        at[f"{s} Calf"] = on(knee[1] * k) + [0, 0, depth(knee) * k]
+        sole = p[(p[:, 1] < .05 * h) & (p[:, 0] * side > 0)]
+        long = np.ptp(sole[:, 2])
+        at[f"{s} Foot"] = np.array([np.polyval(fy[0], foot[1] * k), foot[1] * k, sole[:, 2].max() - long * .27])
+        toe = sole[sole[:, 2] < sole[:, 2].min() + long * .3]
+        at[f"{s} Toe0"] = np.array([toe[:, 0].mean(), F[f"{s} Toe0"][1, 3] * k, sole[:, 2].min() + long * .27])
+        at[f"{s} Thigh"] = np.array([side * np.clip(at[f"{s} Calf"][0] * side * .85, .07, .10) * h / 1.7, hip[1] * k, at["Pelvis"][2]])
+    return at, hem, k
+
+
+def frames(at, F, k, bulk):
+    """The frames the new body rests in: the donor's, turned with each limb."""
+    G = {n: F[n].copy() for n in JOINTS}
+    for n in ("Pelvis", "Spine", "Spine1", "Spine2", "Neck", "Head"): G[n][:3, 3] = at[n]
+    for s in SIDES:
+        side = 1 if F[f"{s} Hand"][0, 3] > 0 else -1
+        for n, to in (("Clavicle", None), ("UpperArm", "Forearm"), ("Forearm", "Hand"), ("Hand", "tip"), ("Thigh", "Calf"), ("Calf", "Foot"), ("Foot", "Toe0"), ("Toe0", None)):
+            j = f"{s} {n}"
+            r = np.eye(3)
+            if to:
+                old = (F[f"{s} {to}"][:3, 3] if to != "tip" else F[f"{s} Finger22"][:3, 3] * .75 + F[f"{s} Finger32"][:3, 3] * .25) - F[j][:3, 3]
+                r = arc(old, at[f"{s} {to}"] - at[j])
+            if n == "UpperArm": r = about_z(-bulk * side) @ r
+            G[j][:3, :3], G[j][:3, 3] = r @ F[j][:3, :3], at[j]
+        for n in FINGERS:
+            G[f"{s} {n}"] = G[f"{s} Hand"] @ np.linalg.inv(F[f"{s} Hand"]) @ F[f"{s} {n}"]
+            v = G[f"{s} {n}"][:3, 3] - at[f"{s} Hand"]
+            G[f"{s} {n}"][:3, 3] = at[f"{s} Hand"] + v * k
+    return G
+
+
+def smooth(w, p, t, rounds):
+    """Evens weights out over the mesh; vertices in one place stay together."""
+    _, v = np.unique(np.round(p / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+    v = v.reshape(-1); n = v.max() + 1
+    cnt = np.bincount(v, minlength=n).astype(float)
+    x = np.stack([np.bincount(v, w[:, k], n) for k in range(w.shape[1])], 1) / cnt[:, None]
+    e = np.unique(np.sort(np.concatenate([v[t[:, [0, 1]]], v[t[:, [1, 2]]], v[t[:, [2, 0]]]]), 1), axis=0)
+    e = np.concatenate([e, e[:, ::-1]])
+    deg = np.maximum(np.bincount(e[:, 0], minlength=n), 1)
+    for _ in range(rounds):
+        x = .5 * x + .5 * np.stack([np.bincount(e[:, 0], x[e[:, 1], k], n) if x[:, k].any() else x[:, k] for k in range(x.shape[1])], 1) / deg[:, None]
+    return x[v]
+
+
+def away(p, a, b):
+    """Metres from every point to the line from `a` to `b`."""
+    s = np.clip((p - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
+    return np.linalg.norm(p - a - s[:, None] * (b - a), axis=1)
+
+
+def weigh(p, n, t, hem, D, Dn, W, F, G, at, k):
+    """The weights of every vertex."""
+    # The donor in the pose and size of the new body.
+    size = np.diag([k, k, k, 1])
+    M = np.stack([G[j] @ size @ np.linalg.inv(F[j]) for j in JOINTS])
+    pose = np.einsum("vj,jab,vb->va", W, M, np.c_[D, np.ones(len(D))])[:, :3]
+    turn = np.einsum("vj,jab,vb->va", W, M[:, :3, :3], Dn); turn /= np.linalg.norm(turn, axis=1, keepdims=True)
+    q = np.c_[p, n * .035].astype(np.float32); c = np.c_[pose, turn * .035].astype(np.float32); cc = (c * c).sum(1)
+    w = np.empty((len(p), len(JOINTS)))
+    for i in range(0, len(q), 1024):
+        d = (q[i:i + 1024] ** 2).sum(1)[:, None] + cc - 2 * q[i:i + 1024] @ c.T
+        near = np.argpartition(d, 6, 1)[:, :6]
+        s = 1 / (np.maximum(np.take_along_axis(d, near, 1), 0) + 1e-5)
+        w[i:i + 1024] = np.einsum("nk,nkj->nj", s / s.sum(1, keepdims=True), W[near])
+    J = {n_: i for i, n_ in enumerate(JOINTS)}
+    # Fingers bend as one with the hand in most poses: soften the borders between them, not the hand itself.
+    w = smooth(w, p, t, 6)
+    # A wide coat comes near the hands: what is far from the bones of an arm does not move with it.
+    for side in "LR":
+        a, b, c = (G[f"{side} {n_}"][:3, 3] for n_ in ("UpperArm", "Forearm", "Hand"))
+        reach = np.min([away(p, a, b), away(p, b, c), away(p, c, c + (c - b) / np.linalg.norm(c - b) * .2)], 0)
+        off = (np.clip((reach - .085) / .03, 0, 1) * np.clip((b[1] + .12 - p[:, 1]) / .08, 0, 1))[:, None]
+        mine = [i for i, n_ in enumerate(JOINTS) if n_.startswith(side) and any(k_ in n_ for k_ in ("Arm", "arm", "Hand", "Finger"))]
+        w[:, J["Pelvis"]] += (w[:, mine] * off).sum(1)
+        w[:, mine] *= 1 - off
+    # The skirt of a coat: what lies outside the legs between hip and hem hangs from the hips and follows both thighs.
+    hip = at["Pelvis"][1]
+    if hem < hip - .1:
+        ease = lambda x: (lambda c: c * c * (3 - 2 * c))(np.clip(x, 0, 1))
+        arm = w[:, [i for i, n_ in enumerate(JOINTS) if any(a in n_ for a in ("Arm", "arm", "Hand", "Finger", "Clav"))]].sum(1)
+        cloth = ease((p[:, 1] - hem + .012) / .01) * ease((hip + .12 - p[:, 1]) / .16) * (arm < .3)
+        across = ease(p[:, 0] / .30 + .5)         # 0 at one hip, 1 at the other
+        share = .72 * ease((hip + .06 - p[:, 1]) / .34)
+        sk = np.zeros_like(w)
+        left = "L" if F["L Hand"][0, 3] < 0 else "R"; right = "R" if left == "L" else "L"
+        sk[:, J["Pelvis"]] = 1 - share; sk[:, J[f"{left} Thigh"]] = share * (1 - across); sk[:, J[f"{right} Thigh"]] = share * across
+        w = w * (1 - cloth[:, None]) + sk * cloth[:, None]
+    return w
+
+
+def four(w):
+    o = np.argsort(-w, 1)[:, :4]; v = np.take_along_axis(w, o, 1)
+    return o, v / v.sum(1, keepdims=True)
+
+
+def write(path, p, n, uv, t, w, G):
+    """A GLB like those of the avatars: centimetres, looking to +z, one skin over a flat set of joints, in the order of JOINTS."""
+    flip = np.array([-100., 100, -100])
+    jo, we = four(w)
+    b, views, acc = b"", [], []
+
+    def put(a, kind, comp):
+        nonlocal b
+        d = a.astype({5126: "<f4", 5125: "<u4", 5121: "u1"}[comp]).tobytes()
+        views.append({"buffer": 0, "byteOffset": len(b), "byteLength": len(d)}); acc.append({"bufferView": len(views) - 1, "componentType": comp, "count": len(a), "type": kind})
+        b += d + b"\0" * (-len(d) % 4)
+        return len(acc) - 1
+
+    at = {"POSITION": put(p * flip, "VEC3", 5126), "NORMAL": put(n * [-1, 1, -1], "VEC3", 5126), "TEXCOORD_0": put(uv, "VEC2", 5126), "JOINTS_0": put(jo, "VEC4", 5121), "WEIGHTS_0": put(we, "VEC4", 5126)}
+    acc[0]["min"], acc[0]["max"] = (p * flip).min(0).tolist(), (p * flip).max(0).tolist()
+    ix = put(t.reshape(-1), "SCALAR", 5125)
+    back = np.diag([-100., 100, -100, 1])
+    world = {}
+    for j in JOINTS:
+        m = back @ G[j]; m[:3, :3] /= np.linalg.norm(m[:3, :3], axis=0); world[j] = m
+    up = {j: ("Pelvis" if j == "Spine" else "Spine" if j == "Spine1" else "Spine1" if j == "Spine2" else "Spine2" if j == "Neck" else "Neck" if j == "Head" else None) for j in JOINTS}
+    for s in SIDES:
+        up.update({f"{s} Clavicle": "Neck", f"{s} UpperArm": f"{s} Clavicle", f"{s} Forearm": f"{s} UpperArm", f"{s} Hand": f"{s} Forearm", f"{s} Thigh": "Spine", f"{s} Calf": f"{s} Thigh", f"{s} Foot": f"{s} Calf", f"{s} Toe0": f"{s} Foot"})
+        for f in range(5):
+            up.update({f"{s} Finger{f}": f"{s} Hand", f"{s} Finger{f}1": f"{s} Finger{f}", f"{s} Finger{f}2": f"{s} Finger{f}1"})
+    nodes = []
+    for j in JOINTS:
+        m = world[j] if up[j] is None else np.linalg.inv(world[up[j]]) @ world[j]
+        q = {"name": f"Bip01 {j}", "matrix": m.T.reshape(-1).tolist()}
+        kids = [JOINTS.index(c) for c in JOINTS if up[c] == j]
+        if kids: q["children"] = kids
+        nodes.append(q)
+    nodes.append({"name": "body", "mesh": 0, "skin": 0})
+    inv = put(np.stack([np.linalg.inv(world[j]).T.reshape(-1) for j in JOINTS]), "MAT4", 5126)
+    name = os.path.basename(path).split(".")[0]
+    j = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, len(nodes) - 1]}], "nodes": nodes, "buffers": [{"byteLength": len(b)}], "bufferViews": views, "accessors": acc, "materials": [{"name": f"{name}_whole"}],
+         "skins": [{"joints": list(range(len(JOINTS))), "inverseBindMatrices": inv}], "meshes": [{"primitives": [{"attributes": at, "indices": ix, "material": 0}]}]}
+    s = json.dumps(j).encode(); s += b" " * (-len(s) % 4)
+    open(path, "wb").write(struct.pack("<3I", 0x46546C67, 2, 28 + len(s) + len(b)) + struct.pack("<2I", len(s), 0x4E4F534A) + s + struct.pack("<2I", len(b), 0x004E4942) + b)
+
+
+def placed(src, metres, faces):
+    """The raw model on the ground in the space of the game, without debris."""
+    q = glb(os.path.join(ROOT, f"data/raw/gen/people/{src}.glb"))[0]
+    p, n, uv, t = q["p"].astype(np.float64), q["n"].astype(np.float64), q["uv"].astype(np.float64), q["t"]
+    a = (TURN["-z"] - TURN[faces]) % 4 * np.pi / 2
+    r = np.round(np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]))
+    p, n = p @ r.T, n @ r.T
+    lab = pieces(p, t); size = np.bincount(lab)
+    t = t[size[lab] > .004 * len(t)]
+    ids, inv = np.unique(t, return_inverse=True)
+    p, n, uv, t = p[ids], n[ids], uv[ids], inv.reshape(-1, 3)
+    p *= metres / np.ptp(p[:, 1])
+    feet = p[p[:, 1] < p[:, 1].min() + .05]
+    p -= [(feet[:, 0].min() + feet[:, 0].max()) / 2, p[:, 1].min(), (feet[:, 2].min() + feet[:, 2].max()) / 2 + .02]
+    return p, n, uv, t, q
+
+
+def kinds(q, p, uv, t, w, at, hem, long, size):
+    """What each texel shows, as the alpha of the colour map: 0 skin, 1/3 hair, 2/3 other clothes, 1 the coat or whatever is worn on top."""
+    rng = np.random.default_rng(5)
+    a = np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1) + 1e-7
+    f = t[np.repeat(np.arange(len(t)), 1 + rng.poisson(a / a.sum() * 5_000_000))]
+    r = np.sort(rng.random((len(f), 2)), 1); b = np.stack([r[:, 0], r[:, 1] - r[:, 0], 1 - r[:, 1]], 1)
+    mix = lambda x: (x[f] * b[..., None]).sum(1)
+    of = lambda *names: w[:, [i for i, n in enumerate(JOINTS) if any(k in n for k in names)]].sum(1)
+    P, U = mix(p), mix(uv)
+    F = mix(np.stack([of("Head"), of("Hand", "Finger"), of("Arm", "arm")], 1))
+    ycc = np.asarray(q["col"].convert("RGB").resize((size, size), Image.LANCZOS).filter(ImageFilter.GaussianBlur(size / 1024)).convert("YCbCr")).astype(np.float32)
+    ix = (U[:, 1] * size).astype(int).clip(0, size - 1) * size + (U[:, 0] * size).astype(int).clip(0, size - 1)
+    C = ycc.reshape(-1, 3)[ix]
+    head, crown = at["Head"], p[:, 1].max()
+    tall = crown - head[1]
+    face = (F[:, 0] > .8) & (np.abs(P[:, 0]) < .045) & (P[:, 1] > head[1] + .25 * tall) & (P[:, 1] < head[1] + .55 * tall)
+    face &= P[:, 2] < np.quantile(P[face, 2], .4)
+    skin, mane = np.median(C[face], 0), np.median(C[P[:, 1] > crown - .03], 0)
+    chest = (F[:, 0] < .2) & (F[:, 1] < .2) & (P[:, 1] > max(hem, at["Pelvis"][1]) + .05) & (P[:, 1] < head[1] - .25)
+    coat = np.median(C[chest], 0)
+    far = lambda c, k: np.linalg.norm((C - c) * k, axis=1)
+    k = np.full(len(P), 170, np.uint8)
+    k[((P[:, 1] > hem - .01) | (F[:, 2] > .5)) & (P[:, 1] < head[1] + .02) & (far(coat, (.22, 1, 1)) < 15)] = 255
+    # At the back, the sides and the arms there is nothing else to see than a light coat, in the sun or in a fold; black ones look like trousers.
+    if coat[0] > 70: k[(P[:, 1] > hem + .01) & (P[:, 1] < head[1] - .2) & ((P[:, 2] > at["Pelvis"][2] + .03) | (np.abs(P[:, 0]) > .15)) & (F[:, 1] < .5) & (far(coat, (0, 1, 1)) < 24)] = 255
+    top = (F[:, 0] > .45) | (P[:, 1] > head[1] - .20)
+    # Hair on the shoulders: only of women, and only where it is plainly no coat.
+    # Over a black coat the tint tells.
+    plain = far(mane, (.45, 1, 1)) * 1.8 < far(coat, (.45, 1, 1))
+    black = coat[0] < 60 and np.linalg.norm((mane - coat)[1:]) > 4
+    fall = (P[:, 1] > head[1] - .36) & (P[:, 1] <= head[1]) & (F[:, 2] < .5) & black & long & (far(mane, (0, 1, 1)) < far(coat, (0, 1, 1)))
+    top &= (P[:, 1] > head[1]) | (long & plain)
+    k[top & (far(mane, (.45, 1, 1)) < far(coat, (.45, 1, 1))) & (far(mane, (.3, 1, 1)) < 20)] = 85
+    k[fall] = 85
+    k[(F[:, 0] > .75) & (P[:, 1] > head[1] + .2 * tall)] = 85
+    like = far(skin, (.3, 1, 1)) < 21
+    k[((F[:, 0] > .5) | (F[:, 1] > .5)) & like & (far(skin, (.6, 1, 1)) < far(mane, (.6, 1, 1)))] = 0
+    # Eyes, brows and lips belong to the face.
+    k[(F[:, 0] > .8) & (np.abs(P[:, 0]) < .05) & (P[:, 1] > head[1] + .1 * tall) & (P[:, 1] < head[1] + .58 * tall) & (P[:, 2] < np.quantile(P[face, 2], .9) + .02)] = 0
+    m = np.zeros((size * size, 4), np.float32)
+    for i, v in enumerate((0, 85, 170, 255)): m[:, i] = np.bincount(ix[k == v], minlength=size * size)
+    m = m.reshape(size, size, 4)
+    ok = m.sum(-1) > 0
+    m = np.stack([blur(m[..., i], 2.0) for i in range(4)], -1)
+    known = m.sum(-1) > 1e-6
+    return np.where(known, np.array([0, 85, 170, 255], np.float32)[m.argmax(-1)], 170), ok
+
+
+def paint(name, src, q, p, uv, t, w, at, hem, long, size=2048):
+    """The pictures of one person: colour with what it shows in alpha, normals, and occlusion, roughness, metal."""
+    kind, _ = kinds(q, p, uv, t, w, at, hem, long, size)
+    fit_ = lambda im: np.asarray(im.convert("RGB").resize((size, size), Image.LANCZOS))
+    row = [f"gen/people/{src}.glb"]
+    rgb = lin(fit_(q["col"]))
+    levels = colour_mips(rgb)
+    for l, m in zip(levels, chain(kind / 255)): l[..., 3] = to8(m)
+    coat = (kind == 255)[..., None]
+    save(f"{name}.col", "bc7s", levels, row, (rgb * coat).sum((0, 1)) / max(coat.sum(), 1))
+    arm = fit_(q["orm"]).astype(np.float32) / 255
+    # Skin is a little moist, hair calm, wool dull; leather keeps its shine.
+    low = np.select([kind == 0, kind == 85, kind == 255], [.44, .55, .74], .5); high = np.select([kind == 0, kind == 85], [.60, .75], 1)
+    arm = np.dstack([np.ones_like(kind), np.clip(arm[..., 1], low, high), np.zeros_like(kind)]).astype(np.float32)
+    n, a = normal_arm_mips(fit_(q["nrm"]).astype(np.float32) / 127.5 - 1, arm)
+    save(f"{name}.nrm", "bc5", n, row)
+    save(f"{name}.arm", "bc7", a[1:], row)
+
+
+def person(row):
+    name, src, don, metres, faces, bulk, top = row
+    p, n, uv, t, q = placed(src, float(metres), faces)
+    D, Dn, W, F, skin = donor(don)
+    at, hem, k = fit(spray(p, t), float(metres), skin, F)
+    G = frames(at, F, k, float(bulk))
+    w = weigh(p, n, t, hem, D, Dn, W, F, G, at, k)
+    paint(name, src, q, p, uv, t, w, at, float(top) if top != "-" else hem, "Female" in name)
+    path = os.path.join(OUT, f"{name}.glb")
+    full = path + ".full.glb"
+    write_glb(full, p, n, uv, t)
+    lab, chart = islands(uv, t, len(p))
+    note, errors = "", []
+    for i, share in enumerate((TRIANGLES / len(t), .4 * TRIANGLES / len(t), .13 * TRIANGLES / len(t), .018 * TRIANGLES / len(t))):
+        file = path if i == 0 else path.replace(".glb", f".{i}.glb")
+        tmp = file + ".tmp.glb"
+        if reduce(full, tmp, min(1, share)) or i:
+            _, _, e = level(full, tmp, min(1, share), (p, uv, t), lab, chart)
+            if i: errors.append(max([e, *errors]))
+        g = glb(tmp)[0]; os.remove(tmp)
+        P = g["p"].astype(np.float64)
+        write(file, P, g["n"], g["uv"], g["t"], w[nearest(P, p)], G)
+        note += f" {len(g['t'])}"
+    os.remove(full)
+    print(f"{name}: hem {hem:.2f} hip {at['Pelvis'][1]:.2f}; triangles{note}; errors {[round(e * 1000, 1) for e in errors]} mm", flush=True)
+    return name, errors
+
+
+def main():
+    want = set(sys.argv[1:])
+    os.makedirs(OUT, exist_ok=True)
+    rows = [l.rstrip("\n").split("\t") for l in open(os.path.join(ROOT, "tools/gen/people.tsv"))][1:]
+    with ProcessPoolExecutor(4) as pool:
+        done = list(pool.map(person, [r for r in rows if not want or r[0] in want]))
+    if not want:
+        with open(os.path.join(OUT, "levels.tsv"), "w") as f:
+            f.write("person\tlod1\tlod2\tlod3\n" + "".join("\t".join([n, *(f"{v:.4f}" for v in e)]) + "\n" for n, e in done))
+
+
+if __name__ == "__main__":
+    main()
