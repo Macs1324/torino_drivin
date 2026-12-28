@@ -2,6 +2,18 @@
 
 Newest first. Every finished step is committed and gets a line here. Older history: HANDOFF.md.
 
+## A life in Turin (wave 6, running)
+
+The game is no longer only about driving. Read ONFOOT.md, STORY.md, PLACES.md and RIDES.md where they exist.
+
+- **On foot**: walk, run, talk, sit, enter; the car waits where it was left. Umbrella in the rain.
+- **Story**: an inheritance, a notebook that fills with pages, conversations with choices, Italian and English, a main thread with an ending.
+- **Places**: twelve cafes and shops, three galleries, San Lorenzo, the attic flat with its terrace.
+- **Map**: the Quadrilatero with the Porte Palatine, the Valentino with its castle and village, Liberty houses.
+- **Rides**: trams, taxis, bicycles, animals: merged and tested in the simulation, not yet looked at by the lead.
+- **Picture**: clean outlines of moving people by day, puddles in the hollows, no glowing brass, roads that no longer vanish on large screens.
+- **Police**: a car that makes no way to a player who stands is replaced, and more are called: 24 of 24 chases end within 70 s.
+
 ## Flicker
 
 Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh captures/flicker` (about 80 s) guards the first two.
