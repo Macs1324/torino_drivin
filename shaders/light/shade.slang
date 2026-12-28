@@ -45,16 +45,20 @@ float3 river_lamps(FrameData* f, Surface s, float3 p, uint2 id) {
         LightRec* q = f.lights + f.light_count + i;
         float3 d = q.pos - f.eye - p;
         float d2 = max(dot(d, d), 1), far = sqrt(d2);
-        float3 l = d / far, h = normalize(v + l);
-        float nl = dot(s.normal, l);
-        if (nl <= 0) continue;
+        float3 l = d / far, h = v + l;
+        float nl = dot(s.normal, l), up = dot(s.normal, h), size = dot(h, h);
+        // Most lamps glint elsewhere. The lobe has a long tail and a lamp is bright: only a hundred-thousandth is too little to see.
+        if (nl <= 0 || size - up * up > 320 * a * a * size) continue;
+        h /= sqrt(size);
         float cone = q.kind == 0 ? 1 : 0.25 + 1.5 * saturate(l.y);
         float k = ggx_d(saturate(dot(s.normal, h)), a) * ggx_v(nl, nv, a) * nl * fresnel(float3(0.02), saturate(dot(v, h))).g * q.lumens / (4 * PI * d2) * cone;
         sum += k * float3(q.tint & 1023, q.tint >> 10 & 1023, q.tint >> 20) * (4.0 / 1023);
         all += k;
         if (k > 0 && rng.next() * all < k) { way = l; reach = far; }
     }
-    if (all <= 0 || reach < 2) return 0;
+    // What nobody would see needs no ray.
+    sum *= smoothstep(0.002, 0.006, all * f.exposure.now);
+    if (all * f.exposure.now <= 0.002 || reach < 2) return 0;
     return sum * clear_way(f.eye + p + float3(0, 0.15, 0), way, reach - 1.5, MASK_FIXED);
 }
 

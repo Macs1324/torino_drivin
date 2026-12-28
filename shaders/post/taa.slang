@@ -1,6 +1,7 @@
 // Temporal filter and upscale: jittered input at `size`, history and output at `out_size`.
 #include "../fx/fx.slang"
 //# pipe taa compute=taa
+//# pipe taa_turned compute=taa_turned
 
 float3 to_ycc(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 float3 from_ycc(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
@@ -19,6 +20,34 @@ float4 sharp(Texture2D<float4> t, float2 uv, float2 size) {
     float4 r = t.SampleLevel(s, float2(b.x, a.y), 0) * w12.x * w0.y + t.SampleLevel(s, float2(a.x, b.y), 0) * w0.x * w12.y + t.SampleLevel(s, b, 0) * w12.x * w12.y
              + t.SampleLevel(s, float2(d.x, b.y), 0) * w3.x * w12.y + t.SampleLevel(s, float2(b.x, d.y), 0) * w12.x * w3.y;
     return max(r / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), 0);
+}
+
+// Did the light around a place turn? One answer for 3 x 3 pixels of the small picture, from 36 points about them, in the image that held the
+// raw AO until the lighting was done. Neighbours ask about the same points, so a group looks at its 13 x 13 once and keeps a bit of each.
+// a.x: history to read, a.z: the lit picture.
+groupshared uint brighter[13], darker[13];
+
+[shader("compute")] [numthreads(8, 8, 1)]
+void taa_turned(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint3 l: SV_GroupThreadID, uint n: SV_GroupIndex) {
+    FrameData* f = pc.f;
+    if (n < 13) brighter[n] = darker[n] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    // Only a resting eye asks for it, see `still`.
+    if ((f.flags & FLAG_HISTORY) != 0 && length(f.eye_step) < 0.004) for (uint k = n; k < 169; k += 64) {
+        int2 q = clamp((int2(group.xy) * 8 + int2(k % 13, k / 13) - 2) * 3, 0, int2(f.size) - 1);
+        float is = to_ycc(squeeze(tex2d[pc.a.z][q].rgb)).x;
+        float was = to_ycc(squeeze(tex2d[pc.a.x].SampleLevel(samplers[CLAMP], (q + 0.5 - f.jitter) / f.size, 0).rgb * f.exposure.ratio)).x;
+        if (is > was * 1.03) InterlockedOr(brighter[k / 13], 1u << k % 13);
+        if (was > is * 1.03) InterlockedOr(darker[k / 13], 1u << k % 13);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(id.xy * 3 >= f.size)) return;
+    uint up = 0, down = 0;
+    for (uint y = 0; y < 6; y++) {
+        up += countbits(brighter[l.y + y] >> l.x & 0x3f);
+        down += countbits(darker[l.y + y] >> l.x & 0x3f);
+    }
+    rw_r[IMG_AO_RAW][id.xy] = smoothstep(0.7, 0.9, max(up, down) / 36.0);
 }
 
 // a.x: history to read, a.y: history to write, a.z: the lit picture.
@@ -102,16 +131,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // or whoever passes would wipe a patch of the new light into it.
         float turned = 0;
         if (still > 0) {
-            float up = 0, down = 0;
-            for (uint k = 0; k < 36; k++) {
-                int2 q = clamp(near + int2(k % 6, k / 6) * 3 - 7, 0, last);
-                float2 then = (q + 0.5 - f.jitter) / f.size + motion;
-                float is = to_ycc(squeeze(tex2d[pc.a.z][q].rgb)).x;
-                float was = to_ycc(squeeze(tex2d[pc.a.x].SampleLevel(samplers[CLAMP], then, 0).rgb * f.exposure.ratio)).x;
-                up += is > was * 1.03 ? 1 : 0;
-                down += was > is * 1.03 ? 1 : 0;
-            }
-            turned = smoothstep(0.7, 0.9, max(up, down) / 36);
+            turned = tex2d[IMG_AO_RAW][max(near, 0) / 3].r;
             still *= 1 - turned;
         }
         float3 span = dev * lerp(lerp(2.2, 1.35, saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(0.25, 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);

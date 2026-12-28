@@ -419,6 +419,7 @@ Notes:
 - Fog and direct light both read the light grid, so the grid is built at the end of G0. Its cost sits in the direct light row.
 - `--no-async` puts A0 before G0 and A1 after G1 on one queue. The image must match within the noise tolerance.
 - Dynamic scale: target 12.4 ms, drop at once. The floor is the setting (75 %), but a very large screen may go down to 2.3 million pixels (`least_share`); a setting of 100 % holds the size. A new size starts near the floor and grows.
+- `taa_turned` answers once for 3 x 3 pixels whether the light turned; it borrows the raw AO image, which nobody reads after the lighting.
 - Gather, mirror and AO share no images they write, so they run side by side without barriers and are timed together as `gi`.
 
 CPU per frame: input 0.1, simulation 2.0, view and scene 1.0, UI 0.3, stream 0.7, copy 0.4, C replay 0.5 = **5.0 ms**; gate p99 8 ms. Main thread plus fork-join bursts, at most 10 parallel regions. No separate render thread.

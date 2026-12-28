@@ -25,6 +25,9 @@ Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh c
 
 - **Stretches of road went missing on large screens** (3440 x 1440 and 4K at Ultra): what was wider than 2048 pixels was tested for being hidden at its corners only. Four views at 4K are now part of the guard.
 
+- **The first picture after a jump drew the whole city**, 16 million triangles, for want of a depth picture to test against. Now it draws what is near (60 m) or large (10 m) and tests the rest against that.
+- `tests/run/speed/others.py` takes the lock screen's time out of the gate. The kernel's counter gives a wild number now and then, which is skipped. One gate of six was lost to a stretch in which it saw too little of the other programs; it now counts other copies of the game too.
+
 `burst` in scripts keeps its pictures without waiting for the GPU. Test switches: 64 no cones, 128 no occlusion, 256 fixed picture size, 512 a size that jumps.
 
 ## 28 December 2026, second machine (Intel Arc Pro B60)
@@ -42,11 +45,11 @@ Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, 
 
 0. The far walls of palaces show shutters and shop fronts that the near ones do not have: the change at 250 m is visible. A floodlight box hangs in the air near (40, -80); green pillars near (45, -70) end above the ground. Two equal cornice pieces overlap at a corner of Piazza Vittorio.
 
-1. Outlines of moving people and cars are ragged; dots trail beside walkers on bright paving (`tests/golden/L3/walkers.py` measures it).
-2. Ultra keeps 60 fps at 3440 x 1440 and 4K by shrinking the picture to its floor (0.68 and 0.53 of each side on an Arc B60); at full size it takes about 17 ms at 3440 x 1440. `tests/run/speed/run.sh OUT --ultra` measures both. The gates take out the time of other programs: behind the lock screen, which takes 2 to 4 ms a frame, single frames do pass 16.6 ms.
-3. Puddles with straight edges and a lone bright blob, view 15; brass shop frames there at golden hour.
+1. Outlines of moving people and cars still leave a few dots: 251 to 295 of them where there were 819, limit 300 (`tests/golden/L3/walkers.py`, always with `--flags 256`).
+2. Ultra keeps 60 fps at 3440 x 1440 and 4K by shrinking the picture to its floor (0.68 and 0.53 of each side on an Arc B60); at full size it takes about 18 ms at 3440 x 1440. In a window of 3440 x 1440 behind the lock screen no present is missed, but the pace is uneven (p50 17.1 ms, p99 22.1 ms). `tests/run/speed/run.sh OUT --ultra` measures both. The gates take out the time of other programs: behind the lock screen, which takes 2 to 4 ms a frame, single frames do pass 16.6 ms.
+3. The river lamps cost 0.85 ms where the Po fills the picture; the outlines 0.5 ms everywhere.
 4. Blank plaster block at the start of the hero route, near x 135, z 105.
-5. The Po is mostly black at night (views 08, 16); haze on closed shop windows; saw-tooth seam in the passage of view 19; the driver is hardly visible from behind.
+5. The driver is hardly visible from behind.
 6. Palazzo Reale and Palazzo Carignano's sides still use the generic kit; Murazzi ramps are smooth under their steps; a parapet crosses the river road at (997, 722).
 7. Cockpit camera only in the Pulce; its dials have no faces.
 8. Never tested: `tools/data.sh` from nothing, real Windows, AMD and NVIDIA since these changes, sound by ear.

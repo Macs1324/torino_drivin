@@ -40,6 +40,9 @@ bool unhidden(FrameData* f, float3 c, float r, bool last) {
     return f.near / (v.z - r) >= far;
 }
 
+// Metres. What the first picture of a place draws before it has any depth to test against, see test_instance.
+static const float FIRST_NEAR = 60, FIRST_LARGE = 10;
+
 // The coarsest level is cooked to stay within 4 times the error of the one before, but on average it is out by half of that,
 // and its change is dithered. What a wood far away wins by it is a third of the picture's triangles.
 static const float LAST = 2.2;
@@ -108,9 +111,11 @@ void test_instance(FrameData* f, uint view, uint phase, uint instance) {
     // Too small for one shadow texel, or for the blur.
     if (view != 0 && r * f.views[view].lod_scale < max(1.5, 0.25 * blur(f, view, c))) return;
     if (view == 0 && (f.flags & FLAG_NO_CULL) == 0) {
-        if (phase == 0 && (f.flags & FLAG_PYRAMID) != 0) {
+        if (phase == 0) {
             Xform p = prev_xform(f, instance);
-            if (!unhidden(f, p.point(origin), m.scale * 32767 * p.scale(), true)) {
+            // The first picture of a place has no depth from before: what is near or large goes first, the rest is tested against that.
+            bool first = (f.flags & FLAG_PYRAMID) != 0 ? unhidden(f, p.point(origin), m.scale * 32767 * p.scale(), true) : length(c) - r < FIRST_NEAR || r > FIRST_LARGE;
+            if (!first) {
                 uint at;
                 InterlockedAdd(f.cull.late_count, 1, at);
                 if (at < MAX_LATE) f.late[at] = instance;

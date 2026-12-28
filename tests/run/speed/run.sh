@@ -13,7 +13,7 @@ hero=0; [ "${1:-}" = --hero ] && { hero=1; shift; }
 cd "$main"
 rm -f "$out"/*/*.frames.jsonl
 mkdir -p "$out"
-python3 -I "$here/others.py" "$out/others.txt" "$(basename "$BIN")" & others=$!
+python3 -I "$here/others.py" "$out/others.txt" "$out/" & others=$!
 trap 'kill $others 2>/dev/null || true' EXIT
 if [ "${1:-}" = --ultra ]; then
   shift
