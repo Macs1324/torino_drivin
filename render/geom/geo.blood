@@ -31,6 +31,8 @@ pub struct Geo {
     pub meshes: Vec<str>
     pub materials: Vec<str>
     pub lamps: Vec<Lamp>
+    /// Lamps of rooms, which burn at any hour.
+    pub indoors: Vec<Lamp> = []
     /// Lights that shine on monuments. They count at any distance.
     pub floods: Vec<Lamp> = []
     pub static_count: u32 = 0
@@ -145,8 +147,8 @@ fn shift(kind: u32, mut r: [u8], base: [u32; 7]) {
 }
 
 /// Reads every file twice at most: first the tables, to size the buffers, then the sections in pieces of the ring.
-/// `more`, `land` and `people` are further texture packs for sets that `textures` lacks; `stone` goes before all.
-pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: str, people: str, max_side: u32, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Geo needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+/// `more`, `land`, `people` and `places` are further texture packs for sets that `textures` lacks; `stone` goes before all.
+pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: str, people: str, places: str, max_side: u32, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Geo needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
     let files: Vec<Opened> = []
     for s in sources { files.push(open_source(s, GEO_MAGIC)?) }
     let total: [u64; 7] = [0; 7]
@@ -166,6 +168,7 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
     sets.open(more)?
     sets.open(land)?
     sets.open(people)?
+    sets.open(places)?
     for o in files {
         let set_names = text_of(o, 10)?
         let own_names = text_of(o, 9)?
@@ -203,7 +206,7 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
             for k in 0..s.count {
                 let q = k * 32
                 let one = Lamp { pos: math.Vec3.new(contract.pak.f32_at(b, q), contract.pak.f32_at(b, q + 4), contract.pak.f32_at(b, q + 8)), lumens: contract.pak.f32_at(b, q + 12), dir: math.Vec3.new(contract.pak.f32_at(b, q + 16), contract.pak.f32_at(b, q + 20), contract.pak.f32_at(b, q + 24)), kelvin: contract.pak.f32_at(b, q + 28) }
-                if one.dir.length_sq() > 2.0 { r.floods.push(one) } else { r.lamps.push(one) }
+                if one.dir.length_sq() > 2.0 { r.floods.push(one) } else if one.dir.y == -0.1 { r.indoors.push(one) } else { r.lamps.push(one) }
             }
         }
         while r.weight_shift.len() < r.meshes.len() { r.weight_shift.push(0) }
@@ -320,8 +323,10 @@ test "each ground has its own way of laying" {
 /// Turns the set numbers of one GpuMaterial into image slots, and its average colour into a factor.
 fn TextureSets.patch(mut t: TextureSets, mut m: [u8], names: [str], own: str) {
     let class: u32 = if own == "light_red" { 5 } else { if own == "light_green" { 6 } else { if own == "light_amber" { 7 } else { if own == "ground/water" || own == "water" { 8 } else if own == "grove" { 9 } else if own == "canopy" { 10 } else if own == "ground/grass" || own == "hill/grass" || own == "turf" { 11 } else { paving(own) } } } }
+    // What burns in a room burns by day too.
+    if own == "room/lamp" || own == "room/screen" { class = 40 }
     let bare = t.sets.lookup("wear").is_none() || t.sets.lookup("street").is_none()
-    if class > 11 && bare { class = 0 }
+    if class > 11 && class != 40 && bare { class = 0 }
     // What is painted on or let into the road casts no shadow; iron lies over paint, and no cover breaks a rail.
     let flat = own == "street/mark" || own == "street/rail" || own == "street/manhole" || own == "street/drain" || own == "street/patch"
     put(mut m, 44, contract.pak.u32_at(m, 44) | class << 16 | if flat { 32768 } else { 0 })

@@ -31,15 +31,17 @@ void local_meter(uint3 g: SV_GroupID, uint3 id: SV_GroupThreadID, uint i: SV_Gro
     if (i < LOCAL_BINS) rw3d[FX_LOCAL][uint3(g.xy, i)] = float4(sums[i], counts[i], 0, 0) / (256 * 1024.0);
 }
 
-// Some hundred pixels about each place, one bin up and down.
+// Some hundred pixels about each place, one bin up and down: a.x 0 along rows into the second grid, then 1 down columns and across
+// bins back into the first.
 [shader("compute")] [numthreads(4, 4, 4)]
 void local_smooth(uint3 id: SV_DispatchThreadID) {
     int3 size = int3(local_size(pc.f), LOCAL_BINS), p = int3(id);
     if (any(p >= size)) return;
+    bool down = pc.a.x != 0;
     float2 sum = 0;
-    for (int z = -1; z < 2; z++) for (int y = -3; y < 4; y++) for (int x = -3; x < 4; x++) {
-        int3 q = p + int3(x, y, z);
-        if (all(q >= 0) && all(q < size)) sum += tex3d[FX_LOCAL][q].rg * exp(-(x * x + y * y) * 0.18 - z * z * 0.9);
+    for (int z = down ? -1 : 0; z < (down ? 2 : 1); z++) for (int k = -3; k < 4; k++) {
+        int3 q = p + (down ? int3(0, k, z) : int3(k, 0, 0));
+        if (all(q >= 0) && all(q < size)) sum += tex3d[down ? FX_LOCAL + 1 : FX_LOCAL][q].rg * exp(-k * k * 0.18 - z * z * 0.9);
     }
-    rw3d[FX_LOCAL + 1][id] = float4(sum, 0, 0);
+    rw3d[down ? FX_LOCAL : FX_LOCAL + 1][id] = float4(sum, 0, 0);
 }

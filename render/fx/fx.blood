@@ -440,6 +440,9 @@ fn Renderer.local_exposure(mut r: Renderer, from: u32) {
     r.g.image(FX_LOCAL, CS)
     r.g.image(FX_LOCAL + 1, WRITE)
     r.g.dispatch(r.fx.p.local_smooth, 0, [0, 0, 0, 0], tiles(x, 4), tiles(y, 4), LOCAL_BINS / 4)
+    r.g.image(FX_LOCAL + 1, CS)
+    r.g.image(FX_LOCAL, WRITE)
+    r.g.dispatch(r.fx.p.local_smooth, 0, [1, 0, 0, 0], tiles(x, 4), tiles(y, 4), LOCAL_BINS / 4)
 }
 
 /// Returns the lit picture as the lens throws it.
@@ -488,11 +491,11 @@ fn next_share(share: f32, least: f32, gpu_ms: f32, target: f32, mut calm: u32) -
 /// Changes the part of the render targets in use. Every pass takes its size from `FrameData.size`.
 fn Renderer.adapt(mut r: Renderer, s: contract.RenderScene) {
     if r.flags & FLAG_SHAKE_SIZE != 0 && r.full.0 != 0 && r.hold == 0 {
-        r.share = [1.0f32, 0.75, 0.9, 0.66, 0.97][(r.number / 3 % 5).to_u64()]
-        r.size = (scaled(r.full.0, r.share), scaled(r.full.1, r.share))
+        r.set_share([1.0f32, 0.75, 0.9, 0.66, 0.97][(r.number / 3 % 5).to_u64()])
         return
     }
-    if !r.dynamic || r.flags & FLAG_HOLD_SIZE != 0 || r.full.0 == 0 || r.hold > 0 { return }
+    if !r.dynamic || r.flags & FLAG_HOLD_SIZE != 0 { r.set_share(1.0); return }
+    if r.full.0 == 0 || r.hold > 0 { return }
     // The newest number belongs to a picture two or three frames old: let a change show before the next one.
     r.fx.settle = if r.fx.settle > 0 { r.fx.settle - 1 } else { 0 }
     if r.fx.settle > 0 || r.stats.frame == r.fx.measured { return }
@@ -500,12 +503,16 @@ fn Renderer.adapt(mut r: Renderer, s: contract.RenderScene) {
     // One slow picture alone is the desktop or a cut, not the load: two in a row are.
     let ms = std.num.min(r.stats.total, r.fx.before)
     r.fx.before = r.stats.total
-    let next = next_share(r.share, std.num.min(std.num.max(s.quality.scale_min, 0.5f32), 1.0), ms, r.target_ms, mut r.fx.calm)
+    let next = next_share(r.share, least_share(s.quality.scale_min, r.full), ms, r.target_ms, mut r.fx.calm)
     if next == r.share { return }
-    r.share = next
+    r.set_share(next)
     r.fx.settle = 4
     r.fx.before = 0.0
-    r.size = (scaled(r.full.0, next), scaled(r.full.1, next))
+}
+
+fn Renderer.set_share(mut r: Renderer, share: f32) {
+    r.share = share
+    r.size = (scaled(r.full.0, share), scaled(r.full.1, share))
 }
 
 test "the picture shrinks at once and grows slowly" {

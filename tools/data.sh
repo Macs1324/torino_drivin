@@ -48,6 +48,7 @@ step tex_foliage "tools/tex/foliage.py $T" "for k in crown_plane crown_lime crow
 step extras_sound "tools/gen data/raw/gen tests/run/A2 sound" "python3 tools/gen/sound.py; bash tests/run/A2/soundpack.sh" &
 step sound "tests/run/S sound" "bash tests/run/S/lab.sh; bash tests/run/S/pack.sh" &
 all
+step tex_places "tools/tex/places.py $T" "python3 tools/tex/places.py" &
 step tex_masonry "tools/tex/masonry.py $T" "python3 tools/tex/masonry.py" &
 step tex_faces "tools/tex/faces.py tools/tex/draw.py $T data/cooked/torino.world" "for k in gneiss porphyry wear street markings; do python3 tools/tex/faces.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
 all
@@ -55,6 +56,8 @@ step geo_city "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world da
 ( step textures "build/cook-asset data/cooked/tex" "build/cook-asset textures" && step people_tex "build/cook-asset build/people/tex" "build/cook-asset people" &&
   step moves "tools/tex/unpack_glb.py data/raw/assets/m2m" "python3 -I tools/tex/unpack_glb.py build/moves data/raw/assets/m2m/*.glb" &&
   step actors "build/cook-asset data/cooked/tex data/cooked/work/people build/people build/moves cook/asset" "build/cook-asset actors anim" ) &
+step geo_places "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh places data/cooked game/rooms.blood" &
+step places_tex "build/cook-asset build/places/tex" "build/cook-asset places" &
 step geo_land "build/cook-mesh build/land/hill.bin data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh land data/cooked" &
 step land_tex "build/cook-asset build/land/tex" "build/cook-asset land" &
 step mat_tex "build/cook-asset build/mat/tex" "build/cook-asset mat" &

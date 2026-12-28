@@ -168,13 +168,20 @@ void gi_blend(uint3 id: SV_DispatchThreadID) {
     rw2d[pc.a.x][id.xy] = float4(key.z, age, oct_encode(key.n));
 }
 
-// a.x: distance between taps, a.y and a.z: images to read and to write (each with its second one behind it).
+// What `gi_blend` noted of a half-size pixel: the same in one look.
+Key noted(uint2 p) {
+    float4 m = tex2d[pc.a.w][p];
+    Key k = { m.x, oct_decode(m.zw) };
+    return k;
+}
+
+// a.x: distance between taps, a.y and a.z: images to read and to write (each with its second one behind it), a.w: this frame's IMG_KEEP.
 [shader("compute")] [numthreads(8, 8, 1)]
 void gi_clean(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
     uint2 size = half_size(f);
     if (any(id.xy >= size)) return;
-    Key key = key_at(f, id.xy);
+    Key key = noted(id.xy);
     float4 a = tex2d[pc.a.y][id.xy], b = tex2d[pc.a.y + 1][id.xy];
     if (key.z == 0) { rw2d[pc.a.z][id.xy] = a; rw2d[pc.a.z + 1][id.xy] = b; return; }
     float3 rel = rel_at(f, (full_of(f, id.xy) + 0.5) / f.size, f.near / key.z);
@@ -186,7 +193,7 @@ void gi_clean(uint3 id: SV_DispatchThreadID) {
         if (x == 0 && y == 0) continue;
         int2 q = int2(id.xy) + int2(x, y) * gap;
         if (any(q < 0) || any(q >= int2(size))) continue;
-        Key o = key_at(f, uint2(q));
+        Key o = noted(uint2(q));
         if (o.z == 0) continue;
         float3 to = rel_at(f, (full_of(f, uint2(q)) + 0.5) / f.size, f.near / o.z) - rel;
         // Off this pixel's plane, or turned away, it says nothing here.

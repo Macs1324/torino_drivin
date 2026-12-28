@@ -11,6 +11,8 @@ Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh c
 - **People blinked** at the edge of a crowd too big for its room, and moved in coarse steps from 30 m on. Twice the room, a steady edge that fades, finer steps.
 - **Lists of moving shadow parts** were up to 89 % full at default quality; a full one drops parts at random. Now twice to three times as large, and 8192 moving things instead of 4096.
 
+- **Stretches of road went missing on large screens** (3440 x 1440 and 4K at Ultra): what was wider than 2048 pixels was tested for being hidden at its corners only. Four views at 4K are now part of the guard.
+
 `burst` in scripts keeps its pictures without waiting for the GPU. Test switches: 64 no cones, 128 no occlusion, 256 fixed picture size, 512 a size that jumps.
 
 ## 28 December 2026, second machine (Intel Arc Pro B60)

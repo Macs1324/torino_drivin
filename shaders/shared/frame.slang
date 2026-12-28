@@ -19,7 +19,7 @@
 [[vk::binding(2, 0)]] SamplerComparisonState compare[16];
 [[vk::binding(3, 0)]] RaytracingAccelerationStructure tlas[2];
 
-static const uint WRAP_ANISO = 0, CLAMP = 1, POINT_CLAMP = 2, WRAP = 5, SHADOW_BORDER = 15, WRAP_U = 13;
+static const uint WRAP_ANISO = 0, CLAMP = 1, POINT_CLAMP = 2, WRAP = 5, SHADOW_BORDER = 15, WRAP_U = 13, WRAP_SOFT = 14;
 static const float PI = 3.14159265;
 
 // View 0 is the camera, 1 to 5 are the shadow cascades as they are read, 6 is the cascade whose next picture is being drawn, in

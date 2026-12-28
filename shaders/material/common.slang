@@ -113,4 +113,4 @@ float night_of(FrameData* f) { return saturate((0.06 - f.sun_dir.y) * 12); }
 
 float4 tap(uint t, Tap s) { return tex2d[NonUniformResourceIndex(t)].SampleGrad(samplers[WRAP_ANISO], s.uv, s.dx, s.dy); }
 // Masks of wear, see tools/tex/faces.py: cracks, spots, runs, clouds.
-float4 wear(FrameData* f, float2 uv, float2 dx, float2 dy) { return tex2d[NonUniformResourceIndex(fx_of(f).wear)].SampleGrad(samplers[WRAP_ANISO], uv, dx, dy); }
+float4 wear(FrameData* f, float2 uv, float2 dx, float2 dy) { return tex2d[NonUniformResourceIndex(fx_of(f).wear)].SampleGrad(samplers[WRAP_SOFT], uv, dx, dy); }

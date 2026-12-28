@@ -166,11 +166,23 @@ pub fn place_by(w: world.World, x: f32, z: f32) -> Option<math.Vec3> {
             let q = math.Vec3.new(x + a.sin() * r, g.y, z - a.cos() * r)
             if world.lane_near(w, q, math.Vec3 {}) is .Some(l) { if flat_gap(l.pos, q) < 2.6 && (l.pos.y - q.y).abs() < 3.0 { continue } }
             if !walk.fits(w, q, mut walls) || walk.gap(w, q, 0.5, mut walls) < 0.3 { continue }
+            // In the middle of a pillar there is room too, but no way out.
+            if free_way(w, q, open_side(w, q), mut walls) < 2.4 { continue }
             return .Some(q)
         }
         r += 0.5
     }
     .None
+}
+
+/// How far somebody can walk straight on from `p`, up to 5 m. The steps are shorter than any pillar is thick.
+fn free_way(w: world.World, p: math.Vec3, heading: f32, mut walls: Vec<world.Wall>) -> f32 {
+    let free: f32 = 0.0
+    while free < 5.0 {
+        if !walk.fits(w, p.add(walk.ahead(heading).scale(free + 0.25)), mut walls) { break }
+        free += 0.25
+    }
+    free
 }
 
 /// The way somebody at `p` looks: into the open, where the player will come from.
@@ -180,12 +192,7 @@ priv fn open_side(w: world.World, p: math.Vec3) -> f32 {
     let at: f32 = 0.0
     for k in 0..16u32 {
         let h = k.to_f32() * 0.3927
-        let free: f32 = 0.0
-        for d in [1.0f32, 2.0, 3.5, 5.0] {
-            let q = p.add(walk.ahead(h).scale(d))
-            if !walk.fits(w, q, mut walls) { break }
-            free = d
-        }
+        let free = free_way(w, p, h, mut walls)
         if free > best { best = free; at = h }
     }
     at
@@ -235,7 +242,7 @@ fn Sim.story_spots(mut s: Sim, net: traffic.Net) {
     for k in s.life.story.near {
         let f = s.life.story.folk[k.to_u64()]
         let kind = if f.thing { contract.USE_READ } else { contract.USE_TALK }
-        s.life.spots.moving.push(contract.Spot { id: SPOT_PERSON + k, kind, flags: contract.SPOT_ANY_SIDE, name: 1000 + k.to_u16(), at: f.pos.add(math.Vec3.new(0.0, 1.35, 0.0)), reach: if f.thing { 3.2 } else { 2.3 }, arg: k })
+        s.life.spots.moving.push(contract.Spot { id: SPOT_PERSON + k, kind, verb: if f.thing { VERB_LOOK + s.life.story.book.people[k.to_u64()].act } else { 0 }, flags: contract.SPOT_ANY_SIDE, name: 1000 + k.to_u16(), at: f.pos.add(math.Vec3.new(0.0, 1.35, 0.0)), reach: if f.thing { 3.2 } else { 2.3 }, arg: k })
     }
     let n = s.moment()
     if s.life.story.tale.counter(s.life.story.book, n) is .Some(k) {
@@ -342,6 +349,16 @@ fn Story.views(x: Story, tick: u32, mut out: Vec<contract.ActorView>) {
     }
 }
 
+/// Passers-by walk around the people of the stories, and not between two who talk. `me` is the player's place.
+fn Story.block(x: Story, me: math.Vec3, mut out: Vec<traffic.Obstacle>) {
+    for k in x.near {
+        let f = x.folk[k.to_u64()]
+        if !f.on || f.thing || out.len() + 2 > out.cap() { continue }
+        out.push(traffic.Obstacle { pos: f.pos, dir: walk.ahead(f.heading), vel: math.Vec3.ZERO, half_len: 0.3, half_width: 0.3, walks: true })
+        if x.tale.talk.on && x.tale.talk.person == k { out.push(traffic.Obstacle { pos: f.pos.lerp(me, 0.5), dir: walk.ahead(f.heading), vel: math.Vec3.ZERO, half_len: 0.4, half_width: 0.3, walks: true }) }
+    }
+}
+
 @overflow(wrap)
 fn Story.hash(x: Story, h: u64) -> u64 {
     let k = h
@@ -351,13 +368,22 @@ fn Story.hash(x: Story, h: u64) -> u64 {
 }
 
 /// Words with numbers from 1000 to 1999, Italian and English: `Sim.word_of` knows the names of the people and counters.
-fn story_word(id: u16) -> (str, str) { ("", "") }
+fn story_word(id: u16) -> (str, str) {
+    match id {
+        VERB_LOOK => ("Guarda", "Look")
+        1901 => ("Sali", "Go up")
+        1902 => ("Suona", "Ring")
+        _ => ("", "")
+    }
+}
+/// Verbs for things, in the order of `rules.Person.act`.
+const VERB_LOOK: u16 = 1900
 
 /// The name of what is within reach, with the names of the stories.
 pub fn Sim.word_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {
     let w = words_of(q, english)
     let b = s.life.story.book
     if q.name >= 1000 && (q.name - 1000).to_u64() < b.people.len() { return (w.0, b.text(b.people[(q.name - 1000).to_u64()].name, english).to_owned()) }
-    if q.name >= 1500 && (q.name - 1500).to_u64() < b.shops.len() { return (w.0, b.text(b.shops[(q.name - 1500).to_u64()].name, english).to_owned()) }
+    if q.name >= 1500 && q.name < VERB_LOOK && (q.name - 1500).to_u64() < b.shops.len() { return (w.0, b.text(b.shops[(q.name - 1500).to_u64()].name, english).to_owned()) }
     w
 }

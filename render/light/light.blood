@@ -168,42 +168,39 @@ fn Renderer.light_around(mut r: Renderer) {
     let (x, y) = (tiles(w, 8), tiles(h, 8))
     let now = IMG_KEEP + (r.number & 1)
     let old = IMG_KEEP + 1 - (r.number & 1)
+    let picture = IMG_HISTORY + 1 - (r.number & 1)
+    // Three passes that write nothing the others read run side by side: while rays are under way the card has room for occlusion.
     r.g.begin(SCOPE_GI)
     for i in [IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_PROBE_LIGHT, IMG_PROBE_DEPTH, IMG_SKYVIEW, IMG_SHADOW] { r.g.image(i, CS) }
-    for b in [BUF_PROBES, BUF_GRID, BUF_SKY] { r.g.buffer(b, READ) }
+    for b in [BUF_PROBES, BUF_GRID, BUF_SKY, BUF_EXPOSURE] { r.g.buffer(b, READ) }
     r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
-    r.g.image(IMG_GI_RAW, WRITE)
-    r.g.image(IMG_GI_RAW2, WRITE)
+    if r.history { r.g.image(picture, CS) }
+    for i in [IMG_GI_RAW, IMG_GI_RAW2, IMG_AO_RAW, IMG_MIRROR_RAW, IMG_MIRROR_AT] { r.g.image(i, WRITE) }
     r.g.dispatch(p.gather, 0, [0, 0, 0, 0], if ray_level(r.quality.gi, r.size) >= 3 { x } else { tiles((w + 1) / 2, 8) }, y, 1)
+    // What smooth surfaces show. The last picture still holds its colours.
+    r.g.dispatch(p.mirror, 0, [if r.history { picture } else { 0 }, 0, 0, 0], x, y, 1)
+    r.g.dispatch(r.p.ao, 0, [0, 0, 0, 0], x, y, 1)
     r.g.end()
 
     r.g.begin(SCOPE_GI_CLEAN)
-    for i in [IMG_GI_RAW, IMG_GI_RAW2, IMG_MOTION] { r.g.image(i, CS) }
+    for i in [IMG_GI_RAW, IMG_GI_RAW2, IMG_MOTION, IMG_AO_RAW] { r.g.image(i, CS) }
     if r.history { for i in [old, IMG_GI_OLD, IMG_GI_OLD2] { r.g.image(i, CS) } }
-    for i in [now, IMG_GI_A, IMG_GI_A2] { r.g.image(i, WRITE) }
+    for i in [now, IMG_GI_A, IMG_GI_A2, IMG_AO] { r.g.image(i, WRITE) }
     r.g.dispatch(p.blend, 0, [now, old, 0, 0], x, y, 1)
+    r.g.dispatch(r.p.ao_blur, 0, [0, 0, 0, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1)
     // The first round is also what the next frame starts from.
+    r.g.image(now, CS)
     for (gap, from, to) in [(1u32, IMG_GI_A, IMG_GI_OLD), (2, IMG_GI_OLD, IMG_GI_A), (4, IMG_GI_A, IMG_GI_B), (8, IMG_GI_B, IMG_GI_A), (3, IMG_GI_A, IMG_GI_B)] {
         r.g.image(from, CS)
         r.g.image(from + 1, CS)
         r.g.image(to, WRITE)
         r.g.image(to + 1, WRITE)
-        r.g.dispatch(p.clean, 0, [gap, from, to, 0], x, y, 1)
+        r.g.dispatch(p.clean, 0, [gap, from, to, now], x, y, 1)
     }
     r.g.end()
 
-    // What smooth surfaces show. The last picture still holds its colours.
     let held = IMG_MIRROR + (r.number & 1)
     let before = IMG_MIRROR + 1 - (r.number & 1)
-    let picture = IMG_HISTORY + 1 - (r.number & 1)
-    r.g.begin(SCOPE_MIRROR)
-    r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
-    if r.history { r.g.image(picture, CS) }
-    r.g.buffer(BUF_EXPOSURE, READ)
-    r.g.image(IMG_MIRROR_RAW, WRITE)
-    r.g.image(IMG_MIRROR_AT, WRITE)
-    r.g.dispatch(p.mirror, 0, [if r.history { picture } else { 0 }, 0, 0, 0], x, y, 1)
-    r.g.end()
     r.g.begin(SCOPE_MIRROR_CLEAN)
     for i in [IMG_MIRROR_RAW, IMG_MIRROR_AT, now] { r.g.image(i, CS) }
     if r.history { r.g.image(before, CS) }

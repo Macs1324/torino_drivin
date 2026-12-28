@@ -1,0 +1,469 @@
+/// What stands in the rooms: tables, chairs, benches, lamps, bottles, books and cups. Each stands on y = 0 (what hangs, hangs from it),
+/// looks along +z and comes at the detail `d`, 0 near and 2 far.
+namespace cook.mesh
+
+pub const SETS: [str; 24] = ["table", "chair", "bench", "chandelier", "sconce", "coffee", "bicerin", "bottles", "books", "stool", "pendant", "barber_chair", "bed", "desk", "armchair", "jars", "lamp", "stove", "easel", "crates", "cabinet", "clock", "coat_stand", "chandelier_great"]
+
+pub fn set_part(name: str, d: u64) -> Build {
+    match name {
+        "table" => cafe_table(d)
+        "chair" => bent_chair(d)
+        "bench" => tufted_bench(d)
+        "chandelier" => chandelier(0.55, 8, d)
+        "chandelier_great" => chandelier(1.15, 14, d)
+        "sconce" => sconce(d)
+        "coffee" => coffee_cup(d)
+        "bicerin" => bicerin_glass(d)
+        "bottles" => bottle_row(d)
+        "books" => book_case(d)
+        "stool" => stool(d)
+        "pendant" => pendant(d)
+        "barber_chair" => barber_chair(d)
+        "bed" => bed(d)
+        "desk" => desk(d)
+        "armchair" => armchair(d)
+        "jars" => jar_row(d)
+        "lamp" => table_lamp(d)
+        "stove" => stove(d)
+        "easel" => easel(d)
+        "crates" => crates(d)
+        "cabinet" => cabinet(d)
+        "clock" => wall_clock(d)
+        "coat_stand" => coat_stand(d)
+        _ => Build {}
+    }
+}
+
+priv fn seg(n: u64, d: u64) -> u64 { std.num.max(n >> d.to_u32(), 5u64) }
+
+/// A soft line through all of `p`, `k` steps from one to the next (Catmull and Rom).
+priv fn flowing(p: [math.Vec3], k: u64) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..p.len() - 1 {
+        let (a, b, c, d) = (p[if i == 0 { 0 } else { i - 1 }], p[i], p[i + 1], p[std.num.min(i + 2, p.len() - 1)])
+        for j in 0..k {
+            let t = j.to_f32() / k.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            out.push(b.scale(2.0).add(c.sub(a).scale(t)).add(a.scale(2.0).sub(b.scale(5.0)).add(c.scale(4.0)).sub(d).scale(t2)).add(b.scale(3.0).sub(a).sub(c.scale(3.0)).add(d).scale(t3)).scale(0.5))
+        }
+    }
+    out.push(p[p.len() - 1])
+    out
+}
+
+/// Turns a profile about an upright axis at (x, z), from `y`.
+pub fn Build.turn_at(mut b: Build, mat: u16, x: f32, y: f32, z: f32, q: [math.Vec2], n: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(move_to(x, y, z))
+    b.lathe(mat, q, n, false)
+    b.xf = keep
+}
+
+/// Round marble on a cast foot with three claws, 0.66 m across and 0.74 m high.
+priv fn cafe_table(d: u64) -> Build {
+    let b = Build {}
+    let n = seg(36, d)
+    b.lathe(R_WHITE, [v2(0.0, 0.715), v2(0.315, 0.715), v2(0.33, 0.722), v2(0.33, 0.736), v2(0.324, 0.742), v2(0.0, 0.742)], n, false)
+    b.lathe(R_BRASS, [v2(0.318, 0.700), v2(0.334, 0.702), v2(0.334, 0.7215), v2(0.318, 0.7215)], n, false)
+    b.lathe(R_IRON, [v2(0.055, 0.06), v2(0.045, 0.12), v2(0.022, 0.2), v2(0.018, 0.34), v2(0.032, 0.40), v2(0.018, 0.46), v2(0.02, 0.62), v2(0.09, 0.70), v2(0.10, 0.714)], seg(14, d), false)
+    for i in 0..3 {
+        let a = i.to_f32() * std.f32.TAU / 3.0
+        let (s, c) = a.sin_cos()
+        let q: Vec<math.Vec3> = [v3(c * r, y, s * r) for (r, y) in [(0.02f32, 0.14f32), (0.10, 0.13), (0.18, 0.055), (0.25, 0.018)]]
+        b.tube(R_IRON, q, [0.022, 0.02, 0.017, 0.018], seg(8, d))
+    }
+    b
+}
+
+priv fn hoop(rx: f32, y0: f32, top: f32, n: u64) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..=n { let a = std.f32.PI * i.to_f32() / n.to_f32(); let y = y0 + (top - y0) * a.sin().max(0.0).pow(0.7); out.push(v3(rx * a.cos(), y, -0.2 - (y - 0.68) * 0.2)) }
+    out
+}
+
+/// Bent beech with a round seat at 0.47 m. The back is towards -z.
+priv fn bent_chair(d: u64) -> Build {
+    let b = Build {}
+    let (m, k) = (R_WALNUT, seg(8, d))
+    b.lathe(m, [v2(0.0, 0.448), v2(0.195, 0.448), v2(0.205, 0.458), v2(0.2, 0.47), v2(0.17, 0.472)], seg(28, d), false)
+    b.lathe(R_CHERRY, [v2(0.17, 0.472), v2(0.10, 0.465), v2(0.0, 0.463)], seg(28, d), false)
+    for s in [-1.0f32, 1.0] {
+        b.tube(m, [v3(s * 0.15, 0.45, 0.13), v3(s * 0.17, 0.2, 0.155), v3(s * 0.185, 0.0, 0.175)], [0.017, 0.014, 0.011], k)
+        b.tube(m, [v3(s * 0.2, 0.0, -0.225), v3(s * 0.175, 0.25, -0.185), v3(s * 0.165, 0.46, -0.165), v3(s * 0.175, 0.68, -0.20)], [0.012, 0.015, 0.016, 0.015], k)
+    }
+    // The hoop of the back and a smaller one inside it.
+    b.tube(m, hoop(0.175, 0.68, 0.90, seg(14, d)), [0.015], k)
+    if d < 2 { b.tube(m, hoop(0.10, 0.5, 0.80, seg(14, d)), [0.009], k) }
+    if d < 2 { b.turn_at(m, 0.0, 0.0, 0.0, [v2(0.165, 0.245), v2(0.172, 0.25), v2(0.165, 0.258), v2(0.158, 0.25), v2(0.165, 0.245)], seg(24, d)) }
+    b
+}
+
+/// A metre of buttoned leather bench against a wall behind it (-z), seat at 0.47 m, back to 1.04 m. Joins its like at both ends.
+priv fn tufted_bench(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(R_WALNUT, v3(-0.5, 0.0, 0.0), v3(0.5, 0.30, 0.49), F_BACK | F_BOTTOM)
+    b.cuboid(R_BLACK, v3(-0.5, 0.0, 0.0), v3(0.5, 0.08, 0.50), F_BACK | F_BOTTOM)
+    b.cuboid(R_WALNUT, v3(-0.5, 1.04, 0.0), v3(0.5, 1.10, 0.13), F_BACK)
+    let (nu, nv): (u64, u64) = if d == 0 { (32, 14) } else if d == 1 { (12, 5) } else { (1, 3) }
+    // Seat: a roll at the front edge.
+    b.sheet(R_LEATHER, nu, nv) { s, t =>
+        let a = t * 1.25
+        let puff = if d < 2 { 0.012 * (1.0 - ((s * 2.0).fract() * 2.0 - 1.0).abs().pow(6.0)) } else { 0.008 }
+        if a < 0.32 { let g = a / 0.32 * std.f32.HALF_PI; v3(s - 0.5, 0.36 + 0.095 * g.sin() + puff * g.sin(), 0.455 + 0.05 * g.cos()) } else { v3(s - 0.5, 0.455 + puff - 0.012 * ((a - 0.32) / 0.93), 0.455 - 0.36 * (a - 0.32) / 0.93) }
+    }
+    b.quad(R_LEATHER, v3(-0.5, 0.29, 0.505), v3(0.5, 0.29, 0.505), v3(0.5, 0.36, 0.505), v3(-0.5, 0.36, 0.505))
+    // Back: buttons pull the leather into lozenges.
+    b.sheet(R_LEATHER, nu, if d == 0 { 20 } else { nv }) { s, t =>
+        let (u, v) = (s * 5.0, t * 3.0)
+        let e = ((u + v).fract() - 0.5).abs().min(0.5) * ((u - v + 8.0).fract() - 0.5).abs() * 4.0
+        let edge = (t * 8.0).min(1.0).min((1.0 - t) * 10.0).max(0.0).sqrt()
+        v3(s - 0.5, 0.45 + 0.59 * t, 0.045 + edge * (0.045 + (if d < 2 { 0.03 * (1.0 - e) } else { 0.015 })) + 0.035 * (1.0 - t))
+    }
+    if d == 0 { for j in 0..3 { for i in 0..5 {
+        let x = (i.to_f32() + (if j % 2 == 0 { 0.5 } else { 0.0 })) / 5.0 - 0.5
+        let y = 0.45 + 0.59 * (j.to_f32() + 0.5) / 3.0
+        if x > -0.49 { b.boss(R_BRASS, 6, x, y, 0.012, 0.012, 0.085 + 0.035 * (1.0 - (y - 0.45) / 0.59)) }
+    } } }
+    b
+}
+
+/// A place on arm (c, s) of a chandelier, in shares of its reach.
+priv fn spoke(c: f32, s: f32, reach: f32, base: f32, q: f32, y: f32) -> math.Vec3 { v3(c * reach * q, base + y * reach, s * reach * q) }
+
+priv fn drop_of(mut b: Build, x: f32, y: f32, z: f32, h: f32) {
+    b.turn_at(R_CRYSTAL, x, y - h, z, [v2(0.0, 0.0), v2(h * 0.32, h * 0.3), v2(h * 0.1, h * 0.85), v2(0.0, h)], 5)
+}
+
+/// Gilt bronze with crystal drops, hanging from the ceiling at y = 0; `r` to the outer candles, `arms` of them below and half above.
+priv fn chandelier(r: f32, arms: u64, d: u64) -> Build {
+    let b = Build {}
+    let drop = r * 2.2
+    b.lathe(R_GILT, [v2(0.0, -drop - r * 0.5), v2(r * 0.05, -drop - r * 0.44), v2(r * 0.03, -drop - r * 0.38), v2(r * 0.16, -drop - r * 0.25), v2(r * 0.18, -drop - r * 0.12), v2(r * 0.06, -drop), v2(r * 0.045, -drop + r * 0.25), v2(r * 0.12, -drop + r * 0.42), v2(r * 0.04, -drop + r * 0.6), v2(r * 0.03, -drop + r * 0.95), v2(r * 0.07, -drop + r * 1.05), v2(0.012, -drop + r * 1.15), v2(0.012, -0.05), v2(0.07, -0.03), v2(0.08, 0.0)], seg(18, d), false)
+    for tier in 0..2u64 {
+        let (n, reach, base): (u64, f32, f32) = if tier == 0 { (arms, r, -drop - r * 0.1) } else { (arms / 2, r * 0.58, -drop + r * 0.42) }
+        let last = v3(0.0, 0.0, 0.0)
+        for i in 0..=n {
+            let a = (i.to_f32() + tier.to_f32() * 0.5) * std.f32.TAU / n.to_f32()
+            let (s, c) = a.sin_cos()
+            let cup = spoke(c, s, reach, base, 1.0, 0.16)
+            if i < n {
+                b.tube(R_GILT, flowing([spoke(c, s, reach, base, 0.10, 0.02), spoke(c, s, reach, base, 0.35, -0.13), spoke(c, s, reach, base, 0.66, -0.17), spoke(c, s, reach, base, 0.92, -0.05), spoke(c, s, reach, base, 1.0, 0.12)], if d == 0 { 4 } else { 1 }), [r * 0.017], seg(6, d))
+                if d < 2 { b.tube(R_GILT, flowing([spoke(c, s, reach, base, 0.42, -0.14), spoke(c, s, reach, base, 0.52, 0.02), spoke(c, s, reach, base, 0.42, 0.10), spoke(c, s, reach, base, 0.34, 0.02)], if d == 0 { 4 } else { 1 }), [r * 0.010], 4) }
+                b.turn_at(R_GILT, cup.x, cup.y - 0.03, cup.z, [v2(0.008, 0.0), v2(0.034, 0.018), v2(0.036, 0.024), v2(0.012, 0.024)], seg(10, d))
+                b.turn_at(R_IVORY, cup.x, cup.y - 0.005, cup.z, [v2(0.011, 0.0), v2(0.011, 0.085)], seg(8, d))
+                b.turn_at(R_LAMP, cup.x, cup.y + 0.08, cup.z, [v2(0.0, 0.0), v2(0.013, 0.012), v2(0.015, 0.024), v2(0.006, 0.05), v2(0.0, 0.062)], seg(8, d))
+                if d < 2 { for k in 0..3 { let g = k.to_f32() * 2.1 + a; drop_of(mut b, cup.x + 0.032 * g.cos(), cup.y - 0.012, cup.z + 0.032 * g.sin(), 0.05) } }
+            }
+            // Chains of beads sag from cup to cup.
+            if i > 0 && d < 2 {
+                let beads: u64 = if d == 0 { 9 } else { 5 }
+                for k in 1..beads { let t = k.to_f32() / beads.to_f32(); let q = last.lerp(cup, t); let y = q.y - 0.03 - reach * 0.30 * 4.0 * t * (1.0 - t) * 0.5; drop_of(mut b, q.x, y, q.z, 0.026) }
+            }
+            last = cup
+        }
+    }
+    if d < 2 { drop_of(mut b, 0.0, -drop - r * 0.5, 0.0, 0.09) }
+    b
+}
+
+/// Two candle arms on a gilt plate; the wall is at z = 0, the plate's middle at y = 0.
+priv fn sconce(d: u64) -> Build {
+    let b = Build {}
+    b.boss(R_GILT, seg(12, d), 0.0, 0.0, 0.055, 0.14, 0.035)
+    for s in [-1.0f32, 1.0] {
+        b.tube(R_GILT, flowing([v3(0.0, -0.04, 0.02), v3(s * 0.05, -0.08, 0.09), v3(s * 0.12, -0.05, 0.13), v3(s * 0.13, 0.0, 0.13)], if d == 0 { 4 } else { 1 }), [0.009], seg(8, d))
+        b.turn_at(R_GILT, s * 0.13, 0.0, 0.13, [v2(0.006, -0.01), v2(0.03, 0.005), v2(0.01, 0.008)], seg(10, d))
+        b.turn_at(R_IVORY, s * 0.13, 0.0, 0.13, [v2(0.011, 0.0), v2(0.011, 0.075)], seg(8, d))
+        b.turn_at(R_LAMP, s * 0.13, 0.072, 0.13, [v2(0.0, 0.0), v2(0.013, 0.012), v2(0.015, 0.024), v2(0.006, 0.05), v2(0.0, 0.062)], seg(8, d))
+        if d == 0 { for k in 0..3 { let g = k.to_f32() * 2.1; drop_of(mut b, s * 0.13 + 0.026 * g.cos(), 0.002, 0.13 + 0.026 * g.sin(), 0.045) } }
+    }
+    b
+}
+
+/// An espresso on its saucer with a spoon.
+priv fn coffee_cup(d: u64) -> Build {
+    let b = Build {}
+    let n = seg(20, d)
+    b.lathe(R_PORCELAIN, [v2(0.0, 0.002), v2(0.035, 0.002), v2(0.06, 0.012), v2(0.0605, 0.014), v2(0.034, 0.0065), v2(0.0, 0.006)], n, false)
+    b.lathe(R_PORCELAIN, [v2(0.0, 0.007), v2(0.02, 0.007), v2(0.031, 0.026), v2(0.034, 0.055), v2(0.0318, 0.055), v2(0.0295, 0.046)], n, false)
+    b.lathe(R_COFFEE, [v2(0.0296, 0.0462), v2(0.0, 0.0466)], n, false)
+    if d < 2 {
+        b.tube(R_PORCELAIN, [v3(0.031, 0.045, 0.0), v3(0.047, 0.044, 0.0), v3(0.048, 0.030, 0.0), v3(0.029, 0.024, 0.0)], [0.003], 5)
+        b.tube(R_SILVER, [v3(-0.044, 0.0145, -0.03), v3(-0.040, 0.013, 0.025), v3(-0.038, 0.012, 0.045)], [0.0016, 0.0016, 0.006], 5)
+    }
+    b
+}
+
+/// Coffee, chocolate and cream in a stemmed glass on a small plate with a biscuit.
+priv fn bicerin_glass(d: u64) -> Build {
+    let b = Build {}
+    let n = seg(20, d)
+    b.lathe(R_PORCELAIN, [v2(0.0, 0.002), v2(0.045, 0.002), v2(0.075, 0.012), v2(0.0755, 0.014), v2(0.044, 0.0065), v2(0.0, 0.006)], n, false)
+    b.lathe(R_PANE, [v2(0.028, 0.007), v2(0.006, 0.012), v2(0.006, 0.026), v2(0.026, 0.036), v2(0.036, 0.075), v2(0.037, 0.105)], n, false)
+    b.lathe(R_CHOCOLATE, [v2(0.0, 0.034), v2(0.024, 0.038), v2(0.0335, 0.074), v2(0.034, 0.078)], n, false)
+    b.lathe(R_CREAM, [v2(0.034, 0.078), v2(0.0355, 0.100), v2(0.028, 0.107), v2(0.0, 0.109)], n, false)
+    if d < 2 { b.cuboid(R_CHERRY, v3(0.042, 0.012, -0.022), v3(0.062, 0.02, 0.022), F_BOTTOM) }
+    b
+}
+
+/// The profile of bottle `k`: height and shoulder differ.
+priv fn bottle(mut b: Build, x: f32, y: f32, z: f32, k: u32, d: u64) {
+    let (h, r) = ([0.30f32, 0.27, 0.32, 0.24][(k % 4).to_u64()], [0.037f32, 0.042, 0.034, 0.046][(k % 4).to_u64()])
+    let mat = [R_BOTTLE, R_AMBER, R_BOTTLE, R_CRYSTAL][(k / 4 % 4).to_u64()]
+    let n = seg(12, d)
+    b.turn_at(mat, x, y, z, [v2(r * 0.9, 0.0), v2(r, 0.008), v2(r, h * 0.56), v2(r * 0.84, h * 0.64), v2(0.014, h * 0.76), v2(0.0135, h * 0.90)], n)
+    b.turn_at([R_BLACK, R_GILT, R_RED, R_SILVER][(k / 16 % 4).to_u64()], x, y, z, [v2(0.0155, h * 0.88), v2(0.0155, h), v2(0.0, h)], n)
+    let (u, v) = ((k * 7 % 16 % 4).to_f32() * 0.25, (k * 7 % 16 / 4).to_f32() * 0.25)
+    let steps: u64 = if d == 0 { 6 } else { 2 }
+    let half: f32 = 1.05
+    for i in 0..steps {
+        let (t0, t1) = (i.to_f32() / steps.to_f32(), (i + 1).to_f32() / steps.to_f32())
+        let (a0, a1) = (half * (2.0 * t0 - 1.0), half * (2.0 * t1 - 1.0))
+        let q = r + 0.0008
+        b.painted(R_LABELS, [v3(x + q * a0.sin(), y + h * 0.14, z + q * a0.cos()), v3(x + q * a1.sin(), y + h * 0.14, z + q * a1.cos()), v3(x + q * a1.sin(), y + h * 0.48, z + q * a1.cos()), v3(x + q * a0.sin(), y + h * 0.48, z + q * a0.cos())], [u + 0.25 * t0, v, u + 0.25 * t1, v + 0.25])
+    }
+}
+
+/// A metre of bottles side by side.
+priv fn bottle_row(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..10u32 { let h = dice(71, i, 2); bottle(mut b, -0.45 + 0.1 * i.to_f32(), 0.0, ((h >> 8 & 7).to_f32() - 3.5) * 0.004, h >> 12, d) }
+    b
+}
+
+/// A case of old books, 1 m wide, 2.4 m high and 0.32 m deep, back to the wall. The photograph shows six shelves; each comes forward by itself.
+priv fn book_case(d: u64) -> Build {
+    let b = Build {}
+    let (h, dp) = (2.4f32, 0.32f32)
+    b.cuboid(R_WALNUT, v3(-0.5, 0.0, 0.0), v3(0.5, 0.12, dp), F_BACK | F_BOTTOM)
+    b.cuboid(R_WALNUT, v3(-0.5, h - 0.10, 0.0), v3(0.5, h, dp), F_BACK)
+    for s in [-1.0f32, 1.0] { b.cuboid(R_WALNUT, v3(if s < 0.0 { -0.5 } else { 0.465 }, 0.12, 0.0), v3(if s < 0.0 { -0.465 } else { 0.5 }, h - 0.10, dp), F_BACK | F_TOP | F_BOTTOM) }
+    if d < 2 { b.hood(R_WALNUT, -0.5, 0.5, h - 0.06, dp, [v2(0.0, 0.0), v2(0.02, 0.01), v2(0.045, 0.05), v2(0.05, 0.06)]) }
+    let cut: [f32; 7] = [0.0, 0.168, 0.335, 0.502, 0.668, 0.834, 1.0]
+    for i in 0..6u64 {
+        let (y0, y1) = (0.12 + (h - 0.22) * (5 - i).to_f32() / 6.0, 0.12 + (h - 0.22) * (6 - i).to_f32() / 6.0)
+        b.cuboid(R_WALNUT, v3(-0.465, y0, 0.02), v3(0.465, y0 + 0.022, dp - 0.01), F_BACK | F_LEFT | F_RIGHT)
+        // Blocks of books, some pushed further in.
+        for k in 0..(if d == 0 { 6u64 } else { 2u64 }) {
+            let n = if d == 0 { 6.0f32 } else { 2.0 }
+            let (t0, t1) = (k.to_f32() / n, (k + 1).to_f32() / n)
+            let z = dp - 0.05 - 0.03 * (dice(i.to_u32(), k.to_u32(), 9) % 3).to_f32()
+            let (x0, x1) = (-0.465 + 0.93 * t0, -0.465 + 0.93 * t1)
+            b.painted(R_BOOKS, [v3(x0, y0 + 0.022, z), v3(x1, y0 + 0.022, z), v3(x1, y1 - 0.045, z), v3(x0, y1 - 0.045, z)], [t0, cut[i] + 0.012, t1, cut[i + 1] - 0.022])
+            b.quad(R_PAPER, v3(x0, y1 - 0.046, z), v3(x1, y1 - 0.046, z), v3(x1, y1 - 0.046, 0.05), v3(x0, y1 - 0.046, 0.05))
+        }
+    }
+    b.quad(R_BLACK, v3(-0.465, 0.12, 0.02), v3(0.465, 0.12, 0.02), v3(0.465, h - 0.1, 0.02), v3(-0.465, h - 0.1, 0.02))
+    b
+}
+
+priv fn stool(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(R_LEATHER, [v2(0.0, 0.70), v2(0.17, 0.70), v2(0.185, 0.72), v2(0.18, 0.755), v2(0.0, 0.765)], seg(24, d), false)
+    b.lathe(R_BRASS, [v2(0.186, 0.695), v2(0.19, 0.705), v2(0.186, 0.716)], seg(24, d), false)
+    b.lathe(R_BRASS, [v2(0.19, 0.0), v2(0.19, 0.012), v2(0.05, 0.035), v2(0.028, 0.06), v2(0.026, 0.70)], seg(20, d), false)
+    b.turn_at(R_BRASS, 0.0, 0.25, 0.0, [v2(0.15, -0.01), v2(0.16, 0.0), v2(0.15, 0.01), v2(0.14, 0.0), v2(0.15, -0.01)], seg(24, d))
+    b
+}
+
+/// An opal globe on a brass rod, hanging from y = 0 to -1.1 m.
+priv fn pendant(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(R_BRASS, [v2(0.045, -0.90), v2(0.05, -0.88), v2(0.012, -0.85), v2(0.008, -0.84), v2(0.008, -0.03), v2(0.05, -0.015), v2(0.055, 0.0)], seg(14, d), false)
+    let q: Vec<math.Vec2> = []
+    for i in 0..=8 { let a = -std.f32.HALF_PI + std.f32.PI * 0.9 * i.to_f32() / 8.0; q.push(v2(0.125 * a.cos(), -1.005 + 0.12 * a.sin())) }
+    b.lathe(R_LAMP, q, seg(20, d), false)
+    b
+}
+
+priv fn table_lamp(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(R_BRASS, [v2(0.09, 0.0), v2(0.088, 0.014), v2(0.03, 0.03), v2(0.014, 0.06), v2(0.022, 0.16), v2(0.010, 0.2), v2(0.010, 0.33)], seg(16, d), false)
+    b.lathe(R_GREEN, [v2(0.15, 0.30), v2(0.11, 0.375), v2(0.03, 0.41), v2(0.0, 0.41)], seg(20, d), false)
+    b.lathe(R_LAMP, [v2(0.0, 0.30), v2(0.03, 0.31), v2(0.03, 0.35), v2(0.0, 0.36)], seg(8, d), false)
+    b
+}
+
+/// Chrome and red leather on a pump foot.
+priv fn barber_chair(d: u64) -> Build {
+    let b = Build {}
+    let n = seg(24, d)
+    b.lathe(R_SILVER, [v2(0.30, 0.0), v2(0.30, 0.02), v2(0.12, 0.05), v2(0.07, 0.08), v2(0.06, 0.38)], n, false)
+    b.cuboid(R_LEATHER, v3(-0.27, 0.42, -0.24), v3(0.27, 0.54, 0.28), 0)
+    b.cuboid(R_IRON, v3(-0.25, 0.37, -0.22), v3(0.25, 0.42, 0.26), F_TOP)
+    let keep = b.xf
+    b.xf = keep.mul(move_to(0.0, 0.52, -0.24)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.22), v3(0.0, 0.0, 0.0)))
+    b.cuboid(R_LEATHER, v3(-0.26, 0.0, -0.10), v3(0.26, 0.60, 0.0), 0)
+    b.cuboid(R_LEATHER, v3(-0.14, 0.66, -0.09), v3(0.14, 0.84, -0.01), 0)
+    for s in [-0.07f32, 0.07] { b.tube(R_SILVER, [v3(s, 0.58, -0.05), v3(s, 0.70, -0.05)], [0.009], 6) }
+    b.xf = keep
+    for s in [-1.0f32, 1.0] {
+        b.tube(R_SILVER, [v3(s * 0.31, 0.45, -0.2), v3(s * 0.31, 0.72, -0.2), v3(s * 0.31, 0.74, 0.18), v3(s * 0.31, 0.5, 0.24)], [0.014], seg(8, d))
+        b.cuboid(R_LEATHER, v3(s * 0.31 - 0.035, 0.74, -0.18), v3(s * 0.31 + 0.035, 0.785, 0.16), 0)
+        b.tube(R_SILVER, [v3(s * 0.18, 0.40, 0.26), v3(s * 0.17, 0.16, 0.50)], [0.012], 6)
+    }
+    b.cuboid(R_SILVER, v3(-0.2, 0.13, 0.42), v3(0.2, 0.16, 0.60), 0)
+    b
+}
+
+/// An iron bed with a white quilt, head to the wall at -z, 1.4 by 2.0 m.
+priv fn bed(d: u64) -> Build {
+    let b = Build {}
+    for (z, h) in [(-0.96f32, 1.15f32), (0.96, 0.75)] {
+        for s in [-1.0f32, 1.0] { b.tube(R_IRON, [v3(s * 0.7, 0.0, z), v3(s * 0.7, h, z)], [0.018], seg(8, d)); b.turn_at(R_BRASS, s * 0.7, h, z, [v2(0.0, 0.0), v2(0.028, 0.02), v2(0.028, 0.04), v2(0.0, 0.06)], seg(10, d)) }
+        b.tube(R_IRON, [v3(-0.7, h - 0.05, z), v3(0.0, h + 0.10, z), v3(0.7, h - 0.05, z)], [0.013], 6)
+        b.tube(R_IRON, [v3(-0.7, 0.42, z), v3(0.7, 0.42, z)], [0.013], 6)
+        if d < 2 { for i in 1..9 { let x = -0.7 + 1.4 * i.to_f32() / 9.0; b.tube(R_IRON, [v3(x, 0.42, z), v3(x, h - 0.03 + 0.11 * (1.0 - (x / 0.7) * (x / 0.7)), z)], [0.007], 5) } }
+    }
+    b.cuboid(R_WALNUT, v3(-0.68, 0.26, -0.94), v3(0.68, 0.34, 0.94), 0)
+    let (nu, nv): (u64, u64) = if d == 0 { (24, 24) } else { (8, 8) }
+    b.sheet(R_LINEN, nu, nv) { s, t =>
+        let (x, z) = ((s - 0.5) * 1.62, 0.98 - 1.90 * t)
+        let over = ((x.abs() - 0.66) / 0.15).clamp(0.0, 1.0)
+        v3(x.clamp(-0.72, 0.72), 0.56 + 0.012 * (x * 9.0 + z * 3.0).sin() * (z * 7.0).cos() - 0.26 * over * over, z)
+    }
+    for s in [-1.0f32, 1.0] { b.sheet(R_LINEN, 10, 8) { u, t => let (p, q) = (u * 2.0 - 1.0, t * 2.0 - 1.0); v3(s * 0.34 + 0.30 * p, 0.56 + 0.13 * ((1.0 - p.abs().pow(4.0)) * (1.0 - q.abs().pow(4.0))).max(0.0).sqrt(), -0.74 - 0.19 * q) } }
+    b
+}
+
+priv fn legs(mut b: Build, mat: u16, w: f32, dp: f32, h: f32, r: f32) {
+    for x in [-1.0f32, 1.0] { for z in [-1.0f32, 1.0] { b.cuboid(mat, v3(x * w - r, 0.0, z * dp - r), v3(x * w + r, h, z * dp + r), F_BOTTOM | F_TOP) } }
+}
+
+priv fn desk(d: u64) -> Build {
+    let b = Build {}
+    legs(mut b, R_CHERRY, 0.64, 0.29, 0.72, 0.025)
+    b.cuboid(R_CHERRY, v3(-0.7, 0.72, -0.35), v3(0.7, 0.755, 0.35), 0)
+    b.cuboid(R_CHERRY, v3(-0.64, 0.60, -0.29), v3(0.64, 0.72, 0.29), F_TOP)
+    if d < 2 {
+        for x in [-0.32f32, 0.32] { b.slab(R_WALNUT, v3(x - 0.27, 0.615, 0.29), v3(x + 0.27, 0.71, 0.305), 0.006); b.boss(R_BRASS, 8, x, 0.662, 0.014, 0.014, 0.325) }
+        for i in 0..5u32 { let h = dice(5, i, 1); let t = 0.755 + 0.028 * i.to_f32(); b.cuboid([R_RED, R_GREEN, R_WALNUT, R_BLACK, R_CREAM][i.to_u64()], v3(-0.6 + 0.01 * (h % 3).to_f32(), t, -0.2), v3(-0.38 + 0.01 * (h % 5).to_f32(), t + 0.027, 0.10), F_BOTTOM) }
+        b.cuboid(R_PAPER, v3(-0.12, 0.7555, -0.08), v3(0.09, 0.7575, 0.21), F_BOTTOM)
+    }
+    b
+}
+
+priv fn armchair(d: u64) -> Build {
+    let b = Build {}
+    for s in [-1.0f32, 1.0] {
+        b.cuboid(R_VELVET, v3(s * 0.36 - 0.08, 0.10, -0.34), v3(s * 0.36 + 0.08, 0.58, 0.34), F_BOTTOM)
+        let arm: Vec<math.Vec2> = [v2(0.085 * (std.f32.PI * i.to_f32() / 8.0).cos(), 0.085 * (std.f32.PI * i.to_f32() / 8.0).sin()) for i in 0..=8u64]
+        let path: Vec<math.Vec3> = [v3(s * 0.36, 0.58, -0.34), v3(s * 0.36, 0.58, 0.34)]
+        b.run(R_VELVET, path, math.Vec3.Y, arm)
+    }
+    b.cuboid(R_VELVET, v3(-0.28, 0.12, -0.28), v3(0.28, 0.46, 0.33), F_BOTTOM)
+    b.sheet(R_VELVET, seg(12, d), seg(10, d)) { s, t => let (x, y) = ((s - 0.5) * 0.62, 0.42 + 0.56 * t); let e = (1.0 - (2.0 * s - 1.0).abs().pow(4.0)).max(0.0).sqrt() * (1.0 - (2.0 * t - 1.0).max(0.0).pow(4.0)).max(0.0).sqrt(); v3(x, y, -0.32 + 0.14 * e - 0.10 * t) }
+    b.cuboid(R_VELVET, v3(-0.32, 0.12, -0.42), v3(0.32, 0.94, -0.33), F_BOTTOM)
+    legs(mut b, R_WALNUT, 0.36, 0.30, 0.12, 0.022)
+    b
+}
+
+/// Glass jars of sweets with brass lids, a metre of them.
+priv fn jar_row(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..5u32 {
+        let x = -0.4 + 0.2 * i.to_f32()
+        let n = seg(16, d)
+        b.turn_at([R_CHOCOLATE, R_GILT, R_CREAM, R_RED, R_SAGE][i.to_u64()], x, 0.0, 0.0, [v2(0.0, 0.004), v2(0.066, 0.004), v2(0.068, 0.14), v2(0.05, 0.165), v2(0.0, 0.17)], n)
+        b.turn_at(R_PANE, x, 0.0, 0.0, [v2(0.072, 0.0), v2(0.074, 0.02), v2(0.074, 0.19), v2(0.055, 0.215)], n)
+        b.turn_at(R_BRASS, x, 0.0, 0.0, [v2(0.058, 0.212), v2(0.06, 0.232), v2(0.02, 0.245), v2(0.012, 0.262), v2(0.0, 0.265)], n)
+    }
+    b
+}
+
+/// A small iron stove with its pipe, 2.6 m high.
+priv fn stove(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(R_IRON, [v2(0.20, 0.12), v2(0.22, 0.14), v2(0.21, 0.70), v2(0.24, 0.73), v2(0.24, 0.76), v2(0.0, 0.77)], seg(20, d), false)
+    b.tube(R_IRON, [v3(0.0, 0.75, -0.08), v3(0.0, 2.6, -0.08)], [0.055], seg(12, d))
+    for i in 0..3 { let (s, c) = (i.to_f32() * 2.094).sin_cos(); b.tube(R_IRON, [v3(c * 0.16, 0.14, s * 0.16), v3(c * 0.2, 0.0, s * 0.2)], [0.02], 6) }
+    b.slab(R_IRON, v3(-0.10, 0.34, 0.19), v3(0.10, 0.54, 0.235), 0.01)
+    b
+}
+
+/// A painting on an easel.
+priv fn easel(d: u64) -> Build {
+    let b = Build {}
+    for s in [-1.0f32, 1.0] { b.tube(R_CHERRY, [v3(s * 0.32, 0.0, 0.14), v3(s * 0.05, 1.75, -0.08)], [0.016], seg(6, d)) }
+    b.tube(R_CHERRY, [v3(0.0, 0.0, -0.5), v3(0.0, 1.6, -0.09)], [0.016], seg(6, d))
+    b.cuboid(R_CHERRY, v3(-0.36, 0.68, 0.045), v3(0.36, 0.71, 0.13), 0)
+    let keep = b.xf
+    b.xf = keep.mul(move_to(0.0, 0.71, 0.085)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.12), v3(0.0, 0.0, 0.0)))
+    b.painted(R_PAINTINGS, [v3(-0.36, 0.0, 0.0), v3(0.36, 0.0, 0.0), v3(0.36, 0.72, 0.0), v3(-0.36, 0.72, 0.0)], [0.003, 0.503, 0.497, 0.997])
+    b.xf = keep
+    b
+}
+
+/// A stall: fruit in crates on two steps under a striped awning.
+priv fn crates(d: u64) -> Build {
+    let b = Build {}
+    let fill = [R_VELVET, R_AMBER, R_BOTTLE, R_GOLD_MARBLE]
+    for j in 0..2u64 { for i in 0..3u64 {
+        let (x, y, z) = (-0.52 + 0.52 * i.to_f32(), 0.62 + 0.26 * j.to_f32(), 0.24 - 0.42 * j.to_f32())
+        b.cuboid(R_CHERRY, v3(x - 0.25, y, z - 0.19), v3(x + 0.25, y + 0.03, z + 0.19), 0)
+        for s in [-1.0f32, 1.0] { b.cuboid(R_CHERRY, v3(x - 0.25, y + 0.03, z + s * 0.185 - 0.008), v3(x + 0.25, y + 0.15, z + s * 0.185 + 0.008), 0); b.cuboid(R_CHERRY, v3(x + s * 0.245 - 0.008, y + 0.03, z - 0.18), v3(x + s * 0.245 + 0.008, y + 0.15, z + 0.18), 0) }
+        for a in 0..(if d == 0 { 5u64 } else { 3u64 }) { for c in 0..(if d == 0 { 4u64 } else { 2u64 }) {
+            let (na, nc): (f32, f32) = if d == 0 { (5.0, 4.0) } else { (3.0, 2.0) }
+            let r = 0.225 / na
+            b.turn_at(fill[(i + j * 2) % 4], x - 0.225 + (a.to_f32() + 0.5) * 0.45 / na, y + 0.13, z - 0.165 + (c.to_f32() + 0.5) * 0.33 / nc, [v2(0.0, -r), v2(r * 0.8, -r * 0.6), v2(r, 0.0), v2(r * 0.75, r * 0.65), v2(0.0, r * 0.85)], seg(10, d))
+        } }
+    } }
+    b.cuboid(R_CHERRY, v3(-0.8, 0.0, -0.4), v3(0.8, 0.62, 0.43), F_BOTTOM)
+    for x in [-0.78f32, 0.78] { b.tube(R_IRON, [v3(x, 0.0, -0.38), v3(x, 2.35, -0.38)], [0.016], 6); b.tube(R_IRON, [v3(x, 2.35, -0.38), v3(x, 2.05, 0.62)], [0.012], 6) }
+    for i in 0..8 {
+        let (a, c) = (-0.8 + 0.2 * i.to_f32(), -0.6 + 0.2 * i.to_f32())
+        let m = if i % 2 == 0 { R_LINEN } else { R_SAGE }
+        b.quad(m, v3(a, 2.07, 0.62), v3(c, 2.07, 0.62), v3(c, 2.37, -0.38), v3(a, 2.37, -0.38))
+        b.quad(m, v3(c, 2.062, 0.62), v3(a, 2.062, 0.62), v3(a, 2.362, -0.38), v3(c, 2.362, -0.38))
+        b.quad(m, v3(a, 1.92, 0.625), v3(c, 1.92, 0.625), v3(c, 2.07, 0.625), v3(a, 2.07, 0.625))
+        b.quad(m, v3(c, 1.92, 0.619), v3(a, 1.92, 0.619), v3(a, 2.07, 0.619), v3(c, 2.07, 0.619))
+    }
+    b
+}
+
+/// A glazed cabinet of the 18th century with porcelain in it, 1.2 m wide, 2.2 m high.
+priv fn cabinet(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(R_CHERRY, v3(-0.6, 0.08, 0.0), v3(0.6, 0.86, 0.46), F_BACK)
+    legs(mut b, R_CHERRY, 0.55, 0.0, 0.09, 0.03)
+    b.cuboid(R_WHITE, v3(-0.63, 0.86, 0.0), v3(0.63, 0.89, 0.49), F_BACK)
+    if d < 2 { for x in [-0.3f32, 0.3] { for j in 0..3 { let y = 0.13 + 0.24 * j.to_f32(); b.slab(R_WALNUT, v3(x - 0.27, y, 0.46), v3(x + 0.27, y + 0.21, 0.475), 0.012); b.boss(R_BRASS, 6, x, y + 0.105, 0.018, 0.012, 0.495) } } }
+    for x in [-0.6f32, 0.56] { b.cuboid(R_CHERRY, v3(x, 0.89, 0.0), v3(x + 0.04, 2.1, 0.32), F_BACK) }
+    b.cuboid(R_CHERRY, v3(-0.6, 0.89, 0.0), v3(0.6, 2.1, 0.02), F_BACK)
+    b.cuboid(R_CHERRY, v3(-0.64, 2.1, 0.0), v3(0.64, 2.2, 0.37), F_BACK)
+    b.quad(R_PANE, v3(-0.56, 0.89, 0.31), v3(0.56, 0.89, 0.31), v3(0.56, 2.1, 0.31), v3(-0.56, 2.1, 0.31))
+    b.cuboid(R_CHERRY, v3(-0.018, 0.89, 0.29), v3(0.018, 2.1, 0.325), 0)
+    for j in 0..3u32 {
+        let y = 0.91 + 0.4 * j.to_f32()
+        b.cuboid(R_CHERRY, v3(-0.56, y - 0.02, 0.02), v3(0.56, y, 0.28), F_BACK)
+        if d < 2 { for i in 0..5u32 {
+            let h = dice(j, i, 4)
+            let (r, t) = (0.05 + 0.02 * (h % 3).to_f32(), 0.12 + 0.05 * (h >> 4 & 3).to_f32())
+            b.turn_at([R_PORCELAIN, R_SAGE, R_GILT, R_PORCELAIN][(h >> 8 & 3).to_u64()], -0.44 + 0.22 * i.to_f32(), y, 0.15, [v2(r * 0.5, 0.0), v2(r, t * 0.4), v2(r * 0.7, t * 0.75), v2(r * 0.35, t * 0.9), v2(r * 0.5, t), v2(0.0, t)], seg(14, d))
+        } }
+    }
+    b
+}
+
+/// Middle at y = 0 on a wall at z = 0. It has no hands: the game's clock is elsewhere, and a wrong time would show.
+priv fn wall_clock(d: u64) -> Build {
+    let b = Build {}
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI), v3(0.0, 0.0, 0.0)))
+    b.lathe(R_GILT, [v2(0.27, 0.0), v2(0.29, 0.03), v2(0.26, 0.06), v2(0.23, 0.05)], seg(32, d), false)
+    b.lathe(R_PORCELAIN, [v2(0.232, 0.045), v2(0.0, 0.045)], seg(32, d), false)
+    b.xf = keep
+    for i in 0..12 { let (s, c) = (i.to_f32() * std.f32.TAU / 12.0).sin_cos(); let (e, g) = (v2(s, c), v2(c, -s)); let (p, q) = (e.scale(0.17), e.scale(if i % 3 == 0 { 0.215 } else { 0.2 })); let w = g.scale(0.006); b.quad(R_BLACK, p.sub(w).extend(0.047), p.add(w).extend(0.047), q.add(w).extend(0.047), q.sub(w).extend(0.047)); b.quad(R_BLACK, p.add(w).extend(0.047), p.sub(w).extend(0.047), q.sub(w).extend(0.047), q.add(w).extend(0.047)) }
+    b
+}
+
+priv fn coat_stand(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(R_WALNUT, [v2(0.03, 0.05), v2(0.022, 0.4), v2(0.028, 0.9), v2(0.018, 1.7), v2(0.03, 1.8), v2(0.0, 1.86)], seg(10, d), false)
+    for i in 0..4 {
+        let (s, c) = (i.to_f32() * std.f32.HALF_PI + 0.4).sin_cos()
+        b.tube(R_WALNUT, [v3(c * 0.02, 0.18, s * 0.02), v3(c * 0.18, 0.10, s * 0.18), v3(c * 0.27, 0.0, s * 0.27)], [0.016], seg(8, d))
+        b.tube(R_WALNUT, [v3(c * 0.02, 1.52, s * 0.02), v3(c * 0.16, 1.55, s * 0.16), v3(c * 0.2, 1.68, s * 0.2), v3(c * 0.15, 1.74, s * 0.15)], [0.012], seg(8, d))
+    }
+    b
+}

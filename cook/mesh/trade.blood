@@ -116,14 +116,23 @@ pub fn Placer.ground_floor(mut p: Placer, l: Library, f: Front, k: Kit, x0: f32,
     let few = few_shops(f.house)
     let grand = name == "M" || name == "R" || name == "L" || name == "K"
     let i: u64 = 0
+    let held = taken(f.at.mul(move_to(x0, 0.0, 0.0)), room, n)
     while i < n {
+        if held[i] != 0xffff {
+            let m = i
+            while m < n && held[m] == held[i] { m += 1 }
+            joints.push(x0 + step * i.to_f32())
+            p.sites.push(Site { room: held[i], at: f.at.mul(move_to(x0 + step * (i + m).to_f32() * 0.5, 0.0, 0.0)), w: step * (m - i).to_f32(), h: base, low: f.fall[0].min(f.fall[1]), tint: wall, wall: k.ground_mat() })
+            i = m
+            continue
+        }
         let h = dice(f.seed, i.to_u32(), 1)
         joints.push(x0 + step * i.to_f32())
         let x = x0 + step * (i.to_f32() + 0.5)
         let low = f.fall[0] + (f.fall[1] - f.fall[0]) * x / f.length
         let gate = n > 3 && i == n / 2
         let wide = open_bays(k)
-        if wide > 0 && !gate && !grand && !(wide == 2 && (i + 1 >= n || n > 3 && i + 1 == n / 2)) && step * wide.to_f32() > 4.35 && chance(h >> 3, if few { 9 } else { 26 }) {
+        if wide > 0 && !gate && !grand && !(wide == 2 && (i + 1 >= n || held[i + 1] != 0xffff || n > 3 && i + 1 == n / 2)) && step * wide.to_f32() > 4.35 && chance(h >> 3, if few { 9 } else { 26 }) {
             p.whole_front(l, k, f.at.mul(scaled(x + step * 0.5 * (wide - 1).to_f32(), 0.0, 0.0, sx, sy)), wall, low, true, h, f.seed, i.to_u32())
             i += wide
             continue
@@ -155,8 +164,22 @@ pub fn Placer.shop_row(mut p: Placer, l: Library, at: math.Transform, length: f3
     let wall = shades[(dice(house, 3, 3) % 5).to_u64()]
     let e = (length * 0.3).min(0.6)
     p.foot(l, at, length, fall)
-    p.put(l.mesh("backing"), at.mul(stretched(e, 0.05, -1.15, length - 2.0 * e, room - 0.1, 1.0)), 0xffff_ffff, 0, INST_MODULE)
+    let held = taken(at, length, n.to_u64())
+    let from: u64 = 0
+    for i in 0..=held.len() {
+        // The dark sheet stops where a room begins. `from` is the first bay since the last one.
+        if i < held.len() && held[i] == 0xffff { continue }
+        let (a, c) = ((w * from.to_f32()).max(e), (w * i.to_f32()).min(length - e))
+        if c > a { p.put(l.mesh("backing"), at.mul(stretched(a, 0.05, -1.15, c - a, room - 0.1, 1.0)), 0xffff_ffff, 0, INST_MODULE) }
+        if i < held.len() && (i == 0 || held[i - 1] != held[i]) {
+            let m = i
+            while m < held.len() && held[m] == held[i] { m += 1 }
+            p.sites.push(Site { room: held[i], at: at.mul(move_to(w * (i + m).to_f32() * 0.5, 0.0, 0.0)), w: w * (m - i).to_f32(), h: room, low: fall[0].min(fall[1]), tint: wall, wall: k.ground_mat() })
+        }
+        from = i + 1
+    }
     for i in 0..n.to_u64() {
+        if held[i] != 0xffff { continue }
         let h = dice(seed, i.to_u32(), 3)
         let low = fall[0] + (fall[1] - fall[0]) * (i.to_f32() + 0.5) / n
         let q = at.mul(scaled(w * (i.to_f32() + 0.5), 0.0, 0.0, sx, sy))

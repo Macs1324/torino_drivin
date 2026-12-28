@@ -33,6 +33,8 @@ bool unhidden(FrameData* f, float3 c, float r, bool last) {
     uint level = uint(clamp(ceil(log2(max(side, 1))) - 1, 0, 9));
     uint2 p = uint2(a) >> (level + 1), q = uint2(b) >> (level + 1);
     if (any(q > p + 1)) { level = min(level + 1, 9); p = uint2(a) >> (level + 1); q = uint2(b) >> (level + 1); }
+    // Wider than two texels of the coarsest level, as a stretch of road is on a large screen: four looks would miss its middle.
+    if (any(q > p + 1)) return true;
     RWTexture2D<float> t = rw_r[NonUniformResourceIndex(IMG_PYRAMID + level)];
     float far = min(min(t[p], t[uint2(q.x, p.y)]), min(t[uint2(p.x, q.y)], t[q]));
     return f.near / (v.z - r) >= far;

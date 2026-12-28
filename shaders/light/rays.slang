@@ -134,8 +134,8 @@ Stuff stuff_at(FrameData* f, Hit h, float spread) {
         float peak = max(c.r, max(c.g, c.b));
         r.metal = 0;
         uint group = m.model >> 16;
-        float on = group > 4 ? 0 : group != 0 ? h.flags >> (7 + group) & 1 : dusk(f);
-        if (group > 4 && (h.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : h.seed < f.signal_count && f.signals[h.seed] == group - 5);
+        float on = group == 40 ? 1 : group > 4 ? 0 : group != 0 ? h.flags >> (7 + group) & 1 : dusk(f);
+        if (group > 4 && group != 40 && (h.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : h.seed < f.signal_count && f.signals[h.seed] == group - 5);
         r.emission = c * m.params[3] * on;
         r.lamp = m.params[3] > 400;
     }

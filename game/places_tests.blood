@@ -1,0 +1,36 @@
+/// Rooms one can enter, held to the cooked city.
+namespace game
+
+test "the table of rooms has what the game counts on" {
+    let rows = room_rows(ROOMS_TEXT)
+    let rooms: u32 = 0
+    let shut: u32 = 0
+    let floors: u32 = 0
+    for r in rows {
+        if r.kind == "room" { rooms += 1; assert r.v[5] > 3.0 && r.v[7] > 2.4 }
+        if r.kind == "shut" { shut += 1; assert r.v[0] > 12.0 && r.v[0] <= 24.0 }
+        if r.kind == "floor" { floors += 1 }
+    }
+    assert rooms >= 12 && shut == rooms && floors == rooms * 2
+    assert room_name(BICERIN_ROOM) == "Al Bicerin"
+    let p = Place { id: 1, name: "", trade: 0, from: 8, to: 21, door: math.Vec3 {} }
+    assert p.open(8.0 * 60.0) && !p.open(21.0 * 60.0) && !p.open(120.0)
+}
+
+test "one can walk in, sit down, order and walk out of every room" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, _, _)) = test_city()? else { return }
+    let rooms: Vec<contract.Room> = []
+    let spots: Vec<contract.Spot> = []
+    places_rooms(w, mut rooms, mut spots)
+    let walls: Vec<world.Wall> = Vec.with_capacity(256)
+    let bad: u32 = 0
+    for q in spots {
+        if q.kind == contract.USE_SIT { continue }
+        // Where the person comes to stand there is ground at that height, and room.
+        let g = world.ground(w, q.stand.x, q.stand.z, q.stand.y + 0.3)
+        let gap = walk.gap(w, q.stand, 0.3, mut walls)
+        if !g.found || (g.y - q.stand.y).abs() > 0.05 || gap < 0.0 { bad += 1; std.sys.Stdio.eprintln("room ${q.room} spot ${q.id % ROOM_IDS} kind ${q.kind}: ground ${g.y - q.stand.y}, gap $gap") }
+        if q.room != 0 { let inside = false; for r in rooms { if r.id == q.room && r.holds(q.stand) { inside = true } }; assert inside }
+    }
+    assert bad == 0
+} }

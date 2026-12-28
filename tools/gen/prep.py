@@ -3,7 +3,7 @@
 
 Reads tools/gen/models.tsv and data/raw/gen/glb, writes build/extras/mesh/NAME.glb (geometry only) and one line a model.
 Columns: faces = where the raw model looks; front = where the game wants it (-z props, +z wall pieces); metres along axis x or y;
-base foot (y = 0 below), back (z = 0 behind) or face (z = 0 on the flat of the block, everything more than `cut` behind it goes);
+base foot (y = 0 below; the share `cut` of its height goes from under it), back (z = 0 behind) or face (z = 0 on the flat of the block, everything more than `cut` behind it goes);
 keep = pieces smaller than this share of the whole diagonal are debris and go.
 
 Levels 1 to 3 go to NAME.1.glb and so on. A coarse triangle often covers several islands of the picture and would smear them, so each
@@ -165,6 +165,8 @@ def model(row):
                 ok |= s
         gone = int((~ok).sum())
         t = t[ok]
+    if base == "foot" and cut != "-":
+        t = t[p[t][:, :, 1].min(1) > p[:, 1].min() + float(cut) * np.ptp(p[:, 1])]
     used = p[np.unique(t)]
     p *= float(metres) / np.ptp(used[:, "xyz".index(axis)])
     used = p[np.unique(t)]
@@ -180,7 +182,7 @@ def model(row):
         h, e = np.histogram(tri[flat].mean(1)[:, 2], 60, weights=a[flat])
         move[2] = -(e[h.argmax()] + e[h.argmax() + 1]) / 2
     p += move
-    if cut != "-":
+    if base != "foot" and cut != "-":
         t = t[p[t][:, :, 2].max(1) > -float(cut)]
     ids, inv = np.unique(t, return_inverse=True)
     p, n, uv, t = p[ids], n[ids], uv[ids], inv.reshape(-1, 3)

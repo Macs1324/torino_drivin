@@ -61,6 +61,8 @@ pub fn chance(h: u32, percent: u32) -> bool { h % 100 < percent }
 pub struct Placer {
     pub instances: Vec<gpuabi.GpuInstance> = []
     pub lights: Vec<GeoLight> = []
+    /// Where rooms take the place of shops (`rooms.blood`).
+    pub sites: Vec<Site> = []
 }
 
 pub fn Placer.put(mut p: Placer, mesh: u32, xf: math.Transform, tint: u32, seed: u32, flags: u32) { p.instances.push(instance(mesh, xf, tint, seed, flags)) }
@@ -136,7 +138,20 @@ pub fn Placer.terrace(mut p: Placer, l: Library, f: Front) {
 priv fn Placer.back(mut p: Placer, l: Library, f: Front, low: f32) {
     let (e, h) = ((f.length * 0.3).min(0.6), f.eaves - 0.2 - low)
     if f.eaves <= 0.0 || h < 1.0 { return }
-    p.put(l.mesh("backing"), f.at.mul(stretched(e, low, -1.15, f.length - 2.0 * e, h, 1.0)), 0xffff_ffff, 0, INST_MODULE)
+    // Not through a room behind the wall: there it begins above the ceiling.
+    let from = e
+    for s in p.sites { if s.at.translation.distance(f.at.translation) < f.length && f.at.inverse().transform_point3(s.at.translation).z.abs() < 0.05 {
+        let x = f.at.inverse().transform_point3(s.at.translation).x
+        let (x0, x1) = ((x - s.w * 0.5).max(from), (x + s.w * 0.5).min(f.length - e))
+        if x0 > from + 0.02 { p.sheet(l, f, from, x0, low, h) }
+        if low + h > s.h + 0.1 { p.sheet(l, f, x0, x1, (s.h - 0.25).max(low), low + h - (s.h - 0.25).max(low)) }
+        from = x1
+    } }
+    if f.length - e > from + 0.02 { p.sheet(l, f, from, f.length - e, low, h) }
+}
+
+priv fn Placer.sheet(mut p: Placer, l: Library, f: Front, x0: f32, x1: f32, low: f32, h: f32) {
+    p.put(l.mesh("backing"), f.at.mul(stretched(x0, low, -1.15, x1 - x0, h, 1.0)), 0xffff_ffff, 0, INST_MODULE)
 }
 
 /// A rain pipe from the gutter at `top` down to the ground, or to the lower roof under a wall that hangs over one. In front
@@ -211,7 +226,6 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     let arcaded = f.arcade != NO_ARCADE
     let base = if f.hang > 0.0 { f.hang } else if arcaded { if f.soffit > 0.0 { f.soffit } else { l.kits[f.arcade].base } } else { l.kits[if f.shops == NO_ARCADE { f.kit } else { f.shops }].base }
     if arcaded { p.arcade_row(l, f, tint) }
-    p.back(l, f, if arcaded || f.hang > 0.0 { base - 0.3 } else { 0.05 })
     let blank = !has_windows(k, f.length)
     let g = grid(k, f, base)
     let (corner, n, count) = (g.corner, g.bays, g.storeys)
@@ -228,7 +242,9 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     let g = l.kits[if f.shops == NO_ARCADE { f.kit } else { f.shops }]
     let below = foot_tint(f, tint)
     if !arcaded && f.hang <= 0.0 { p.foot(l, f.at, f.length, f.fall) }
+    let low = if arcaded || f.hang > 0.0 { base - 0.3 } else { 0.05 }
     if blank {
+        p.back(l, f, low)
         let at = f.length * 0.5
         if !arcaded && f.hang <= 0.0 { p.put(l.mesh(if name == "S" { "plinth" } else { "${g.name}/blank${g.storeys.len()}" }), f.at.mul(scaled(at, 0.0, 0.0, f.length / (if name == "S" { 4.6 } else { g.pitch }), if name == "S" { 1.0 } else { base / g.ground_height() })), below, 0, INST_MODULE) }
         let y = base
@@ -244,6 +260,7 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
         let own = (room / g.pitch).round().max(1.0).to_u64()
         joints = p.ground_floor(l, f, g, corner, if (k.pitch / g.pitch - 1.0).abs() < 0.16 { n } else { own }, room, base, below)
     }
+    p.back(l, f, low)
     for i in 0..n {
         let x = corner + k.pitch * sx * (i.to_f32() + 0.5)
         let h = dice(f.seed, i.to_u32(), 1)

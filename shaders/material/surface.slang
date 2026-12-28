@@ -204,16 +204,16 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         r.metal = 0;
         // Lamp groups of vehicles follow the instance; everything else burns from dusk on.
         uint group = m.model >> 16;
-        float on = group > 4 ? 0 : group != 0 ? it.flags >> (7 + group) & 1 : dusk(f);
+        float on = group == 40 ? 1 : group > 4 ? 0 : group != 0 ? it.flags >> (7 + group) & 1 : dusk(f);
         if (group == 1 && (it.flags & CAR_HIGH) != 0) on = 1.8;
         // The same lens burns low as a rear lamp and high as a brake lamp.
         if (group == 2) on = (it.flags & CAR_BRAKE) != 0 ? 1 : on * 0.06;
         if (group == 3 && (it.flags & (local.x < 0 ? CAR_LEFT : CAR_RIGHT)) != 0) on = 1;
         // Classes 5 to 7 are the red, green and yellow of a signal.
-        if (group > 4 && (it.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : it.seed < f.signal_count && f.signals[it.seed] == group - 5);
+        if (group > 4 && group != 40 && (it.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : it.seed < f.signal_count && f.signals[it.seed] == group - 5);
         r.emission = m.params[3] * peak * on;
         // A signal must read against sunlit stone, and at night it must not dazzle. The dark ones are smoked glass.
-        if (group > 4) {
+        if (group > 4 && group != 40) {
             r.emission *= lerp(4.5, 0.012, dusk(f));
             r.base *= 0.07;
             r.rough = 0.16;

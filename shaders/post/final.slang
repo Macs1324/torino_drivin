@@ -123,7 +123,7 @@ float local_stops(FrameData* f, float base) {
 }
 // Read at the pixel's own brightness, so that a wall beside the sky takes the mean of the wall and the sky that of the sky.
 float local_base(FrameData* f, float2 uv, float l) {
-    float2 a = tex3d[FX_LOCAL + 1].SampleLevel(samplers[CLAMP], float3(uv * f.out_size / (LOCAL_TILE * float2(local_size(f))), local_at(l)), 0).rg;
+    float2 a = tex3d[FX_LOCAL].SampleLevel(samplers[CLAMP], float3(uv * f.out_size / (LOCAL_TILE * float2(local_size(f))), local_at(l)), 0).rg;
     return a.y > 1e-4 ? clamp(a.x / a.y, l - 2.5, l + 1.5) : l;
 }
 

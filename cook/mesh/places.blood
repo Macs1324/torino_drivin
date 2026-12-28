@@ -1,0 +1,430 @@
+/// Puts the rooms of `rooms.blood` behind their fronts, furnishes them, and writes `places.geo` and the table `places.tsv` that the game
+/// reads for floors, walls, seats, counters and people (docs/PLACES.md).
+namespace cook.mesh
+
+/// Lamps with this direction burn by day and by night (render/light/lamps.blood).
+const INDOORS: [f32; 3] = [0.0, -0.1, 0.0]
+/// Small things are left out beyond this many metres anyway; they cast no sun shadow.
+const LOOSE: u32 = 3
+
+/// What stands in a room, in the room's own frame.
+pub struct Item { pub set: str, pub at: math.Transform, pub tint: u32 = 0xffff_ffff }
+
+@derive(Copy)
+pub struct Glim { pub at: math.Vec3, pub lumens: f32, pub kelvin: f32 = 4100.0 }
+
+/// Kinds of places for people: numbers of `docs/PLACES.md`.
+pub const SPOT_SEAT: str = "seat"
+pub const SPOT_COUNTER: str = "counter"
+pub const SPOT_KEEPER: str = "keeper"
+pub const SPOT_STAND: str = "stand"
+
+pub struct Spot { pub kind: str, pub x: f32, pub y: f32, pub z: f32, pub yaw: f32 }
+
+/// x0, z0, x1, z1 and height of what one cannot walk through.
+@derive(Copy)
+pub struct Block { pub x0: f32, pub z0: f32, pub x1: f32, pub z1: f32, pub high: f32 }
+
+pub struct Layout {
+    pub items: Vec<Item> = []
+    pub lamps: Vec<Glim> = []
+    pub spots: Vec<Spot> = []
+    pub blocks: Vec<Block> = []
+}
+
+priv fn Layout.put(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw) }) }
+
+priv fn Layout.tinted(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32, tint: u32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw), tint }) }
+
+/// A table for two or more: chairs at the given angles. What stands on it follows `h`.
+priv fn Layout.table(mut l: Layout, x: f32, z: f32, chairs: [f32], h: u32) {
+    l.put("table", x, 0.0, z, h.to_f32() * 0.01)
+    l.blocks.push(Block { x0: x - 0.27, z0: z - 0.27, x1: x + 0.27, z1: z + 0.27, high: 0.75 })
+    for i in 0..chairs.len() {
+        let a = chairs[i]
+        // The chair looks at the table; `a` is where it stands seen from there.
+        let (s, c) = a.sin_cos()
+        let q = dice(h, i.to_u32(), 6)
+        let far = 0.56 + 0.06 * (q % 3).to_f32()
+        let turn = a + std.f32.PI + ((q >> 4 & 7).to_f32() - 3.5) * 0.05
+        l.put("chair", x + s * far, 0.0, z + c * far, turn)
+        l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: x + s * far, y: 0.475, z: z + c * far, yaw: turn })
+        if chance(q >> 8, 60) { l.put(if chance(q >> 16, 40) { "bicerin" } else { "coffee" }, x + s * 0.17 + c * 0.04, 0.742, z + c * 0.17 - s * 0.04, a + 0.4) }
+    }
+}
+
+fn has_bar(r: Room) -> bool { r.trade == TRADE_CAFE || r.trade == TRADE_BAR || r.trade == TRADE_SWEETS }
+
+/// Opal globes on rods in rows, or what `set` hangs, each with its light.
+priv fn Layout.hang(mut l: Layout, r: Room, s: Site, across: u64, along: u64, lumens: f32) {
+    let h = s.ceiling(r)
+    let low = (h - 2.5).min(1.1) / 1.1
+    for i in 0..across { for j in 0..along {
+        let (x, z) = (s.w * ((i.to_f32() + 0.5) / across.to_f32() - 0.5), -SKIN - r.deep * (j.to_f32() + 0.5) / along.to_f32())
+        l.items.push(Item { set: "pendant", at: move_to(x, h, z).mul(math.Transform.from_scale(v3(1.0, low, 1.0))) })
+        l.lamps.push(Glim { at: v3(x, h - 1.0 * low - 0.16, z), lumens })
+    } }
+}
+
+priv fn Layout.block(mut l: Layout, x: f32, z: f32, hx: f32, hz: f32, high: f32) { l.blocks.push(Block { x0: x - hx, z0: z - hz, x1: x + hx, z1: z + hz, high }) }
+
+/// A desk with a lamp, its keeper behind it.
+priv fn Layout.till(mut l: Layout, x: f32, z: f32) {
+    l.put("desk", x, 0.0, z, 0.0)
+    l.put("lamp", x + 0.5, 0.755, z - 0.1, 0.0)
+    l.lamps.push(Glim { at: v3(x + 0.5, 1.02, z), lumens: 260.0, kelvin: 3600.0 })
+    l.put("chair", x, 0.0, z - 0.62, 0.0)
+    l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: x - 0.75, y: 0.0, z: z - 0.75, yaw: 0.3 })
+    l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x, y: 0.0, z: z + 0.85, yaw: std.f32.PI })
+    l.block(x, z, 0.72, 0.37, 0.8)
+}
+
+priv fn furnish_books(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    // Cases along both sides and the back, and one double row down the middle.
+    let n = ((r.deep - 1.3) / 1.0).floor()
+    for i in 0..n.to_u64() { let z = zb + 0.42 + i.to_f32() + 0.5; l.put("books", -hw + 0.05, 0.0, z, std.f32.HALF_PI); l.put("books", hw - 0.05, 0.0, z, -std.f32.HALF_PI) }
+    l.blocks.push(Block { x0: -hw, z0: zb + 0.4, x1: -hw + 0.4, z1: zb + 0.45 + n, high: 2.4 })
+    l.blocks.push(Block { x0: hw - 0.4, z0: zb + 0.4, x1: hw, z1: zb + 0.45 + n, high: 2.4 })
+    let m = (hw * 2.0 - 0.9).floor()
+    for i in 0..m.to_u64() { l.put("books", (i.to_f32() + 0.5) - m * 0.5, 0.0, zb + 0.05, 0.0) }
+    l.block(0.0, zb + 0.2, m * 0.5, 0.2, 2.4)
+    for i in 0..3 { let z = zb + 3.0 + i.to_f32(); l.put("books", -0.02, 0.0, z, -std.f32.HALF_PI); l.put("books", 0.02, 0.0, z, std.f32.HALF_PI) }
+    l.block(0.0, zb + 4.0, 0.36, 1.5, 2.4)
+    l.till(hw * 0.52, -SKIN - 1.6)
+    l.put("armchair", -hw * 0.52, 0.0, zb + 1.35, 0.5)
+    l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: -hw * 0.52, y: 0.46, z: zb + 1.35, yaw: 0.5 })
+    l.put("armchair", hw * 0.52, 0.0, zb + 1.35, -0.5)
+    l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: hw * 0.52, y: 0.46, z: zb + 1.35, yaw: -0.5 })
+    for q in [-1.0f32, 1.0] { l.spots.push(Spot { kind: SPOT_STAND.clone(), x: q * (hw - 0.85), y: 0.0, z: zb + 4.2 + q * 0.6, yaw: q * std.f32.HALF_PI }) }
+    l.hang(r, s, 2, 3, 900.0)
+}
+
+priv fn furnish_antiques(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    for i in 0..3 { let z = zb + 1.6 + 2.0 * i.to_f32(); l.put("cabinet", -hw + 0.05, 0.0, z, std.f32.HALF_PI); l.block(-hw + 0.28, z, 0.27, 0.64, 2.2) }
+    l.put("easel", hw - 1.0, 0.0, zb + 1.1, -0.6)
+    l.block(hw - 1.0, zb + 1.0, 0.35, 0.4, 1.7)
+    l.put("easel", 0.2, 0.0, zb + 1.0, 0.1)
+    l.block(0.2, zb + 0.9, 0.35, 0.4, 1.7)
+    for (x, z, a) in [(hw - 0.75, zb + 3.2, -1.2f32), (hw - 0.8, zb + 4.6, -1.7), (0.1, zb + 3.4, 0.4)] { l.put("armchair", x, 0.0, z, a); l.spots.push(Spot { kind: SPOT_SEAT.clone(), x, y: 0.46, z, yaw: a }); l.block(x, z, 0.36, 0.36, 0.9) }
+    l.put("table", 0.95, 0.0, zb + 3.9, 0.0)
+    l.block(0.95, zb + 3.9, 0.27, 0.27, 0.75)
+    l.put("lamp", 0.95, 0.742, zb + 3.9, 0.0)
+    l.put("coat_stand", -0.5, 0.0, zb + 0.6, 0.0)
+    l.put("clock", hw - 0.02, 2.5, zb + 2.4, -std.f32.HALF_PI)
+    l.till(hw * 0.5, -SKIN - 2.0)
+    l.items.push(Item { set: "chandelier", at: move_to(0.0, s.ceiling(r) - 0.01, zb + r.deep * 0.5) })
+    l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 1.2, zb + r.deep * 0.5), lumens: 2400.0 })
+    // A second one for sale hangs lower in the corner, unlit bulbs or not.
+    for z in [zb + 1.4, zb + 5.6] { l.put("sconce", hw - 0.05, 2.0, z, -std.f32.HALF_PI); l.lamps.push(Glim { at: v3(hw - 0.26, 2.15, z), lumens: 420.0 }) }
+    l.spots.push(Spot { kind: SPOT_STAND.clone(), x: -hw + 1.3, y: 0.0, z: zb + 2.8, yaw: -std.f32.HALF_PI })
+}
+
+priv fn furnish_barber(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    for i in 0..3 {
+        let z = zb + 1.3 + 1.75 * i.to_f32()
+        l.put("barber_chair", -hw + 1.45, 0.0, z, -std.f32.HALF_PI)
+        l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: -hw + 1.45, y: 0.54, z, yaw: -std.f32.HALF_PI })
+        l.block(-hw + 1.45, z, 0.32, 0.36, 1.1)
+        for q in [-0.62f32, 0.62] { l.put("sconce", -hw + 0.05, 1.75, z + q, std.f32.HALF_PI) }
+        l.lamps.push(Glim { at: v3(-hw + 0.45, 2.0, z), lumens: 620.0, kelvin: 4600.0 })
+    }
+    l.block(-hw + 0.22, zb + r.deep * 0.45, 0.24, 2.6, 0.95)
+    l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: -hw + 2.15, y: 0.0, z: zb + 1.5, yaw: -std.f32.HALF_PI })
+    for i in 0..4 { let z = zb + 1.2 + i.to_f32(); l.put("bench", hw - 0.012, 0.0, z, -std.f32.HALF_PI); if i % 2 == 0 { l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: hw - 0.30, y: 0.475, z, yaw: -std.f32.HALF_PI }) } }
+    l.block(hw - 0.27, zb + 2.7, 0.27, 2.0, 1.05)
+    l.put("coat_stand", hw - 0.4, 0.0, zb + 5.6, 0.0)
+    l.put("clock", 0.4, 2.6, zb + 0.03, 0.0)
+    l.hang(r, s, 1, 3, 1100.0)
+}
+
+priv fn furnish_market(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    // Stalls along the walls and two islands, with aisles of two metres.
+    let n = ((r.deep - 2.2) / 1.75).floor()
+    for i in 0..n.to_u64() {
+        let z = zb + 1.2 + 1.75 * i.to_f32()
+        for q in [-1.0f32, 1.0] {
+            let set = if (i + (if q < 0.0 { 0u64 } else { 1u64 })) % 5 == 4 { "cabinet" } else { "crates" }
+            let back = if set == "cabinet" { 0.05f32 } else { 1.35 }
+            l.items.push(Item { set: set.clone(), at: turn_to(q * (hw - back), 0.0, z, -q * std.f32.HALF_PI) })
+            l.block(q * (hw - (if set == "cabinet" { 0.3f32 } else { 1.35 })), z, if set == "cabinet" { 0.3 } else { 0.43 }, 0.82, 1.1)
+            if set == "crates" { l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: q * (hw - 0.45), y: 0.0, z, yaw: -q * std.f32.HALF_PI }); l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x: q * (hw - 2.3), y: 0.0, z: z + 0.3, yaw: q * std.f32.HALF_PI }) }
+        }
+        if i > 0 && i + 1 < n.to_u64() { for q in [-1.0f32, 1.0] { l.put("crates", q * 0.46, 0.0, z, q * std.f32.HALF_PI) }; l.block(0.0, z, 0.86, 0.82, 1.1) }
+    }
+    l.hang(r, s, 4, 3, 2200.0)
+}
+
+/// The furniture of a room.
+pub fn furnish(r: Room, s: Site) -> Layout {
+    let l = Layout {}
+    let (hw, zb, h) = (s.w * 0.5, -SKIN - r.deep, s.ceiling(r))
+    if r.trade == TRADE_BOOKS { furnish_books(mut l, r, s) }
+    if r.trade == TRADE_ANTIQUES { furnish_antiques(mut l, r, s) }
+    if r.trade == TRADE_BARBER { furnish_barber(mut l, r, s) }
+    if r.trade == TRADE_MARKET { furnish_market(mut l, r, s) }
+    if has_bar(r) {
+        let c = counter_of(r, s)
+        let mid = (c.z0 + c.z1) * 0.5
+        let len = c.z1 - c.z0
+        l.blocks.push(Block { x0: c.x0, z0: c.z0, x1: c.x1 + 0.04, z1: c.z1, high: 1.1 })
+        l.blocks.push(Block { x0: -hw + SIDE, z0: c.z0, x1: -hw + SIDE + 0.45, z1: c.z1, high: 3.0 })
+        // On the counter: the machine faces the barista's side, trays under the glass.
+        l.put("espresso", (c.x0 + c.x1) * 0.5 - 0.02, 1.10, c.z0 + len * 0.36, -std.f32.HALF_PI)
+        for i in 0..3 { let z = c.z1 - 0.38 - 0.58 * i.to_f32(); l.put("pastry", c.x1 - 0.30, 1.133, z, std.f32.HALF_PI); { l.items.push(Item { set: "pastry", at: turn_to(c.x1 - 0.31, 1.304, z, std.f32.HALF_PI).mul(math.Transform.from_scale(v3(0.9, 0.9, 0.62))) }) } }
+        for i in 0..2 { l.put("coffee", c.x1 - 0.13, 1.10, c.z0 + 0.45 + 0.34 * i.to_f32(), 1.2 + i.to_f32()) }
+        l.put("lamp", c.x1 - 0.2, 1.10, c.z0 + 0.16, 0.0)
+        // Bottles before the mirror, cups on the ledge.
+        let n = (len / 1.05).floor()
+        for i in 0..n.to_u64() { for j in 0..3u64 {
+            let y = [0.935f32, 1.42, 1.90][j]
+            if j == 0 && i % 2 == 0 { continue }
+            l.put("bottles", -hw + SIDE + 0.155, y, c.z0 + len * (i.to_f32() + 0.5) / n, std.f32.HALF_PI)
+        } }
+        for i in 0..n.to_u64() { if i % 2 == 0 { l.put("jars", -hw + SIDE + 0.18, 0.935, c.z0 + len * (i.to_f32() + 0.5) / n, std.f32.HALF_PI) } }
+        l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: c.x0 - 0.42, y: 0.0, z: c.z0 + len * 0.40, yaw: std.f32.HALF_PI })
+        for i in 0..3 { l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x: c.x1 + 0.36, y: 0.0, z: c.z0 + 0.5 + (len - 2.4) * i.to_f32() / 2.0, yaw: -std.f32.HALF_PI }) }
+        // A bench along the right wall with tables before it.
+        let (b0, b1) = (zb + 0.25, -SKIN - 0.95)
+        let m = (b1 - b0).floor()
+        let bw = (b1 - b0) / m
+        for i in 0..m.to_u64() { l.items.push(Item { set: "bench", at: turn_to(hw - SIDE - 0.012, 0.0, b0 + bw * (i.to_f32() + 0.5), -std.f32.HALF_PI).mul(math.Transform.from_scale(v3(bw, 1.0, 1.0))), tint: if r.look.fields[0] == R_MIRROR && r.look.dado == R_GREEN { tint(190, 255, 190) } else { 0xffff_ffff } }) }
+        l.blocks.push(Block { x0: hw - SIDE - 0.42, z0: b0, x1: hw - SIDE, z1: b1, high: 1.05 })
+        let t = ((b1 - b0) / 1.42).floor().max(1.0)
+        for i in 0..t.to_u64() {
+            let z = b0 + (b1 - b0) * (i.to_f32() + 0.5) / t
+            l.table(hw - SIDE - 0.86, z, [-std.f32.HALF_PI], dice(s.w.to_bits(), i.to_u32(), 7))
+            for q in [-0.22f32] { l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: hw - SIDE - 0.30, y: 0.475, z: z + q, yaw: -std.f32.HALF_PI }) }
+        }
+        // Free tables where the room is wide.
+        let free = hw - SIDE - 1.75 - (c.x1 + 1.0)
+        if free > 1.2 {
+            let k = ((r.deep - 2.8) / 1.95).floor().max(1.0)
+            let rows = (free / 1.75).floor().max(1.0)
+            for j in 0..rows.to_u64() { for i in 0..k.to_u64() { l.table(c.x1 + 1.0 + free * (j.to_f32() + 0.5) / rows, zb + 1.35 + 1.95 * i.to_f32(), [0.7, 0.7 + std.f32.PI], dice(s.w.to_bits(), i.to_u32(), 8 + j.to_u32())) } }
+        }
+        l.put("coat_stand", hw - 0.5, 0.0, -SKIN - 0.45, 0.0)
+        // Light: chandeliers down the middle, sconces between the fields, and lamps over the bar.
+        let grand = r.high > 5.5
+        let drop: f32 = if grand { 1.15 * 2.2 } else { 0.55 * 2.2 }
+        let set: str = if grand { "chandelier_great" } else { "chandelier" }
+        let rows = if r.trade != TRADE_CAFE { 0.0 } else { (r.deep / (if grand { 7.0f32 } else { 4.4f32 })).round().max(1.0) }
+        if r.trade != TRADE_CAFE { l.hang(r, s, 2, 3, 950.0) }
+        let short = ((h - 2.35) / (drop + (if grand { 0.6f32 } else { 0.3f32 }))).min(1.0)
+        for i in 0..rows.to_u64() {
+            let (x, z) = (0.35f32, -SKIN - r.deep * (i.to_f32() + 0.5) / rows)
+            l.items.push(Item { set: set.clone(), at: move_to(x, h - 0.01, z).mul(math.Transform.from_scale(v3(short, short, short))) })
+            l.lamps.push(Glim { at: v3(x, h - drop * short, z), lumens: if grand { 5200.0 } else { 2300.0 } })
+        }
+        let k = (r.deep / 1.45).round().max(1.0)
+        for i in 1..k.to_u64() { if i % 2 == 1 && r.trade != TRADE_BAR {
+            let z = -SKIN - r.deep * i.to_f32() / k
+            l.put("sconce", hw - SIDE - 0.05, 2.05, z, -std.f32.HALF_PI)
+            l.lamps.push(Glim { at: v3(hw - SIDE - 0.24, 2.2, z), lumens: 420.0 })
+        } }
+        for i in 0..2 { let z = c.z0 + len * (0.25 + 0.5 * i.to_f32()); l.lamps.push(Glim { at: v3(c.x0 - 0.5, 2.75, z), lumens: 700.0 }) }
+        l.lamps.push(Glim { at: v3(c.x1 - 0.30, 1.45, c.z1 - 0.95), lumens: 160.0, kelvin: 3600.0 })
+        for q in [-1.0f32, 1.0] { l.put("sconce", q * hw * 0.42, 2.05, zb + 0.05, 0.0); l.lamps.push(Glim { at: v3(q * hw * 0.42, 2.2, zb + 0.26), lumens: 420.0 }) }
+        l.put("clock", 0.0, (h - 1.0).min(3.2), zb + 0.03, 0.0)
+        // The windows show what the house makes.
+        for q in openings(s, s.ceiling(r)) { if q.y0 > 0.3 && q.y0 < 1.0 && q.x1 < 0.0 { let x = (q.x0 + q.x1) * 0.5; l.put("jars", x - 0.5, 0.70, -SKIN - 0.14, 0.0); l.put("pastry", x + 0.35, 0.70, -SKIN - 0.18, 0.0) } }
+    }
+    l
+}
+
+/// Shelves behind the panes and pictures on the walls, which each room has once.
+priv fn extras_of(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    for q in openings(s, s.ceiling(r)) { if q.y0 > 0.3 && q.y0 < 1.0 && q.x1 < 0.0 {
+        b.cuboid(R_WHITE, v3(q.x0, 0.665, -SKIN - 0.44), v3(q.x1, 0.70, -SKIN + 0.02), 0)
+        for x in [q.x0 + 0.1, q.x1 - 0.1] { b.tube(R_BRASS, [v3(x, 0.0, -SKIN - 0.40), v3(x, 0.67, -SKIN - 0.40)], [0.015], std.num.max(8u64 >> d.to_u32(), 5u64)) }
+    } }
+    let zb = -SKIN - r.deep
+    if r.trade == TRADE_BARBER { barber_wall(mut b, r, s, d); return b }
+    if r.trade == TRADE_BAR { calendar(mut b, s.w * 0.22, 1.55, zb + 0.05); screen(mut b, -s.w * 0.12, 2.35, zb + 0.05); return b }
+    if r.trade == TRADE_MARKET {
+        // Boards with what each side sells.
+        let hw = s.w * 0.5 - SIDE
+        for q in [-1.0f32, 1.0] { for i in 0..3 {
+            b.xf = turn_to(q * (hw - 0.03), 2.55, -SKIN - r.deep * (i.to_f32() + 0.5) / 3.0, -q * std.f32.HALF_PI)
+            b.slab(if i == 1 { R_VELVET } else { R_SAGE }, v3(-1.2, 0.0, 0.0), v3(1.2, 0.5, 0.04), 0.01)
+            let word = if q < 0.0 { ["FRUTTA", "FORMAGGI", "PANE"][i] } else { ["VERDURA", "SALUMI", "FIORI"][i] }
+            b.text(R_CREAM, word, 0.0, 0.25, 0.046, 0.24, 0.03)
+        } }
+        b.xf = math.Transform.IDENTITY
+    }
+    if r.trade == TRADE_BOOKS || r.trade == TRADE_MARKET { return b }
+    for (i, x) in [(0u64, -s.w * 0.24), (1, s.w * 0.24)] {
+        let (w, y) = (0.42f32, 1.62f32)
+        let (u, v) = ((i % 2).to_f32() * 0.5, (r.sign / 2 % 2).to_f32() * 0.5)
+        b.painted(R_PAINTINGS, [v3(x - w, y, zb + 0.06), v3(x + w, y, zb + 0.06), v3(x + w, y + w * 2.0, zb + 0.06), v3(x - w, y + w * 2.0, zb + 0.06)], [u + 0.004, v + 0.004, u + 0.496, v + 0.496])
+        b.sweep(R_GILT, [v3(x + w, y, zb + 0.01), v3(x + w, y + w * 2.0, zb + 0.01), v3(x - w, y + w * 2.0, zb + 0.01), v3(x - w, y, zb + 0.01)], true, math.Vec3.Z, [v2(0.09, 0.0), v2(0.085, 0.05), v2(0.055, 0.07), v2(0.03, 0.05), v2(0.0, 0.055), v2(-0.004, 0.045)])
+    }
+    b
+}
+
+/// Mirrors, a marble shelf and basins along the left wall.
+priv fn barber_wall(mut b: Build, r: Room, s: Site, d: u64) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    b.cuboid(R_WHITE, v3(-hw, 0.84, zb + 0.5), v3(-hw + 0.44, 0.88, zb + 5.7), F_LEFT)
+    b.cuboid(R_IVORY, v3(-hw, 0.0, zb + 0.52), v3(-hw + 0.36, 0.84, zb + 5.68), F_LEFT | F_BOTTOM | F_TOP)
+    for i in 0..3 {
+        let z = zb + 1.3 + 1.75 * i.to_f32()
+        let keep = b.xf
+        b.xf = keep.mul(turn_to(-hw, 0.0, z, std.f32.HALF_PI))
+        b.quad(R_MIRROR, v3(-0.45, 1.05, 0.05), v3(0.45, 1.05, 0.05), v3(0.45, 2.15, 0.05), v3(-0.45, 2.15, 0.05))
+        b.sweep(R_SILVER, [v3(0.45, 1.05, 0.0), v3(0.45, 2.15, 0.0), v3(-0.45, 2.15, 0.0), v3(-0.45, 1.05, 0.0)], true, math.Vec3.Z, [v2(0.05, 0.0), v2(0.05, 0.05), v2(0.02, 0.07), v2(0.0, 0.055), v2(-0.002, 0.045)])
+        let n = std.num.max(20u64 >> d.to_u32(), 7u64)
+        b.turn_at(R_PORCELAIN, 0.0, 0.0, 0.24, [v2(0.0, 0.89), v2(0.10, 0.895), v2(0.165, 0.95), v2(0.175, 0.965), v2(0.185, 0.96), v2(0.17, 0.88)], n)
+        if d < 2 {
+            b.tube(R_SILVER, [v3(0.0, 0.88, 0.06), v3(0.0, 1.03, 0.06), v3(0.0, 1.05, 0.12), v3(0.0, 1.01, 0.17)], [0.011], 7)
+            for k in 0..4u32 { let x = [-0.62f32, -0.52, 0.5, 0.6][k.to_u64()]; b.turn_at([R_AMBER, R_BOTTLE, R_SILVER, R_CRYSTAL][k.to_u64()], x, 0.88, 0.14, [v2(0.0, 0.0), v2(0.03, 0.0), v2(0.03, 0.10), v2(0.012, 0.13), v2(0.012, 0.16), v2(0.0, 0.16)], 9) }
+        }
+        b.xf = keep
+    }
+}
+
+/// The football year of the bar: a sheet with its title and a box for each round.
+priv fn calendar(mut b: Build, x: f32, y: f32, z: f32) {
+    let (w, h) = (0.46f32, 0.68f32)
+    b.cuboid(R_PAPER, v3(x - w * 0.5, y, z - 0.03), v3(x + w * 0.5, y + h, z), F_BACK)
+    b.quad(R_RED, v3(x - w * 0.5, y + h - 0.15, z + 0.002), v3(x + w * 0.5, y + h - 0.15, z + 0.002), v3(x + w * 0.5, y + h, z + 0.002), v3(x - w * 0.5, y + h, z + 0.002))
+    b.text(R_PAPER, "CALCIO", x, y + h - 0.075, z + 0.004, 0.08, 0.012)
+    for i in 0..5 { for j in 0..6 {
+        let (a, c) = (x - 0.205 + 0.083 * i.to_f32(), y + 0.03 + 0.08 * j.to_f32())
+        b.quad(if (i + j) % 4 == 0 { R_SAGE } else { R_CREAM }, v3(a, c, z + 0.002), v3(a + 0.074, c, z + 0.002), v3(a + 0.074, c + 0.068, z + 0.002), v3(a, c + 0.068, z + 0.002))
+        for k in 0..3 { let q = c + 0.012 + 0.018 * k.to_f32(); b.quad(R_BLACK, v3(a + 0.008, q, z + 0.003), v3(a + 0.062 - 0.008 * ((i + j + k) % 3).to_f32(), q, z + 0.003), v3(a + 0.062 - 0.008 * ((i + j + k) % 3).to_f32(), q + 0.005, z + 0.003), v3(a + 0.008, q + 0.005, z + 0.003)) }
+    } }
+}
+
+/// A television on the wall: a green field with its lines.
+priv fn screen(mut b: Build, x: f32, y: f32, z: f32) {
+    let (w, h) = (0.55f32, 0.62f32)
+    b.cuboid(R_BLACK, v3(x - w - 0.02, y - 0.02, z), v3(x + w + 0.02, y + h + 0.02, z + 0.06), F_BACK)
+    b.quad(R_SCREEN, v3(x - w, y, z + 0.062), v3(x + w, y, z + 0.062), v3(x + w, y + h, z + 0.062), v3(x - w, y + h, z + 0.062))
+    b.quad(R_SAGE, v3(x - w + 0.02, y + 0.03, z + 0.064), v3(x + w - 0.02, y + 0.03, z + 0.064), v3(x + w - 0.12, y + h * 0.72, z + 0.064), v3(x - w + 0.12, y + h * 0.72, z + 0.064))
+    b.quad(R_PAPER, v3(x - 0.004, y + 0.03, z + 0.066), v3(x + 0.004, y + 0.03, z + 0.066), v3(x + 0.004, y + h * 0.72, z + 0.066), v3(x - 0.004, y + h * 0.72, z + 0.066))
+}
+
+priv fn line_of(mut out: str, r: str, kind: str, v: [f32]) {
+    out.push("$r\t$kind")
+    for x in v { out.push("\t${std.text.fmt_f32_fixed(x, 3)}") }
+    out.push("\n")
+}
+
+/// The angle whose `turn_to` looks along `d`.
+priv fn yaw_of(d: math.Vec3) -> f32 { std.f32.atan2(d.x, d.z) }
+
+pub fn table_head() -> str { "# room\tkind\tnumbers: docs/PLACES.md\n" }
+
+fn all_index(r: Room) -> u64 {
+    let all = rooms()
+    for i in 0..all.len() { if all[i].id == r.id { return i } }
+    0
+}
+
+/// Rows of one room for the game, in the city's frame.
+pub fn room_table(r: Room, s: Site, l: Layout) -> str {
+    let out = ""
+    let at = s.at
+    let turn = yaw_of(at.z_axis)
+    let (hw, zb) = (s.w * 0.5, -SKIN - r.deep)
+    let p = at.translation
+    out.push("${r.id}\tname\t${r.name}\n")
+    line_of(mut out, r.id, "room", [all_index(r).to_f32() + 1.0, p.x, p.y, p.z, turn, s.w, r.deep + SKIN, s.ceiling(r), r.trade.to_f32(), r.hours.0.to_f32()])
+    line_of(mut out, r.id, "shut", [r.hours.1.to_f32()])
+    let door = at.transform_point3(v3(0.0, 0.0, 0.0))
+    line_of(mut out, r.id, "door", [door.x, door.y, door.z, turn, 1.5])
+    let lines: Vec<(math.Vec2, math.Vec2, f32)> = []
+    // Walls run so that the room is on their left, as a street is on the left of a facade.
+    let (x0, x1, z1) = (-hw + SIDE, hw - SIDE, -SKIN)
+    lines.push((v2(x1, zb), v2(x0, zb), 9.0))
+    lines.push((v2(x0, zb), v2(x0, z1), 9.0))
+    lines.push((v2(x1, z1), v2(x1, zb), 9.0))
+    lines.push((v2(x0, z1), v2(-0.78, z1), 9.0))
+    lines.push((v2(0.78, z1), v2(x1, z1), 9.0))
+    lines.push((v2(-0.78, z1), v2(-0.78, 0.0), 9.0))
+    lines.push((v2(0.78, 0.0), v2(0.78, z1), 9.0))
+    // The open leaves.
+    lines.push((v2(-0.79, z1), v2(-0.86, z1 - 0.72), 2.3))
+    lines.push((v2(0.86, z1 - 0.72), v2(0.79, z1), 2.3))
+    for b in l.blocks { lines.push((v2(b.x0, b.z1), v2(b.x1, b.z1), b.high)); lines.push((v2(b.x1, b.z1), v2(b.x1, b.z0), b.high)); lines.push((v2(b.x1, b.z0), v2(b.x0, b.z0), b.high)); lines.push((v2(b.x0, b.z0), v2(b.x0, b.z1), b.high)) }
+    for q in lines {
+        let (a, c) = (at.transform_point3(v3(q.0.x, 0.0, q.0.y)), at.transform_point3(v3(q.1.x, 0.0, q.1.y)))
+        line_of(mut out, r.id, "wall", [a.x, a.z, c.x, c.z, p.y, p.y + (if q.2 > 5.0 { s.ceiling(r) } else { q.2 })])
+    }
+    let c = [at.transform_point3(v3(x, 0.0, z)) for (x, z) in [(x0, z1), (x1, z1), (x1, zb), (x0, zb)]]
+    line_of(mut out, r.id, "floor", [c[0].x, c[0].z, c[1].x, c[1].z, c[2].x, c[2].z, c[3].x, c[3].z, p.y, p.y + s.ceiling(r)])
+    let e = [at.transform_point3(v3(x, 0.0, z)) for (x, z) in [(-0.8f32, 0.12f32), (0.8f32, 0.12f32), (0.8f32, z1), (-0.8f32, z1)]]
+    line_of(mut out, r.id, "floor", [e[0].x, e[0].z, e[1].x, e[1].z, e[2].x, e[2].z, e[3].x, e[3].z, p.y, p.y + 2.4])
+    for q in l.spots {
+        let w = at.transform_point3(v3(q.x, q.y, q.z))
+        line_of(mut out, r.id, q.kind, [w.x, w.y, w.z, turn + q.yaw])
+    }
+    out
+}
+
+/// Meshes from `extras.geo` that rooms use under a name of their own.
+const BORROWED: [(str, str); 2] = [("espresso", "prop/espresso"), ("pastry", "prop/pastry")]
+
+priv fn packed(f: (u64) -> Build) -> Packed needs { Meshopt } {
+    let levels: Vec<Model> = []
+    for d in 0..3u64 { levels.push(f(d).done()) }
+    pack_levels(levels, [0.006, 0.03, 0.12], PackOptions { ratio: [0.5, 0.3, 0.3] })
+}
+
+/// `cook-mesh places DIR`: the rooms, after the walls of the city have been laid out as `city` lays them.
+pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    let t0 = std.sys.Clock.now()
+    let extras = Geo.read(std.sys.Fs.read("$dir/extras.geo")?)?
+    let w = Town.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let town = Library.build(catalogue(kits()))
+    town.borrow_all(extras)
+    let q = Placer {}
+    let _ = q.city(town, w)
+    let all = rooms()
+    let l = Library.build_from([], place_materials())
+    for (own, from) in BORROWED { let .Some(i) = l.borrow(extras, from) else { dbg(from.clone()); assert false; return }; l.index.insert(own.clone(), i) }
+    for n in SETS { let i = l.geo.add("set/$n", packed({ d => set_part(n, d) }), 0); l.index.insert(n.clone(), i) }
+    let p = Placer {}
+    let table = table_head()
+    let seen: u64 = 0
+    for s in q.sites {
+        let r = all[s.room]
+        seen += 1
+        let front = l.geo.add("room/${r.id}/front", packed({ d => front_of(r, s, d) }), 0)
+        let shell = l.geo.add("room/${r.id}/shell", packed({ d => shell_of(r, s, d) }), 0)
+        let more = l.geo.add("set/${r.id}/more", packed({ d => extras_of(r, s, d) }), 0)
+        let glass = l.geo.add("set/${r.id}/glass", packed({ d => panes_of(r, s) }), 0)
+        p.put(glass, s.at, 0xffff_ffff, 0, INST_MODULE | 1)
+        p.put(front, s.at, s.tint, 0, INST_MODULE)
+        p.put(shell, s.at, 0xffff_ffff, 0, INST_MODULE)
+        p.put(more, s.at, 0xffff_ffff, 0, LOOSE)
+        if has_bar(r) { let bar = l.geo.add("room/${r.id}/bar", packed({ d => bar_of(r, s, d) }), 0); p.put(bar, s.at, 0xffff_ffff, 0, INST_MODULE) }
+        let y = furnish(r, s)
+        for i in y.items { p.put(l.mesh(i.set), s.at.mul(i.at), i.tint, 0, LOOSE) }
+        for g in y.lamps { let c = s.at.transform_point3(g.at); p.lights.push(GeoLight { pos: [c.x, c.y, c.z], lumens: g.lumens, dir: INDOORS, kelvin: g.kelvin }) }
+        table.push(room_table(r, s, y))
+        std.sys.Stdio.write_out("${r.id}: ${two(s.w)} x ${two(r.deep)} m, ${two(s.ceiling(r))} m high, ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
+    }
+    if seen != all.len() { std.sys.Stdio.write_out("ONLY $seen of ${all.len()} rooms found a wall\n")? }
+    let Library { geo, .. } = move l
+    geo.lights = p.lights.clone()
+    geo.fill_cells(p.instances)
+    assert geo.first_fault() == 0
+    let bytes = geo.write()
+    std.sys.Fs.write("$dir/places.geo.part", bytes)?
+    std.sys.Fs.rename("$dir/places.geo.part", "$dir/places.geo")?
+    // The same table for the program: the simulation reads no files.
+    std.sys.Fs.write("$dir/places.tsv", std.bytes.of_str(table))?
+    let text = "/// Written by `cook-mesh places`; do not edit. Rows are described in docs/PLACES.md.\nnamespace game\n\nconst ROOMS_TEXT: str = r#\""
+    text.push(table)
+    text.push("\"#\n")
+    std.sys.Fs.write(code, std.bytes.of_str(text))?
+    std.sys.Stdio.write_out("places: ${geo.meshes.len()} meshes, ${geo.instances.len()} instances, ${geo.triangles.len()} triangles, ${geo.lights.len()} lamps, ${bytes.len() / 1048576} MiB, ${(std.sys.Clock.now() - t0) / 1000000} ms\n")?
+}
+
+priv fn two(x: f32) -> str { std.text.fmt_f32_fixed(x, 2) }

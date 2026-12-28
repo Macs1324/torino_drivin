@@ -24,8 +24,28 @@ pub const GRADES: u8 = 8
 /// What a detail level does to the switch between levels of a mesh.
 fn detail_scale(level: u8) -> f32 { [0.6f32, 0.8, 1.0, 1.4][std.num.min(level, 3u8).to_u64()] }
 
+/// The same for a picture of `lines`: beyond this many, finer meshes than the eye can tell apart would only fill the lists.
+const LINES_MOST: f32 = 2100.0
+fn detail_of(level: u8, lines: f32) -> f32 { detail_scale(level).min(std.num.max(LINES_MOST / lines, 0.6f32)) }
+
+/// Pixels that a full picture needs to look sharp after the upscale, however many the screen has.
+const ENOUGH: f32 = 2300000.0
+
+/// The least share of the full render size. A setting of 1 holds the size. A very large screen may go below the setting, down to `ENOUGH`.
+fn least_share(setting: f32, full: (u32, u32)) -> f32 {
+    if setting >= 1.0 { return 1.0 }
+    setting.min((ENOUGH / (full.0 * full.1).to_f32()).sqrt()).clamp(0.5, 1.0)
+}
+
+test "a large screen may shrink its picture further, a small one keeps its setting" {
+    assert least_share(0.75, (1971, 1109)) == 0.75 && least_share(1.0, (3840, 2160)) == 1.0
+    let s = least_share(0.75, (3840, 2160))
+    assert s > 0.52 && s < 0.54
+    assert detail_of(3, 1440.0) == 1.4 && detail_of(3, 2160.0) < 1.0 && detail_of(2, 1440.0) == 1.0
+}
+
 /// Pixels from which on every second ray of bounce light and of dull mirrors is saved: so many lie side by side then that it does not show.
-const DENSE: u32 = 3000000
+const DENSE: u32 = 1800000
 
 /// What of a level a picture of this size needs.
 fn ray_level(level: u8, size: (u32, u32)) -> u8 { if size.0 * size.1 > DENSE { std.num.min(level, 2u8) } else { level } }
@@ -61,6 +81,6 @@ test "a wide lens hardly blurs, a long one does" {
 }
 
 test "levels stay in their places" {
-    assert levels_of(contract.Quality { gi: 1, reflections: 2, shadows: 3, clouds: 0 }, (1920, 1080)) == 0x321
-    assert levels_of(contract.Quality { gi: 9 }, (1920, 1080)) & 15 == 3 && levels_of(contract.Quality { gi: 3, shadows: 3 }, (3440, 1440)) & 0xf0f == 0x302
+    assert levels_of(contract.Quality { gi: 1, reflections: 2, shadows: 3, clouds: 0 }, (1600, 900)) == 0x321
+    assert levels_of(contract.Quality { gi: 9 }, (1600, 900)) & 15 == 3 && levels_of(contract.Quality { gi: 3, shadows: 3 }, (3440, 1440)) & 0xf0f == 0x302
 }
