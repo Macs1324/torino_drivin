@@ -2,9 +2,10 @@
 """get.py DEST URL ENDPOINT USD WHAT...: fetch one generated file into data/raw/gen/DEST, log its cost and its licence row.
 
 USD is the estimate for the job (0 for a second file of the same job). DEST '-' only logs the cost of a job whose output is not kept.
+The file is staged in git; commit it with the work that uses it, and add its prompt to data/manifest/gen_recipes.json.
 data/raw/gen/spend.tsv: time, endpoint, what, estimated USD. data/manifest/gen.tsv has the columns of assets.tsv.
 """
-import datetime, fcntl, hashlib, os, sys, urllib.request
+import datetime, fcntl, hashlib, os, subprocess, sys, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GEN = os.path.join(ROOT, "data/raw/gen")
@@ -35,6 +36,8 @@ def main(dest, url, endpoint, usd, what):
         rows = open(MANIFEST).read().splitlines(True)[1:] if os.path.exists(MANIFEST) else []
         rows = [r for r in rows if not r.startswith(f"gen/{dest}\t")] + [row]
         open(MANIFEST, "w").write(HEAD + "".join(sorted(rows)))
+        # Paid files go into git at once: a clone without them cannot be repaired for free.
+        subprocess.run(["git", "-C", ROOT, "add", "--", path, MANIFEST, spend], check=True)
     print(f"{dest} {len(data)}")
 
 
