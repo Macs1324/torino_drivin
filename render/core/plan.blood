@@ -1,0 +1,52 @@
+/// How the groups of passes are split over command buffers and the two queues.
+namespace render.core
+
+/// Groups of passes, in the order they run on one queue.
+pub const GROUP_SKY: u32 = 1
+pub const GROUP_GEOMETRY: u32 = 2
+pub const GROUP_SHADE: u32 = 4
+pub const GROUP_POST: u32 = 8
+
+// What groups hand to each other.
+pub const DATA_SKY: u32 = 1
+pub const DATA_VISIBILITY: u32 = 2
+pub const DATA_SHADOW: u32 = 4
+pub const DATA_LIT: u32 = 8
+pub const DATA_FINAL: u32 = 16
+
+/// Waits count batches from 1; 0 is none.
+@derive(Eq, Copy, Hash)
+pub struct BatchPlan { pub queue: u32 = 0, pub wait_a: u32 = 0, pub wait_b: u32 = 0, pub groups: u32 = 0 }
+
+@derive(Eq, Copy, Hash)
+pub struct Plan { pub count: u8 = 0, pub batches: [BatchPlan; 4] = [BatchPlan {}; 4] }
+
+pub fn frame_plan(async: bool) -> Plan {
+    let none = BatchPlan {}
+    if !async { return Plan { count: 1, batches: [BatchPlan { groups: GROUP_SKY | GROUP_GEOMETRY | GROUP_SHADE | GROUP_POST }, none, none, none] } }
+    Plan {
+        count: 3
+        batches: [
+            BatchPlan { queue: gpuabi.QUEUE_ASYNC, groups: GROUP_SKY }
+            BatchPlan { queue: gpuabi.QUEUE_GRAPHICS, groups: GROUP_GEOMETRY }
+            BatchPlan { queue: gpuabi.QUEUE_GRAPHICS, wait_a: 1, groups: GROUP_SHADE | GROUP_POST }
+            none
+        ]
+    }
+}
+
+pub fn group_reads(g: u32) -> u32 {
+    if g == GROUP_SHADE { return DATA_SKY | DATA_VISIBILITY | DATA_SHADOW }
+    if g == GROUP_POST { return DATA_LIT | DATA_VISIBILITY }
+    // Culling tests against the last frame's depth pyramid.
+    if g == GROUP_GEOMETRY { return DATA_VISIBILITY }
+    0
+}
+
+pub fn group_writes(g: u32) -> u32 {
+    if g == GROUP_SKY { return DATA_SKY }
+    if g == GROUP_GEOMETRY { return DATA_VISIBILITY | DATA_SHADOW }
+    if g == GROUP_SHADE { return DATA_LIT }
+    if g == GROUP_POST { return DATA_FINAL }
+    0
+}

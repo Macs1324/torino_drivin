@@ -1,0 +1,135 @@
+/// The builder against the oracle: random pass lists must come out clean, and damaged streams must not.
+namespace render.core
+
+priv fn stream(async: bool, drop: u32) -> Vec<Hazard> {
+    let g = Graph.new()
+    g.logging = true
+    let o = Oracle.new()
+    for _ in 0..2u32 {
+        g.reset(0)
+        let a = g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+        g.begin(1)
+        g.copy_buffer(0, 0, 7, 0, 64)
+        g.copy_buffer(0, 64, 7, 64, 64)
+        g.image(1, gpuabi.STATE_STORAGE_W)
+        g.buffer(7, gpuabi.STATE_STORAGE_R)
+        g.dispatch(1, 0, [1], 1, 1, 1)
+        g.end()
+        let b = g.batch(if async { gpuabi.QUEUE_ASYNC } else { gpuabi.QUEUE_GRAPHICS }, a, 0)
+        g.begin(2)
+        g.image(1, gpuabi.STATE_SAMPLED_CS)
+        g.image(2, gpuabi.STATE_STORAGE_W)
+        g.dispatch(1, 0, [], 1, 1, 1)
+        g.end()
+        g.batch(gpuabi.QUEUE_GRAPHICS, b, 0)
+        g.begin(3)
+        g.image(2, gpuabi.STATE_SAMPLED_GFX)
+        g.buffer(8, gpuabi.STATE_STORAGE_RW)
+        g.dispatch(1, 0, [], 1, 1, 1)
+        g.image(2, gpuabi.STATE_SAMPLED_CS)
+        g.buffer(8, gpuabi.STATE_STORAGE_RW)
+        g.dispatch(1, 0, [], 1, 1, 1)
+        g.buffer(8, gpuabi.STATE_INDIRECT)
+        g.raster_begin(gpuabi.PassTargets { color: [3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], depth_slot: 4, depth_load: 1, width: 8, height: 8 })
+        g.draw_mesh(2, 0, [], 8, 0)
+        g.raster_end()
+        g.present(3)
+        g.end()
+        // Damage: take away barrier command number `drop`, or a wait.
+        let seen: u32 = 0
+        for i in 0..g.cmds.len() {
+            if g.cmds[i].op != gpuabi.OP_BARRIERS { continue }
+            seen += 1
+            if seen == drop { g.cmds[i] = gpuabi.GpuCmd {} }
+        }
+        if drop == 100 { for c in mut g.cmds { if c.op == gpuabi.OP_BATCH { c.y = 0 } } }
+        o.frame(g.cmds, g.data, g.uses)
+    }
+    std.mem.take(mut o.found)
+}
+
+test "a clean frame has no hazards on one queue or two, over two frames" {
+    for async in [false, true] {
+        let found = stream(async, 0)
+        for h in found { dbg(h) }
+        assert found.is_empty()
+    }
+}
+
+test "every barrier matters" {
+    for async in [false, true] { for drop in 1..8u32 { assert !stream(async, drop).is_empty() } }
+}
+
+test "a missing wait shows only with two queues" {
+    assert stream(false, 100).is_empty()
+    let found = stream(true, 100)
+    assert !found.is_empty()
+    for h in found { assert h.fault == .NoWait }
+}
+
+test "overlapping copies are found, disjoint ones are not" {
+    for step in [32u64, 64] {
+        let g = Graph.new()
+        g.reset(0)
+        g.batch(0, 0, 0)
+        g.begin(1)
+        g.copy_buffer(0, 0, 7, 0, 64)
+        g.copy_buffer(0, 0, 7, step, 64)
+        g.end()
+        assert check_stream(g.cmds, g.data, g.uses).is_empty() == (step == 64)
+    }
+}
+
+test "random passes over few resources stay clean" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let g = Graph.new()
+    g.logging = true
+    let o = Oracle.new()
+    let image_states = [gpuabi.STATE_SAMPLED_CS, gpuabi.STATE_SAMPLED_GFX, gpuabi.STATE_STORAGE_R, gpuabi.STATE_STORAGE_W, gpuabi.STATE_STORAGE_RW]
+    let buffer_states = [gpuabi.STATE_STORAGE_R, gpuabi.STATE_STORAGE_W, gpuabi.STATE_STORAGE_RW, gpuabi.STATE_INDIRECT]
+    for _ in 0..4u32 {
+        g.reset(0)
+        let last: u32 = 0
+        for _ in 0..4u32 {
+            // Each batch waits for the one before, so any queue order is legal.
+            last = g.batch(r.below(2).to_u32(), last, 0)
+            for p in 1..5u32 {
+                g.begin(p)
+                for slot in 1..4u32 {
+                    if r.below(2) == 0 { continue }
+                    g.image(slot, image_states[r.below(5)])
+                    g.buffer(slot, buffer_states[r.below(4)])
+                }
+                g.dispatch(1, 0, [], 1, 1, 1)
+                if r.below(3) == 0 { g.copy_buffer(1, 0, 2, 0, 16) }
+                if r.below(3) == 0 { g.copy_from_image(3, 0, 4, 4, 3, 0) }
+                g.end()
+            }
+        }
+        o.frame(g.cmds, g.data, g.uses)
+    }
+    for h in o.found { dbg(h) }
+    assert o.found.is_empty()
+}
+
+priv fn rebuild(mut g: Graph) {
+    g.reset(0)
+    g.batch(0, 0, 0)
+    for p in 1..40u32 {
+        g.begin(p)
+        g.image(p % 7 + 1, gpuabi.STATE_STORAGE_W)
+        g.image(p % 5 + 9, gpuabi.STATE_SAMPLED_CS)
+        g.dispatch(1, 0, [1, 2, 3], 8, 8, 1)
+        g.end()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rebuild_free(mut g: Graph) { rebuild(mut g) }
+
+test "a warm graph records without touching the heap" {
+    let g = Graph.new()
+    rebuild(mut g)
+    rebuild_free(mut g)
+    assert g.cmds.len() > 100
+}

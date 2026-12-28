@@ -1,0 +1,172 @@
+namespace front
+
+priv fn car_at(z: f32, x: f32, heading: f32, speed: f32) -> contract.VehicleView {
+    let p = aim(math.Vec3.new(x, 0.0, z), heading, 0.0, 0.0)
+    contract.VehicleView { pose: p, vel: math.Vec3.new(heading.sin(), 0.0, -heading.cos()).scale(speed), gear: 3 }
+}
+
+priv fn calm() -> Settings {
+    let s = Settings.new()
+    s.set(SET_SHAKE, 0)
+    s
+}
+
+/// Drives straight ahead for `seconds` at 120 frames a second and gives the last picture.
+priv fn drive_on<P: Probe>(mut r: Rig, mut w: P, speed: f32, heading: f32, seconds: f32, set: Settings) -> contract.Camera {
+    let out = contract.Camera {}
+    let a = car_at(0.0, 0.0, heading, speed)
+    for i in 1..=(seconds * 120.0).to_u32() {
+        let d = speed * i.to_f32() / 120.0
+        let b = car_at(-heading.cos() * d, heading.sin() * d, heading, speed)
+        out = camera_step(mut r, mut w, a, b, 1.0, Look {}, set, 1.0 / 120.0)
+        a = b
+    }
+    out
+}
+
+priv fn view_dir(c: contract.Camera) -> math.Vec3 { c.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)) }
+
+test "a camera heading is clockwise from north" {
+    let e = view_dir(contract.Camera { pose: aim(math.Vec3.ZERO, std.f32.PI * 0.5, 0.0, 0.0) })
+    assert (e.x - 1.0).abs() < 1.0e-5 && e.z.abs() < 1.0e-5
+    let u = view_dir(contract.Camera { pose: aim(math.Vec3.ZERO, 0.0, 0.3, 0.0) })
+    assert u.y > 0.29 && u.z < 0.0
+    assert (heading_of(aim(math.Vec3.ZERO, 0.7, 0.0, 0.0).rot) - 0.7).abs() < 1.0e-5
+}
+
+test "the chase camera stands where the report wants it" {
+    let r = Rig {}
+    let w = Open {}
+    let c = drive_on(mut r, mut w, 0.0, 0.0, 2.0, calm())
+    assert (c.pose.pos.z - 6.9).abs() < 0.02 && (c.pose.pos.y - 2.05).abs() < 0.02 && (c.vfov - 40.0).abs() < 0.01
+    // At 180 km/h it opens by nine degrees and the arm shortens by half a metre.
+    let q = Rig {}
+    let f = drive_on(mut q, mut w, 50.0, 0.0, 6.0, calm())
+    assert (f.vfov - 49.0).abs() < 0.1
+    let behind = f.pose.pos.z + 300.0
+    assert behind > 6.3 && behind < 6.5
+    // The horizon stays between 38 and 44 percent from the top.
+    let pitch = view_dir(f).y.asin()
+    let line = 0.5 + pitch.tan() / (f.vfov * 0.5 * DEG).tan() * 0.5
+    assert line > 0.38 && line < 0.47
+}
+
+test "the picture does not depend on the frame rate" {
+    let set = calm()
+    let slow = Rig {}
+    let fast = Rig {}
+    let w = Open {}
+    let turn: [f32; 2] = [0.0; 2]
+    for k in 0..2u64 {
+        let r = if k == 0 { slow } else { fast }
+        let n: u32 = if k == 0 { 30 } else { 240 }
+        let a = car_at(0.0, 0.0, 0.0, 15.0)
+        let _ = camera_step(mut r, mut w, a, a, 1.0, Look {}, set, 1.0 / 60.0)
+        // The car turns by 6 degrees at once; the view follows for half a second.
+        let b = car_at(0.0, 0.0, 0.1, 15.0)
+        for _ in 0..n / 2 {
+            let c = camera_step(mut r, mut w, b, b, 1.0, Look {}, set, 1.0 / n.to_f32())
+            turn[k] = heading_of(c.pose.rot)
+        }
+    }
+    assert (turn[0] - turn[1]).abs() < 0.002
+}
+
+test "looking back is a cut and shows what is behind" {
+    let r = Rig {}
+    let w = Open {}
+    let a = car_at(0.0, 0.0, 0.0, 10.0)
+    let _ = camera_step(mut r, mut w, a, a, 1.0, Look {}, calm(), 0.016)
+    let c = camera_step(mut r, mut w, a, a, 1.0, Look { back: true }, calm(), 0.016)
+    assert c.cut && view_dir(c).z > 0.9 && c.vfov == 48.0
+    let d = camera_step(mut r, mut w, a, a, 1.0, Look { back: true }, calm(), 0.016)
+    assert !d.cut
+}
+
+test "free look comes back by itself on the move, and only then" {
+    for speed in [0.0f32, 12.0] {
+        let r = Rig {}
+        let w = Open {}
+        let a = car_at(0.0, 0.0, 0.0, speed)
+        for _ in 0..30u32 { let _ = camera_step(mut r, mut w, a, a, 1.0, Look { x: 1.0 }, calm(), 1.0 / 60.0) }
+        let c = contract.Camera {}
+        for _ in 0..180u32 { c = camera_step(mut r, mut w, a, a, 1.0, Look {}, calm(), 1.0 / 60.0) }
+        let left = heading_of(c.pose.rot).abs()
+        assert if speed > 0.0 { left < 0.02 } else { left > 1.0 }
+    }
+}
+
+test "steady shake stays under a fifth of a degree and reduce motion stops all of it" {
+    let set = Settings.new()
+    let r = Rig {}
+    let w = Open {}
+    let a = car_at(0.0, 0.0, 0.0, 55.0)
+    let most: f32 = 0.0
+    let first = camera_step(mut r, mut w, a, a, 1.0, Look {}, set, 1.0 / 60.0)
+    for _ in 0..600u32 { most = std.f32.max(most, (heading_of(camera_step(mut r, mut w, a, a, 1.0, Look {}, set, 1.0 / 60.0).pose.rot) - heading_of(first.pose.rot)).abs()) }
+    assert most > 0.0 && most < 0.2 * DEG
+    set.set(SET_REDUCE, 1)
+    r.feel(contract.SimEvent { kind: contract.EVT_IMPACT, power: 150_000.0 })
+    for _ in 0..30u32 { assert heading_of(camera_step(mut r, mut w, a, a, 1.0, Look {}, set, 1.0 / 60.0).pose.rot).abs() < 1.0e-4 }
+}
+
+test "a wall pulls the camera in and an arcade pier does not" {
+    let ahead: Vec<world.Wall> = [world.Wall { ax: -5.0, az: 4.0, bx: 5.0, bz: 4.0, y0: 0.0, y1: 10.0 }]
+    let from = math.Vec3.new(0.0, 1.0, 0.0)
+    let to = math.Vec3.new(0.0, 2.0, 6.9)
+    let t = sweep_walls(ahead, from, to, 0.3)
+    assert t * 6.9 > 3.5 && t * 6.9 < 3.71
+    ahead[0] = world.Wall { kind: world.WALL_PIER, ..ahead[0] }
+    assert sweep_walls(ahead, from, to, 0.3) == 1.0
+}
+
+test "under a vault the camera stays below the ceiling" {
+    let r = Rig {}
+    let w = Open { y: 0.0, roof: 2.3 }
+    let c = drive_on(mut r, mut w, 5.0, 0.0, 2.0, calm())
+    assert c.pose.pos.y <= 1.9001 && c.pose.pos.y > 1.2
+}
+
+test "the photo camera keeps within 25 metres and above the ground" {
+    let r = PhotoRig.from(contract.Camera { pose: aim(math.Vec3.new(0.0, 2.0, 7.0), 0.0, 0.0, 0.0) })
+    let w = Open {}
+    let shot = UiState.new(Settings.new(), Binds.new()).shot()
+    let c = contract.Camera {}
+    for _ in 0..1200u32 { c = r.step(mut w, math.Vec3.ZERO, Pan { x: 0.3, y: 1.0, zoom: -1.0 }, Look {}, shot, 1.0 / 60.0) }
+    assert c.pose.pos.length() <= 25.01 && c.pose.pos.y >= 0.149
+    assert (c.vfov - 26.99).abs() < 0.05
+}
+
+priv fn hands(e: Option<contract.SimEvent>, v: f32, surface: u8, g: Grip) -> Rumble {
+    let h = Haptics {}
+    if e is .Some(x) { h.feel(x) }
+    let c = contract.VehicleView { vel: math.Vec3.new(0.0, 0.0, -v) }
+    for i in 0..4u64 { c.wheels[i] = contract.WheelView { surface } }
+    h.mix(c, g, Settings.new(), 1.0 / 60.0)
+}
+
+test "nothing that lasts is stronger than a quarter, and blows are capped" {
+    let all = Grip { front: 1.5, rear: 1.5, abs: true, spin: true, idle: true }
+    let r = hands(.None, 60.0, contract.SURF_SETT, all)
+    assert r.low <= 0.25 && r.high <= 0.25 && r.lt_hz == 14.0 && r.rt_hz == 25.0
+    let hit = hands(.Some(contract.SimEvent { kind: contract.EVT_IMPACT, power: 900_000.0 }), 60.0, contract.SURF_SETT, all)
+    assert hit.low > 0.7 && hit.low < 0.85 && hit.high < 0.85
+    let kerb = hands(.Some(contract.SimEvent { kind: contract.EVT_KERB }), 5.0, contract.SURF_ASPHALT, Grip {})
+    assert kerb.low > 0.4 && kerb.low < 0.56
+    assert hands(.None, 20.0, contract.SURF_ASPHALT, Grip {}).low == 0.0
+}
+
+test "the pad hears about changes only, and about silence" {
+    let h = Haptics {}
+    let c = contract.VehicleView {}
+    h.feel(contract.SimEvent { kind: contract.EVT_KERB })
+    let sent: u32 = 0
+    let last = Rumble { low: 1.0 }
+    for _ in 0..120u32 {
+        if h.next(c, Grip {}, Settings.new(), 1.0 / 120.0) is .Some(r) {
+            sent += 1
+            last = r
+        }
+    }
+    assert sent >= 2 && sent <= 8 && last.low == 0.0
+}

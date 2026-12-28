@@ -1,0 +1,149 @@
+/// Filling a `Map`: used by the cook and by tests that need a small world.
+namespace world
+
+/// Append a wall, cut wherever it crosses into another 8 m cell.
+pub fn Map.add_wall(mut m: Map, s: Wall) {
+    let dx = s.bx - s.ax
+    let dz = s.bz - s.az
+    let from: f32 = 0.0
+    let px = s.ax
+    let pz = s.az
+    while from < 1.0 {
+        // The next grid line in either axis after `from`.
+        let to: f32 = 1.0
+        let nx = s.bx
+        let nz = s.bz
+        let tx = crossing(s.ax, dx, from)
+        let tz = crossing(s.az, dz, from)
+        if tx < tz && tx < 1.0 {
+            to = tx
+            nx = MIN_X + CELL * std.f32.round((s.ax + dx * tx - MIN_X) / CELL)
+            nz = s.az + dz * tx
+        } else if tz < 1.0 {
+            to = tz
+            nx = s.ax + dx * tz
+            nz = MIN_Z + CELL * std.f32.round((s.az + dz * tz - MIN_Z) / CELL)
+        }
+        if nx != px || nz != pz { m.walls.push(Wall { ax: px, az: pz, bx: nx, bz: nz, ..s }) }
+        px = nx
+        pz = nz
+        from = to
+    }
+}
+
+/// Fraction after `from` at which `a + d * t` meets a multiple of the cell size, or 2. Both corners are multiples.
+priv fn crossing(a: f32, d: f32, from: f32) -> f32 {
+    if d == 0.0 { return 2.0 }
+    let at = (a + d * from) / CELL
+    let line = if d > 0.0 { std.f32.floor(at + 1.0e-4) + 1.0 } else { std.f32.ceil(at - 1.0e-4) - 1.0 }
+    (line * CELL - a) / d
+}
+
+/// Sort triangles and walls by cell and fill `cells`. Every triangle must lie inside one cell.
+pub fn Map.index(mut m: Map) {
+    let n = (m.cols * m.rows).to_u64()
+    let tri_n: Vec<u32> = Vec.filled(n + 1, 0)
+    for t in m.tris { tri_n[m.tri_cell(t) + 1] += 1 }
+    for i in 0..n { tri_n[i + 1] += tri_n[i] }
+    m.cells = [Cell { tri: tri_n[i], tris: tri_n[i + 1] - tri_n[i] } for i in 0..n]
+    let tris: Vec<Tri> = Vec.filled(m.tris.len(), Tri {})
+    for t in m.tris {
+        let c = m.tri_cell(t)
+        tris[tri_n[c].to_u64()] = t
+        tri_n[c] += 1
+    }
+    m.tris = move tris
+    m.index_walls()
+}
+
+/// The same for walls alone, after adding some.
+pub fn Map.index_walls(mut m: Map) {
+    let n = (m.cols * m.rows).to_u64()
+    let at: Vec<u32> = Vec.filled(n + 1, 0)
+    for s in m.walls { at[m.wall_cell(s) + 1] += 1 }
+    for i in 0..n {
+        at[i + 1] += at[i]
+        m.cells[i].wall = at[i]
+        m.cells[i].walls = at[i + 1] - at[i]
+    }
+    let walls: Vec<Wall> = Vec.filled(m.walls.len(), Wall {})
+    for s in m.walls {
+        let c = m.wall_cell(s)
+        walls[at[c].to_u64()] = s
+        at[c] += 1
+    }
+    m.walls = move walls
+}
+
+priv fn Map.wall_cell(m: Map, s: Wall) -> u64 { m.cell_of((s.ax + s.bx) * 0.5, (s.az + s.bz) * 0.5) }
+
+/// What a post belongs to: the top two bits of `Wall.id` say which table, the rest is the row.
+pub const POST_TREE: u32 = 0
+pub const POST_PROP: u32 = 0x4000_0000
+pub const POST_STREET_PROP: u32 = 0x8000_0000
+pub const POST_HEAD: u32 = 0xc000_0000
+
+/// Four walls around a round thing of radius `r`.
+pub fn Map.add_post(mut m: Map, x: f32, y: f32, z: f32, r: f32, height: f32, id: u32) {
+    let p: [f32; 10] = [x - r, z - r, x - r, z + r, x + r, z + r, x + r, z - r, x - r, z - r]
+    for k in 0..4u64 {
+        m.add_wall(Wall { ax: p[k * 2], az: p[k * 2 + 1], bx: p[k * 2 + 2], bz: p[k * 2 + 3], y0: y - 0.5, y1: y + height, kind: WALL_POST, id })
+    }
+}
+
+/// Cell of a point inside the grid; points outside go to the nearest edge cell.
+pub fn Map.cell_of(m: Map, x: f32, z: f32) -> u64 {
+    let c = std.f32.clamp((x - MIN_X) / CELL, 0.0, m.cols.to_f32() - 0.5).to_u32()
+    let r = std.f32.clamp((z - MIN_Z) / CELL, 0.0, m.rows.to_f32() - 0.5).to_u32()
+    (r * m.cols + c).to_u64()
+}
+
+priv fn Map.tri_cell(m: Map, t: Tri) -> u64 {
+    let a = m.verts[t.a.to_u64()]
+    let b = m.verts[t.b.to_u64()]
+    let c = m.verts[t.c.to_u64()]
+    m.cell_of((a.x + b.x + c.x) / 3.0, (a.z + b.z + c.z) / 3.0)
+}
+
+/// A lane through `pts`, resampled so no piece is longer than 12 m. Its `next` list is filled by the caller.
+pub fn Map.add_lane(mut m: Map, spec: Lane, pts: [math.Vec3]) -> u32 {
+    let first = m.lane_points.len().to_u32()
+    let s = add_line(mut m.lane_points, pts)
+    m.lanes.push(Lane { first, count: m.lane_points.len().to_u32() - first, len: s, ..spec })
+    m.lanes.len().to_u32() - 1
+}
+
+/// Append a polyline with the running distance in `w`; returns its length.
+pub fn add_line(mut out: Vec<math.Vec4>, pts: [math.Vec3]) -> f32 {
+    let s: f32 = 0.0
+    out.push(math.Vec4 { x: pts[0].x, y: pts[0].y, z: pts[0].z, w: 0.0 })
+    for i in 1..pts.len() {
+        let a = pts[i - 1]
+        let d = pts[i].sub(a)
+        let l = std.f32.sqrt(d.x * d.x + d.z * d.z)
+        if l < 1.0e-3 && i + 1 < pts.len() { continue }
+        let n = std.num.max(std.f32.ceil(l / 12.0).to_u32(), 1)
+        for k in 1..n + 1 {
+            let u = k.to_f32() / n.to_f32()
+            out.push(math.Vec4 { x: a.x + d.x * u, y: a.y + d.y * u, z: a.z + d.z * u, w: s + l * u })
+        }
+        s += l
+    }
+    s
+}
+
+/// Flat asphalt at height `y` over `cols` by `rows` cells from the north-west corner: a start for test worlds.
+pub fn Map.flat(y: f32, cols: u32, rows: u32) -> Map {
+    let m = Map { cols, rows, names: [""] }
+    let w = cols + 1
+    for r in 0..rows + 1 { for c in 0..w { m.verts.push(math.Vec3 { x: MIN_X + CELL * c.to_f32(), y, z: MIN_Z + CELL * r.to_f32() }) } }
+    for r in 0..rows {
+        for c in 0..cols {
+            let a = r * w + c
+            m.tris.push(Tri { a, b: a + w, c: a + 1, flags: TRI_VEHICLE })
+            m.tris.push(Tri { a: a + 1, b: a + w, c: a + w + 1, flags: TRI_VEHICLE })
+        }
+    }
+    m.index()
+    m
+}

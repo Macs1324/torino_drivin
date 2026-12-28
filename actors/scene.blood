@@ -1,0 +1,210 @@
+/// What the game tells the renderer about moving things: instance flags, dents, tyre marks, particles and fades.
+/// Everything ends in `contract.RenderScene`. Nothing allocates after the first picture.
+namespace actors
+
+// `contract.DynInstance.flags`. Must match shaders/fx/fx.slang.
+/// Casts no shadow.
+pub const FLAG_NO_SHADOW: u32 = 1
+/// Lamp classes 1 to 4 of the car materials: head, tail, both turn lamps, cabin.
+pub const FLAG_HEAD: u32 = 0x100
+pub const FLAG_TAIL: u32 = 0x200
+pub const FLAG_HAZARD: u32 = 0x400
+pub const FLAG_CABIN: u32 = 0x800
+/// One side only: the car's own left (-x) and right.
+pub const FLAG_TURN_LEFT: u32 = 0x1000
+pub const FLAG_TURN_RIGHT: u32 = 0x2000
+pub const FLAG_SIREN: u32 = 0x4000
+/// Tail lamps at full strength. Without it, FLAG_TAIL glows as a rear light.
+pub const FLAG_BRAKE: u32 = 0x8000
+pub const FLAG_REVERSE: u32 = 0x10000
+pub const FLAG_HIGH_BEAM: u32 = 0x20000
+/// `material` is then the first of 104 matrices in `RenderScene.bones`: 52 for now, 52 for the last picture.
+pub const FLAG_SKIN: u32 = 0x40000
+/// The camera's own car: rain drops lie on its glass.
+pub const FLAG_OWN: u32 = 0x80000
+/// Bits 20 to 23: dirt from 0 to 15.
+pub const DIRT_SHIFT: u32 = 20
+
+/// Lamps and dirt of a vehicle. `blink` is true while turn lamps are in the lit half of their beat.
+pub fn vehicle_flags(v: contract.VehicleView, blink: bool) -> u32 {
+    let l = v.lights
+    let f: u32 = 0
+    if l & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 { f = f | FLAG_HEAD | FLAG_TAIL }
+    if l & contract.LAMP_HIGH != 0 { f = f | FLAG_HIGH_BEAM }
+    if l & contract.LAMP_BRAKE != 0 { f = f | FLAG_BRAKE }
+    if l & contract.LAMP_REVERSE != 0 { f = f | FLAG_REVERSE }
+    if blink && l & contract.LAMP_LEFT != 0 { f = f | FLAG_TURN_LEFT }
+    if blink && l & contract.LAMP_RIGHT != 0 { f = f | FLAG_TURN_RIGHT }
+    if l & contract.LAMP_SIREN != 0 { f = f | FLAG_SIREN }
+    f | (std.num.min(std.num.max(v.dirt, 0.0), 1.0) * 15.0).round().to_u32() << DIRT_SHIFT
+}
+
+/// 90 flashes a minute, half of the time lit.
+pub fn blinking(seconds: f64) -> bool { (seconds * 3.0).floor().to_i64() % 2 == 0 }
+
+/// 1 up to `near` metres, 0 from `far` on. For `DynInstance.fade`; at 0 leave the instance out.
+pub fn fade_at(distance: f32, near: f32, far: f32) -> f32 { std.num.min(std.num.max((far - distance) / std.num.max(far - near, 0.001), 0.0), 1.0) }
+
+/// Runs a fade towards 1 or 0 in a quarter of a second.
+pub fn fade_step(fade: f32, shown: bool, dt: f32) -> f32 { std.num.min(std.num.max(fade + (if shown { dt } else { -dt }) * 4.0, 0.0), 1.0) }
+
+// ---- Dents ----
+
+pub const MAX_DENTS: u64 = 8
+const DENTED: u64 = 64
+
+@derive(Copy)
+struct DentedCar { id: u32 = 0, count: u32 = 0, used: u32 = 0, dents: [contract.Dent; 8] = [contract.Dent {}; 8] }
+
+/// The bodywork of up to 64 damaged vehicles, in their model space. The one touched longest ago is forgotten first.
+pub struct Dents { priv cars: Vec<DentedCar>, priv clock: u32 = 1 }
+
+pub fn Dents.new() -> Dents { Dents { cars: Vec.filled(DENTED, DentedCar {}) } }
+
+/// A hit at `pos` in the world, pushing along `dir`. `joules` as in `SimEvent.power` of EVT_IMPACT.
+pub fn Dents.hit(mut d: Dents, vehicle: u32, body: contract.Pose, pos: math.Vec3, dir: math.Vec3, joules: f32) {
+    // 800 J leaves nothing; 60 kJ, about 35 km/h into a wall, pushes the metal in by a quarter of a metre.
+    if vehicle == 0 || joules < 800.0 { return }
+    let back = body.rot.conjugate()
+    let p = back.mul_vec3(pos.sub(body.pos))
+    let n = back.mul_vec3(dir).normalize_or_zero()
+    let depth = std.num.min((joules / 60000.0).sqrt() * 0.25, 0.32f32)
+    let radius = 0.3 + depth * 1.4
+    let slot: u64 = 0
+    for i in 0..DENTED {
+        if d.cars[i].id == vehicle { slot = i; break }
+        if d.cars[i].used < d.cars[slot].used { slot = i }
+    }
+    if d.cars[slot].id != vehicle { d.cars[slot] = DentedCar { id: vehicle } }
+    d.clock += 1
+    d.cars[slot].used = d.clock
+    let k = d.cars[slot].count.to_u64()
+    // A second hit on the same place deepens it.
+    for i in 0..k {
+        let o = d.cars[slot].dents[i]
+        if o.pos.sub(p).length() < o.radius * 0.6 {
+            d.cars[slot].dents[i].depth = std.num.min((o.depth * o.depth + depth * depth).sqrt(), 0.35f32)
+            d.cars[slot].dents[i].radius = std.num.max(o.radius, radius)
+            return
+        }
+    }
+    let at = k
+    if k == MAX_DENTS { at = 0; for i in 1..MAX_DENTS { if d.cars[slot].dents[i].depth < d.cars[slot].dents[at].depth { at = i } }; if d.cars[slot].dents[at].depth > depth { return } }
+    else { d.cars[slot].count += 1 }
+    d.cars[slot].dents[at] = contract.Dent { instance: 0, pos: p, dir: n, radius, depth }
+}
+
+pub fn Dents.repair(mut d: Dents, vehicle: u32) { for i in 0..DENTED { if d.cars[i].id == vehicle { d.cars[i] = DentedCar {} } } }
+
+pub fn Dents.count(d: Dents, vehicle: u32) -> u32 {
+    for c in d.cars { if c.id == vehicle { return c.count } }
+    0
+}
+
+/// Dents the instances `first..first + count` of the scene: those that share the body's place (body, glass, interior).
+/// Call it right after pushing them, so that the list stays in instance order.
+pub fn Dents.put(d: Dents, vehicle: u32, first: u32, count: u32, mut scene: contract.RenderScene) {
+    for i in 0..DENTED {
+        if d.cars[i].id != vehicle || vehicle == 0 { continue }
+        for k in first..first + count { for j in 0..d.cars[i].count.to_u64() { scene.dents.push(contract.Dent { instance: k, ..d.cars[i].dents[j] }) } }
+        return
+    }
+}
+
+// ---- Tyre marks ----
+
+pub const MAX_TRAIL: u64 = 2048
+const WHEELS: u64 = 64
+
+@derive(Copy)
+struct Rolling { key: u32 = 0, trail: u32 = 0, last: math.Vec3 = math.Vec3 {}, used: u32 = 0, open: bool = false }
+
+/// A ring of ribbon points. Points of one ribbon share `trail`, but others may lie between them.
+pub struct Trails { priv points: Vec<contract.TrailPoint>, priv next: u64 = 0, priv wheels: [Rolling; 64] = [Rolling {}; 64], priv names: u32 = 0, priv clock: u32 = 0 }
+
+pub fn Trails.new() -> Trails { Trails { points: Vec.with_capacity(MAX_TRAIL) } }
+
+/// Feeds one wheel each tick or picture. `strength` 0 lifts the wheel; `half` is half the tyre's width along the axle.
+pub fn Trails.roll(mut t: Trails, vehicle: u32, wheel: u32, pos: math.Vec3, axle: math.Vec3, half: f32, strength: f32) {
+    let key = vehicle * 4 + wheel + 1
+    t.clock += 1
+    let slot: u64 = 0
+    for i in 0..WHEELS {
+        if t.wheels[i].key == key { slot = i; break }
+        if t.wheels[i].used < t.wheels[slot].used { slot = i }
+    }
+    if t.wheels[slot].key != key {
+        if strength <= 0.02 { return }
+        t.wheels[slot] = Rolling { key }
+    }
+    t.wheels[slot].used = t.clock
+    let w = t.wheels[slot]
+    if strength <= 0.02 && !w.open { return }
+    if !w.open {
+        t.names += 1
+        t.wheels[slot].trail = t.names
+        t.wheels[slot].open = true
+    } else if strength > 0.02 && pos.sub(w.last).length_sq() < 0.06 { return }
+    // A wheel that jumped starts a new ribbon.
+    if w.open && pos.sub(w.last).length_sq() > 9.0 { t.names += 1; t.wheels[slot].trail = t.names }
+    t.wheels[slot].last = pos
+    let p = contract.TrailPoint { pos, side: axle.scale(half), strength: std.num.min(std.num.max(strength, 0.0), 1.0), trail: t.wheels[slot].trail }
+    if t.points.len() < MAX_TRAIL { t.points.push(p) } else { t.points[t.next] = p }
+    t.next = (t.next + 1) % MAX_TRAIL
+    if strength <= 0.02 { t.wheels[slot].open = false }
+}
+
+/// Oldest first. The oldest eighth fades out, so nothing disappears at once.
+pub fn Trails.put(t: Trails, mut scene: contract.RenderScene) {
+    scene.trails.clear()
+    let n = t.points.len()
+    let from = if n < MAX_TRAIL { 0 } else { t.next }
+    for i in 0..n {
+        let p = t.points[(from + i) % MAX_TRAIL]
+        if n == MAX_TRAIL { p.strength = p.strength * std.num.min(i.to_f32() / 256.0, 1.0) }
+        scene.trails.push(p)
+    }
+}
+
+// ---- Particles ----
+
+/// Smoke, spray, dust and torn leaves from one wheel, by its slip, its surface and the water under it.
+/// `vel` is the car's velocity. Also call `Trails.roll` with the returned strength of the mark it leaves.
+pub fn wheel_effects(w: contract.WheelView, radius: f32, vel: math.Vec3, wet: f32, autumn: bool, mut scene: contract.RenderScene) -> f32 {
+    if w.load <= 50.0 { return 0.0 }
+    let foot = w.pose.pos.sub(math.Vec3.Y.scale(radius * 0.92))
+    let speed = vel.length()
+    let slip = std.num.max(w.slip.abs() - 0.12, 0.0f32)
+    let hard = w.surface != contract.SURF_GRASS && w.surface != contract.SURF_GRAVEL
+    let water = std.num.max(wet, w.depth_mm.to_f32() * 0.3)
+    let back = vel.scale(-0.12)
+    if hard && water < 0.35 && slip > 0.05 && slip * speed > 0.6 {
+        scene.emitters.push(contract.Emitter { kind: contract.EMIT_SMOKE, pos: foot, vel: back.add(math.Vec3.new(0.0, 0.7, 0.0)), rate: std.num.min(slip * speed * 14.0, 110.0f32), size: 0.28 })
+    }
+    if hard && water >= 0.2 && speed > 6.0 {
+        scene.emitters.push(contract.Emitter { kind: contract.EMIT_SPRAY, pos: foot, vel: vel.scale(0.35).add(math.Vec3.new(0.0, speed * 0.07, 0.0)), rate: std.num.min((speed - 5.0) * 7.0 * water, 160.0f32), size: 0.16 })
+    }
+    if !hard && speed * (0.3 + slip) > 2.0 && wet < 0.4 {
+        scene.emitters.push(contract.Emitter { kind: contract.EMIT_DUST, pos: foot, vel: back.add(math.Vec3.new(0.0, 0.5, 0.0)), rate: std.num.min(speed * (1.0 + slip * 3.0) * 2.5, 70.0f32), size: 0.3 })
+    }
+    if autumn && speed > 5.0 { scene.emitters.push(contract.Emitter { kind: contract.EMIT_LEAF, pos: foot, vel: vel.scale(0.3).add(math.Vec3.new(0.0, 1.4, 0.0)), rate: std.num.min(speed * 0.35, 8.0f32), size: 0.09 }) }
+    if !hard { return std.num.min(0.25 + slip, 0.6f32) }
+    std.num.min(slip * 1.6, 1.0f32) * (1.0 - std.num.min(water * 1.4, 0.9f32))
+}
+
+/// Vapour from the tail pipe: a cold day shows it, a warm one hides it.
+pub fn exhaust(pipe: math.Vec3, back: math.Vec3, vel: math.Vec3, throttle: f32, temperature: f32, mut scene: contract.RenderScene) {
+    let cold = std.num.min(std.num.max((14.0 - temperature) / 14.0, 0.0f32), 1.0)
+    let rate = (8.0 + throttle * 26.0) * cold
+    if rate < 1.0 { return }
+    scene.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: pipe, vel: vel.add(back.scale(1.2 + throttle * 2.5)), rate, size: 0.07 })
+}
+
+/// Sparks and dust for a contact event of this tick. Other kinds add nothing.
+pub fn contact_effects(e: contract.SimEvent, vel: math.Vec3, mut scene: contract.RenderScene) {
+    // An impact lasts a tick, so its rate is the count times the picture rate.
+    let rate = if e.kind == contract.EVT_IMPACT { std.num.min(e.power / 400.0, 90.0f32) * 60.0 } else if e.kind == contract.EVT_SCRAPE { std.num.min(e.power / 60.0, 260.0f32) } else { 0.0 }
+    if rate < 8.0 { return }
+    scene.emitters.push(contract.Emitter { kind: contract.EMIT_SPARK, pos: e.pos, vel: vel.scale(0.6).add(math.Vec3.new(0.0, 1.5, 0.0)), rate, size: 0.012 })
+    if e.kind == contract.EVT_IMPACT { scene.emitters.push(contract.Emitter { kind: contract.EMIT_DUST, pos: e.pos, vel: vel.scale(0.2), rate: rate * 0.25, size: 0.22 }) }
+}

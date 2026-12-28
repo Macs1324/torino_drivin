@@ -1,0 +1,217 @@
+/// `city2d.bin` as tools/geo/cook2d.py writes it: polygons, triangles and attributes, all still flat.
+namespace cook.city
+
+// Which height step a polygon takes. Same numbers as in cook2d.py.
+const LV_ROAD: u8 = 0
+const LV_RAISED: u8 = 1
+const LV_RAMP: u8 = 2
+const LV_FLUSH: u8 = 3
+const LV_GREEN: u8 = 4
+const LV_WATER: u8 = 5
+const LV_STAIRS: u8 = 6
+
+const K_VEHICLE: u8 = 0
+const K_FOOT: u8 = 1
+const K_ISLAND: u8 = 2
+const K_RAIL: u8 = 3
+const K_ARCADE: u8 = 4
+const K_PASSAGE: u8 = 5
+const K_COURT: u8 = 6
+const K_PARK: u8 = 7
+const K_RIVER: u8 = 8
+const K_OTHER: u8 = 9
+const K_CYCLE: u8 = 10
+const K_SQUARE: u8 = 11
+
+const Z_CITY: u8 = 0
+const Z_WET: u8 = 1
+const Z_LOW: u8 = 2
+const Z_SLOPE: u8 = 3
+
+const GRID: f32 = 128.0
+
+/// One piece of the planar partition. `solid` and `cover` are volumes or `world.NONE`.
+@derive(Copy)
+pub struct Poly {
+    solid: u32
+    cover: u32
+    mat: u8
+    level: u8
+    kind: u8
+    zone: u8
+    slope: u32
+    bridge: u32
+    deck_mat: u8
+    deck_level: u8
+    ring: u32
+    rings: u32
+}
+
+@derive(Copy)
+pub struct RawVolume {
+    eaves: f32
+    soil: f32
+    height: f32
+    area: f32
+    building: u32
+    src: u32
+    landmark: u16
+    floors: u8
+    epoch: u8
+    usage: u8
+    flags: u8
+}
+
+@derive(Copy)
+pub struct Road { first: u32, count: u32, name: u16, lanes: u8, dir: u8, width: u8, class: u8, access: u8, kind: u8 }
+
+@derive(Copy)
+pub struct Bridge { a: math.Vec2, b: math.Vec2, width: f32, name: u16 }
+
+@derive(Copy)
+pub struct Slope { top: math.Vec2, foot: math.Vec2 }
+
+@derive(Copy)
+pub struct RawTree { at: math.Vec2, height: f32, crown: f32, stem: f32, species: u32 }
+
+@derive(Copy)
+pub struct Monument { at: math.Vec2, radius: f32, kind: u16, name: u16 }
+
+@derive(Copy)
+pub struct Way { first: u32, count: u32, tram: bool, speed: u32, lanes: u32, oneway: bool, turns: u32, siding: bool, bus: u32, bus_back: u32 }
+
+@derive(Copy)
+pub struct OsmNode { at: math.Vec2, kind: u32, extra: u32 }
+
+pub struct Raw {
+    polys: Vec<Poly>
+    rings: Vec<world.Ring>
+    /// Ring corners in 1/128 m.
+    ring_xz: Vec<(i32, i32)>
+    /// Triangle corners in metres; all are multiples of 1/128.
+    verts: Vec<math.Vec2>
+    /// Three corners and the polygon.
+    tris: Vec<[u32; 4]>
+    volumes: Vec<RawVolume>
+    /// Three corners as x, z, depth behind the eaves; and the volume.
+    roof_corners: Vec<math.Vec3>
+    roof_volume: Vec<u32>
+    dtm_x: f32
+    dtm_z: f32
+    dtm_cols: u32
+    dtm_rows: u32
+    dtm: Vec<f32>
+    roads: Vec<Road>
+    road_points: Vec<math.Vec2>
+    names: Vec<str>
+    bridges: Vec<Bridge>
+    slopes: Vec<Slope>
+    /// x, z, radius.
+    junctions: Vec<math.Vec3>
+    junction_rings: Vec<world.Ring>
+    junction_points: Vec<math.Vec2>
+    monuments: Vec<Monument>
+    canopy: Vec<math.Vec2>
+    /// Which roof each canopy triangle belongs to.
+    canopy_id: Vec<u32>
+    trees: Vec<RawTree>
+    ways: Vec<Way>
+    way_points: Vec<math.Vec2>
+    nodes: Vec<OsmNode>
+}
+
+priv fn u(b: [u8], at: u64) -> u32 { contract.pak.u32_at(b, at) }
+
+priv fn f(b: [u8], at: u64) -> f32 { contract.pak.f32_at(b, at) }
+
+priv fn h(b: [u8], at: u64) -> u16 { contract.pak.u16_at(b, at) }
+
+priv fn v2(b: [u8], at: u64) -> math.Vec2 { math.Vec2 { x: f(b, at), y: f(b, at + 4) } }
+
+priv fn points(b: [u8]) -> Vec<math.Vec2> { [v2(b, i * 8) for i in 0..b.len() / 8] }
+
+priv fn ring_table(b: [u8]) -> Vec<world.Ring> { [world.Ring { first: u(b, i * 8), count: u(b, i * 8 + 4) } for i in 0..b.len() / 8] }
+
+priv fn names_of(b: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 0 {
+            out.push(std.text.from_utf8_lossy(b[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}
+
+priv fn read_raw(b: [u8]) -> Raw fails { contract.pak.Bad } {
+    let t = contract.pak.open(b, b"TC2D", 1)?
+    let p = t.section(b, 1, 48)?
+    let s = t.section(b, 6, 32)?
+    let r = t.section(b, 7, 40)?
+    let info = t.section(b, 8, 20)?
+    let height = t.section(b, 9, 4)?
+    let road = t.section(b, 10, 16)?
+    let br = t.section(b, 13, 24)?
+    let sl = t.section(b, 14, 16)?
+    let ju = t.section(b, 15, 12)?
+    let mo = t.section(b, 16, 16)?
+    let tr = t.section(b, 18, 24)?
+    let wa = t.section(b, 19, 40)?
+    let no = t.section(b, 21, 16)?
+    let xz = t.section(b, 3, 8)?
+    let tv = t.section(b, 4, 8)?
+    let ti = t.section(b, 5, 16)?
+    let ca = t.section(b, 17, 28)?
+    let canopy: Vec<math.Vec2> = []
+    for i in 0..ca.len() / 28 { for k in 0..3u64 { canopy.push(v2(ca, i * 28 + k * 8)) } }
+    let canopy_id: Vec<u32> = [u(ca, i * 28 + 24) for i in 0..ca.len() / 28]
+    let corners: Vec<math.Vec3> = Vec.with_capacity(r.len() / 40 * 3)
+    let owners: Vec<u32> = Vec.with_capacity(r.len() / 40)
+    for i in 0..r.len() / 40 {
+        for k in 0..3u64 { corners.push(math.Vec3 { x: f(r, i * 40 + k * 12), y: f(r, i * 40 + k * 12 + 8), z: f(r, i * 40 + k * 12 + 4) }) }
+        owners.push(u(r, i * 40 + 36))
+    }
+    Raw {
+        polys: [Poly {
+            solid: u(p, i * 48), cover: u(p, i * 48 + 4), mat: u(p, i * 48 + 8).to_u8(), level: u(p, i * 48 + 12).to_u8(), kind: u(p, i * 48 + 16).to_u8()
+            zone: u(p, i * 48 + 20).to_u8(), slope: u(p, i * 48 + 24), bridge: u(p, i * 48 + 28), deck_mat: u(p, i * 48 + 32).to_u8()
+            deck_level: u(p, i * 48 + 36).to_u8(), ring: u(p, i * 48 + 40), rings: u(p, i * 48 + 44)
+        } for i in 0..p.len() / 48]
+        rings: ring_table(t.section(b, 2, 8)?)
+        ring_xz: [(u(xz, i * 8).to_i32(), u(xz, i * 8 + 4).to_i32()) for i in 0..xz.len() / 8]
+        verts: [math.Vec2 { x: u(tv, i * 8).to_i32().to_f32() / GRID, y: u(tv, i * 8 + 4).to_i32().to_f32() / GRID } for i in 0..tv.len() / 8]
+        tris: [[u(ti, i * 16), u(ti, i * 16 + 4), u(ti, i * 16 + 8), u(ti, i * 16 + 12)] for i in 0..ti.len() / 16]
+        volumes: [RawVolume {
+            eaves: f(s, i * 32), soil: f(s, i * 32 + 4), height: f(s, i * 32 + 8), area: f(s, i * 32 + 12), building: u(s, i * 32 + 16), src: u(s, i * 32 + 20)
+            landmark: h(s, i * 32 + 24), floors: s[i * 32 + 26], epoch: s[i * 32 + 27], usage: s[i * 32 + 28], flags: s[i * 32 + 29]
+        } for i in 0..s.len() / 32]
+        roof_corners: move corners
+        roof_volume: move owners
+        dtm_x: f(info, 0)
+        dtm_z: f(info, 4)
+        dtm_cols: f(info, 12).to_u32()
+        dtm_rows: f(info, 16).to_u32()
+        dtm: [f(height, i * 4) for i in 0..height.len() / 4]
+        roads: [Road {
+            first: u(road, i * 16), count: u(road, i * 16 + 4), name: h(road, i * 16 + 8), lanes: road[i * 16 + 10], dir: road[i * 16 + 11]
+            width: road[i * 16 + 12], class: road[i * 16 + 13], access: road[i * 16 + 14], kind: road[i * 16 + 15]
+        } for i in 0..road.len() / 16]
+        road_points: points(t.section(b, 11, 8)?)
+        names: names_of(t.section(b, 12, 1)?)
+        bridges: [Bridge { a: v2(br, i * 24), b: v2(br, i * 24 + 8), width: f(br, i * 24 + 16), name: h(br, i * 24 + 20) } for i in 0..br.len() / 24]
+        slopes: [Slope { top: v2(sl, i * 16), foot: v2(sl, i * 16 + 8) } for i in 0..sl.len() / 16]
+        junctions: [math.Vec3 { x: f(ju, i * 12), y: f(ju, i * 12 + 8), z: f(ju, i * 12 + 4) } for i in 0..ju.len() / 12]
+        junction_rings: ring_table(t.section(b, 22, 8)?)
+        junction_points: points(t.section(b, 23, 8)?)
+        monuments: [Monument { at: v2(mo, i * 16), radius: f(mo, i * 16 + 8), kind: h(mo, i * 16 + 12), name: h(mo, i * 16 + 14) } for i in 0..mo.len() / 16]
+        canopy, canopy_id
+        trees: [RawTree { at: v2(tr, i * 24), height: f(tr, i * 24 + 8), crown: f(tr, i * 24 + 12), stem: f(tr, i * 24 + 16), species: u(tr, i * 24 + 20) } for i in 0..tr.len() / 24]
+        ways: [Way {
+            first: u(wa, i * 40), count: u(wa, i * 40 + 4), tram: u(wa, i * 40 + 8) == 1, speed: u(wa, i * 40 + 12), lanes: u(wa, i * 40 + 16)
+            oneway: u(wa, i * 40 + 20) == 1, turns: u(wa, i * 40 + 24), siding: u(wa, i * 40 + 28) == 1, bus: u(wa, i * 40 + 32), bus_back: u(wa, i * 40 + 36)
+        } for i in 0..wa.len() / 40]
+        way_points: points(t.section(b, 20, 8)?)
+        nodes: [OsmNode { at: v2(no, i * 16), kind: f(no, i * 16 + 8).to_u32(), extra: f(no, i * 16 + 12).to_u32() } for i in 0..no.len() / 16]
+    }
+}

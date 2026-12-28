@@ -1,0 +1,241 @@
+/// Model 3: two frame slots, three swapchain images, resizing, device loss and deferred destroy.
+/// The renderer's half is the shipped `frames_step` and `can_destroy`; the rest is the bridge and the GPU.
+namespace render.core
+
+@derive(Eq, Copy)
+enum FrameBug { None, FreeAtSubmit, ReuseSemaphore, RecreateInFlight }
+
+@derive(Copy)
+struct FrameModel { bug: FrameBug }
+
+const SLOT_FREE: u8 = 0
+const SLOT_OPEN: u8 = 1
+const SLOT_RUNNING: u8 = 2
+
+const IMG_FREE: u8 = 0
+const IMG_ACQUIRED: u8 = 1
+const IMG_DRAWN: u8 = 2
+const IMG_WAITING: u8 = 3
+
+const RES_LIVE: u8 = 0
+const RES_RETIRED: u8 = 1
+const RES_GONE: u8 = 2
+
+/// `acquired` is a slot's semaphore: true from the acquire until the frame that waits for it has run.
+/// `names` says which slots' commands mention the resource. `done` is the newest frame the GPU finished.
+@derive(Eq, Copy, Hash)
+struct World {
+    f: Frames, done: u64, slot: [u8; 2], acquired: [bool; 2], shows: [u8; 2], names: [bool; 2]
+    image: [u8; 3], dirty: bool, res: u8, last_use: u64, broken: u8
+}
+
+@derive(Eq, Copy, Hash)
+enum FrameMove { Resize, Begin(u8), Recreate, Name, Submit, Finish, Shown(u8), Retire, Destroy, Load, Lose, Reopen }
+
+const START: World = World {
+    f: Frames { phase: .Idle, frame: 0, completed: 0 }, done: 0, slot: [0; 2], acquired: [false; 2], shows: [0; 2], names: [false; 2], image: [0; 3], dirty: false, res: 0, last_use: 0, broken: 0
+}
+
+/// Numbers only matter by their distance and their parity, so count from the last even finished frame.
+priv fn settle(w: World) -> World {
+    let base = std.num.min(w.f.completed, w.done) & ~1u64
+    World { f: Frames { frame: w.f.frame - base, completed: w.f.completed - base, ..w.f }, done: w.done - base, last_use: if w.res == RES_RETIRED && w.last_use > base { w.last_use - base } else { 0 }, ..w }
+}
+
+priv fn frame_move(m: FrameModel, w: World, a: FrameMove) -> Option<World> {
+    let n = w
+    let slot = (w.f.frame & 1)
+    let running = w.slot[0] == SLOT_RUNNING || w.slot[1] == SLOT_RUNNING
+    if w.f.phase is .Lost { return if a is .Reopen { .Some(START) } else { .None } }
+    match a {
+        .Resize => {
+            if w.dirty { return .None }
+            n.dirty = true
+        }
+        .Recreate => {
+            if !w.dirty || w.f.phase is .Open || (running && !(m.bug is .RecreateInFlight)) { return .None }
+            // The images go away under commands that still draw into them.
+            if running { n.broken = 1 }
+            n.image = [IMG_FREE; 3]
+            n.dirty = false
+            let .Some(f) = frames_step(w.f, .Passed(w.done)) else { return .None }
+            n.f = f
+        }
+        .Begin(i) => {
+            let next = w.f.frame + 1
+            let s = next & 1
+            if w.dirty || !(w.f.phase is .Idle) || w.image[i.to_u64()] != IMG_FREE { return .None }
+            if w.slot[s] != SLOT_FREE && !(m.bug is .ReuseSemaphore) { return .None }
+            // The command pool and the semaphore of a running frame are taken again.
+            if w.slot[s] != SLOT_FREE || w.acquired[s] { n.broken = 2 }
+            n.slot[s] = SLOT_OPEN
+            n.acquired[s] = true
+            n.shows[s] = i
+            n.names[s] = false
+            n.image[i.to_u64()] = IMG_ACQUIRED
+            if n.broken == 0 {
+                let .Some(f) = frames_step(w.f, .Began { frame: next, completed: w.done }) else { return .None }
+                n.f = f
+            }
+        }
+        .Name => {
+            if !(w.f.phase is .Open) || w.res != RES_LIVE || w.names[slot] { return .None }
+            n.names[slot] = true
+        }
+        .Submit => {
+            let .Some(f) = frames_step(w.f, .Submitted) else { return .None }
+            n.f = f
+            n.slot[slot] = SLOT_RUNNING
+            n.image[w.shows[slot].to_u64()] = IMG_DRAWN
+        }
+        .Finish => {
+            let s = (w.done + 1) & 1
+            if w.slot[s] != SLOT_RUNNING { return .None }
+            n.done = w.done + 1
+            n.slot[s] = SLOT_FREE
+            n.acquired[s] = false
+            n.names[s] = false
+            n.image[w.shows[s].to_u64()] = IMG_WAITING
+        }
+        .Shown(i) => {
+            if w.image[i.to_u64()] != IMG_WAITING { return .None }
+            n.image[i.to_u64()] = IMG_FREE
+        }
+        .Retire => {
+            if w.res != RES_LIVE { return .None }
+            n.res = RES_RETIRED
+            n.last_use = w.f.frame
+        }
+        .Destroy => {
+            let ok = can_destroy(w.f, w.last_use) || (m.bug is .FreeAtSubmit && w.f.phase is .Idle)
+            if w.res != RES_RETIRED || !ok { return .None }
+            if w.names[0] || w.names[1] { n.broken = 3 }
+            n.res = RES_GONE
+        }
+        .Load => {
+            if w.res != RES_GONE { return .None }
+            n.res = RES_LIVE
+        }
+        .Lose => {
+            let .Some(f) = frames_step(w.f, .Lost) else { return .None }
+            n.f = f
+        }
+        .Reopen => { return .None }
+    }
+    .Some(settle(n))
+}
+
+impl verify.Named<FrameMove> for FrameModel {
+    fn action_name(_m: Self, a: FrameMove) -> str {
+        match a {
+            .Resize => "resize"
+            .Begin(i) => "begin on image $i"
+            .Recreate => "recreate swapchain"
+            .Name => "name the resource"
+            .Submit => "submit"
+            .Finish => "gpu finishes"
+            .Shown(i) => "image $i shown"
+            .Retire => "retire"
+            .Destroy => "destroy"
+            .Load => "create again"
+            .Lose => "device lost"
+            .Reopen => "reopen"
+        }
+    }
+}
+
+impl verify.Model<World, FrameMove> for FrameModel {
+    fn init(_m: Self, mut out: Vec<World>) { out.push(START) }
+    fn actions(m: Self, w: World, mut out: Vec<FrameMove>) {
+        for a in [FrameMove.Resize, .Begin(0), .Begin(1), .Begin(2), .Recreate, .Name, .Submit, .Finish, .Shown(0), .Shown(1), .Shown(2), .Retire, .Destroy, .Load, .Lose, .Reopen] {
+            if frame_move(m, w, a).is_some() { out.push(a) }
+        }
+    }
+    fn step(m: Self, w: World, a: FrameMove) -> Option<World> { frame_move(m, w, a) }
+    fn check(_m: Self, w: World, mut bad: Vec<verify.FailureId>) {
+        if w.broken == 1 { bad.push(verify.FailureId.invariant("recreate", .Custom("swapchain recreated in flight"))) }
+        if w.broken == 2 { bad.push(verify.FailureId.invariant("semaphore", .Custom("slot reset while the GPU uses it"))) }
+        if w.broken == 3 { bad.push(verify.FailureId.invariant("destroy", .Custom("destroyed while the GPU uses it"))) }
+        if w.f.completed > w.done { bad.push(verify.FailureId.invariant("completed", .Custom("the renderer is ahead of the GPU"))) }
+    }
+}
+
+@derive(Eq, Copy, Hash)
+enum FrameSeen { Retired, FreedOrLost, Running, Quiet }
+
+@derive(Eq, Copy, Hash)
+enum FrameLaw { Begin, Submit, Gpu, Destroy, Screen, Rebuild }
+
+/// The loop keeps drawing, the GPU keeps finishing and the screen keeps showing.
+impl verify.Temporal<World, FrameMove, FrameSeen, FrameLaw> for FrameModel {
+    fn holds(_m: Self, p: FrameSeen, w: World) -> bool {
+        match p {
+            .Retired => w.res == RES_RETIRED
+            .FreedOrLost => w.res == RES_GONE || w.f.phase is .Lost
+            .Running => w.slot[0] == SLOT_RUNNING || w.slot[1] == SLOT_RUNNING
+            .Quiet => (w.slot[0] != SLOT_RUNNING || w.slot[1] != SLOT_RUNNING) || w.f.phase is .Lost
+        }
+    }
+    fn law(_m: Self, a: FrameMove) -> Option<FrameLaw> {
+        match a {
+            .Begin(_) => .Some(.Begin)
+            .Submit => .Some(.Submit)
+            .Finish => .Some(.Gpu)
+            .Destroy => .Some(.Destroy)
+            .Shown(_) => .Some(.Screen)
+            .Recreate => .Some(.Rebuild)
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, l: FrameLaw) -> u8 {
+        match l { .Begin => 0, .Submit => 1, .Gpu => 2, .Destroy => 3, .Screen => 4, .Rebuild => 5 }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<FrameSeen>>, mut fair: Vec<verify.Fairness<FrameLaw>>) {
+        props.push(.LeadsTo { trigger: .Retired, response: .FreedOrLost })
+        props.push(.LeadsTo { trigger: .Running, response: .Quiet })
+        for l in [FrameLaw.Begin, .Submit, .Gpu, .Destroy, .Screen, .Rebuild] { fair.push(.Strong { law: l }) }
+    }
+}
+
+priv fn frame_proof(bug: FrameBug) -> verify.Proof<FrameMove> {
+    verify.spec<FrameModel, World, FrameMove>(FrameModel { bug }).try_explore(.{ name: "frames", deadlock: true, max_states: .Some(250000) }).verdict
+}
+
+test "model 3: no reset, reuse or destroy while the GPU uses it" { frame_proof(.None).assert_proved() }
+
+test "model 3: what is retired is freed, and the GPU drains" {
+    let sp = verify.spec<FrameModel, World, FrameMove>(FrameModel { bug: .None })
+    sp.liveness(sp.explore(.{ name: "frames", deadlock: true, max_states: .Some(250000) }), .{ name: "frames" })
+}
+
+test "model 3: planted faults are caught" {
+    verify.assert_all_break([
+        verify.breaks("free at submit", frame_proof(.FreeAtSubmit), .{ op: .Some("destroy") }),
+        verify.breaks("reuse semaphore", frame_proof(.ReuseSemaphore), .{ op: .Some("semaphore") }),
+        verify.breaks("recreate in flight", frame_proof(.RecreateInFlight), .{ op: .Some("recreate") }),
+    ])
+}
+
+test "the shipped step refuses what the bridge must never say" {
+    let f = Frames {}
+    assert frames_step(f, .Submitted).is_none()
+    assert frames_step(f, .Began { frame: 2, completed: 0 }).is_none()
+    let .Some(open) = frames_step(f, .Began { frame: 1, completed: 0 }) else { assert false; return }
+    assert frames_step(open, .Drained).is_none() && !can_destroy(open, 1) && can_destroy(open, 0)
+    // Frame 3 takes the slot of frame 1.
+    let two = Frames { phase: .Idle, frame: 2, completed: 0 }
+    assert frames_step(two, .Began { frame: 3, completed: 0 }).is_none()
+    assert frames_step(two, .Began { frame: 3, completed: 1 }).is_some()
+}
+
+test "retired slots are handed out once, when their frame is done" {
+    let r = Retire.new()
+    r.push(Frames { phase: .Open, frame: 5, completed: 3 }, gpuabi.KIND_IMAGE, 9)
+    r.push(Frames { phase: .Open, frame: 6, completed: 4 }, gpuabi.KIND_BUFFER, 7)
+    let got: Vec<u32> = []
+    for done in [4u64, 5, 5, 6] {
+        r.collect(Frames { phase: .Idle, frame: 6, completed: done }) { _, slot => got.push(slot) }
+        assert got.len() == (if done == 4 { 0u64 } else { if done == 5 { 1 } else { 2 } })
+    }
+    assert got[0] == 9 && got[1] == 7 && r.len() == 0
+}

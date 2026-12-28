@@ -1,0 +1,42 @@
+/// A small analytic map for tests and tools: a tilted plane with kerbs and walls.
+namespace vehicle
+
+/// Ground raised by `height` where the distance along the unit normal `nx, nz` from `x, z` is in `0..width`.
+@derive(Copy)
+pub struct Kerb {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub nx: f32 = 0.0
+    pub nz: f32 = -1.0
+    pub height: f32 = 0.15
+    pub width: f32 = 1000.0
+}
+
+pub struct TestWorld {
+    /// Rise per metre going north.
+    pub slope: f32 = 0.0
+    pub surface: u8 = 0
+    pub kerbs: Vec<Kerb> = []
+    pub walls: Vec<world.Wall> = []
+}
+
+impl Ground for TestWorld {
+    fn ground(w: Self, x: f32, z: f32, _y_hint: f32) -> Hit {
+        let k = 1.0 / std.f32.sqrt(1.0 + w.slope * w.slope)
+        // Overlapping kerbs do not stack.
+        let step: f32 = 0.0
+        for kerb in w.kerbs {
+            let d = (x - kerb.x) * kerb.nx + (z - kerb.z) * kerb.nz
+            if d >= 0.0 && d <= kerb.width { step = hi(step, kerb.height) }
+        }
+        Hit { y: step - z * w.slope, normal: math.Vec3 { x: 0.0, y: k, z: w.slope * k }, surface: w.surface }
+    }
+
+    fn walls(w: Self, least: math.Vec3, most: math.Vec3, mut out: Vec<world.Wall>) {
+        for s in w.walls {
+            let clear = hi(s.ax, s.bx) < least.x || lo(s.ax, s.bx) > most.x || hi(s.az, s.bz) < least.z
+                || lo(s.az, s.bz) > most.z || s.y1 < least.y || s.y0 > most.y
+            if !clear { out.push(s) }
+        }
+    }
+}

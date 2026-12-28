@@ -1,0 +1,208 @@
+/// Light that is more than sun and sky on one surface: probes, bounce, lamps and their shadows, mirrors, rain cover.
+/// The shaders are in shaders/light; what they share is in shaders/light/data.slang.
+namespace render
+
+const BUF_PROBES: u32 = 66
+const BUF_GRID: u32 = 67
+const BUF_COVER: u32 = 68
+
+const PROBE_BYTES: u64 = 24576 * 32
+const PROBE_GROUPS: u32 = 1024
+const GRID_BYTES: u64 = 64 * 64 * 32 * 4
+const COVER_SIDE: u32 = 512
+/// Rows of each rain map renewed in a frame.
+const COVER_ROWS: u32 = 32
+/// Rounds of the probes after a cut, before the first picture.
+const PROBE_BURST: u32 = 60
+
+@derive(Copy)
+struct LightSlots { grid: u32, probes: u32, cover: u32, truth: u32, gather: u32, blend: u32, clean: u32, mirror: u32, mirror_clean: u32 }
+
+fn light_slots(p: core.Pipelines) -> LightSlots fails { core.Failed } {
+    LightSlots { grid: p.slot("lamp_grid")?, probes: p.slot("probes")?, cover: p.slot("cover")?, truth: p.slot("truth")?, gather: p.slot("gather")?, blend: p.slot("gi_blend")?, clean: p.slot("gi_clean")?, mirror: p.slot("mirror")?, mirror_clean: p.slot("mirror_clean")? }
+}
+
+pub struct LightWork {
+    pub rays: Rays
+    priv p: LightSlots
+    priv at: [u64; 9]
+    priv rows: u64 = 0
+    priv round: u32 = 0
+    priv burst: bool = true
+    priv cover_row: u32 = 0
+    // Bounces of the reference, 0 = off, and the pictures it holds.
+    priv bounces: u32 = 0
+    priv pictures: u32 = 0
+    priv settle: u32 = 0
+    priv stood: [math.Vec3; 2] = [math.Vec3 {}; 2]
+}
+
+fn load_light(sources: [Source], geo: Geo, pipes: core.Pipelines, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> LightWork needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+    let rays = load_rays(sources, geo, mut l, mut g, mut f)?
+    let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
+    core.make_image(IMG_PROBE_LIGHT, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: 2048, height: 768, usage: both, flags: native.IMAGE_ASYNC }, "probe light")?
+    core.make_image(IMG_PROBE_DEPTH, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: 4096, height: 1536, usage: both, flags: native.IMAGE_ASYNC }, "probe depth")?
+    let at: [u64; 9] = [0; 9]
+    for i in 1..6u64 { at[i] = native.Native.address(BUF_SHELL_V + i.to_u32() - 1) }
+    at[6] = core.make_buffer(BUF_GRID, GRID_BYTES, 0, "lamp grid")?
+    at[7] = core.make_buffer(BUF_PROBES, PROBE_BYTES, 0, "probes")?
+    at[8] = core.make_buffer(BUF_COVER, 2 * COVER_SIDE.to_u64() * COVER_SIDE.to_u64() * 4, 0, "rain cover")?
+    LightWork { rays, p: light_slots(pipes)?, at }
+}
+
+const HALF_IMAGES: [(u32, str); 12] = [(IMG_MIRROR_RAW, "mirror raw"), (IMG_MIRROR_AT, "mirror rays"), (IMG_GI_RAW, "gi raw"), (IMG_GI_RAW2, "gi raw 2"), (IMG_GI_A, "gi a"), (IMG_GI_A2, "gi a2"), (IMG_GI_B, "gi b"), (IMG_GI_B2, "gi b2"), (IMG_GI_OLD, "gi old"), (IMG_GI_OLD2, "gi old 2"), (IMG_KEEP, "gi keep"), (IMG_KEEP_OLD, "gi keep old")]
+
+fn half_size(size: (u32, u32)) -> (u32, u32) { ((size.0 + 1) / 2, (size.1 + 1) / 2) }
+
+fn make_light_images(size: (u32, u32)) needs { native.Native } fails { core.Failed } {
+    let (w, h) = half_size(size)
+    for (slot, name) in HALF_IMAGES { core.make_image(slot, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: w, height: h, usage: native.IMAGE_SAMPLED | native.IMAGE_STORAGE }, name)? }
+    for i in [IMG_MIRROR, IMG_MIRROR_OLD] { core.make_image(i, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: native.IMAGE_SAMPLED | native.IMAGE_STORAGE }, "mirror")? }
+    core.make_image(IMG_TRUTH, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA32F, width: size.0, height: size.1, usage: native.IMAGE_STORAGE | native.IMAGE_SAMPLED }, "reference")?
+}
+
+/// Replaces the live light by a reference: whole paths of up to `bounces` legs, one more a pixel in every frame, as long
+/// as the camera stands still. 0 turns it off. The picture is good after some 500 frames; ask how many with `reference_pictures`.
+pub fn Renderer.reference(mut r: Renderer, bounces: u32) {
+    r.light.bounces = bounces
+    r.light.pictures = 0
+    r.light.settle = 8
+}
+
+pub fn Renderer.reference_pictures(r: Renderer) -> u32 { r.light.pictures }
+
+fn Renderer.truth(mut r: Renderer) {
+    if r.flags & FLAG_TRUTH != 0 && r.light.bounces == 0 { r.reference(6) }
+    if r.light.bounces == 0 { return }
+    r.g.begin(SCOPE_TRUTH)
+    r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+    r.g.image(IMG_TRUTH, BOTH)
+    r.g.image(IMG_LIT, BOTH)
+    r.g.dispatch(r.light.p.truth, 0, [0, 0, 0, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1)
+    r.g.end()
+    // The first frames after a cut still miss parts that culling has yet to find.
+    if r.light.settle > 0 { r.light.settle -= 1 } else { r.light.pictures += 1 }
+}
+
+/// Colour of a black body by a fit to Planck, at luminance 1, a quarter of it in 3 x 10 bits.
+fn lamp_tint(kelvin: f32) -> u32 {
+    let t = kelvin.clamp(1500.0, 12000.0) / 100.0
+    let c: [f32; 3] = if t <= 66.0 { [1.0, 0.39008 * t.ln() - 0.63184, if t <= 19.0 { 0.0 } else { 0.54321 * (t - 10.0).ln() - 1.19625 }] } else { [1.29294 * (t - 60.0).pow(-0.1332), 1.12989 * (t - 60.0).pow(-0.07551), 1.0] }
+    for i in 0..3u64 { c[i] = c[i].clamp(0.0, 1.0).pow(2.2) }
+    let l = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+    let out: u32 = 0
+    for i in 0..3u64 { out |= (c[i] / l * 0.25 * 1023.0).round().clamp(0.0, 1023.0).to_u32() << (10 * i).to_u32() }
+    out
+}
+
+test "a warm lamp is warm and has luminance 1" {
+    for k in [2200.0f32, 3000.0, 4300.0, 6500.0, 9000.0] {
+        let t = lamp_tint(k)
+        let c = [(t & 1023).to_f32() * 4.0 / 1023.0, (t >> 10 & 1023).to_f32() * 4.0 / 1023.0, (t >> 20).to_f32() * 4.0 / 1023.0]
+        assert (c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722 - 1.0).abs() < 0.01
+        if k < 5000.0 { assert c[0] > c[1] && c[1] > c[2] }
+    }
+}
+
+/// Writes LightData into the ring and returns where it stands.
+fn Renderer.light_data(mut r: Renderer, s: contract.RenderScene, base: u64) -> u64 {
+    let (rows, records) = r.light.rays.place(s.cam.pose.pos, s.instances, mut r.ring)
+    r.light.rows = base + rows
+    r.light.at[0] = base + records
+    if !r.history { r.light.burst = true }
+    if !r.history || (r.light.stood[0] != s.cam.pose.pos || r.light.stood[1] != r.last_eye.ahead) { r.light.pictures = 0; r.light.settle = 8 }
+    r.light.stood = [s.cam.pose.pos, r.last_eye.ahead]
+    align(mut r.ring)
+    let at = r.ring.len()
+    for a in r.light.at { r.ring.push_u64_le(a) }
+    for x in [r.light.rays.count, r.light.round, r.light.pictures, r.light.bounces, 0] { r.ring.push_u32_le(x) }
+    align(mut r.ring)
+    at
+}
+
+/// The scene for rays, the probes, the lamps' grid and the rain maps. Runs on the async queue after the sky.
+fn Renderer.light_world(mut r: Renderer) {
+    let p = r.light.p
+    r.g.begin(SCOPE_RAYS)
+    r.g.buffer(BUF_RAY_SCRATCH, gpuabi.STATE_ACCEL_BUILD)
+    r.g.accel_build([gpuabi.AccelBuild { kind: native.ACCEL_TLAS, slot: ACC_SCENE, count: r.light.rays.count, instances: r.light.rows, scratch: r.light.rays.scratch }])
+    r.g.end()
+
+    r.g.begin(SCOPE_COVER)
+    r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+    r.g.buffer(BUF_GRID, WRITE)
+    r.g.dispatch(p.grid, 0, [0, 0, 0, 0], 8, 8, 1)
+    r.g.buffer(BUF_COVER, WRITE)
+    let rows = if r.light.burst { COVER_SIDE } else { COVER_ROWS }
+    for level in 0..2u32 { r.g.dispatch(p.cover, 0, [level, if r.light.burst { 0 } else { r.light.cover_row }, 0, 0], COVER_SIDE / 8, rows / 8, 1) }
+    r.light.cover_row = (r.light.cover_row + COVER_ROWS) % COVER_SIDE
+    r.g.end()
+
+    r.g.begin(SCOPE_PROBES)
+    r.g.buffer(BUF_GRID, READ)
+    r.g.buffer(BUF_COVER, READ)
+    if r.light.burst { r.g.fill(BUF_PROBES, 0, PROBE_BYTES.to_u32(), 0) }
+    for i in [IMG_SKYVIEW, IMG_TRANSMIT] { r.g.image(i, CS) }
+    r.g.buffer(BUF_SKY, READ)
+    for k in 0..(if r.light.burst { PROBE_BURST } else { 1u32 }) {
+        r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+        r.g.image(IMG_PROBE_LIGHT, BOTH)
+        r.g.image(IMG_PROBE_DEPTH, BOTH)
+        r.g.buffer(BUF_PROBES, BOTH)
+        r.g.dispatch(p.probes, 0, [k, 0, 0, 0], PROBE_GROUPS, 1, 1)
+        r.light.round += 1
+    }
+    r.light.burst = false
+    r.g.end()
+}
+
+/// Bounce and lamp shadows for the frame's pixels. After the resolve.
+fn Renderer.light_around(mut r: Renderer) {
+    let p = r.light.p
+    let (w, h) = half_size(r.size)
+    let (x, y) = (tiles(w, 8), tiles(h, 8))
+    let now = IMG_KEEP + (r.number & 1)
+    let old = IMG_KEEP + 1 - (r.number & 1)
+    r.g.begin(SCOPE_GI)
+    for i in [IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_PROBE_LIGHT, IMG_PROBE_DEPTH, IMG_SKYVIEW, IMG_SHADOW] { r.g.image(i, CS) }
+    for b in [BUF_PROBES, BUF_GRID, BUF_SKY] { r.g.buffer(b, READ) }
+    r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+    r.g.image(IMG_GI_RAW, WRITE)
+    r.g.image(IMG_GI_RAW2, WRITE)
+    r.g.dispatch(p.gather, 0, [0, 0, 0, 0], if r.quality.gi >= 3 { x } else { tiles((w + 1) / 2, 8) }, y, 1)
+    r.g.end()
+
+    r.g.begin(SCOPE_GI_CLEAN)
+    for i in [IMG_GI_RAW, IMG_GI_RAW2, IMG_MOTION] { r.g.image(i, CS) }
+    if r.history { for i in [old, IMG_GI_OLD, IMG_GI_OLD2] { r.g.image(i, CS) } }
+    for i in [now, IMG_GI_A, IMG_GI_A2] { r.g.image(i, WRITE) }
+    r.g.dispatch(p.blend, 0, [now, old, 0, 0], x, y, 1)
+    // The first round is also what the next frame starts from.
+    for (gap, from, to) in [(1u32, IMG_GI_A, IMG_GI_OLD), (2, IMG_GI_OLD, IMG_GI_A), (4, IMG_GI_A, IMG_GI_B), (8, IMG_GI_B, IMG_GI_A), (3, IMG_GI_A, IMG_GI_B)] {
+        r.g.image(from, CS)
+        r.g.image(from + 1, CS)
+        r.g.image(to, WRITE)
+        r.g.image(to + 1, WRITE)
+        r.g.dispatch(p.clean, 0, [gap, from, to, 0], x, y, 1)
+    }
+    r.g.end()
+
+    // What smooth surfaces show. The last picture still holds its colours.
+    let held = IMG_MIRROR + (r.number & 1)
+    let before = IMG_MIRROR + 1 - (r.number & 1)
+    let picture = IMG_HISTORY + 1 - (r.number & 1)
+    r.g.begin(SCOPE_MIRROR)
+    r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+    if r.history { r.g.image(picture, CS) }
+    r.g.buffer(BUF_EXPOSURE, READ)
+    r.g.image(IMG_MIRROR_RAW, WRITE)
+    r.g.image(IMG_MIRROR_AT, WRITE)
+    r.g.dispatch(p.mirror, 0, [if r.history { picture } else { 0 }, 0, 0, 0], x, y, 1)
+    r.g.end()
+    r.g.begin(SCOPE_MIRROR_CLEAN)
+    for i in [IMG_MIRROR_RAW, IMG_MIRROR_AT, now] { r.g.image(i, CS) }
+    if r.history { r.g.image(before, CS) }
+    r.g.image(held, WRITE)
+    r.g.dispatch(p.mirror_clean, 0, [0, held, before, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1)
+    r.g.end()
+}

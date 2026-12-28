@@ -1,0 +1,22 @@
+namespace tmrun
+
+/// `faults`: every fault between open lanes, one line each, for sorting and counting.
+priv fn all_faults(net: traffic.Net) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for b in net.faults() {
+        if shut(net, b.a) || shut(net, b.b) { continue }
+        let l = net.lanes[b.a.to_u64()]
+        let p = net.at(b.a, l.len * 0.5).pos
+        if b.b == traffic.NONE {
+            std.sys.Stdio.write_out("${b.fault} ${kind_of(l)} - len ${l.len} at ${p.x},${p.z} lane ${b.a}\n")?
+            continue
+        }
+        let o = net.lanes[b.b.to_u64()]
+        let r = net.rels[l.rel_at.to_u64()]
+        for k in l.rel_at..l.rel_at + l.rel_n { if net.rels[k.to_u64()].other == b.b { r = net.rels[k.to_u64()] } }
+        std.sys.Stdio.write_out("${b.fault} ${kind_of(l)} ${kind_of(o)} ${if l.group == o.group && l.group != traffic.NONE { "samegroup" } else { "-" }} ${if l.junction == o.junction { "samejunction" } else { "-" }} mine ${r.a0}..${r.a1}/${l.len} its ${r.b0}..${r.b1}/${o.len} rel ${r.kind} dot ${net.at(b.a, (r.a0 + r.a1) * 0.5).dir.dot(net.at(b.b, (r.b0 + r.b1) * 0.5).dir)} at ${p.x},${p.z} lanes ${b.a} ${b.b} groups ${l.group.to_i32()} ${o.group.to_i32()} j ${l.junction.to_i32()}\n")?
+    }
+}
+
+priv fn kind_of(l: traffic.Lane) -> str { "${if l.kind == traffic.LANE_TRAM { "tram" } else { "car" }}${if l.is_link() { "link" } else { "lane" }}" }
+
+priv fn shut(net: traffic.Net, i: u32) -> bool { i != traffic.NONE && net.lanes[i.to_u64()].flags & traffic.LANE_CLOSED != 0 }

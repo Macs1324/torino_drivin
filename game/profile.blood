@@ -1,0 +1,106 @@
+/// The player's folder: settings, bindings, saves and photos. One job writes, so that a slow disk never holds a picture up.
+namespace game
+
+pub enum Chore {
+    Save { slot: u32, save: rules.Save }
+    Settings(str)
+    Photo { path: str, width: u32, height: u32, rgba: Vec<u8> }
+    Stop
+}
+
+/// What the writer has done: counts of saves written and failed.
+pub struct Clerk { pub list: std.sync.Channel<Chore>, pub saved: std.sync.Atomic<u32>, pub broken: std.sync.Atomic<u32> }
+
+pub fn Clerk.new() -> Clerk { Clerk { list: std.sync.Channel.new<Chore>(64), saved: std.sync.Atomic.new(0u32), broken: std.sync.Atomic.new(0u32) } }
+
+fn clerk_job(dir: str, k: Clerk) needs { std.sys.Fs } {
+    loop {
+        let c = k.list.recv() catch { _ => return }
+        match move c {
+            .Stop => return
+            .Save { slot, save } => {
+                let ok = try { rules.write_slot(dir, slot, save)?; true } catch { _ => false }
+                if ok { let _ = k.saved.fetch_add(1, .Relaxed) } else { let _ = k.broken.fetch_add(1, .Relaxed) }
+            }
+            .Settings(text) => { try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write("$dir/settings.txt", std.bytes.of_str(text))? } catch { _ => () } }
+            .Photo { path, width, height, rgba } => {
+                try { std.sys.Fs.make_dir_all("$dir/photos")?; std.sys.Fs.write(path, png(width.to_u64(), height.to_u64(), rgba))? } catch { _ => () }
+            }
+        }
+    }
+}
+
+/// `$XDG_DATA_HOME/torino`, or below the home folder, or beside the pictures of a test.
+pub fn profile_dir(o: Options) -> str needs { std.sys.Env } {
+    if o.profile != "" { return o.profile.clone() }
+    if o.headless || o.script != "" { return "${o.out}/profile" }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { if d != "" { return "$d/torinosimulator" } }
+    if std.sys.Env.var("HOME") is .Some(d) { return "$d/.local/share/torinosimulator" }
+    "${o.out}/profile"
+}
+
+pub fn read_settings(dir: str) -> (front.Settings, front.Binds, bool) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/settings.txt") catch { _ => return (front.Settings.new(), front.Binds.new(), true) }
+    (front.Settings.read(text), front.Binds.read(text), false)
+}
+
+pub fn settings_text(s: front.Settings, b: front.Binds) -> str {
+    let out = std.bytes.Bytes.new()
+    s.save(mut out)
+    b.save(mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The driver's helps as the settings ask for them.
+pub fn assist_from(s: front.Settings) -> vehicle.Assist {
+    let level = [front.SET_TCS, front.SET_ESC, front.SET_STEER_AID]
+    let (tcs, esc, aid) = (s.get(level[0]), s.get(level[1]), s.get(level[2]))
+    let a = vehicle.preset(if s.get(front.SET_ASSIST) == 2 { vehicle.SIMULATION } else { vehicle.SPORT })
+    a.abs = s.on(front.SET_ABS)
+    a.tcs = tcs != 0
+    a.tcs_slip = if tcs == 2 { 1.0 } else { 1.3 }
+    a.esc = esc != 0
+    a.esc_dead = if esc == 2 { 0.06 } else { 0.12 }
+    a.auto = s.get(front.SET_GEARBOX) == 0
+    a.counter = [0.35f32, 0.5, 0.65][aid.to_u64()]
+    // With the speed sense off the wheels turn as far as they go.
+    let sense = s.share(front.SET_SPEED_SENS)
+    a.limit = if sense < 0.05 { 0.0 } else { [1.25f32, 1.1, 1.0][aid.to_u64()] / sense }
+    if s.get(front.SET_ASSIST) == 2 {
+        a.counter = 0.0
+        a.limit = 0.0
+    }
+    a.damage = [0.0f32, 0.35, 0.8][s.get(front.SET_DAMAGE).to_u64()]
+    a.deadzone = s.share(front.SET_DEAD_IN)
+    a.curve = s.share(front.SET_LINEAR)
+    a
+}
+
+test "assists survive the way through an input" {
+    let a = assist_from(front.Settings.new())
+    let b = assist_of(assist_cmd(a))
+    assert b.abs == a.abs && b.auto && (b.limit - a.limit).abs() < 1.0e-3 && (b.curve - a.curve).abs() < 1.0e-2 && (b.damage - a.damage).abs() < 1.0e-3 && (b.deadzone - 0.08).abs() < 1.0e-3
+}
+
+test "the writer keeps a save and answers" { provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    let dir = "/tmp/torino-clerk-test"
+    let k = Clerk.new()
+    scope {
+        let job = fork { clerk_job(dir, k) }
+        let _ = k.list.try_send(.Save { slot: 1, save: rules.Save { money: 77, places: 5 } })
+        let _ = k.list.try_send(.Settings(settings_text(front.Settings.new(), front.Binds.new())))
+        let _ = k.list.try_send(.Stop)
+        std.tasks.Task.join_ok(move job)
+    }
+    let (good, bad) = (k.saved.load(.Relaxed), k.broken.load(.Relaxed))
+    Clerk.close(move k)
+    assert good == 1 && bad == 0
+    let .Some(s) = rules.load_slot(dir, 1) else { assert false; return }
+    assert s.money == 77 && s.places == 5 && !read_settings(dir).2
+    rules.erase_slot(dir, 1)?
+} }
+
+pub fn Clerk.close(move k: Clerk) {
+    let Clerk { list, .. } = move k
+    std.sync.Channel.release(move list)
+}

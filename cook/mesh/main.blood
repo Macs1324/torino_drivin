@@ -1,0 +1,194 @@
+namespace cook.mesh
+
+/// `cook-mesh city DIR` reads the world and shell files in DIR and writes `DIR/city.geo`.
+/// `cook-mesh land DIR` writes `DIR/land.geo`: trees, landmarks, monuments, banks and hill (`land.blood`).
+/// `cook-mesh shoot DIR/city.geo OUT.png EYE_X,Y,Z AT_X,Y,Z [night]` renders it from anywhere; heights of 1000 and more count from the ground.
+/// `cook-mesh view NAME OUT.png` renders one view of the sample scenes.
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    let args = std.os.args()
+    provide { Meshopt, std.tasks.PoolTasks } {
+        if args.len() >= 2 && args[0] == "city" { city(args[1])? } else if args.len() >= 2 && args[0] == "land" { land(args[1])? } else if args.len() >= 5 && args[0] == "shoot" { shoot(args)? } else if args.len() >= 3 && args[0] == "view" { view(args[1], args[2])? } else { std.sys.Stdio.write_out("usage: cook-mesh city DIR | land DIR | shoot GEO OUT.png X,Y,Z X,Y,Z [night] | view NAME OUT.png\n")? }
+    }
+}
+
+/// A plain gable roof behind the front, for the previews only. The city's roofs are in its shell.
+priv fn sample_roof(w: f32, y: f32) -> Build {
+    let b = Build {}
+    let r = w * 0.5 + 0.4
+    b.quad(M_ROOF, v3(-r, y, 0.6), v3(r, y, 0.6), v3(r, y + 4.0, -6.8), v3(-r, y + 4.0, -6.8))
+    b.quad(M_ROOF, v3(r, y, -14.0), v3(-r, y, -14.0), v3(-r, y + 4.0, -6.8), v3(r, y + 4.0, -6.8))
+    b.quad(M_PLASTER, v3(-w * 0.5, 0.0, -14.0), v3(-w * 0.5, 0.0, -6.5), v3(-w * 0.5, y, -6.5), v3(-w * 0.5, y, -14.0))
+    b.quad(M_PLASTER, v3(-w * 0.5, 7.0, -14.0), v3(-w * 0.5, 7.0, 0.0), v3(-w * 0.5, y, 0.0), v3(-w * 0.5, y, -14.0))
+    b
+}
+
+/// A flat square for the ground, `s` metres across.
+priv fn ground(s: f32) -> Build {
+    let b = Build {}
+    b.quad(M_ROAD, v3(-s, 0.0, s), v3(s, 0.0, s), v3(s, 0.0, -s), v3(-s, 0.0, -s))
+    b
+}
+
+priv fn view(name: str, out: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    if name.starts_with("show") { return show(name, out)? }
+    if name.starts_with("props") { return props(name, out)? }
+    let t0 = std.sys.Clock.now()
+    let ks = kits()
+    let want: u64 = 0
+    for i in 0..ks.len() { if name.starts_with("kit-${ks[i].name}") { want = i } }
+    let parts: Vec<Part> = []
+    for p in catalogue(ks) {
+        let n = p.name(ks)
+        if n.starts_with("${ks[want].name}/") || n.starts_with("balcony") || n.starts_with("dormer") || n.starts_with("chimney") || n.starts_with("lantern") || n == "aerial" || n == "pipe" || n == "quoin" || n == "cap" || n == "backing" || n == "plinth" { parts.push(move p) }
+    }
+    let l = Library.build(parts)
+    l.borrow_all(Geo.read(std.sys.Fs.read("data/cooked/extras.geo")?)?)
+    let floor = l.geo.add("ground", pack(ground(150.0).done().parts, PackOptions {}), 0)
+    let place = Placer {}
+    let bays: f32 = 9.0
+    place.front(l, Front { at: move_to(-bays * 0.5 * ks[want].pitch, 0.0, 0.0), length: bays * ks[want].pitch, kit: want, seed: 11, complete: true, arcade: if ks[want].arcade == ARCADE_NONE { NO_ARCADE } else { want } })
+    place.instances.push(instance(floor, move_to(0.0, 0.0, 0.0), 0xffff_ffff, 0, 0))
+    let roof = l.geo.add("roof", pack(sample_roof(bays * ks[want].pitch, ks[want].height()).done().parts, PackOptions {}), 0)
+    place.instances.push(instance(roof, move_to(0.0, 0.0, 0.0), 0xffc0_c8d0, 0, 0))
+    l.geo.instances = place.instances.clone()
+    l.geo.lights = place.lights.clone()
+    let lod: u64 = if name.ends_with("-1") { 1 } else if name.ends_with("-2") { 2 } else if name.ends_with("-3") { 3 } else { 0 }
+    let shot = Shot { eye: v3(-7.0, 1.7, 26.0), at: v3(0.0, 8.8, 0.0), vfov: 50.0, w: 1000, h: 640, samples: 14 }
+    if name.contains("near") { shot.eye = v3(-5.0, 1.7, 9.0); shot.at = v3(2.0, 6.0, 0.0); shot.vfov = 62.0 }
+    if name.contains("under") { shot.eye = v3(-14.0, 1.7, -3.6); shot.at = v3(6.0, 3.2, -3.4); shot.vfov = 62.0; shot.exposure = 2.2 }
+    if name.contains("window") { shot.eye = v3(-1.0, 8.6, 9.0); shot.at = v3(0.4, 10.0, 0.0); shot.vfov = 36.0 }
+    if name.contains("night") { shot.night = true; shot.samples = 32; shot.exposure = 1.0 }
+    let tris: u64 = 0
+    for i in l.geo.instances { let (a, c) = lod_range(l.geo.meshes[i.mesh.to_u64()], lod); for k in a..a + c { tris += (l.geo.meshlets[k].counts >> 8 & 255).to_u64() } }
+    let t1 = std.sys.Clock.now()
+    let tracer = Tracer.new(l.geo, lod)
+    let rgb = tracer.render(l.geo, shot)
+    std.sys.Fs.write(out, png(shot.w, shot.h, rgb))?
+    let t2 = std.sys.Clock.now()
+    std.sys.Stdio.write_out("$name: ${parts.len()} parts, ${l.geo.instances.len()} instances, $tris triangles at LOD $lod, build ${(t1 - t0) / 1000000} ms, trace ${(t2 - t1) / 1000000} ms\n")?
+}
+
+/// Every prop in rows, `props-0` to `props-3`.
+priv fn props(name: str, out: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError } {
+    let row = (name.byte(6) - '0').to_u64()
+    let parts: Vec<Part> = []
+    let n: u64 = 10
+    for i in row * n..row * n + n { if i < PROPS { parts.push(.Prop(i)) } }
+    let l = Library.build(parts)
+    let floor = l.geo.add("ground", pack(ground(60.0).done().parts, PackOptions {}), 0)
+    l.geo.instances.push(instance(floor, move_to(0.0, 0.0, 0.0), 0xffff_ffff, 0, 0))
+    let x: f32 = 0.0
+    let tall: f32 = 0.0
+    for i in 0..parts.len() {
+        let m = l.geo.meshes[i]
+        let r = mesh_radius(m)
+        let low = m.origin[1] - r
+        let hang = prop_name(row * n + i).starts_with("l") && m.origin[1] < 1.0
+        x += r.min(1.8) + 0.3
+        l.geo.instances.push(instance(i.to_u32(), turn_to(x, if hang { 2.6 } else { 0.0 }, 0.0, 0.35), 0xffff_ffff, 0, 0))
+        x += r.min(1.8) + 0.3
+        tall = tall.max(if hang { 2.6 } else { low + 2.0 * r })
+    }
+    let mid = x * 0.5
+    let lod: u64 = if name.ends_with("-l2") { 2 } else { 0 }
+    let shot = Shot { eye: v3(mid, 1.8, -x * 0.95 - 1.0), at: v3(mid, tall.min(7.0) * 0.4, 0.0), vfov: 40.0, w: 1500, h: 700, samples: 16, sun: v3(0.5, 0.7, -0.6) }
+    let tracer = Tracer.new(l.geo, lod)
+    std.sys.Fs.write(out, png(shot.w, shot.h, tracer.render(l.geo, shot)))?
+    for i in 0..parts.len() { let k = l.geo.meshes[i]; let c: str = ""; for d in 0..4 { let (a, m) = lod_range(k, d); let t: u64 = 0; for j in a..a + m { t += (l.geo.meshlets[j].counts >> 8 & 255).to_u64() }; c.push(" $t") }; std.sys.Stdio.write_out("${l.geo.mesh_names[i]}:$c\n")? }
+}
+
+/// One part by itself: `show:NAME`, or `show:NAME@LOD`. The camera fits it.
+priv fn show(name: str, out: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError } {
+    let ks = kits()
+    let lod: u64 = if name.contains("@1") { 1 } else if name.contains("@2") { 2 } else if name.contains("@3") { 3 } else { 0 }
+    let parts: Vec<Part> = []
+    let all = catalogue(ks)
+    all.append_move(land_parts())
+    for p in all { let n = p.name(ks); if name == "show:$n" || name.starts_with("show:$n@") { parts.push(move p) } }
+    if parts.len() == 0 { std.sys.Stdio.write_out("no part $name\n")?; return }
+    let l = Library.build_from(parts, all_materials())
+    let m = l.geo.meshes[0]
+    let floor = l.geo.add("ground", pack(ground(400.0).done().parts, PackOptions {}), 0)
+    l.geo.instances.push(instance(floor, move_to(0.0, 0.0, 0.0), 0xffff_ffff, 0, 0))
+    let colour: u32 = 0xffff_ffff
+    for i in 0..LANDMARKS { if name.contains(landmark_name(i)) { colour = landmark_tint(i) } }
+    l.geo.instances.push(instance(0, move_to(0.0, 0.0, 0.0), colour, 0, 0))
+    let r = mesh_radius(m)
+    let mid = v3(m.origin[0], m.origin[1], m.origin[2])
+    // Landmarks and walls show their front, which is +z. Everything else drives or looks towards -z.
+    let from: math.Vec3 = if name.contains("landmark") || name.contains("bank/") || name.contains("hill/") { v3(-0.45, 0.0, 1.0) } else { v3(0.75, 0.0, -1.0) }
+    let far: f32 = if name.contains("close") { 1.1 } else { 2.3 }
+    let eye = mid.add(from.normalize_or_zero().scale(r * far))
+    eye.y = if name.contains("high") { mid.y + r * 0.7 } else { 1.8 }
+    let shot = Shot { eye, at: mid, vfov: 46.0, w: 1000, h: 800, samples: 20, sun: v3(from.x * 0.4 + 0.35, 0.75, from.z * 0.7) }
+    if name.contains("front") { shot.eye = v3(mid.x, 2.0, mid.z + (if name.contains("landmark") { r } else { -r }) * far) }
+    let tracer = Tracer.new(l.geo, lod)
+    std.sys.Fs.write(out, png(shot.w, shot.h, tracer.render(l.geo, shot)))?
+    std.sys.Stdio.write_out("$name: radius $r,")?
+    for d in 0..4 { let (a, n) = lod_range(m, d); let t: u64 = 0; for j in a..a + n { t += (l.geo.meshlets[j].counts >> 8 & 255).to_u64() }; std.sys.Stdio.write_out(" $t")? }
+    std.sys.Stdio.write_out("\n")?
+}
+
+priv fn city(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    let t0 = std.sys.Clock.now()
+    let ks = kits()
+    let l = Library.build(catalogue(ks))
+    let t1 = std.sys.Clock.now()
+    std.sys.Stdio.write_out("library: ${l.geo.meshes.len()} meshes, ${l.geo.meshlets.len()} meshlets, ${l.geo.vertices.len()} vertices, ${(t1 - t0) / 1000000} ms\n")?
+    let extras = "$dir/extras.geo"
+    if !std.sys.Fs.exists(extras)? { extras = "data/cooked/extras.geo" }
+    let more = Geo.read(std.sys.Fs.read(extras)?)?
+    l.borrow_all(more)
+    let w = Town.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let p = Placer {}
+    let plan = p.city(l, w)
+    let covered: u64 = 0
+    for c in plan.covered { if c { covered += 1 } }
+    std.sys.Stdio.write_out("placed: ${p.instances.len()} instances, ${p.lights.len()} lights, $covered of ${w.walls.len()} walls have modules\n")?
+    let full = ShellFile.read(std.sys.Fs.read("$dir/shell.bin")?)?
+    let s = full.slim()
+    std.sys.Stdio.write_out("shell: ${full.triangles.len() / 16} triangles, ${s.triangles.len() / 16} with slim roofs\n")?
+    let Library { geo, .. } = move l
+    geo.add_shell(mut p, s, w, plan)
+    geo.lights = p.lights.clone()
+    geo.fill_cells(p.instances)
+    let bad = geo.first_fault()
+    std.sys.Stdio.write_out("city: ${geo.instances.len()} instances in ${geo.cells.len()} cells, ${geo.meshlets.len()} meshlets, ${geo.triangles.len()} triangles, ${geo.shell_info.len()} shell triangles, fault $bad\n")?
+    assert bad == 0
+    let bytes = geo.write()
+    std.sys.Fs.write("$dir/city.geo", bytes)?
+    std.sys.Stdio.write_out("wrote $dir/city.geo, ${bytes.len() / 1048576} MiB, ${(std.sys.Clock.now() - t0) / 1000000} ms\n")?
+}
+
+priv fn point(s: str) -> math.Vec3 {
+    let v: [f32; 3] = [0.0; 3]
+    let i: u64 = 0
+    for w in s.split(",") { if i < 3 { v[i] = (std.num.parse_f64(w) ?? 0.0).to_f32() }; i += 1 }
+    v3(v[0], v[1], v[2])
+}
+
+/// Renders the written city. Only what lies within 700 m of the eye is kept, modules within 250 m and the far shell beyond, as in the game.
+priv fn shoot(args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    let t0 = std.sys.Clock.now()
+    let g = Geo.read(std.sys.Fs.read(args[1])?)?
+    g.shell_vertices = []
+    g.shell_indices = []
+    let shot = Shot { eye: point(args[3]), at: point(args[4]), vfov: 55.0, w: 1200, h: 720, samples: 12 }
+    let night = args.len() > 5 && args[5] == "night"
+    if night { shot.night = true; shot.samples = 48; shot.exposure = 5.0; shot.w = 960; shot.h = 576 }
+    let keep: Vec<gpuabi.GpuInstance> = []
+    for i in g.instances {
+        let (c, r) = instance_sphere(g, i)
+        let eye = v3(shot.eye.x, c.y, shot.eye.z)
+        let d = (c.distance(eye) - r).max(0.0)
+        if d > 1400.0 || i.flags & INST_MODULE != 0 && d > 250.0 || i.flags & INST_FAR != 0 && c.distance(eye) < 200.0 { continue }
+        keep.push(i)
+    }
+    g.instances = move keep
+    g.lights = [l for l in g.lights if v3(l.pos[0], l.pos[1], l.pos[2]).distance(shot.eye) < 160.0]
+    let tracer = Tracer.new(g, 0)
+    shot.eye = tracer.settle(g, shot.eye)
+    shot.at = tracer.settle(g, shot.at)
+    std.sys.Fs.write(args[2], png(shot.w, shot.h, tracer.render(g, shot)))?
+    std.sys.Stdio.write_out("${args[2]}: ${g.instances.len()} instances, ${(std.sys.Clock.now() - t0) / 1000000} ms\n")?
+}

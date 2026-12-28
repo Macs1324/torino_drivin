@@ -1,0 +1,60 @@
+/// How the finished picture is treated, and what each quality level of the settings costs.
+namespace render
+
+/// Set by the game before `Renderer.frame`. The camera's own `aperture`, `focus_m`, `shutter` and `ev_bias` stay in `Camera`;
+/// quality levels stay in `RenderScene.quality`.
+@derive(Copy)
+pub struct Look {
+    /// 0 soft to 1 crisp.
+    pub sharpness: f32 = 0.5
+    /// Glow around strong lights, 0 to 1.
+    pub lens: f32 = 1.0
+    /// 0 neutral, then as `GRADE_1` to `GRADE_7` of the strings: morning, golden hour, overcast, mist, blue hour, night, black and white.
+    pub grade: u8 = 0
+    /// How much of the grade, 0 to 1.
+    pub strength: f32 = 1.0
+    /// The camera sits behind the windscreen or on the bonnet: rain leaves drops on the glass before it.
+    pub wet_lens: bool = false
+    /// Detail distance, 0 low to 3 ultra.
+    pub detail: u8 = 2
+}
+
+pub const GRADES: u8 = 8
+
+/// What a detail level does to the switch between levels of a mesh.
+fn detail_scale(level: u8) -> f32 { [0.6f32, 0.8, 1.0, 1.4][std.num.min(level, 3u8).to_u64()] }
+
+/// Four levels of 0 to 3 in one word: bounce light, mirrors, shadows, clouds. shaders/fx/fx.slang takes them apart.
+fn levels_of(q: contract.Quality) -> u32 {
+    let out: u32 = 0
+    let shift: u32 = 0
+    for x in [q.gi, q.reflections, q.shadows, q.clouds] {
+        out |= std.num.min(x, 3u8).to_u32() << shift
+        shift += 4
+    }
+    out
+}
+
+/// Diameter of the blur disc of a point at infinity, as a share of the picture's height, for a 24 mm high sensor.
+/// 0 without an aperture. A point at distance z has this times |z - focus| / z.
+fn blur_disc(c: contract.Camera) -> f32 {
+    if c.aperture <= 0.0 { return 0.0 }
+    let focal = 0.012 / (c.vfov * 0.5 * 0.017453292f32).tan()
+    let s = std.num.max(c.focus_m, focal * 2.0)
+    focal * focal / (c.aperture * (s - focal)) / 0.024
+}
+
+test "a wide lens hardly blurs, a long one does" {
+    let c = contract.Camera { vfov: 60.0, focus_m: 10.0, aperture: 8.0 }
+    assert blur_disc(c) < 0.001
+    c.vfov = 12.0
+    c.aperture = 1.8
+    assert blur_disc(c) > 0.02 && blur_disc(c) < 0.05
+    c.aperture = 0.0
+    assert blur_disc(c) == 0.0
+}
+
+test "levels stay in their places" {
+    assert levels_of(contract.Quality { gi: 1, reflections: 2, shadows: 3, clouds: 0 }) == 0x321
+    assert levels_of(contract.Quality { gi: 9 }) & 15 == 3
+}

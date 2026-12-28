@@ -1,0 +1,167 @@
+/// What makes traffic look alive: permits, buses and their passengers, lamps, sirens, lock-free queues at rails.
+namespace traffic
+
+priv fn at(x: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y: 0.0, z } }
+
+/// A square of one-way streets, driven clockwise. A street for permit holders goes on east from its first corner.
+priv fn square_net(bus: bool) -> Net {
+    let b = NetBuilder {}
+    let sides = [
+        b.lane(Lane { speed: 11.0 }, [at(20.0, 0.0), at(180.0, 0.0)]), b.lane(Lane { speed: 11.0 }, [at(200.0, 20.0), at(200.0, 180.0)])
+        b.lane(Lane { speed: 11.0 }, [at(180.0, 200.0), at(20.0, 200.0)]), b.lane(Lane { speed: 11.0 }, [at(0.0, 180.0), at(0.0, 20.0)])
+    ]
+    let quiet = b.lane(Lane { speed: 11.0, flags: LANE_PERMIT | LANE_END }, [at(220.0, 0.0), at(420.0, 0.0)])
+    let way: Vec<u32> = []
+    for i in 0..4u32 {
+        way.push(sides[i.to_u64()])
+        way.push(b.link(sides[i.to_u64()], sides[((i + 1) % 4).to_u64()], Lane { junction: i, speed: 8.0 }))
+    }
+    b.link(sides[0], quiet, Lane { junction: 0, flags: LANE_PERMIT, prio: 4 })
+    if bus {
+        b.line(56, way)
+        b.net.lines[0].bus = true
+        b.stop(sides[0], 100.0)
+        for k in 0..6u32 { b.nook(Nook { pos: at(110.0 + k.to_f32(), 5.0), dir: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, why: NOOK_BUS, with: 0 }) }
+    }
+    b.finish()
+}
+
+priv fn watcher() -> Focus { Focus { pos: at(100.0, 10.0), eye: at(100.0, 10.0), look: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } } }
+
+test "only permit holders use a street that needs one" (seed: u64) {
+    let net = square_net(false)
+    let t = Traffic.new(net, seed, 24, 0, 0)
+    let f = watcher()
+    populate(mut t, net, f, 0)
+    let ev: Vec<contract.SimEvent> = []
+    let inside: u32 = 0
+    for tick in 0..14_400u32 {
+        ev.clear()
+        step(mut t, net, f, [], Clock { tick }, mut ev)
+        for i in 0..24u64 {
+            if t.cars.mode[i] == MODE_FREE || net.lanes[t.cars.lane[i].to_u64()].flags & LANE_PERMIT == 0 { continue }
+            inside += 1
+            assert t.cars.permit[i]
+        }
+    }
+    assert inside > 0
+}
+
+test "buses keep to their line, stop at the stop with a right-hand lamp, and take people on" {
+    let net = square_net(true)
+    let t = Traffic.new(net, 4, 12, 0, 40)
+    let f = watcher()
+    populate(mut t, net, f, 0)
+    assert t.buses == BUSES_PER_LINE
+    let ev: Vec<contract.SimEvent> = []
+    let dwelt: u32 = 0
+    let boarded: u32 = 0
+    let waited: u32 = 0
+    let gone: f32 = 0.0
+    for tick in 0..28_800u32 {
+        ev.clear()
+        step(mut t, net, f, [], Clock { tick }, mut ev)
+        for i in (t.max_cars - t.buses).to_u64()..t.max_cars.to_u64() {
+            if t.cars.mode[i] == MODE_FREE { continue }
+            assert t.cars.model[i] == MODEL_BUS
+            gone += t.cars.v[i] * DT
+            if t.cars.mode[i] != MODE_DWELL { continue }
+            dwelt += 1
+            assert (t.cars.s[i] - 100.0).abs() < 1.0 && t.cars.lane[i] == 0
+            assert t.cars.lights[i] & contract.LAMP_BRAKE != 0
+        }
+        for k in 0..40u64 {
+            if t.people.state[k] == WALK_STAY { waited += 1 }
+            if t.people.state[k] == WALK_BOARD { boarded += 1 }
+        }
+    }
+    dbg("dwelt $dwelt boarded $boarded waited $waited gone $gone")
+    assert dwelt > 1200 && gone > 600.0 && waited > 0 && boarded > 0
+}
+
+test "brake lamps come on before a wall of cars, and a turn is shown before it is driven" {
+    let net = square_net(false)
+    let t = Traffic.new(net, 2, 16, 0, 0)
+    let f = watcher()
+    populate(mut t, net, f, 0)
+    let ev: Vec<contract.SimEvent> = []
+    let turned: u32 = 0
+    let shown: u32 = 0
+    let braked: u32 = 0
+    let dark: u32 = 0
+    for tick in 0..14_400u32 {
+        ev.clear()
+        // From the second minute on somebody stands in the first street.
+        let o = Obstacle { pos: if tick > 7200 { at(150.0, 0.0) } else { at(0.0, 900.0) }, dir: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
+        step(mut t, net, f, [o], Clock { tick }, mut ev)
+        if tick < 1200 { continue }
+        for i in 0..16u64 {
+            if t.cars.mode[i] != MODE_DRIVE { continue }
+            let l = net.lanes[t.cars.lane[i].to_u64()]
+            // Every corner of the square is a right turn.
+            // Some drivers never signal.
+            if t.cars.temper[i].vague { continue }
+            if l.is_link() && l.flags & LANE_PERMIT == 0 && t.cars.s[i] > 2.0 && t.cars.s[i] < 12.0 {
+                turned += 1
+                if t.cars.lights[i] & contract.LAMP_RIGHT != 0 { shown += 1 }
+            }
+            if t.cars.a[i] < -1.0 && t.cars.v[i] > 1.0 { if t.cars.lights[i] & contract.LAMP_BRAKE != 0 { braked += 1 } else { dark += 1 } }
+        }
+    }
+    dbg("turned $turned shown $shown braked $braked dark $dark")
+    assert turned > 100 && shown * 50 > turned * 49
+    // Lamps are set ten times a second.
+    assert braked > 100 && dark * 10 < braked
+}
+
+test "drivers make way for a siren behind them and come back after it" {
+    let net = square_net(false)
+    let t = Traffic.new(net, 7, 14, 0, 0)
+    let f = watcher()
+    populate(mut t, net, f, 0)
+    let ev: Vec<contract.SimEvent> = []
+    let aside: u32 = 0
+    let calm: u32 = 0
+    for tick in 0..9600u32 {
+        ev.clear()
+        // A siren stands at the start of the first street for twenty seconds.
+        let on = tick >= 2400 && tick < 4800
+        let o = Obstacle { pos: at(22.0, if on { 1.0 } else { 900.0 }), dir: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, siren: on }
+        step(mut t, net, f, [o], Clock { tick }, mut ev)
+        for i in 0..14u64 {
+            if t.cars.mode[i] != MODE_DRIVE || t.cars.lane[i] != 0 || t.cars.s[i] < 10.0 || t.cars.s[i] > 42.0 { continue }
+            if on && t.cars.lat1[i] == ASIDE { aside += 1 }
+            if tick > 6000 && t.cars.lat1[i] == ASIDE { calm += 1 }
+        }
+    }
+    dbg("aside $aside still aside $calm")
+    assert aside > 0 && calm == 0
+}
+
+test "nobody comes to stand on rails" (seed: u64) {
+    // A street with rails across its middle and a car that has broken down behind them.
+    let b = NetBuilder {}
+    let road = b.lane(Lane { flags: LANE_END, speed: 11.0 }, [at(0.0, 0.0), at(300.0, 0.0)])
+    b.lane(Lane { kind: LANE_TRAM, flags: LANE_END, width: 2.6 }, [at(150.0, -80.0), at(150.0, 80.0)])
+    let net = b.finish()
+    let t = Traffic.new(net, seed, 20, 0, 0)
+    let f = Focus { pos: at(90.0, 10.0), eye: at(90.0, 10.0), look: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+    let ev: Vec<contract.SimEvent> = []
+    let queue: u32 = 0
+    for tick in 0..12_000u32 {
+        ev.clear()
+        // Room for one car between the rails and the wreck.
+        step(mut t, net, f, [Obstacle { pos: at(166.0, 0.0), dir: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 } }], Clock { tick, density: 0.0 }, mut ev)
+        if tick % 600 == 0 {
+            t.attach(net, Loose { model: MODEL_HATCH, paint: 0, pose: contract.Pose { pos: at(20.0, 0.0), rot: facing(math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, 0.0, 0.0) }, vel: math.Vec3 { x: 6.0, y: 0.0, z: 0.0 } })
+        }
+        for i in 0..20u64 {
+            if t.cars.mode[i] == MODE_FREE || t.cars.lane[i] != road || t.cars.still[i] < 2.0 { continue }
+            queue += 1
+            // Neither nose nor tail within the rails.
+            let front = t.cars.s[i]
+            assert front < 149.0 || front - t.cars.len[i] > 150.8
+        }
+    }
+    assert queue > 1000
+}

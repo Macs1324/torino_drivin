@@ -1,0 +1,196 @@
+/// Model 1: the shipped `signal_step` with short timers, watched by a monitor that only sees colours.
+namespace traffic
+
+const SHORT: Timing = Timing {
+    roads: 2, tram: true, ped: true, min_green: 3, max_green: 5, yellow: 2, all_red: 2, tram_min: 2, tram_max: 4, walk: 2, walk_clear: 2
+}
+const NO_STAGE: u8 = 9
+
+@derive(Eq, Copy)
+enum Fault { None, NoClearance, TramTwice, SkipYellow, ShortGreen }
+
+/// `queue` bits stay set until that road stage gets green. `free` lets the detectors change freely;
+/// otherwise every road queue is constant, the worst case for starvation.
+@derive(Copy)
+struct SignalModel { fault: Fault, free: bool, night: bool }
+
+/// `last` is the stage that was open last, `gap` the steps since it closed, `green` its green time,
+/// `amber` its yellow time. `bad` names the first broken law.
+@derive(Eq, Copy, Hash)
+struct Watch { s: Signal, queue: u8, last: u8, gap: u8, green: u8, amber: u8, bad: u8 }
+
+const BAD_CLEARANCE: u8 = 1
+const BAD_YELLOW: u8 = 2
+const BAD_GREEN: u8 = 3
+const BAD_TWICE: u8 = 4
+
+priv fn faulty_step(m: SignalModel, s: Signal, a: SignalAct) -> Option<Signal> {
+    let p = match m.fault {
+        .NoClearance => Timing { all_red: 0, ..SHORT }
+        .ShortGreen => Timing { min_green: 1, ..SHORT }
+        _ => SHORT
+    }
+    let .Some(n) = signal_step(s, p, a) else { return .None }
+    if m.fault is .TramTwice { return .Some(Signal { tram_ok: true, ..n }) }
+    if m.fault is .SkipYellow && n.phase is .Yellow { return .Some(Signal { phase: .AllRed, ..n }) }
+    .Some(n)
+}
+
+priv fn cap(x: u8) -> u8 { if x < 6 { x + 1 } else { x } }
+
+priv fn observe(w: Watch, n: Signal) -> Watch {
+    let was_open = w.s.phase is .Green | .Yellow
+    let opens = n.phase is .Green && !(w.s.phase is .Green)
+    let bad = w.bad
+    let min: u8 = if w.s.stage < STAGE_TRAM { 3 } else { 2 }
+    if opens && w.last != NO_STAGE && w.gap < 2 { bad = BAD_CLEARANCE }
+    if opens && was_open { bad = BAD_CLEARANCE }
+    if opens && n.stage == STAGE_TRAM && w.last == STAGE_TRAM { bad = BAD_TWICE }
+    if w.s.phase is .Green && !(n.phase is .Green) && w.green < min { bad = BAD_GREEN }
+    if was_open && !(n.phase is .Green | .Yellow) && w.amber < 2 { bad = BAD_YELLOW }
+    Watch {
+        s: n
+        queue: if n.phase is .Green && n.stage < STAGE_TRAM { w.queue & ~(1u8 << n.stage) } else { w.queue }
+        last: if n.phase is .Green { n.stage } else { if n.phase is .Flash { NO_STAGE } else { w.last } }
+        gap: if n.phase is .AllRed { cap(w.gap) } else { 0 }
+        green: if n.phase is .Green { if opens { 1 } else { cap(w.green) } } else { 0 }
+        amber: if n.phase is .Yellow { if was_open && w.s.phase is .Yellow { cap(w.amber) } else { 1 } } else { 0 }
+        bad
+    }
+}
+
+
+impl verify.Named<SignalAct> for SignalModel {
+    fn action_name(_m: Self, x: SignalAct) -> str { "roads${x.roads}${if x.tram { "+tram" } else { "" }}${if x.ped { "+ped" } else { "" }}${if x.night { "+night" } else { "" }}" }
+}
+
+impl verify.Model<Watch, SignalAct> for SignalModel {
+    fn init(_m: Self, mut out: Vec<Watch>) {
+        out.push(Watch { s: Signal {}, queue: 0, last: NO_STAGE, gap: 2, green: 0, amber: 0, bad: 0 })
+    }
+
+    fn actions(m: Self, _s: Watch, mut out: Vec<SignalAct>) {
+        for roads in 0..4u8 {
+            if !m.free && roads != 3 { continue }
+            for k in 0..(if m.night { 8u8 } else { 4u8 }) {
+                out.push(SignalAct { roads, tram: k & 1 == 1, ped: k & 2 == 2, night: k & 4 == 4 })
+            }
+        }
+    }
+
+    fn step(m: Self, w: Watch, x: SignalAct) -> Option<Watch> {
+        // A queue seen once stays until it is served.
+        let queue = w.queue | x.roads
+        let .Some(n) = faulty_step(m, w.s, SignalAct { roads: queue, ..x }) else { return .None }
+        .Some(observe(Watch { queue, ..w }, n))
+    }
+
+    fn check(_m: Self, w: Watch, mut broken: Vec<verify.FailureId>) {
+        if w.bad == BAD_CLEARANCE { broken.push(verify.FailureId.invariant("clearance", .Custom("conflicting green too early"))) }
+        if w.bad == BAD_YELLOW { broken.push(verify.FailureId.invariant("yellow", .Custom("yellow skipped"))) }
+        if w.bad == BAD_GREEN { broken.push(verify.FailureId.invariant("green", .Custom("green below minimum"))) }
+        if w.bad == BAD_TWICE { broken.push(verify.FailureId.invariant("tram", .Custom("two tram stages in a row"))) }
+    }
+}
+
+@derive(Eq, Copy, Hash)
+enum Seen { Queued(u8), Served(u8), PedServed }
+
+@derive(Eq, Copy, Hash)
+enum NoLaw { Never }
+
+/// No fairness is assumed: the detectors may do anything, and every queue is still served.
+impl verify.Temporal<Watch, SignalAct, Seen, NoLaw> for SignalModel {
+    fn holds(_m: Self, p: Seen, w: Watch) -> bool {
+        match p {
+            .Queued(r) => bit(w.queue, r)
+            .Served(r) => w.s.phase is .Green && w.s.stage == r
+            .PedServed => w.s.phase is .Green && w.s.stage == STAGE_PED
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Seen>>, mut _fair: Vec<verify.Fairness<NoLaw>>) {
+        for r in 0..2u8 { props.push(.LeadsTo { trigger: Seen.Queued(r), response: Seen.Served(r) }) }
+        if !m.free { for r in 0..2u8 { props.push(.AlwaysEventually { pred: Seen.Served(r) }) } }
+    }
+}
+
+priv fn signal_model(fault: Fault, free: bool, night: bool) -> verify.Proof<SignalAct> {
+    verify.spec<SignalModel, Watch, SignalAct>(SignalModel { fault, free, night }).try_explore(.{ name: "signal", deadlock: true }).verdict
+}
+
+test "model 1: signals are safe under every detector input, day and night" {
+    signal_model(.None, true, true).assert_proved()
+}
+
+test "model 1: every road queue is served, whatever trams and pedestrians ask" {
+    for free in [false, true] {
+        let sp = verify.spec<SignalModel, Watch, SignalAct>(SignalModel { fault: .None, free, night: false })
+        let found = sp.explore(.{ name: "signal", deadlock: true })
+        sp.liveness(found, .{ name: "signal" })
+    }
+}
+
+test "model 1: planted faults are caught" {
+    let twice = verify.spec<SignalModel, Watch, SignalAct>(SignalModel { fault: .TramTwice, free: false, night: false })
+    verify.assert_all_break([
+        verify.breaks("no clearance", signal_model(.NoClearance, true, false), .{ op: .Some("clearance") }),
+        verify.breaks("tram twice", twice.try_explore(.{ name: "signal" }).verdict, .{ op: .Some("tram") }),
+        verify.breaks("skip yellow", signal_model(.SkipYellow, true, false), .{ op: .Some("yellow") }),
+        verify.breaks("short green", signal_model(.ShortGreen, true, false), .{ op: .Some("green") }),
+    ])
+}
+
+test "shipped timings keep the same laws over an hour of random detectors" (seed: u64) {
+    let p = Timing.tram(3)
+    let rng = std.rand.seeded(seed)
+    let s = Signal {}
+    let closed: u32 = 1000
+    let green: u32 = 0
+    let amber: u32 = 0
+    let since: [u32; 3] = [0; 3]
+    let a = SignalAct {}
+    for i in 0..36_000u32 {
+        if i % 40 == 0 { a = SignalAct { roads: 7, tram: rng.below(3) > 0, ped: rng.below(2) > 0 } }
+        let .Some(n) = signal_step(s, p, a) else { assert false; return }
+        if n.phase is .Green && !(s.phase is .Green) { assert closed >= 20 }
+        if s.phase is .Green && !(n.phase is .Green) { assert green >= (if s.stage < STAGE_TRAM { 120u32 } else { 50u32 }) }
+        if s.phase is .Yellow && !(n.phase is .Yellow) { assert amber >= 40 && n.phase is .AllRed }
+        closed = if n.phase is .AllRed { closed + 1 } else { if n.phase is .Green { 0 } else { closed } }
+        if n.phase is .Yellow { closed = 0 }
+        green = if n.phase is .Green { green + 1 } else { 0 }
+        amber = if n.phase is .Yellow { amber + 1 } else { 0 }
+        for r in 0..3u64 { since[r] = if n.phase is .Green && n.stage == r { 0 } else { since[r] + 1 } }
+        assert since[0] < 2400 && since[1] < 2400 && since[2] < 2400
+        s = n
+    }
+}
+
+test "heads green in both stages stay green through the change" {
+    let p = SignalPlan { groups: 3, green: [0b011, 0b101, 0, 0, 0, 0, 0, 0] }
+    let s = Signal { stage: 0, next: 1, phase: .Yellow }
+    assert signal_colour(s, p, 0) == contract.SIG_GREEN
+    assert signal_colour(s, p, 1) == contract.SIG_YELLOW
+    assert signal_colour(s, p, 2) == contract.SIG_RED
+}
+
+impl verify.Statechart for Watch {
+    fn chart_nodes() -> Vec<verify.ChartNode> {
+        [verify.ChartNode { id: n.clone(), label: n.clone(), mark: if n == "AllRed" { verify.ChartMark.Initial } else { verify.ChartMark.Plain }, targets: [], via: "" }
+            for n in ["Road0", "Road1", "Tram", "Pedestrians", "Yellow", "AllRed", "Flash"]]
+    }
+    fn chart_id(w: Self) -> str {
+        match w.s.phase {
+            .Yellow => "Yellow"
+            .AllRed => "AllRed"
+            .Flash => "Flash"
+            .Green => match w.s.stage { 0 => "Road0", 1 => "Road1", STAGE_TRAM => "Tram", _ => "Pedestrians" }
+        }
+    }
+}
+
+test "model 1: chart" {
+    let m = SignalModel { fault: .None, free: false, night: true }
+    let sp = verify.spec<SignalModel, Watch, SignalAct>(m)
+    let chart = verify.Spec.render_statechart(m, "signal", sp.try_explore(.{ name: "signal", deadlock: true }))
+    assert dbg(chart.clone()).contains("PROVED") && !chart.contains("unreachable")
+}

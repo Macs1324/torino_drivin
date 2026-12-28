@@ -1,0 +1,97 @@
+// Raster passes. A pixel of the visibility buffer is `visible entry << 6 | triangle`; all ones means sky.
+#include "mesh.slang"
+//# pipe vis mesh=mesh_vis frag=frag_vis color=R32U depth=D32F test=GREATER_EQUAL write=1 cull=BACK
+//# pipe vis_both mesh=mesh_vis frag=frag_vis color=R32U depth=D32F test=GREATER_EQUAL write=1
+//# pipe vis_cut mesh=mesh_cut frag=frag_cut color=R32U depth=D32F test=GREATER_EQUAL write=1
+//# pipe shadow mesh=mesh_shadow depth=D16 test=GREATER_EQUAL write=1 clamp=1
+//# pipe shadow_cut mesh=mesh_shadow_cut frag=frag_shadow_cut depth=D16 test=GREATER_EQUAL write=1 clamp=1
+
+struct V { float4 pos: SV_Position; };
+struct P { nointerpolation uint id: ID; };
+struct VCut { float4 pos: SV_Position; float2 uv: UV; };
+struct PCut { nointerpolation uint id: ID; nointerpolation uint material: MATERIAL; nointerpolation uint thin: THIN; nointerpolation float fade: FADE; };
+
+struct Meshlet { FrameData* f; uint instance; GpuMeshlet* m; uint entry; uint verts; uint tris; uint thin; };
+
+// a.x region, a.y phase.
+Meshlet meshlet_of(uint3 g) {
+    FrameData* f = pc.f;
+    uint region = pc.a.x, phase = pc.a.y, from = phase == 1 && region != 3 ? f.cull.first[region] : 0;
+    uint at = from + g.x + g.y * 64;
+    Meshlet r;
+    r.f = f;
+    r.entry = region_base(region) + at;
+    r.verts = r.tris = 0;
+    r.instance = 0;
+    r.thin = 0;
+    r.m = f.meshlets;
+    if (at < min(f.cull.visible[region], region_cap(region))) {
+        Visible v = f.visible[r.entry];
+        r.instance = v.instance;
+        r.thin = v.meshlet;
+        r.m = f.meshlets + (v.meshlet & MESHLET_MASK);
+        r.verts = r.m.counts & 255;
+        r.tris = r.m.counts >> 8 & 255;
+    }
+    return r;
+}
+uint3 corners(Meshlet k, uint i) { uint t = k.f.triangles[k.m.tri_off + i]; return uint3(t, t >> 8, t >> 16) & 255; }
+float4 clip(Meshlet k, uint view, uint i, out GpuVertex v) {
+    v = k.f.vertices[k.m.vertex_off + i];
+    float3 l = vertex_pos(k.f.meshes + k.f.instances[k.instance].mesh, v), n = 0;
+    deform(k.f, k.instance, k.m.vertex_off + i, false, l, n);
+    Xform x = now_xform(k.f, k.instance);
+    if (view == 0 && is_wire(k.f, k.instance)) thicken(k.f, x, l);
+    float4 c = mul(k.f.views[view].clip_from_rel, float4(x.point(l), 1));
+    // Paint wins over the road it lies on, and iron over paint.
+    GpuMaterial* m = k.f.materials + (k.m.counts >> 16);
+    if (view == 0 && (m.model & 32768) != 0) c.z *= 1.0004 + 0.0008 * m.params[3];
+    return c;
+}
+
+[shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
+void mesh_vis(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> v, OutputIndices<uint3, 64> t, OutputPrimitives<P, 64> p) {
+    Meshlet k = meshlet_of(g);
+    SetMeshOutputCounts(k.verts, k.tris);
+    GpuVertex raw;
+    if (i < k.verts) v[i].pos = clip(k, 0, i, raw);
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; }
+}
+[shader("fragment")]
+uint frag_vis(P p): SV_Target { return p.id; }
+
+[shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
+void mesh_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<VCut, 64> v, OutputIndices<uint3, 64> t, OutputPrimitives<PCut, 64> p) {
+    Meshlet k = meshlet_of(g);
+    SetMeshOutputCounts(k.verts, k.tris);
+    GpuVertex raw;
+    if (i < k.verts) { v[i].pos = clip(k, 0, i, raw); v[i].uv = vertex_uv(raw); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = k.thin | (is_wire(k.f, k.instance) ? WIRE_BIT : 0); p[i].fade = fade_of(k.f, k.instance); }
+}
+void cut(uint material, float2 uv) {
+    GpuMaterial* m = pc.f.materials + material;
+    if ((m.model & 4096) != 0) uv *= m.uv_scale;
+    if ((m.model & 1024) != 0 && m.albedo != 0 && tex2d[NonUniformResourceIndex(m.albedo)].Sample(samplers[WRAP_ANISO], uv).a < 0.5) discard;
+}
+[shader("fragment")]
+uint frag_cut(VCut v, PCut p): SV_Target { if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv); return p.id; }
+
+[shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
+void mesh_shadow(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> v, OutputIndices<uint3, 64> t) {
+    Meshlet k = meshlet_of(g);
+    SetMeshOutputCounts(k.verts, k.tris);
+    GpuVertex raw;
+    if (i < k.verts) v[i].pos = clip(k, pc.a.x / BUCKETS, i, raw);
+    if (i < k.tris) t[i] = corners(k, i);
+}
+
+[shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
+void mesh_shadow_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<VCut, 64> v, OutputIndices<uint3, 64> t, OutputPrimitives<PCut, 64> p) {
+    Meshlet k = meshlet_of(g);
+    SetMeshOutputCounts(k.verts, k.tris);
+    GpuVertex raw;
+    if (i < k.verts) { v[i].pos = clip(k, pc.a.x / BUCKETS, i, raw); v[i].uv = vertex_uv(raw); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = 0; p[i].material = k.m.counts >> 16; p[i].thin = k.thin; p[i].fade = fade_of(k.f, k.instance); }
+}
+[shader("fragment")]
+void frag_shadow_cut(VCut v, PCut p) { if (thinned(v.pos.xy, 0, 0, p.fade)) discard; cut(p.material, v.uv); }

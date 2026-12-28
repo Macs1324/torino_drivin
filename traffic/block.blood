@@ -1,0 +1,42 @@
+/// The lock on a junction without signals that tram tracks cross. Road vehicles and trams are never
+/// inside together, and after trams have passed, waiting road vehicles go first.
+namespace traffic
+
+@derive(Eq, Copy, Hash, Show)
+pub enum BlockPhase { Open, Closing, Tram, Turn }
+
+@derive(Eq, Copy, Hash)
+pub struct Block {
+    pub phase: BlockPhase = .Open
+    pub cars: u8 = 0
+    pub trams: u8 = 0
+    /// Trams let in since the block closed: two may pass each other, a third must wait.
+    pub passed: u8 = 0
+}
+
+/// `RoadIdle` says that no road vehicle is waiting, so its turn lapses. `TramQuit` reopens a closed and
+/// empty block that the tram cannot use yet, because its way on is not free.
+@derive(Eq, Copy, Hash, Show)
+pub enum BlockAct { RoadEnter, RoadLeave, RoadIdle, TramAsk, TramEnter, TramLeave, TramQuit }
+
+/// `None` means "not now": the caller waits and asks again.
+pub fn block_step(b: Block, a: BlockAct) -> Option<Block> {
+    match a {
+        .RoadEnter => {
+            if !(b.phase is .Open | .Turn) || b.cars == std.u8.MAX { return .None }
+            .Some(Block { phase: .Open, cars: b.cars + 1, ..b })
+        }
+        .RoadLeave => if b.cars > 0 { .Some(Block { cars: b.cars - 1, ..b }) } else { .None }
+        .RoadIdle => if b.phase is .Turn { .Some(Block { phase: .Open, ..b }) } else { .None }
+        .TramAsk => if b.phase is .Open { .Some(Block { phase: .Closing, passed: 0, ..b }) } else { .None }
+        .TramEnter => {
+            let may = (b.phase is .Closing && b.cars == 0) || (b.phase is .Tram && b.passed < 2)
+            if may { .Some(Block { phase: .Tram, trams: b.trams + 1, passed: b.passed + 1, ..b }) } else { .None }
+        }
+        .TramQuit => if b.phase is .Closing && b.cars == 0 { .Some(Block { phase: .Turn, ..b }) } else { .None }
+        .TramLeave => {
+            if b.trams == 0 { return .None }
+            .Some(Block { phase: if b.trams == 1 { BlockPhase.Turn } else { BlockPhase.Tram }, trams: b.trams - 1, ..b })
+        }
+    }
+}

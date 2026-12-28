@@ -1,0 +1,218 @@
+/// Text layout: measuring, kerning and wrapping. Sizes are em sizes in canvas units.
+namespace front
+
+/// Where digits have one common width, so a changing number does not jitter.
+const TABULAR: u32 = 0xE030
+
+@derive(Copy)
+pub struct Face {
+    pub font: u8
+    pub size: f32
+    /// Extra space after each glyph, in em.
+    pub track: f32 = 0.0
+    pub tabular: bool = false
+}
+
+@derive(Copy)
+pub struct Line { pub from: u64, pub to: u64, pub width: f32 }
+
+@derive(Copy)
+priv struct Char { code: u32, next: u64 }
+
+/// Decode one code point. Bad UTF-8 gives U+FFFD and moves one byte on.
+priv fn char_at(s: [u8], i: u64) -> Char {
+    let a = s[i].to_u32()
+    if a < 0x80 { return Char { code: a, next: i + 1 } }
+    let more: u64 = if a >= 0xF0 { 3 } else { if a >= 0xE0 { 2 } else { 1 } }
+    if a < 0xC0 || i + more >= s.len() + 0 && i + more > s.len() - 1 { return Char { code: 0xFFFD, next: i + 1 } }
+    let code = a & (if more == 3 { 7u32 } else { if more == 2 { 15u32 } else { 31u32 } })
+    for k in 1..=more {
+        let c = s[i + k].to_u32()
+        if (c & 0xC0) != 0x80 { return Char { code: 0xFFFD, next: i + 1 } }
+        code = (code << 6) | (c & 0x3F)
+    }
+    Char { code, next: i + more + 1 }
+}
+
+/// Walks a run of text and yields each glyph with its pen position in em.
+@derive(Copy)
+priv struct Walk { font: u8, tabular: bool, track: f32, x: f32, last: u32, any: bool }
+
+priv fn walk(f: Face) -> Walk { Walk { font: f.font, tabular: f.tabular, track: f.track, x: 0.0, last: 0, any: false } }
+
+/// Places `code` and moves the pen past it. Returns the glyph and its left edge.
+priv fn place(p: Pack, mut w: Walk, code: u32) -> Option<(u32, f32)> {
+    let c = if w.tabular && code >= '0' && code <= '9' { TABULAR + code - '0' } else { code }
+    let g: u32 = match glyph_at(p, w.font, c) {
+        .Some(g) => g
+        .None => match glyph_at(p, w.font, code) {
+            .Some(g) => g
+            .None => return .None
+        }
+    }
+    if w.any { w.x += kern_of(p, w.font, w.last, g) + w.track }
+    let at = w.x
+    w.x += p.glyphs[(p.fonts[w.font.to_u64()].first + g).to_u64()].advance
+    w.last = g
+    w.any = true
+    .Some((g, at))
+}
+
+pub fn Pack.width(p: Pack, f: Face, s: [u8]) -> f32 {
+    let w = walk(f)
+    let i: u64 = 0
+    while i < s.len() {
+        let c = char_at(s, i)
+        let _ = place(p, mut w, c.code)
+        i = c.next
+    }
+    w.x * f.size
+}
+
+/// Greedy line breaking at spaces and '\n'. A word wider than `max` is cut between characters.
+pub fn Pack.wrap(p: Pack, f: Face, s: [u8], max: f32, mut out: Vec<Line>) {
+    out.clear()
+    let limit = max / f.size
+    let from: u64 = 0
+    let w = walk(f)
+    let i: u64 = 0
+    // The last place where the line may end: up to `cut`, the next line starts at `resume`.
+    let cut: u64 = 0
+    let cut_w: f32 = 0.0
+    let resume: u64 = 0
+    let can = false
+    while i < s.len() {
+        let c = char_at(s, i)
+        if c.code == '\n' {
+            out.push(if w.x > limit && can { Line { from, to: cut, width: cut_w * f.size } } else { Line { from, to: i, width: w.x * f.size } })
+            from = c.next
+            i = c.next
+            w = walk(f)
+            can = false
+            continue
+        }
+        if c.code == ' ' && w.x <= limit {
+            cut = i
+            cut_w = w.x
+            resume = c.next
+            can = true
+        }
+        let before = w
+        let _ = place(p, mut w, c.code)
+        if w.x > limit && c.code != ' ' && i > from {
+            if can {
+                out.push(Line { from, to: cut, width: cut_w * f.size })
+                from = resume
+            } else {
+                out.push(Line { from, to: i, width: before.x * f.size })
+                from = i
+            }
+            i = from
+            w = walk(f)
+            can = false
+            continue
+        }
+        if c.code == '-' && w.x <= limit {
+            cut = c.next
+            cut_w = w.x
+            resume = c.next
+            can = true
+        }
+        i = c.next
+    }
+    // Spaces may hang over the edge; they are not part of the line.
+    if w.x > limit && can {
+        out.push(Line { from, to: cut, width: cut_w * f.size })
+        return
+    }
+    if from < s.len() || out.is_empty() { out.push(Line { from, to: s.len(), width: w.x * f.size }) }
+}
+
+/// Append `s` with its first "{}" replaced by `insert`.
+pub fn push_with(mut out: std.bytes.Bytes, s: [u8], insert: [u8]) {
+    for i in 1..s.len() {
+        if s[i - 1] == '{' && s[i] == '}' {
+            out.push_bytes(s[0..i - 1])
+            out.push_bytes(insert)
+            out.push_bytes(s[i + 1..])
+            return
+        }
+    }
+    out.push_bytes(s)
+}
+
+/// 1234567 as "1.234.567" in Italian and "1,234,567" in English.
+pub fn push_grouped(mut out: std.bytes.Bytes, n: u32, lang: u8) {
+    let div: u32 = 1
+    while n / div >= 1000 { div *= 1000 }
+    out.push_u64((n / div).to_u64())
+    while div > 1 {
+        div /= 1000
+        out.push_byte(if lang == LANG_IT { '.' } else { ',' })
+        push_digits(mut out, (n / div) % 1000, 3)
+    }
+}
+
+pub fn push_digits(mut out: std.bytes.Bytes, n: u32, digits: u32) {
+    let div: u32 = 1
+    for _ in 1..digits { div *= 10 }
+    while div > 0 {
+        let d: u8 = '0'
+        out.push_byte(d + (n / div % 10).to_u8())
+        div /= 10
+    }
+}
+
+/// `x` with `places` decimals, and the decimal mark of the language.
+pub fn push_decimal(mut out: std.bytes.Bytes, x: f32, places: u32, lang: u8) {
+    let mul: u32 = 1
+    for _ in 0..places { mul *= 10 }
+    if x < 0.0 && (x.abs() * mul.to_f32()).round() > 0.0 { out.push_str("−") }
+    let n = (x.abs() * mul.to_f32()).round().to_u32()
+    out.push_u64((n / mul).to_u64())
+    if places > 0 {
+        out.push_byte(if lang == LANG_IT { ',' } else { '.' })
+        push_digits(mut out, n % mul, places)
+    }
+}
+
+/// Minutes, seconds and hundredths: "1:04.27".
+pub fn push_time(mut out: std.bytes.Bytes, ms: u32, hundredths: bool) {
+    out.push_u64((ms / 60000).to_u64())
+    out.push_byte(':')
+    push_digits(mut out, ms / 1000 % 60, 2)
+    if hundredths {
+        out.push_byte('.')
+        push_digits(mut out, ms / 10 % 100, 2)
+    }
+}
+
+/// Minutes after midnight as "16:40".
+pub fn push_clock(mut out: std.bytes.Bytes, minute: f32) {
+    let m = minute.rem_euclid(1440.0).to_u32()
+    push_digits(mut out, m / 60, 2)
+    out.push_byte(':')
+    push_digits(mut out, m % 60, 2)
+}
+
+/// 850 as "850 m", 1240 as "1,2 km"; feet and miles when `miles`.
+pub fn push_distance(mut out: std.bytes.Bytes, metres: f32, miles: bool, lang: u8) {
+    if miles {
+        let ft = metres * 3.28084
+        if ft < 1000.0 {
+            out.push_u64((ft / 10.0).round().to_u64() * 10)
+            out.push_str(" ft")
+        } else {
+            push_decimal(mut out, metres / 1609.344, 1, lang)
+            out.push_str(" mi")
+        }
+        return
+    }
+    if metres < 995.0 {
+        out.push_u64((metres / 10.0).round().to_u64() * 10)
+        out.push_str(" m")
+    } else {
+        push_decimal(mut out, metres / 1000.0, 1, lang)
+        out.push_str(" km")
+    }
+}

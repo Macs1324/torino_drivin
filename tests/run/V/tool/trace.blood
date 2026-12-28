@@ -1,0 +1,82 @@
+/// `trace SCENARIO CAR [A B C]` prints one CSV row per tick.
+/// Scenarios: launch, brake, swerve, kerb HEIGHT_CM KMH ANGLE_DEG.
+namespace vehicle_trace
+
+priv fn number(a: Vec<str>, i: u64, other: f32) -> f32 {
+    if i < a.len() { (try std.num.parse_f64(a[i])).unwrap_or(other.to_f64()).to_f32() } else { other }
+}
+
+priv fn row(mut out: std.bytes.Bytes, t: f32, c: vehicle.Car, p: vehicle.CarParams) {
+    out.push_str("$t,${c.at.x.to_f32()},${c.at.y.to_f32()},${c.at.z.to_f32()},${c.speed()},${c.drift()},${c.rate.z},${c.accel.x},${c.accel.y},${c.accel.z}")
+    out.push_str(",${c.rpm()},${c.box.gear},${c.controls.steer},${c.controls.throttle},${c.controls.brake},${c.energy(p, 0.0)}")
+    for w in c.wheels { out.push_str(",${w.slip},${w.load},${w.travel},${w.spin * p.radius}") }
+    out.push_str("\n")
+}
+
+/// Nanoseconds per 120 Hz tick of one Pulce S with four substeps, on plain ground and along a kerb.
+priv fn bench() -> str {
+    let p = vehicle.car_params(0)
+    let flat = vehicle.TestWorld {}
+    let step = vehicle.TestWorld { kerbs: [vehicle.Kerb { x: 1.0, nx: 1.0, nz: 0.0 }] }
+    let c = vehicle.Car {}
+    let ctl = vehicle.Controls { throttle: 0.3 }
+    vehicle.place(mut c, p, flat, 0.0, 0.0, 1.0, 0.0, 20.0)
+    let t0 = std.perf.now_ns()
+    for _i in 0..20000u32 { vehicle.step(mut c, p, flat, ctl, vehicle.Road {}) }
+    let t1 = std.perf.now_ns()
+    vehicle.place(mut c, p, step, 0.0, 0.0, 1.0, 0.0, 20.0)
+    for _i in 0..5000u32 { vehicle.step(mut c, p, step, ctl, vehicle.Road {}) }
+    let t2 = std.perf.now_ns()
+    let ps: Vec<vehicle.CarParams> = [p]
+    let cars: Vec<vehicle.Car> = [c]
+    let s = vehicle.Scratch.new()
+    let ev: Vec<contract.SimEvent> = []
+    for i in 0..20000u32 { vehicle.contacts(mut s, mut cars, ps, [], flat, i, mut ev) }
+    let t3 = std.perf.now_ns()
+    "flat ${(t1 - t0) / 20000} ns/tick, kerb ${(t2 - t1) / 5000} ns/tick, contacts ${(t3 - t2) / 20000} ns/tick, speed ${c.speed()}\n"
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let name = if a.len() > 0 { a[0].clone() } else { "launch" }
+        let p = vehicle.car_params(number(a, 1, 0.0).to_u16())
+        let c = vehicle.Car { model: number(a, 1, 0.0).to_u16() }
+        let w = vehicle.TestWorld {}
+        let ctl = vehicle.Controls {}
+        let speed: f32 = 0.0
+        let seconds: f32 = 12.0
+        if name == "brake" { speed = 27.78 }
+        if name == "swerve" { speed = 22.2 }
+        if name == "kerb" {
+            speed = number(a, 3, 30.0) / 3.6
+            let (s, k) = std.f32.sin_cos(number(a, 4, 90.0) * vehicle.PI / 180.0)
+            // The car heads north; the kerb crosses 6 m ahead at the given angle to its path.
+            w.kerbs.push(vehicle.Kerb { x: 0.0, z: -6.0, nx: k, nz: -s, height: number(a, 2, 15.0) / 100.0 })
+            seconds = 6.0
+            // In neutral, so that the energy is the car's alone.
+            ctl.auto = false
+            ctl.gear = vehicle.NEUTRAL
+        }
+        if name == "bench" {
+            std.sys.Stdio.write_out(bench())?
+            return
+        }
+        vehicle.place(mut c, p, w, 0.0, 0.0, 1.0, 0.0, speed)
+        if name == "kerb" { c.box = vehicle.Gearbox { gear: 0, target: 0 } }
+        let out = std.bytes.Bytes.new()
+        out.push_str("t,x,y,z,v,beta,yaw,ax,ay,az,rpm,gear,steer,thr,brk,energy,s0,f0,c0,w0,s1,f1,c1,w1,s2,f2,c2,w2,s3,f3,c3,w3\n")
+        for i in 0..(seconds * 120.0).to_u32() {
+            let t = i.to_f32() * vehicle.TICK
+            if name == "launch" { ctl.throttle = 1.0 }
+            if name == "brake" { ctl.brake = if t > 0.5 { 1.0 } else { 0.0 } }
+            if name == "swerve" {
+                ctl.throttle = 0.2
+                ctl.steer = if t > 1.0 && t < 3.0 { 0.10 * std.f32.sin(2.0 * vehicle.PI * 0.7 * (t - 1.0)) } else { 0.0 }
+            }
+            vehicle.step(mut c, p, w, ctl, vehicle.Road {})
+            row(mut out, t, c, p)
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}

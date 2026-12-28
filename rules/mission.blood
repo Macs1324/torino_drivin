@@ -1,0 +1,84 @@
+/// One mission run: countdown, objectives in order, timer, pause, retry, reward. Stepped once per
+/// tick by `rules.step`; the objectives' own tests live in rules.blood.
+namespace rules
+
+@derive(Eq, Copy, Hash, Show)
+pub enum MissionPhase { Free, Countdown, Run, Won, Failed }
+
+/// What the controller needs to know about a mission. Times in ticks, `limit` 0 means none.
+@derive(Copy)
+pub struct MissionPlan { pub steps: u8 = 1, pub countdown: u32 = 360, pub limit: u32 = 0 }
+
+@derive(Eq, Copy, Hash)
+pub struct MissionRun {
+    pub phase: MissionPhase = .Free
+    /// 1-based, 0 in free roam.
+    pub mission: u8 = 0
+    /// Objective being played, from 0.
+    pub step: u8 = 0
+    /// Where a retry from the checkpoint starts, with the clock at that moment.
+    pub mark: u8 = 0
+    pub mark_clock: u32 = 0
+    pub paused: bool = false
+    /// Ticks driven so far, or left of the countdown.
+    pub clock: u32 = 0
+    /// Won but not yet rewarded.
+    pub owed: bool = false
+}
+
+@derive(Eq, Copy, Hash)
+pub enum MissionAct {
+    Start(u8)
+    Tick
+    /// The current objective is met. `true` also sets a checkpoint.
+    Reach(bool)
+    Break
+    Pause
+    Resume
+    Retry
+    RetryMark
+    /// Hand over the reward: the caller pays when this step succeeds.
+    Pay
+    Quit
+}
+
+/// `None` means the act makes no sense now.
+pub fn mission_step(m: MissionRun, k: MissionPlan, a: MissionAct) -> Option<MissionRun> {
+    let running = m.phase is .Countdown | .Run
+    match a {
+        .Start(id) => if m.phase is .Free && id > 0 { .Some(MissionRun { phase: .Countdown, mission: id, clock: k.countdown }) } else { .None }
+        .Tick => {
+            if !running || m.paused { return .None }
+            if m.phase is .Countdown {
+                // The clock already shows the time driven before the checkpoint once the lights go out.
+                return .Some(if m.clock > 1 { MissionRun { clock: m.clock - 1, ..m } } else { MissionRun { phase: .Run, clock: m.mark_clock, ..m } })
+            }
+            if k.limit > 0 && m.clock + 1 >= k.limit { return .Some(MissionRun { phase: .Failed, clock: k.limit, ..m }) }
+            .Some(MissionRun { clock: m.clock + 1, ..m })
+        }
+        .Reach(mark) => {
+            if !(m.phase is .Run) || m.paused { return .None }
+            if m.step + 1 >= k.steps { return .Some(MissionRun { phase: .Won, owed: true, ..m }) }
+            let n = MissionRun { step: m.step + 1, ..m }
+            .Some(if mark { MissionRun { mark: n.step, mark_clock: m.clock, ..n } } else { n })
+        }
+        .Break => if m.phase is .Run && !m.paused { .Some(MissionRun { phase: .Failed, ..m }) } else { .None }
+        .Pause => if running && !m.paused { .Some(MissionRun { paused: true, ..m }) } else { .None }
+        .Resume => if m.paused { .Some(MissionRun { paused: false, ..m }) } else { .None }
+        // A win must be paid before the mission may start again.
+        .Retry => if m.phase is .Free || m.owed { .None } else { .Some(MissionRun { phase: .Countdown, mission: m.mission, clock: k.countdown }) }
+        .RetryMark => {
+            if !(m.phase is .Failed) || m.mark == 0 { return .None }
+            .Some(MissionRun { phase: .Countdown, step: m.mark, clock: k.countdown, paused: false, ..m })
+        }
+        .Pay => if m.owed { .Some(MissionRun { owed: false, ..m }) } else { .None }
+        .Quit => if m.phase is .Free || m.owed { .None } else { .Some(MissionRun {}) }
+    }
+}
+
+/// 3 gold, 2 silver, 1 bronze, 0 none. `best` is the author's time.
+pub fn medal(ticks: u32, best: u32) -> u8 {
+    let t = ticks.to_u64() * 100
+    let b = best.to_u64()
+    if t <= b * 104 { 3 } else if t <= b * 112 { 2 } else if t <= b * 125 { 1 } else { 0 }
+}

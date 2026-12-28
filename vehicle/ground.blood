@@ -1,0 +1,234 @@
+/// What the car asks of the map, and how wheels meet it. The solver frame is x north, y west, z up;
+/// only this file and `view.blood` convert.
+namespace vehicle
+
+/// The ground under a point: height, unit normal (world axes), `SURF_*`.
+@derive(Copy)
+pub struct Hit {
+    pub y: f32 = 0.0
+    pub normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub surface: u8 = 0
+}
+
+/// The map as the car sees it. World axes: x east, y up, z south.
+pub trait Ground {
+    /// The highest surface at or below `y_hint`.
+    fn ground(w: Self, x: f32, z: f32, y_hint: f32) -> Hit;
+    /// Append every wall that may touch the box. Walls are solid from both sides; a post is a ring of them.
+    fn walls(w: Self, least: math.Vec3, most: math.Vec3, mut out: Vec<world.Wall>);
+}
+
+/// A point in the solver frame, exact over the whole city.
+@derive(Copy)
+pub struct Place {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+}
+
+/// Ground below a point, relative to a `Place`: height and its rise per metre along x and y.
+@derive(Copy)
+priv struct Spot {
+    h: f32 = 0.0
+    gx: f32 = 0.0
+    gy: f32 = 0.0
+    surface: u8 = 0
+}
+
+/// A step in the ground: a line through `x, y` whose unit normal `ex, ey` points to the high side.
+@derive(Copy)
+priv struct Edge {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    ex: f32 = 1.0
+    ey: f32 = 0.0
+    low: f32 = 0.0
+    high: Spot = Spot {}
+}
+
+/// The steps near one wheel, found once per tick.
+@derive(Copy)
+priv struct Edges {
+    count: u32 = 0
+    edge: [Edge; 2] = [Edge {}; 2]
+}
+
+/// The height that carries a wheel, its slope, and a kerb face it is pressed against.
+@derive(Copy)
+priv struct Rest {
+    spot: Spot = Spot {}
+    blocked: bool = false
+    bx: f32 = 0.0
+    by: f32 = 0.0
+    depth: f32 = 0.0
+    /// Rise of the height per radian the wheel turns to the left: a lip under one edge of the tread twists it.
+    yaw: f32 = 0.0
+}
+
+/// Steps lower than this are ridden over without a search.
+const LIP: f32 = 0.025
+const DIR_X: [f32; 8] = [1.0, 0.70710677, 0.0, -0.70710677, -1.0, -0.70710677, 0.0, 0.70710677]
+const DIR_Y: [f32; 8] = [0.0, 0.70710677, 1.0, 0.70710677, 0.0, -0.70710677, -1.0, -0.70710677]
+
+@inline
+priv fn spot_at<W: Ground>(w: W, o: Place, x: f32, y: f32, hint: f32) -> Spot {
+    let g = Ground.ground(w, (-o.y - y.to_f64()).to_f32(), (-o.x - x.to_f64()).to_f32(), (o.z + hint.to_f64()).to_f32())
+    let up = hi(g.normal.y, 0.1)
+    Spot { h: (g.y.to_f64() - o.z).to_f32(), gx: g.normal.z / up, gy: g.normal.x / up, surface: g.surface }
+}
+
+/// Where the ground jumps along one ray, or a negative distance. `rise` is the jump at `reach`.
+priv fn cut<W: Ground>(w: W, o: Place, c: Spot, x: f32, y: f32, dx: f32, dy: f32, reach: f32, rise: f32, hint: f32) -> f32 {
+    let slope = c.gx * dx + c.gy * dy
+    let a: f32 = 0.0
+    let b = reach
+    for _i in 0..9u32 {
+        let t = (a + b) * 0.5
+        let d = spot_at(w, o, x + dx * t, y + dy * t, hint).h - c.h - slope * t
+        if mag(d) < mag(rise) * 0.5 || d * rise < 0.0 { a = t } else { b = t }
+    }
+    // A ramp has no jump: leave it to the ordinary height query.
+    let near = spot_at(w, o, x + dx * (a - 0.012), y + dy * (a - 0.012), hint).h
+    let far = spot_at(w, o, x + dx * (b + 0.012), y + dy * (b + 0.012), hint).h
+    if mag(far - near - slope * 0.024) > mag(rise) * 0.5 && mag(far - near) > LIP { (a + b) * 0.5 } else { -1.0 }
+}
+
+priv fn edge_between<W: Ground>(w: W, o: Place, x1: f32, y1: f32, x2: f32, y2: f32, dx: f32, dy: f32, rise: f32, hint: f32) -> Edge {
+    let ex = y2 - y1
+    let ey = x1 - x2
+    let len = std.f32.sqrt(ex * ex + ey * ey)
+    if len < 1.0e-3 {
+        ex = dx
+        ey = dy
+    } else {
+        ex /= len
+        ey /= len
+    }
+    if (ex * dx + ey * dy) * rise < 0.0 {
+        ex = -ex
+        ey = -ey
+    }
+    let low = spot_at(w, o, x1 - ex * 0.02, y1 - ey * 0.02, hint).h
+    let high = spot_at(w, o, x1 + ex * 0.02, y1 + ey * 0.02, hint)
+    Edge { x: x1, y: y1, ex, ey, low, high }
+}
+
+/// Look for steps within `reach` of a wheel. Nine queries on plain ground.
+priv fn scan<W: Ground>(w: W, o: Place, x: f32, y: f32, reach: f32, hint: f32) -> Edges {
+    let out = Edges {}
+    let c = spot_at(w, o, x, y, hint)
+    let rise: [f32; 8] = [0.0; 8]
+    let any = false
+    for k in 0..8u64 {
+        let s = spot_at(w, o, x + DIR_X[k] * reach, y + DIR_Y[k] * reach, hint)
+        rise[k] = s.h - c.h - (c.gx * DIR_X[k] + c.gy * DIR_Y[k]) * reach
+        if mag(rise[k]) > LIP { any = true }
+    }
+    if !any { return out }
+    let at: [f32; 8] = [-1.0; 8]
+    for k in 0..8u64 {
+        if mag(rise[k]) > LIP { at[k] = cut(w, o, c, x, y, DIR_X[k], DIR_Y[k], reach, rise[k], hint) }
+    }
+    for n in 0..2u64 {
+        let best: u64 = 8
+        for k in 0..8u64 {
+            if at[k] >= 0.0 && (best == 8 || at[k] < at[best]) { best = k }
+        }
+        if best == 8 { return out }
+        let dx = DIR_X[best]
+        let dy = DIR_Y[best]
+        let x1 = x + dx * at[best]
+        let y1 = y + dy * at[best]
+        // A second point on the same edge gives its direction.
+        let x2 = x1
+        let y2 = y1
+        let far: f32 = 1.0e9
+        for side in 0..2u64 {
+            let k = if side == 0 { (best + 1) % 8 } else { (best + 7) % 8 }
+            if at[k] >= 0.0 && rise[k] * rise[best] > 0.0 && at[k] < far {
+                far = at[k]
+                x2 = x + DIR_X[k] * at[k]
+                y2 = y + DIR_Y[k] * at[k]
+            }
+        }
+        if far > 1.0e8 {
+            for side in 0..2u64 {
+                let s: f32 = if side == 0 { 0.2 } else { -0.2 }
+                let tx = dx * 0.98 - dy * s
+                let ty = dy * 0.98 + dx * s
+                let far_h = spot_at(w, o, x + tx * reach, y + ty * reach, hint).h
+                let r = far_h - c.h - (c.gx * tx + c.gy * ty) * reach
+                let t = if r * rise[best] > 0.0 && mag(r) > LIP { cut(w, o, c, x, y, tx, ty, reach, r, hint) } else { -1.0 }
+                if t >= 0.0 && t < far {
+                    far = t
+                    x2 = x + tx * t
+                    y2 = y + ty * t
+                }
+            }
+        }
+        let e = edge_between(w, o, x1, y1, x2, y2, dx, dy, rise[best], hint)
+        if e.high.h - e.low > LIP {
+            out.edge[out.count.to_u64()] = e
+            out.count += 1
+        }
+        // Drop the rays this edge explains; what is left is another edge.
+        at[best] = -1.0
+        for k in 0..8u64 {
+            let off = (x + DIR_X[k] * at[k] - e.x) * e.ex + (y + DIR_Y[k] * at[k] - e.y) * e.ey
+            if at[k] >= 0.0 && mag(off) < 0.05 { at[k] = -1.0 }
+        }
+    }
+    out
+}
+
+/// The height that carries a round, flat-treaded wheel at `x, y` heading along the unit vector `cx, cy`.
+/// A step rises as the wheel rolls over its lip, so the height and its slope are those of one potential and
+/// climbing takes exactly the energy it gives back. `was` is the height a substep ago.
+priv fn rest(edges: Edges, ground: Spot, x: f32, y: f32, cx: f32, cy: f32, half: f32, r: f32, was: f32) -> Rest {
+    let out = Rest { spot: ground }
+    for i in 0..edges.count.to_u64() {
+        let e = edges.edge[i]
+        let d = (x - e.x) * e.ex + (y - e.y) * e.ey
+        let top = e.high.h + e.high.gx * (x - e.x) + e.high.gy * (y - e.y)
+        if d >= 0.0 {
+            // The query and the edge may disagree by a millimetre or two.
+            if d < 0.03 && top > out.spot.h {
+                out.spot = Spot { h: top, ..e.high }
+                out.yaw = 0.0
+            }
+            continue
+        }
+        let step = e.high.h - e.low
+        let ec = e.ex * cx + e.ey * cy
+        let es = e.ey * cx - e.ex * cy
+        let c = mag(ec)
+        let s = mag(es)
+        let up = was > e.high.h - 0.4 * step
+        if !up && (step > 0.75 * r || (c < 0.34 && step > 0.05)) {
+            // Too steep to climb: the face of the kerb holds the wheel.
+            let tall = lo(step, r)
+            let depth = half * s + c * std.f32.sqrt(r * r - (r - tall) * (r - tall)) + d
+            if depth > 0.0 && depth > out.depth {
+                out.blocked = true
+                out.bx = e.ex
+                out.by = e.ey
+                out.depth = depth
+            }
+            continue
+        }
+        let across = hi(c, 0.2)
+        let ahead = hi(0.0, -d - half * s) / across
+        if ahead < r * 0.97 {
+            let q = std.f32.sqrt(r * r - ahead * ahead)
+            let h = e.high.h + q - r
+            if h > out.spot.h {
+                let g = ahead / (q * across)
+                out.spot = Spot { h, gx: g * e.ex, gy: g * e.ey, surface: e.high.surface }
+                let dc = if ec > 0.0 { es } else { -es }
+                let ds = if es > 0.0 { -ec } else { ec }
+                out.yaw = if ahead > 0.0 && c > 0.2 { ahead / q * (half * ds + ahead * dc) / across } else { 0.0 }
+            }
+        }
+    }
+    out
+}

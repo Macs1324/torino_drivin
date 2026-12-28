@@ -1,0 +1,171 @@
+/// Nearest road to a point, for street names and for choosing facade kits.
+namespace cook.city
+
+const S_CELL: f32 = 32.0
+const S_COLS: u32 = 104
+const S_ROWS: u32 = 88
+
+/// Road segments by the 32 m cell of their middle. Long segments are filed in pieces.
+pub struct Streets { pub at: Vec<u32>, pub seg: Vec<[f32; 4]>, pub road: Vec<u32> }
+
+priv fn s_cell(x: f32, z: f32) -> u64 {
+    let c = std.f32.clamp((x + 1664.0) / S_CELL, 0.0, 103.0).to_u32()
+    let r = std.f32.clamp((z + 768.0) / S_CELL, 0.0, 87.0).to_u32()
+    (r * S_COLS + c).to_u64()
+}
+
+pub fn streets_of(raw: Raw) -> Streets {
+    let seg: Vec<[f32; 4]> = []
+    let road: Vec<u32> = []
+    for i in 0..raw.roads.len() {
+        let r = raw.roads[i]
+        for k in 1..r.count {
+            let a = raw.road_points[(r.first + k - 1).to_u64()]
+            let b = raw.road_points[(r.first + k).to_u64()]
+            let n = std.f32.ceil(a.distance(b) / 16.0).to_u32()
+            for j in 0..n {
+                let p = a.lerp(b, j.to_f32() / n.to_f32())
+                let q = a.lerp(b, (j + 1).to_f32() / n.to_f32())
+                seg.push([p.x, p.y, q.x, q.y])
+                road.push(i.to_u32())
+            }
+        }
+    }
+    let at: Vec<u32> = Vec.filled((S_COLS * S_ROWS + 1).to_u64(), 0)
+    for s in seg { at[s_cell((s[0] + s[2]) * 0.5, (s[1] + s[3]) * 0.5) + 1] += 1 }
+    for i in 1..at.len() { at[i] += at[i - 1] }
+    let fill = at.clone()
+    let seg2: Vec<[f32; 4]> = Vec.filled(seg.len(), [0.0; 4])
+    let road2: Vec<u32> = Vec.filled(seg.len(), 0)
+    for i in 0..seg.len() {
+        let c = s_cell((seg[i][0] + seg[i][2]) * 0.5, (seg[i][1] + seg[i][3]) * 0.5)
+        seg2[fill[c].to_u64()] = seg[i]
+        road2[fill[c].to_u64()] = road[i]
+        fill[c] += 1
+    }
+    Streets { at, seg: seg2, road: road2 }
+}
+
+/// The nearest road with a name, no farther than 70 m, or `world.NONE`.
+pub fn Streets.nearest(s: Streets, raw: Raw, p: math.Vec2) -> u32 {
+    let best: f32 = 70.0
+    let pick = world.NONE
+    let c0 = std.f32.clamp((p.x + 1664.0) / S_CELL, 2.0, 101.0).to_u32()
+    let r0 = std.f32.clamp((p.y + 768.0) / S_CELL, 2.0, 85.0).to_u32()
+    for r in r0 - 2..r0 + 3 {
+        for c in c0 - 2..c0 + 3 {
+            let k = (r * S_COLS + c).to_u64()
+            for i in s.at[k]..s.at[k + 1] {
+                let g = s.seg[i.to_u64()]
+                let d = seg_distance(p, math.Vec2 { x: g[0], y: g[1] }, math.Vec2 { x: g[2], y: g[3] })
+                if d < best && raw.roads[s.road[i.to_u64()].to_u64()].name != 0 {
+                    best = d
+                    pick = s.road[i.to_u64()]
+                }
+            }
+        }
+    }
+    pick
+}
+
+/// The kit of the great arcaded streets for a portico within 30 m of one of them, else `kit`. The short porticoes that
+/// carry a terrace over a side street belong to the square or street they line, not to the side street.
+pub fn Streets.arcade_kit(s: Streets, raw: Raw, p: math.Vec2, v: RawVolume, seed: u32, kit: u8) -> u8 {
+    if v.flags & 64 != 0 { return kit }
+    let best: f32 = 30.0
+    let pick = kit
+    let c0 = std.f32.clamp((p.x + 1664.0) / S_CELL, 1.0, 102.0).to_u32()
+    let r0 = std.f32.clamp((p.y + 768.0) / S_CELL, 1.0, 86.0).to_u32()
+    for r in r0 - 1..r0 + 2 { for c in c0 - 1..c0 + 2 {
+        let k = (r * S_COLS + c).to_u64()
+        for i in s.at[k]..s.at[k + 1] {
+            let g = s.seg[i.to_u64()]
+            let d = seg_distance(p, math.Vec2 { x: g[0], y: g[1] }, math.Vec2 { x: g[2], y: g[3] })
+            if d >= best { continue }
+            let road = raw.roads[s.road[i.to_u64()].to_u64()]
+            let got = choose_kit(raw.names[road.name.to_u64()], p.y, 2, RawVolume { flags: 0, epoch: 4, ..v }, seed)
+            if got == world.KIT_VITTORIO || got == world.KIT_PO || got == world.KIT_SAN_CARLO || got == world.KIT_ROMA_NORTH || got == world.KIT_ROMA_NORTH_B || got == world.KIT_ROMA_SOUTH {
+                best = d
+                pick = got
+            }
+        }
+    } }
+    pick
+}
+
+/// Whether a road runs through the wall line `a`..`b` within `reach` metres of `p`.
+pub fn Streets.through(s: Streets, raw: Raw, p: math.Vec2, along: math.Vec2, reach: f32) -> bool {
+    let c0 = std.f32.clamp((p.x + 1664.0) / S_CELL, 1.0, 102.0).to_u32()
+    let r0 = std.f32.clamp((p.y + 768.0) / S_CELL, 1.0, 86.0).to_u32()
+    for r in r0 - 1..r0 + 2 {
+        for c in c0 - 1..c0 + 2 {
+            let k = (r * S_COLS + c).to_u64()
+            for i in s.at[k]..s.at[k + 1] {
+                let g = s.seg[i.to_u64()]
+                let a = math.Vec2 { x: g[0], y: g[1] }
+                let b = math.Vec2 { x: g[2], y: g[3] }
+                if seg_distance(p, a, b) < reach && std.f32.abs(b.sub(a).normalize_or_zero().dot(along)) < 0.75 && raw.roads[s.road[i.to_u64()].to_u64()].kind & 128 == 0 { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn seg_distance(p: math.Vec2, a: math.Vec2, b: math.Vec2) -> f32 {
+    let d = b.sub(a)
+    let l = d.length_sq()
+    let u = if l > 0.0 { std.f32.clamp(p.sub(a).dot(d) / l, 0.0, 1.0) } else { 0.0 }
+    p.distance(a.add(d.scale(u)))
+}
+
+/// What the ground floor of a kit looks like. Lengths in metres; heights above the arcade floor.
+@derive(Copy)
+pub struct Kit { pub pitch: f32, pub pier: f32, pub spring: f32, pub crown: f32, pub soffit: f32 }
+
+/// torino-look.md section 3. `spring == crown` means a flat lintel.
+pub fn kit_of(k: u8) -> Kit {
+    match k {
+        world.KIT_VITTORIO => Kit { pitch: 4.7, pier: 1.35, spring: 5.1, crown: 6.7, soffit: 7.2 }
+        world.KIT_PO => Kit { pitch: 4.6, pier: 1.4, spring: 4.7, crown: 6.3, soffit: 6.8 }
+        world.KIT_SAN_CARLO => Kit { pitch: 5.8, pier: 1.8, spring: 4.8, crown: 6.8, soffit: 7.3 }
+        world.KIT_ROMA_NORTH => Kit { pitch: 6.2, pier: 2.1, spring: 5.25, crown: 7.3, soffit: 7.7 }
+        world.KIT_ROMA_NORTH_B => Kit { pitch: 4.6, pier: 1.0, spring: 4.8, crown: 6.6, soffit: 7.1 }
+        world.KIT_ROMA_SOUTH => Kit { pitch: 5.0, pier: 1.5, spring: 7.0, crown: 7.0, soffit: 7.5 }
+        world.KIT_ECLECTIC => Kit { pitch: 3.8, pier: 0.7, spring: 4.9, crown: 6.5, soffit: 7.0 }
+        world.KIT_MONUMENT => Kit { pitch: 5.0, pier: 1.2, spring: 4.6, crown: 6.5, soffit: 7.0 }
+        world.KIT_SIDE | world.KIT_RIVER => Kit { pitch: 4.2, pier: 0.9, spring: 4.0, crown: 4.0, soffit: 4.4 }
+        _ => Kit { pitch: 5.0, pier: 0.5, spring: 3.8, crown: 3.8, soffit: 4.2 }
+    }
+}
+
+/// Bay width of the storeys, where windows go.
+pub fn bay_of(k: u8) -> f32 {
+    match k {
+        world.KIT_SAN_CARLO => 2.9
+        world.KIT_ROMA_NORTH => 3.1
+        world.KIT_VITTORIO | world.KIT_PO | world.KIT_ROMA_NORTH_B => kit_of(k).pitch
+        world.KIT_ROMA_SOUTH => 2.5
+        world.KIT_ECLECTIC => 3.8
+        _ => 3.2
+    }
+}
+
+/// The kit of a facade from its street, position and the age of its building.
+pub fn choose_kit(street: str, z: f32, class: u8, v: RawVolume, seed: u32) -> u8 {
+    if v.flags & 128 != 0 { return world.KIT_PLAIN }
+    if v.flags & 64 != 0 { return world.KIT_MONUMENT }
+    if street.starts_with("PIAZZA VITTORIO") || street.starts_with("PIAZZA GRAN MADRE") || street.starts_with("PIAZZA CARLO FELICE") { return world.KIT_VITTORIO }
+    if street.starts_with("VIA PO") || street.starts_with("PIAZZA CASTELLO") { return world.KIT_PO }
+    if street.starts_with("PIAZZA S. CARLO") || street.starts_with("PIAZZA SAN CARLO") { return world.KIT_SAN_CARLO }
+    if street.starts_with("VIA ROMA") {
+        if z > 400.0 { return world.KIT_ROMA_SOUTH }
+        return if seed % 2 == 0 { world.KIT_ROMA_NORTH } else { world.KIT_ROMA_NORTH_B }
+    }
+    if street.starts_with("PIAZZA C.L.N.") || street.starts_with("PIAZZA COMITATO") || street.starts_with("PIAZZA CLN") { return world.KIT_ROMA_SOUTH }
+    if v.flags & 16 != 0 { return world.KIT_MONUMENT }
+    if v.epoch == 2 || v.epoch == 3 { return world.KIT_MODERN }
+    if street.starts_with("CORSO CAIROLI") || street.starts_with("LUNGO PO") || street.starts_with("CORSO MONCALIERI") || street.starts_with("CORSO CASALE") { return world.KIT_RIVER }
+    if street.starts_with("VIA PIETRO MICCA") || street.starts_with("VIA CERNAIA") || street.starts_with("CORSO") || street.starts_with("PIAZZA STATUTO")
+        || street.starts_with("VIA PAOLO SACCHI") || street.starts_with("VIA NIZZA") || street.starts_with("PIAZZA SOLFERINO") || class == 0 { return world.KIT_ECLECTIC }
+    world.KIT_SIDE
+}

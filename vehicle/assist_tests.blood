@@ -1,0 +1,123 @@
+namespace vehicle.tests
+
+priv fn key(steer: i16) -> contract.TickInput { contract.TickInput { steer, buttons: vehicle.BTN_KEYS } }
+
+/// Seconds of a held key until the wheels reach `share` of the limit at speed `v`.
+priv fn ramp(v: f32, share: f32) -> f32 {
+    let p = vehicle.car_params(0)
+    let a = vehicle.preset(vehicle.SPORT)
+    let c = rig(0, v, 4).car
+    let most = vehicle.steer_limit(p, v, 1.0, a.limit)
+    for i in 0..200u32 {
+        vehicle.assist(key(-32767), mut c, p, a, vehicle.Road {})
+        if c.pilot.steer >= most * share - 1.0e-4 { return (i + 1).to_f32() * vehicle.TICK }
+    }
+    9.0
+}
+
+test "keys: full lock in 0.28 s when slow, 0.55 s at 40 m/s, back in 0.18 s" {
+    assert std.f32.abs(ramp(0.0, 1.0) - 0.28) < 0.01
+    assert std.f32.abs(ramp(40.0, 1.0) - 0.55) < 0.01
+    let p = vehicle.car_params(0)
+    let a = vehicle.preset(vehicle.SPORT)
+    let c = rig(0, 0.0, 4).car
+    for _i in 0..60u32 { vehicle.assist(key(32767), mut c, p, a, vehicle.Road {}) }
+    assert std.f32.abs(c.pilot.steer + p.steer) < 1.0e-4
+    let n: u32 = 0
+    while std.f32.abs(c.pilot.steer) > 1.0e-4 && n < 100 {
+        vehicle.assist(key(0), mut c, p, a, vehicle.Road {})
+        n += 1
+    }
+    assert std.f32.abs(n.to_f32() * vehicle.TICK - 0.18) < 0.01
+    // A tap of 42 ms is a small correction.
+    for _i in 0..5u32 { vehicle.assist(key(-32767), mut c, p, a, vehicle.Road {}) }
+    assert c.pilot.steer > 0.12 * p.steer && c.pilot.steer < 0.18 * p.steer
+}
+
+test "stick: deadzone, full scale, odd and monotonic" {
+    assert vehicle.stick_curve(0.07, 0.08, 0.55) == 0.0
+    assert vehicle.stick_curve(0.98, 0.08, 0.55) == 1.0
+    let last: f32 = -1.0
+    for i in 0..=200u32 {
+        let x = i.to_f32() / 100.0 - 1.0
+        let y = vehicle.stick_curve(x, 0.08, 0.55)
+        assert y >= last && y == -vehicle.stick_curve(-x, 0.08, 0.55)
+        last = y
+    }
+    assert vehicle.stick_curve(0.5, 0.08, 0.55) < 0.35
+}
+
+test "the steering limit lets the front tyres reach their peak and little more" {
+    for m in 0..4u16 {
+        let p = vehicle.car_params(m)
+        assert vehicle.steer_limit(p, 1.0, 1.0, 1.0) == p.steer
+        let slow = vehicle.steer_limit(p, 15.0, 1.0, 1.0)
+        let fast = vehicle.steer_limit(p, 40.0, 1.0, 1.0)
+        assert fast < slow && fast > 1.15 * p.ap && fast < 2.0 * p.ap
+        assert vehicle.steer_limit(p, 40.0, 1.0, 0.0) == p.steer
+    }
+}
+
+/// Hold full stick at `v` m/s and return the largest slip angle at the centre of mass.
+priv fn worst_drift(m: u16, which: u8, v: f32) -> f32 {
+    let w = vehicle.TestWorld {}
+    let r = rig(m, v, 4)
+    let a = vehicle.preset(which)
+    let worst: f32 = 0.0
+    for i in 0..480u32 {
+        let side: i16 = if i < 100 { 32767 } else if i < 220 { -32767 } else { 0 }
+        let ctl = vehicle.assist(contract.TickInput { steer: side, throttle: 20000 }, mut r.car, r.p, a, r.road)
+        vehicle.step(mut r.car, r.p, w, ctl, r.road)
+        worst = std.f32.max(worst, std.f32.abs(r.car.drift()))
+    }
+    worst
+}
+
+test "Turista never spins, whatever the stick does" {
+    for m in 0..4u16 {
+        for v in [15.0f32, 25.0f32, 40.0f32] { assert worst_drift(m, vehicle.CASUAL, v) < 0.35 }
+    }
+}
+
+test "holding the brake at rest selects reverse, and the pedals swap" {
+    let w = vehicle.TestWorld {}
+    let r = rig(0, 8.0, 4)
+    let a = vehicle.preset(vehicle.SPORT)
+    for _i in 0..600u32 {
+        let ctl = vehicle.assist(contract.TickInput { brake: 40000 }, mut r.car, r.p, a, r.road)
+        vehicle.step(mut r.car, r.p, w, ctl, r.road)
+    }
+    assert r.car.box.gear == vehicle.REVERSE && r.car.speed() < -2.0
+    for _i in 0..600u32 {
+        let ctl = vehicle.assist(contract.TickInput { throttle: 40000 }, mut r.car, r.p, a, r.road)
+        vehicle.step(mut r.car, r.p, w, ctl, r.road)
+    }
+    assert r.car.box.gear >= 1 && r.car.speed() > 2.0
+}
+
+/// Hold one input for `n` ticks with every assist off.
+priv fn drive(mut r: Rig, i: contract.TickInput, n: u32) {
+    let w = vehicle.TestWorld {}
+    for _i in 0..n {
+        let ctl = vehicle.assist(i, mut r.car, r.p, vehicle.preset(vehicle.SIMULATION), r.road)
+        vehicle.step(mut r.car, r.p, w, ctl, r.road)
+    }
+}
+
+test "manual: one press is one gear, and a refused request is forgotten" {
+    let r = rig(0, 0.0, 4)
+    let up = contract.TickInput { throttle: 60000, buttons: contract.BTN_SHIFT_UP }
+    let down = contract.TickInput { throttle: 60000, buttons: contract.BTN_SHIFT_DOWN }
+    let hold = contract.TickInput { throttle: 60000 }
+    drive(mut r, hold, 200)
+    drive(mut r, up, 60)
+    assert r.car.box.gear == 2
+    drive(mut r, hold, 260)
+    // Second gear is near the redline: first would over-rev, so the box refuses it.
+    drive(mut r, down, 60)
+    assert r.car.box.gear == 2
+    drive(mut r, contract.TickInput { brake: 60000 }, 60)
+    assert r.car.box.gear == 2
+    drive(mut r, contract.TickInput { brake: 60000, buttons: contract.BTN_SHIFT_DOWN }, 60)
+    assert r.car.box.gear == 1
+}

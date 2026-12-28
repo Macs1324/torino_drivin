@@ -1,0 +1,530 @@
+/// Mesh building blocks: boxes, mouldings, turned and swept shapes, openings in walls.
+/// Lengths are metres. Uvs are metres along the surface unless a function says otherwise.
+namespace cook.mesh
+
+const CREASE: f32 = 0.8
+
+/// Collects triangles by material. `xf` applies to everything added after it is set.
+pub struct Build {
+    pub parts: Vec<RawMesh> = []
+    pub xf: math.Transform = math.Transform {}
+}
+
+pub fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+pub fn move_to(x: f32, y: f32, z: f32) -> math.Transform { math.Transform.from_translation(v3(x, y, z)) }
+
+/// Turn by `angle` about +y, then move.
+pub fn turn_to(x: f32, y: f32, z: f32, angle: f32) -> math.Transform {
+    math.Transform.from_rotation_translation(math.Quat.from_rotation_y(angle), v3(x, y, z))
+}
+
+pub fn Build.part(mut b: Build, mat: u16) -> u64 {
+    for i in 0..b.parts.len() { if b.parts[i].material == mat { return i } }
+    b.parts.push(RawMesh { material: mat })
+    b.parts.len() - 1
+}
+
+pub fn Build.triangles(b: Build) -> u64 {
+    let n: u64 = 0
+    for p in b.parts { n += p.triangles() }
+    n
+}
+
+pub fn Build.vertex(mut b: Build, k: u64, p: math.Vec3, n: math.Vec3, uv: math.Vec2) -> u32 {
+    let q = b.xf.transform_point3(p)
+    b.parts[k].positions.push(q)
+    b.parts[k].normals.push(b.xf.transform_vector3(n).normalize_or_zero())
+    b.parts[k].uvs.push(uv)
+    b.parts[k].positions.len().to_u32() - 1
+}
+
+pub fn Build.tri(mut b: Build, k: u64, i: u32, j: u32, l: u32) {
+    b.parts[k].indices.push(i)
+    b.parts[k].indices.push(j)
+    b.parts[k].indices.push(l)
+}
+
+/// Adds a finished build under `xf`. `xf` must not mirror.
+pub fn Build.add(mut b: Build, o: Build, xf: math.Transform) {
+    let full = b.xf.mul(xf)
+    for p in o.parts {
+        let k = b.part(p.material)
+        let base = b.parts[k].positions.len().to_u32()
+        for v in p.positions { b.parts[k].positions.push(full.transform_point3(v)) }
+        for n in p.normals { b.parts[k].normals.push(full.transform_vector3(n).normalize_or_zero()) }
+        for t in p.uvs { b.parts[k].uvs.push(t) }
+        for i in p.indices { b.parts[k].indices.push(base + i) }
+    }
+}
+
+/// Uv of a point on a flat face: the plane it lies closest to, in metres.
+priv fn box_uv(p: math.Vec3, n: math.Vec3) -> math.Vec2 {
+    let a = n.abs()
+    if a.y > a.x && a.y > a.z { return v2(p.x, p.z) }
+    if a.x > a.z { return v2(if n.x > 0.0 { -p.z } else { p.z }, -p.y) }
+    v2(if n.z > 0.0 { p.x } else { -p.x }, -p.y)
+}
+
+/// A flat convex face, counter-clockwise from outside.
+pub fn Build.face(mut b: Build, mat: u16, pts: [math.Vec3]) {
+    let n = math.Vec3.ZERO
+    for i in 1..pts.len() - 1 { n = n.add(pts[i].sub(pts[0]).cross(pts[i + 1].sub(pts[0]))) }
+    n = n.normalize_or_zero()
+    if n.length_sq() < 0.5 { return }
+    let k = b.part(mat)
+    let first = b.parts[k].positions.len().to_u32()
+    for p in pts { b.vertex(k, p, n, box_uv(p, n)) }
+    for i in 1..pts.len().to_u32() - 1 { b.tri(k, first, first + i, first + i + 1) }
+}
+
+/// One triangle with its own normals and uvs.
+pub fn Build.triangle(mut b: Build, mat: u16, p: [math.Vec3; 3], n: [math.Vec3; 3], uv: [math.Vec2; 3]) {
+    let k = b.part(mat)
+    let i = b.vertex(k, p[0], n[0], uv[0])
+    b.vertex(k, p[1], n[1], uv[1])
+    b.vertex(k, p[2], n[2], uv[2])
+    b.tri(k, i, i + 1, i + 2)
+}
+
+pub fn Build.quad(mut b: Build, mat: u16, p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, p3: math.Vec3) { b.face(mat, [p0, p1, p2, p3]) }
+
+/// A quad whose uvs run 0..1, (0,0) at `p3` and (1,1) at `p1`: for signs, glass and leaf cards.
+pub fn Build.card(mut b: Build, mat: u16, p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, p3: math.Vec3, n: math.Vec3) {
+    let k = b.part(mat)
+    let i = b.vertex(k, p0, n, v2(0.0, 1.0))
+    b.vertex(k, p1, n, v2(1.0, 1.0))
+    b.vertex(k, p2, n, v2(1.0, 0.0))
+    b.vertex(k, p3, n, v2(0.0, 0.0))
+    b.tri(k, i, i + 1, i + 2)
+    b.tri(k, i, i + 2, i + 3)
+}
+
+// Faces of a box, for the ones to leave out.
+pub const F_LEFT: u32 = 1
+pub const F_RIGHT: u32 = 2
+pub const F_BOTTOM: u32 = 4
+pub const F_TOP: u32 = 8
+pub const F_BACK: u32 = 16
+pub const F_FRONT: u32 = 32
+
+/// A flat quad that shows the part `uv` (left, top, right, bottom) of its texture. Corners from the lower left, counter-clockwise.
+pub fn Build.painted(mut b: Build, mat: u16, p: [math.Vec3; 4], uv: [f32; 4]) {
+    let n = p[1].sub(p[0]).cross(p[3].sub(p[0])).normalize_or_zero()
+    let k = b.part(mat)
+    let i = b.vertex(k, p[0], n, v2(uv[0], uv[3]))
+    b.vertex(k, p[1], n, v2(uv[2], uv[3]))
+    b.vertex(k, p[2], n, v2(uv[2], uv[1]))
+    b.vertex(k, p[3], n, v2(uv[0], uv[1]))
+    b.tri(k, i, i + 1, i + 2)
+    b.tri(k, i, i + 2, i + 3)
+}
+
+/// An axis-aligned box without the faces in `skip`. Front is +z.
+pub fn Build.cuboid(mut b: Build, mat: u16, lo: math.Vec3, hi: math.Vec3, skip: u32) {
+    let (a, c) = (lo, hi)
+    if skip & F_FRONT == 0 { b.quad(mat, v3(a.x, a.y, c.z), v3(c.x, a.y, c.z), c, v3(a.x, c.y, c.z)) }
+    if skip & F_BACK == 0 { b.quad(mat, v3(c.x, a.y, a.z), a, v3(a.x, c.y, a.z), v3(c.x, c.y, a.z)) }
+    if skip & F_LEFT == 0 { b.quad(mat, a, v3(a.x, a.y, c.z), v3(a.x, c.y, c.z), v3(a.x, c.y, a.z)) }
+    if skip & F_RIGHT == 0 { b.quad(mat, v3(c.x, a.y, c.z), v3(c.x, a.y, a.z), v3(c.x, c.y, a.z), c) }
+    if skip & F_TOP == 0 { b.quad(mat, v3(a.x, c.y, c.z), c, v3(c.x, c.y, a.z), v3(a.x, c.y, a.z)) }
+    if skip & F_BOTTOM == 0 { b.quad(mat, a, v3(c.x, a.y, a.z), v3(c.x, a.y, c.z), v3(a.x, a.y, c.z)) }
+}
+
+/// A slab with its front (+z) edges cut at 45 degrees by `r`. No back.
+pub fn Build.slab(mut b: Build, mat: u16, lo: math.Vec3, hi: math.Vec3, r: f32) {
+    let path: Vec<math.Vec3> = [v3(lo.x, lo.y, lo.z), v3(hi.x, lo.y, lo.z), v3(hi.x, hi.y, lo.z), v3(lo.x, hi.y, lo.z)]
+    let d = hi.z - lo.z
+    b.sweep(mat, path, true, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, d - r), v2(-r, d)])
+    b.quad(mat, v3(lo.x + r, lo.y + r, hi.z), v3(hi.x - r, lo.y + r, hi.z), v3(hi.x - r, hi.y - r, hi.z), v3(lo.x + r, hi.y - r, hi.z))
+}
+
+priv fn soft(a: math.Vec2, c: math.Vec2) -> bool { a.dot(c) > CREASE }
+
+/// Normals at the start and end of every profile segment, joined where the bend is gentle.
+priv fn profile_normals(q: [math.Vec2]) -> Vec<(math.Vec2, math.Vec2)> {
+    let n: Vec<math.Vec2> = []
+    for i in 1..q.len() { let d = q[i].sub(q[i - 1]).normalize_or_zero(); n.push(v2(d.y, -d.x)) }
+    let out: Vec<(math.Vec2, math.Vec2)> = []
+    for i in 0..n.len() {
+        let a = if i > 0 && soft(n[i - 1], n[i]) { n[i - 1].add(n[i]).normalize_or_zero() } else { n[i] }
+        let c = if i + 1 < n.len() && soft(n[i], n[i + 1]) { n[i].add(n[i + 1]).normalize_or_zero() } else { n[i] }
+        out.push((a, c))
+    }
+    out
+}
+
+/// Runs a profile along a path with mitred corners. The path lies in a plane across `up`. A profile point (u, v) goes
+/// `u` to the side `tangent x up` and `v` along `up`. The solid is on the left of the profile's direction:
+/// a cornice along +x with `up` +y has its profile drawn from the bottom outwards to the top.
+/// A frame on a wall takes a counter-clockwise path with `up` +z.
+pub fn Build.sweep(mut b: Build, mat: u16, path: [math.Vec3], closed: bool, up: math.Vec3, q: [math.Vec2]) {
+    let n = path.len()
+    let segs = if closed { n } else { n - 1 }
+    let side: Vec<math.Vec3> = []
+    for i in 0..segs { side.push(path[(i + 1) % n].sub(path[i]).normalize_or_zero().cross(up)) }
+    let norms = profile_normals(q)
+    let k = b.part(mat)
+    let along: f32 = 0.0
+    for i in 0..segs {
+        let before = if i > 0 { side[i - 1] } else if closed { side[segs - 1] } else { side[i] }
+        let after = if i + 1 < segs { side[i + 1] } else if closed { side[0] } else { side[i] }
+        let m0 = before.add(side[i]).scale(1.0 / (1.0 + before.dot(side[i])).max(0.1))
+        let m1 = after.add(side[i]).scale(1.0 / (1.0 + after.dot(side[i])).max(0.1))
+        let s0 = if before.dot(side[i]) > CREASE { m0.normalize_or_zero() } else { side[i] }
+        let s1 = if after.dot(side[i]) > CREASE { m1.normalize_or_zero() } else { side[i] }
+        let p0 = path[i]
+        let p1 = path[(i + 1) % n]
+        let len = p1.distance(p0)
+        let down: f32 = 0.0
+        for j in 0..q.len() - 1 {
+            let (na, nc) = norms[j]
+            let step = q[j + 1].distance(q[j])
+            let a = b.vertex(k, p0.add(m0.scale(q[j].x)).add(up.scale(q[j].y)), s0.scale(na.x).add(up.scale(na.y)), v2(along, -down))
+            b.vertex(k, p1.add(m1.scale(q[j].x)).add(up.scale(q[j].y)), s1.scale(na.x).add(up.scale(na.y)), v2(along + len, -down))
+            b.vertex(k, p1.add(m1.scale(q[j + 1].x)).add(up.scale(q[j + 1].y)), s1.scale(nc.x).add(up.scale(nc.y)), v2(along + len, -down - step))
+            b.vertex(k, p0.add(m0.scale(q[j + 1].x)).add(up.scale(q[j + 1].y)), s0.scale(nc.x).add(up.scale(nc.y)), v2(along, -down - step))
+            b.tri(k, a, a + 1, a + 2)
+            b.tri(k, a, a + 2, a + 3)
+            down += step
+        }
+        along += len
+    }
+}
+
+/// `sweep` along an open path with both ends closed.
+pub fn Build.run(mut b: Build, mat: u16, path: [math.Vec3], up: math.Vec3, q: [math.Vec2]) {
+    b.sweep(mat, path, false, up, q)
+    let n = path.len()
+    let s0 = path[1].sub(path[0]).normalize_or_zero().cross(up)
+    let s1 = path[n - 1].sub(path[n - 2]).normalize_or_zero().cross(up)
+    let start: Vec<math.Vec3> = [path[0].add(s0.scale(p.x)).add(up.scale(p.y)) for p in q]
+    let end: Vec<math.Vec3> = [path[n - 1].add(s1.scale(p.x)).add(up.scale(p.y)) for p in q]
+    let ears = triangulate(q)
+    for i in 0..ears.len() / 3 {
+        let (a, c, d) = (ears[i * 3].to_u64(), ears[i * 3 + 1].to_u64(), ears[i * 3 + 2].to_u64())
+        b.face(mat, [start[a], start[c], start[d]])
+        b.face(mat, [end[c], end[a], end[d]])
+    }
+}
+
+/// A moulding along x from `x0` to `x1` at height `y`, on a wall whose face is `z`.
+pub fn Build.moulding(mut b: Build, mat: u16, x0: f32, x1: f32, y: f32, z: f32, q: [math.Vec2]) {
+    b.sweep(mat, [v3(x0, y, z), v3(x1, y, z)], false, math.Vec3.Y, q)
+}
+
+/// A moulding that returns to the wall at both ends, as over a window.
+pub fn Build.hood(mut b: Build, mat: u16, x0: f32, x1: f32, y: f32, z: f32, q: [math.Vec2]) {
+    b.sweep(mat, [v3(x0, y, z - 0.02), v3(x0, y, z), v3(x1, y, z), v3(x1, y, z - 0.02)], false, math.Vec3.Y, q)
+    let top = q[q.len() - 1]
+    if top.x > 0.001 { b.quad(mat, v3(x0 - top.x, y + top.y, z + top.x), v3(x1 + top.x, y + top.y, z + top.x), v3(x1 + top.x, y + top.y, z), v3(x0 - top.x, y + top.y, z)) }
+}
+
+/// Ear clipping of a simple counter-clockwise polygon.
+pub fn triangulate(q: [math.Vec2]) -> Vec<u32> {
+    let left: Vec<u32> = [i.to_u32() for i in 0..q.len()]
+    let out: Vec<u32> = []
+    let tries: u64 = 0
+    let i: u64 = 0
+    while left.len() > 2 && tries <= left.len() {
+        let n = left.len()
+        let (ia, ib, ic) = (left[(i + n - 1) % n], left[i % n], left[(i + 1) % n])
+        let (a, c, d) = (q[ia.to_u64()], q[ib.to_u64()], q[ic.to_u64()])
+        let clear = area2(a, c, d) > 1.0e-9
+        if clear {
+            for o in left {
+                if o == ia || o == ib || o == ic { continue }
+                let p = q[o.to_u64()]
+                if area2(a, c, p) >= 0.0 && area2(c, d, p) >= 0.0 && area2(d, a, p) >= 0.0 { clear = false }
+            }
+        }
+        let flat = area2(a, c, d).abs() <= 1.0e-9
+        if clear || flat {
+            if clear { out.push(ia); out.push(ib); out.push(ic) }
+            let at = i % n
+            left.remove(at) catch { _ => 0 }
+            tries = 0
+            if at < i { i = at }
+        } else { i = (i + 1) % n; tries += 1 }
+    }
+    out
+}
+
+priv fn area2(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// Turns a profile of (radius, height) about the y axis, drawn from the bottom up. `flat` gives facets.
+pub fn Build.lathe(mut b: Build, mat: u16, q: [math.Vec2], seg: u64, flat: bool) { b.turned(mat, q, seg, flat, 0.0, std.f32.TAU) }
+
+/// `lathe` over the angles `a0..a1`, measured from +x towards -z.
+pub fn Build.turned(mut b: Build, mat: u16, q: [math.Vec2], seg: u64, flat: bool, a0: f32, a1: f32) {
+    let norms = profile_normals(q)
+    let k = b.part(mat)
+    let widest: f32 = 0.0
+    for p in q { widest = widest.max(p.x) }
+    let down: f32 = 0.0
+    for j in 0..q.len() - 1 {
+        let (na, nc) = norms[j]
+        let step = q[j + 1].distance(q[j])
+        for i in 0..seg {
+            let t0 = a0 + (a1 - a0) * i.to_f32() / seg.to_f32()
+            let t1 = a0 + (a1 - a0) * (i + 1).to_f32() / seg.to_f32()
+            let mid = (t0 + t1) * 0.5
+            let e0 = ring(t0)
+            let e1 = ring(t1)
+            let r0 = if flat { ring(mid) } else { e0 }
+            let r1 = if flat { ring(mid) } else { e1 }
+            let a = b.vertex(k, e0.scale(q[j].x).add(v3(0.0, q[j].y, 0.0)), r0.scale(na.x).add(v3(0.0, na.y, 0.0)), v2(t0 * widest, -down))
+            b.vertex(k, e1.scale(q[j].x).add(v3(0.0, q[j].y, 0.0)), r1.scale(na.x).add(v3(0.0, na.y, 0.0)), v2(t1 * widest, -down))
+            b.vertex(k, e1.scale(q[j + 1].x).add(v3(0.0, q[j + 1].y, 0.0)), r1.scale(nc.x).add(v3(0.0, nc.y, 0.0)), v2(t1 * widest, -down - step))
+            b.vertex(k, e0.scale(q[j + 1].x).add(v3(0.0, q[j + 1].y, 0.0)), r0.scale(nc.x).add(v3(0.0, nc.y, 0.0)), v2(t0 * widest, -down - step))
+            if q[j].x > 1.0e-5 { b.tri(k, a, a + 1, a + 2) }
+            if q[j + 1].x > 1.0e-5 { b.tri(k, a, a + 2, a + 3) }
+        }
+        down += step
+    }
+}
+
+pub fn ring(a: f32) -> math.Vec3 { let (s, c) = a.sin_cos(); v3(c, 0.0, -s) }
+
+/// A round bar along a path. `radius` may hold one value or one a point. Ends are closed.
+pub fn Build.tube(mut b: Build, mat: u16, path: [math.Vec3], radius: [f32], sides: u64) {
+    let n = path.len()
+    let k = b.part(mat)
+    let t = path[1].sub(path[0]).normalize_or_zero()
+    let side = basis(t).0
+    let along: f32 = 0.0
+    let first = b.parts[k].positions.len().to_u32()
+    let w = sides.to_u32() + 1
+    for i in 0..n {
+        if i > 0 { along += path[i].distance(path[i - 1]) }
+        let a = if i > 0 { path[i].sub(path[i - 1]).normalize_or_zero() } else { path[1].sub(path[0]).normalize_or_zero() }
+        let c = if i + 1 < n { path[i + 1].sub(path[i]).normalize_or_zero() } else { a }
+        t = a.add(c).normalize_or_zero()
+        side = side.sub(t.scale(t.dot(side))).normalize_or_zero()
+        let other = t.cross(side)
+        let r = radius[if radius.len() > i { i } else { radius.len() - 1 }]
+        for j in 0..=sides {
+            let (s, co) = (j.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
+            let d = side.scale(co).add(other.scale(s))
+            b.vertex(k, path[i].add(d.scale(r)), d, v2(j.to_f32() / sides.to_f32() * r * std.f32.TAU, -along))
+        }
+    }
+    for i in 0..n.to_u32() - 1 {
+        for j in 0..sides.to_u32() {
+            let a = first + i * w + j
+            b.tri(k, a, a + 1, a + w + 1)
+            b.tri(k, a, a + w + 1, a + w)
+        }
+    }
+    for j in 1..sides.to_u32() - 1 {
+        b.tri(k, first, first + j + 1, first + j)
+        let e = first + (n.to_u32() - 1) * w
+        b.tri(k, e, e + j, e + j + 1)
+    }
+}
+
+/// A smooth sheet: `f(s, t)` for s and t in 0..1, seen from the side where s runs right and t runs up.
+pub fn Build.sheet(mut b: Build, mat: u16, nu: u64, nv: u64, f: (f32, f32) -> math.Vec3) {
+    let k = b.part(mat)
+    let first = b.parts[k].positions.len().to_u32()
+    let e: f32 = 0.002
+    let height: f32 = 0.0
+    for j in 0..=nv {
+        let t = j.to_f32() / nv.to_f32()
+        let across: f32 = 0.0
+        if j > 0 { height += f(0.5, t).distance(f(0.5, (j - 1).to_f32() / nv.to_f32())) }
+        for i in 0..=nu {
+            let s = i.to_f32() / nu.to_f32()
+            let p = f(s, t)
+            if i > 0 { across += p.distance(f((i - 1).to_f32() / nu.to_f32(), t)) }
+            let du = f((s + e).min(1.0), t).sub(f((s - e).max(0.0), t))
+            let dv = f(s, (t + e).min(1.0)).sub(f(s, (t - e).max(0.0)))
+            let n = du.cross(dv).normalize_or_zero()
+            if n.length_sq() < 0.5 {
+                let inner = if t > 0.5 { t - 0.01 } else { t + 0.01 }
+                n = f((s + e).min(1.0), inner).sub(f((s - e).max(0.0), inner)).cross(dv).normalize_or_zero()
+            }
+            b.vertex(k, p, n, v2(across, -height))
+        }
+    }
+    let w = nu.to_u32() + 1
+    for j in 0..nv.to_u32() {
+        for i in 0..nu.to_u32() {
+            let a = first + j * w + i
+            b.tri(k, a, a + 1, a + w + 1)
+            b.tri(k, a, a + w + 1, a + w)
+        }
+    }
+}
+
+/// A hole in a wall. `rise` 0 is square, equal to half the width is a full round arch, between is segmental.
+@derive(Copy)
+pub struct Hole {
+    pub x0: f32
+    pub x1: f32
+    pub y0: f32
+    pub spring: f32
+    pub rise: f32 = 0.0
+}
+
+pub fn Hole.top(h: Hole) -> f32 { h.spring + h.rise }
+
+/// The arch from right to left, both ends at the springing. Square holes give the two corners.
+pub fn Hole.curve(h: Hole, seg: u64) -> Vec<math.Vec2> {
+    if h.rise < 0.001 { return [v2(h.x1, h.spring), v2(h.x0, h.spring)] }
+    let w = (h.x1 - h.x0) * 0.5
+    let r = (w * w + h.rise * h.rise) / (2.0 * h.rise)
+    let half = (w / r).min(1.0).asin()
+    let cy = h.spring + h.rise - r
+    let out: Vec<math.Vec2> = []
+    for i in 0..=seg {
+        let a = half - 2.0 * half * i.to_f32() / seg.to_f32()
+        out.push(v2((h.x0 + h.x1) * 0.5 + r * a.sin(), cy + r * a.cos()))
+    }
+    out[0] = v2(h.x1, h.spring)
+    out[seg] = v2(h.x0, h.spring)
+    out
+}
+
+/// The outline of the opening as a path on the wall, counter-clockwise from the bottom right corner to the bottom left.
+pub fn Hole.path(h: Hole, seg: u64, z: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    if h.spring > h.y0 + 0.001 { out.push(v3(h.x1, h.y0, z)) }
+    for p in h.curve(seg) { out.push(p.extend(z)) }
+    if h.spring > h.y0 + 0.001 { out.push(v3(h.x0, h.y0, z)) }
+    out
+}
+
+/// A wall face at `z` from (x0,y0) to (x1,y1) with one hole, and the hole's sides going back by `reveal`.
+pub fn Build.pierced(mut b: Build, mat: u16, x0: f32, x1: f32, y0: f32, y1: f32, z: f32, h: Hole, reveal: f32, seg: u64) {
+    if h.x0 > x0 { b.quad(mat, v3(x0, y0, z), v3(h.x0, y0, z), v3(h.x0, y1, z), v3(x0, y1, z)) }
+    if h.x1 < x1 { b.quad(mat, v3(h.x1, y0, z), v3(x1, y0, z), v3(x1, y1, z), v3(h.x1, y1, z)) }
+    if h.y0 > y0 { b.quad(mat, v3(h.x0, y0, z), v3(h.x1, y0, z), v3(h.x1, h.y0, z), v3(h.x0, h.y0, z)) }
+    let c = h.curve(seg)
+    for i in 0..c.len() - 1 {
+        if c[i].y < y1 || c[i + 1].y < y1 { b.quad(mat, v3(c[i + 1].x, c[i + 1].y, z), v3(c[i].x, c[i].y, z), v3(c[i].x, y1, z), v3(c[i + 1].x, y1, z)) }
+    }
+    if reveal > 0.0 {
+        b.sweep(mat, h.path(seg, z), false, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, -reveal)])
+        if h.y0 > y0 { b.quad(mat, v3(h.x0, h.y0, z), v3(h.x1, h.y0, z), v3(h.x1, h.y0, z - reveal), v3(h.x0, h.y0, z - reveal)) }
+    }
+}
+
+/// A moulding around a hole: `q` is (away from the hole, out of the wall).
+pub fn Build.surround(mut b: Build, mat: u16, h: Hole, z: f32, seg: u64, q: [math.Vec2]) {
+    b.sweep(mat, h.path(seg, z), false, math.Vec3.Z, q)
+}
+
+/// The profile of a flat band with softened edges: `w` wide, `d` proud, for `surround` and `moulding`.
+pub fn band(w: f32, d: f32) -> Vec<math.Vec2> {
+    let r = (d * 0.3).min(w * 0.2)
+    [v2(w, 0.0), v2(w, d - r), v2(w - r, d), v2(r, d), v2(0.0, d - r), v2(0.0, 0.0)]
+}
+
+/// Joins equal vertices and drops empty triangles. Call once before packing.
+pub fn Build.done(move b: Build) -> Model needs { Meshopt } {
+    let out = Model {}
+    for p in b.parts {
+        let n = p.positions.len()
+        if p.indices.is_empty() { continue }
+        let flat: Vec<f32> = Vec.with_capacity(n * 8)
+        for i in 0..n {
+            // Quantised so that joints computed two ways meet. Adding 0 turns -0 into 0.
+            for x in [p.positions[i].x, p.positions[i].y, p.positions[i].z] { flat.push((x * 8192.0).round() / 8192.0 + 0.0) }
+            for x in [p.normals[i].x, p.normals[i].y, p.normals[i].z, p.uvs[i].x, p.uvs[i].y] { flat.push((x * 1024.0).round() / 1024.0 + 0.0) }
+        }
+        let remap: Vec<u32> = Vec.filled(n, 0)
+        let kept = Meshopt.weld(mut remap, p.indices, p.indices.len(), flat, n, 32)
+        let m = RawMesh { material: p.material }
+        let at: Vec<u32> = Vec.filled(kept, 0)
+        for i in 0..n { if remap[i] != 0xffff_ffff { at[remap[i].to_u64()] = i.to_u32() } }
+        for i in at {
+            let j = i.to_u64()
+            m.positions.push(p.positions[j])
+            m.normals.push(p.normals[j])
+            m.uvs.push(p.uvs[j])
+        }
+        for i in 0..p.indices.len() / 3 {
+            let (x, y, z) = (remap[p.indices[i * 3].to_u64()], remap[p.indices[i * 3 + 1].to_u64()], remap[p.indices[i * 3 + 2].to_u64()])
+            if x != y && y != z && z != x { m.indices.push(x); m.indices.push(y); m.indices.push(z) }
+        }
+        m.make_tangents()
+        out.parts.push(move m)
+    }
+    out
+}
+
+@derive(Copy)
+pub struct Rect { pub x0: f32, pub x1: f32, pub y0: f32, pub y1: f32 }
+
+priv fn cuts(lo: f32, hi: f32, raw: [f32]) -> Vec<f32> {
+    let v: Vec<f32> = [lo, hi]
+    for x in raw { if x > lo + 0.0005 && x < hi - 0.0005 { v.push(x) } }
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<f32> = [v[0]]
+    for x in v { if x > out[out.len() - 1] + 0.0005 { out.push(x) } }
+    out
+}
+
+/// A wall face with any number of rectangular holes, on a shared grid so there are no T-joints.
+pub fn Build.wall(mut b: Build, mat: u16, r: Rect, z: f32, holes: [Rect]) {
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for h in holes { xs.push(h.x0); xs.push(h.x1); ys.push(h.y0); ys.push(h.y1) }
+    let x = cuts(r.x0, r.x1, xs)
+    let y = cuts(r.y0, r.y1, ys)
+    for j in 0..y.len() - 1 {
+        for i in 0..x.len() - 1 {
+            let (cx, cy) = ((x[i] + x[i + 1]) * 0.5, (y[j] + y[j + 1]) * 0.5)
+            let open = false
+            for h in holes { if cx > h.x0 && cx < h.x1 && cy > h.y0 && cy < h.y1 { open = true } }
+            if !open { b.quad(mat, v3(x[i], y[j], z), v3(x[i + 1], y[j], z), v3(x[i + 1], y[j + 1], z), v3(x[i], y[j + 1], z)) }
+        }
+    }
+}
+
+/// The floor of a shallow recess and its four sides. `open` skips the side faces listed (`F_LEFT` ..).
+pub fn Build.recess(mut b: Build, side: u16, back: u16, r: Rect, z: f32, depth: f32, open: u32) {
+    let w = z - depth
+    if open & F_LEFT == 0 { b.quad(side, v3(r.x0, r.y0, z), v3(r.x0, r.y0, w), v3(r.x0, r.y1, w), v3(r.x0, r.y1, z)) }
+    if open & F_RIGHT == 0 { b.quad(side, v3(r.x1, r.y0, w), v3(r.x1, r.y0, z), v3(r.x1, r.y1, z), v3(r.x1, r.y1, w)) }
+    if open & F_BOTTOM == 0 { b.quad(side, v3(r.x0, r.y0, z), v3(r.x1, r.y0, z), v3(r.x1, r.y0, w), v3(r.x0, r.y0, w)) }
+    if open & F_TOP == 0 { b.quad(side, v3(r.x0, r.y1, w), v3(r.x1, r.y1, w), v3(r.x1, r.y1, z), v3(r.x0, r.y1, z)) }
+    if open & F_BACK == 0 { b.quad(back, v3(r.x0, r.y0, w), v3(r.x1, r.y0, w), v3(r.x1, r.y1, w), v3(r.x0, r.y1, w)) }
+}
+
+/// A flat plate of any simple outline (counter-clockwise from the front) at `z`.
+pub fn Build.plate(mut b: Build, mat: u16, q: [math.Vec2], z: f32) {
+    let t = triangulate(q)
+    let k = b.part(mat)
+    let first = b.parts[k].positions.len().to_u32()
+    for p in q { b.vertex(k, p.extend(z), math.Vec3.Z, v2(p.x, -p.y)) }
+    for i in 0..t.len() / 3 { b.tri(k, first + t[i * 3], first + t[i * 3 + 1], first + t[i * 3 + 2]) }
+}
+
+/// A plate with thickness: front at `z1`, back at `z0`.
+pub fn Build.extrude(mut b: Build, mat: u16, q: [math.Vec2], z0: f32, z1: f32) {
+    b.plate(mat, q, z1)
+    let path: Vec<math.Vec3> = [p.extend(z0) for p in q]
+    b.sweep(mat, path, true, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, z1 - z0)])
+    let turned: Vec<math.Vec2> = [v2(-q[q.len() - 1 - i].x, q[q.len() - 1 - i].y) for i in 0..q.len()]
+    let keep = b.xf
+    b.xf = keep.mul(turn_to(0.0, 0.0, 0.0, std.f32.PI))
+    // Seen from behind the outline is mirrored, so it is counter-clockwise again once reversed.
+    b.plate(mat, turned, -z0)
+    b.xf = keep
+}
+
+/// A leaf card: twig `cell` (0..4) of a two by two atlas, growing from `foot` along `up`, `side` half as wide.
+pub fn Build.twig(mut b: Build, mat: u16, foot: math.Vec3, side: math.Vec3, up: math.Vec3, n: math.Vec3, cell: u32) {
+    let k = b.part(mat)
+    let (u, v) = ((cell % 2).to_f32() * 0.5, (cell / 2 % 2).to_f32() * 0.5)
+    let i = b.vertex(k, foot.sub(side), n, v2(u, v + 0.5))
+    b.vertex(k, foot.add(side), n, v2(u + 0.5, v + 0.5))
+    b.vertex(k, foot.add(side).add(up), n, v2(u + 0.5, v))
+    b.vertex(k, foot.sub(side).add(up), n, v2(u, v))
+    b.tri(k, i, i + 1, i + 2)
+    b.tri(k, i, i + 2, i + 3)
+}

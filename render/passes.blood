@@ -1,0 +1,110 @@
+/// Names, budgets and sizes that the frame and its tools share.
+namespace render
+
+// R2, R3: docs/wave2-owners.md answers R3's question. R3 may edit record, slots, geo and shaders/geom; slots 100-199 are R3's.
+
+/// A timer row: GPU milliseconds at 1706 x 960 in, 2560 x 1440 out, from docs/ARCHITECTURE.md 7.2.
+pub struct Scope { pub name: str, pub budget: f32 }
+
+pub const SCOPE_LOAD: u32 = 1
+pub const SCOPE_UPLOAD: u32 = 2
+pub const SCOPE_CULL1: u32 = 3
+pub const SCOPE_VIS1: u32 = 4
+pub const SCOPE_CULL2: u32 = 5
+pub const SCOPE_VIS2: u32 = 6
+pub const SCOPE_PYRAMID: u32 = 7
+pub const SCOPE_SHADOWS: u32 = 8
+pub const SCOPE_SKY: u32 = 9
+pub const SCOPE_RESOLVE: u32 = 10
+pub const SCOPE_AO: u32 = 11
+pub const SCOPE_SHADE: u32 = 12
+pub const SCOPE_GLASS: u32 = 13
+pub const SCOPE_TAA: u32 = 14
+pub const SCOPE_BLOOM: u32 = 15
+pub const SCOPE_EXPOSURE: u32 = 16
+pub const SCOPE_FINAL: u32 = 17
+pub const SCOPE_UI: u32 = 18
+pub const SCOPE_CAPTURE: u32 = 19
+// Light, render/light. 20 to 27.
+pub const SCOPE_RAYS: u32 = 20
+pub const SCOPE_PROBES: u32 = 21
+pub const SCOPE_COVER: u32 = 22
+pub const SCOPE_GI: u32 = 23
+pub const SCOPE_GI_CLEAN: u32 = 24
+pub const SCOPE_MIRROR: u32 = 25
+pub const SCOPE_MIRROR_CLEAN: u32 = 26
+pub const SCOPE_TRUTH: u32 = 27
+// Sky, air and effects, render/fx. 28 to 32.
+pub const SCOPE_FOG: u32 = 28
+pub const SCOPE_HORIZON: u32 = 29
+pub const SCOPE_PARTICLES: u32 = 30
+pub const SCOPE_BLUR: u32 = 31
+pub const SCOPE_COUNT: u64 = 32
+
+/// By scope number.
+pub const SCOPES: [Scope; 32] = [
+    Scope { name: "-", budget: 0.0 }
+    Scope { name: "load", budget: 0.0 }
+    Scope { name: "upload", budget: 0.15 }
+    Scope { name: "cull1", budget: 0.15 }
+    Scope { name: "vis1", budget: 0.8 }
+    Scope { name: "cull2", budget: 0.2 }
+    Scope { name: "vis2", budget: 0.15 }
+    Scope { name: "pyramid", budget: 0.05 }
+    Scope { name: "shadows", budget: 0.6 }
+    Scope { name: "sky", budget: 0.8 }
+    Scope { name: "resolve", budget: 1.5 }
+    Scope { name: "ao", budget: 0.5 }
+    Scope { name: "shade", budget: 1.1 }
+    Scope { name: "glass", budget: 0.2 }
+    Scope { name: "taa", budget: 1.2 }
+    Scope { name: "bloom", budget: 0.3 }
+    Scope { name: "exposure", budget: 0.1 }
+    Scope { name: "final", budget: 0.5 }
+    Scope { name: "ui", budget: 0.2 }
+    Scope { name: "capture", budget: 0.0 }
+    Scope { name: "rays", budget: 0.3 }
+    Scope { name: "probes", budget: 0.9 }
+    Scope { name: "cover", budget: 0.2 }
+    Scope { name: "gi", budget: 1.9 }
+    Scope { name: "gi_clean", budget: 0.7 }
+    Scope { name: "mirror", budget: 1.5 }
+    Scope { name: "mirror_clean", budget: 0.35 }
+    Scope { name: "truth", budget: 0.0 }
+    Scope { name: "fog", budget: 0.4 }
+    Scope { name: "horizon", budget: 0.3 }
+    Scope { name: "particles", budget: 0.6 }
+    Scope { name: "blur", budget: 0.35 }
+]
+
+/// By `debug_view` number.
+pub const DEBUG_VIEWS: [str; 26] = [
+    "final", "depth", "normal", "albedo", "rough", "metal", "ao", "motion", "meshlet", "instance", "lod", "late", "cascade", "shadow", "sky", "lit", "pyramid", "aerial", "exposure", "bloom", "emission", "gi", "mirror", "lamps", "wet", "truth"
+]
+
+pub fn debug_view(name: str) -> Option<u32> {
+    for i in 0..DEBUG_VIEWS.len() { if DEBUG_VIEWS[i] == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// What the renderer counted in one frame.
+@derive(Copy)
+pub struct Stats {
+    pub frame: u64 = 0
+    /// Milliseconds by scope number; `total` spans the graphics queue.
+    pub gpu: [f32; 32] = [0.0; 32]
+    pub total: f32 = 0.0
+    pub meshlets: u32 = 0
+    pub late: u32 = 0
+    pub triangles: u32 = 0
+    /// Not 0 when a list was too small and something is missing.
+    pub overflow: u32 = 0
+    pub ev: f32 = 0.0
+    /// Meshlets drawn by view: the camera, then the cascades.
+    pub by_view: [u32; 6] = [0; 6]
+}
+
+test "every debug view has the number the shaders use" {
+    assert debug_view("final") == .Some(DBG_FINAL) && debug_view("lod") == .Some(DBG_LOD) && debug_view("shadow") == .Some(DBG_SHADOW)
+    assert debug_view("emission") == .Some(DBG_EMISSION) && debug_view("exposure") == .Some(DBG_EXPOSURE) && debug_view("nothing").is_none()
+}

@@ -1,0 +1,243 @@
+/// Trees: a skeleton grown into a crown shape, then bark tubes and leaf cards on it. Origin at the foot.
+/// All levels of a tree share one skeleton, so they line up.
+namespace cook.mesh
+
+pub struct Species {
+    pub name: str
+    pub bark: u16
+    pub leaf: u16
+    /// Metres: total height, first branch, widest crown radius, trunk radius at the foot.
+    pub height: f32
+    pub stem: f32
+    pub crown: f32
+    pub trunk: f32
+    /// Height of the widest place, 0 at the first branch to 1 at the top.
+    pub belly: f32
+    /// Angle of the main branches from the trunk, radians, at the bottom and at the top.
+    pub low: f32
+    pub high: f32
+    /// Stems the trunk splits into.
+    pub leaders: u32
+    pub limbs: u32
+    /// Size of a leaf card, metres.
+    pub card: f32
+    /// How far tips hang, metres.
+    pub droop: f32
+    pub seed: u32
+}
+
+/// The main species of the census, planes in three ages, a small ornamental, and the conifers and poplars of the parks.
+pub fn species() -> Vec<Species> {
+    [
+        Species { name: "plane/young", bark: M_BARK_PLANE, leaf: M_CROWN_PLANE, height: 9.0, stem: 2.6, crown: 2.7, trunk: 0.12, belly: 0.42, low: 1.05, high: 0.5, leaders: 1, limbs: 18, card: 0.9, droop: 0.2, seed: 1 }
+        Species { name: "plane/mid", bark: M_BARK_PLANE, leaf: M_CROWN_PLANE, height: 17.0, stem: 4.6, crown: 5.4, trunk: 0.30, belly: 0.5, low: 0.95, high: 0.45, leaders: 2, limbs: 26, card: 1.05, droop: 0.5, seed: 2 }
+        Species { name: "plane/old", bark: M_BARK_PLANE, leaf: M_CROWN_PLANE, height: 25.0, stem: 6.5, crown: 7.6, trunk: 0.52, belly: 0.55, low: 0.85, high: 0.42, leaders: 3, limbs: 32, card: 1.25, droop: 0.9, seed: 3 }
+        Species { name: "chestnut", bark: M_BARK_DARK, leaf: M_CROWN_CHESTNUT, height: 14.0, stem: 3.0, crown: 4.7, trunk: 0.32, belly: 0.38, low: 1.15, high: 0.4, leaders: 1, limbs: 28, card: 1.05, droop: 0.7, seed: 4 }
+        Species { name: "lime", bark: M_BARK_DARK, leaf: M_CROWN_LIME, height: 13.0, stem: 2.8, crown: 3.8, trunk: 0.23, belly: 0.33, low: 1.1, high: 0.32, leaders: 1, limbs: 28, card: 0.95, droop: 0.4, seed: 5 }
+        Species { name: "hackberry", bark: M_BARK_DARK, leaf: M_CROWN_ELM, height: 17.0, stem: 4.0, crown: 6.0, trunk: 0.30, belly: 0.58, low: 0.9, high: 0.5, leaders: 2, limbs: 26, card: 1.05, droop: 0.8, seed: 6 }
+        Species { name: "maple", bark: M_BARK_DARK, leaf: M_CROWN_PLANE, height: 13.0, stem: 3.0, crown: 4.2, trunk: 0.22, belly: 0.42, low: 0.95, high: 0.38, leaders: 1, limbs: 26, card: 0.9, droop: 0.3, seed: 7 }
+        Species { name: "small", bark: M_BARK_DARK, leaf: M_CROWN_ELM, height: 5.5, stem: 1.7, crown: 2.0, trunk: 0.08, belly: 0.4, low: 0.95, high: 0.45, leaders: 1, limbs: 14, card: 0.75, droop: 0.15, seed: 8 }
+        Species { name: "conifer", bark: M_BARK_DARK, leaf: M_CROWN_NEEDLE, height: 18.0, stem: 1.6, crown: 4.6, trunk: 0.34, belly: 0.06, low: 1.5, high: 1.0, leaders: 1, limbs: 46, card: 1.1, droop: 1.1, seed: 9 }
+        Species { name: "poplar", bark: M_BARK_DARK, leaf: M_CROWN_LIME, height: 24.0, stem: 2.4, crown: 2.6, trunk: 0.36, belly: 0.35, low: 0.42, high: 0.24, leaders: 1, limbs: 40, card: 1.0, droop: 0.1, seed: 10 }
+    ]
+}
+
+/// One grown branch: its points, thickness at both ends and how many forks lie below it.
+struct Limb { path: Vec<math.Vec3>, r0: f32, r1: f32, order: u32 }
+
+struct Twig { at: math.Vec3, dir: math.Vec3, out: math.Vec3, h: u32 }
+
+struct Skeleton { limbs: Vec<Limb> = [], twigs: Vec<Twig> = [] }
+
+priv fn unit(h: u32) -> f32 { (h & 0xffff).to_f32() / 65535.0 }
+
+/// Crown radius at height `y`.
+priv fn Species.reach(s: Species, y: f32) -> f32 {
+    let t = ((y - s.stem) / (s.height - s.stem)).clamp(0.0, 1.0)
+    let q = if t < s.belly { 1.0 - t / s.belly } else { (t - s.belly) / (1.0 - s.belly) }
+    s.crown * (1.0 - q.pow(if t < s.belly { 2.4 } else { 2.0 }) * (if t < s.belly { 0.62 } else { 0.93 })).max(0.0).sqrt()
+}
+
+/// A branch of `len` from `at` along `dir`, bending up and wandering.
+priv fn grow(at: math.Vec3, dir: math.Vec3, len: f32, lift: f32, wander: f32, steps: u64, seed: u32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = [at]
+    let (p, d) = (at, dir)
+    for i in 0..steps {
+        let h = dice(seed, i.to_u32(), 77)
+        d = d.add(v3(unit(h) - 0.5, (unit(h >> 16) - 0.5) * 0.6, unit(dice(h, 1, 2)) - 0.5).scale(wander)).add(v3(0.0, lift / steps.to_f32(), 0.0)).normalize_or_zero()
+        p = p.add(d.scale(len / steps.to_f32()))
+        out.push(p)
+    }
+    out
+}
+
+priv fn along(p: [math.Vec3], t: f32) -> (math.Vec3, math.Vec3) {
+    let x = t * (p.len() - 1).to_f32()
+    let i = std.num.min(x.to_u64(), p.len() - 2)
+    (p[i].lerp(p[i + 1], x - i.to_f32()), p[i + 1].sub(p[i]).normalize_or_zero())
+}
+
+priv fn Skeleton.grow(s: Species) -> Skeleton {
+    let k = Skeleton {}
+    let fork = if s.leaders > 1 { s.stem + (s.height - s.stem) * 0.12 } else { s.height * 0.97 }
+    let r_fork = if s.leaders > 1 { s.trunk * 0.72 } else { s.trunk * 0.10 }
+    let trunk = grow(v3(0.0, -0.3, 0.0), math.Vec3.Y, fork + 0.3, 0.6, 0.10, 9, s.seed * 31)
+    let stems: Vec<Limb> = [Limb { path: trunk.clone(), r0: s.trunk, r1: r_fork, order: 0 }]
+    if s.leaders > 1 {
+        let top = trunk[trunk.len() - 1]
+        for i in 0..s.leaders {
+            let a = i.to_f32() * std.f32.TAU / s.leaders.to_f32() + s.seed.to_f32()
+            let lean = 0.36 + 0.12 * unit(dice(s.seed, i, 5))
+            let d = ring(a).scale(lean.sin()).add(v3(0.0, lean.cos(), 0.0))
+            stems.push(Limb { path: grow(top, d, (s.height - fork) * (0.98 - 0.08 * i.to_f32()), 0.35, 0.16, 10, dice(s.seed, i, 6)), r0: s.trunk * 0.62, r1: s.trunk * 0.08, order: 0 })
+        }
+    }
+    let first: u64 = if s.leaders > 1 { 1 } else { 0 }
+    for i in 0..s.limbs {
+        let t = (i.to_f32() + 0.3) / s.limbs.to_f32()
+        let stem = stems[first + i.to_u64() % (stems.len() - first)]
+        let h = dice(s.seed, i, 9)
+        let y = s.stem + (s.height - s.stem) * (0.9 * t.pow(0.85))
+        // Where this stem passes height y.
+        let q: f32 = 0.0
+        while q < 0.94 && along(stem.path, q).0.y < y { q += 0.02 }
+        let (at, _) = along(stem.path, q)
+        let a = i.to_f32() * 2.39996 + (unit(h) - 0.5) * 0.7
+        let out = ring(a)
+        let angle = s.low + (s.high - s.low) * t + (unit(h >> 8) - 0.5) * 0.2
+        let dir = out.scale(angle.sin()).add(v3(0.0, angle.cos(), 0.0))
+        // Long enough to touch the crown's edge.
+        let len: f32 = 0.4
+        while len < s.height {
+            let e = at.add(dir.scale(len))
+            if v2(e.x, e.z).length() > s.reach(e.y) * 0.9 || e.y > s.height * 0.99 { break }
+            len += 0.2
+        }
+        let r = (stem.r0 + (stem.r1 - stem.r0) * q) * 0.55
+        k.branch(s, at, dir, len, r.max(0.012), 1, h)
+    }
+    // The top of every stem carries leaves too.
+    for i in first..stems.len() {
+        for j in 0..10u32 { let (p, d) = along(stems[i].path, 0.72 + 0.028 * j.to_f32()); let h = dice(s.seed, j, 40 + i.to_u32()); let o = ring(j.to_f32() * 2.4); k.twigs.push(Twig { at: p, dir: d.scale(0.6).add(o).normalize_or_zero(), out: o, h }) }
+    }
+    k.limbs.append_move(move stems)
+    k
+}
+
+priv fn Skeleton.branch(mut k: Skeleton, s: Species, at: math.Vec3, dir: math.Vec3, len: f32, r: f32, order: u32, seed: u32) {
+    let steps: u64 = if order == 1 { 7 } else { 4 }
+    let path = grow(at, dir, len, if order == 1 { 0.25 } else { -s.droop * 0.35 }, 0.22, steps, seed)
+    let kids: u32 = if order == 1 { std.num.clamp((len * 1.9).to_u32(), 4, 13) } else if order == 2 { std.num.clamp((len * 2.4).to_u32(), 2, 6) } else { 0 }
+    for i in 0..kids {
+        let t = if order == 1 { 0.22 + 0.76 * (i.to_f32() + 0.5) / kids.to_f32() } else { 0.25 + 0.7 * (i.to_f32() + 0.5) / kids.to_f32() }
+        let (p, d) = along(path, t)
+        let h = dice(seed, i, order)
+        let (u, w) = basis(d)
+        let a = i.to_f32() * 2.39996 + unit(h) * 1.2
+        let (sn, cs) = a.sin_cos()
+        let spread: f32 = 0.85
+        let e = d.scale(spread.cos()).add(u.scale(cs * spread.sin())).add(w.scale(sn * spread.sin())).add(v3(0.0, 0.18, 0.0)).normalize_or_zero()
+        let l = len * (if order == 1 { 0.46 } else { 0.5 }) * (1.12 - 0.6 * t) * (0.8 + 0.4 * unit(h >> 12))
+        if order < 2 { k.branch(s, p, e, l.max(0.5), r * (1.0 - 0.75 * t) * 0.55, order + 1, h) } else { k.leaves(s, p, e, l, h) }
+    }
+    let (_, d) = along(path, 1.0)
+    k.twigs.push(Twig { at: path[path.len() - 1], dir: d, out: d, h: seed })
+    if order == 2 { for i in 0..3u32 { let (p, d) = along(path, 0.45 + 0.2 * i.to_f32()); let h = dice(seed, i, 21); let o = basis(d).0.scale(if i % 2 == 0 { 1.0 } else { -1.0 }); k.twigs.push(Twig { at: p, dir: d.add(o).normalize_or_zero(), out: o, h }) } }
+    k.limbs.push(Limb { path, r0: r, r1: r * 0.22, order })
+}
+
+priv fn Skeleton.leaves(mut k: Skeleton, s: Species, at: math.Vec3, dir: math.Vec3, len: f32, seed: u32) {
+    let end = at.add(dir.scale(len)).sub(v3(0.0, s.droop * 0.2 * len, 0.0))
+    k.limbs.push(Limb { path: [at, end], r0: 0.012, r1: 0.004, order: 3 })
+    k.twigs.push(Twig { at: at.lerp(end, 0.55), dir, out: dir, h: seed })
+    let (u, w) = basis(dir)
+    k.twigs.push(Twig { at: at.lerp(end, 0.8), dir: dir.add(u.scale(unit(seed) - 0.5)).add(w.scale(unit(seed >> 9) - 0.5)).normalize_or_zero(), out: dir, h: dice(seed, 8, 4) })
+    k.twigs.push(Twig { at: end, dir, out: dir, h: dice(seed, 3, 4) })
+}
+
+/// Points up the foot of a trunk and how much thicker it is there: the roots spread into the ground.
+priv const FOOT: [(f32, f32); 5] = [(-0.3, 1.9), (0.05, 1.62), (0.3, 1.3), (0.7, 1.13), (1.3, 1.04)]
+
+/// A card with its middle fold standing out, so that it has a front from every side. `n` is the crown's normal there.
+priv fn Build.spray(mut b: Build, mat: u16, foot: math.Vec3, side: math.Vec3, up: math.Vec3, n: math.Vec3, cell: u32, fold: f32) {
+    let k = b.part(mat)
+    let (u, v) = ((cell % 2).to_f32() * 0.5, (cell / 2 % 2).to_f32() * 0.5)
+    let face = side.cross(up).normalize_or_zero()
+    let sign: f32 = if face.dot(n) < 0.0 { -1.0 } else { 1.0 }
+    let back = face.scale(-sign * fold * side.length())
+    let bend = up.add(face.scale(-sign * fold * 0.35 * up.length()))
+    let first = b.vertex(k, foot.sub(side).add(back), n.sub(side.normalize_or_zero().scale(0.45)).normalize_or_zero(), v2(u, v + 0.5))
+    b.vertex(k, foot, n, v2(u + 0.25, v + 0.5))
+    b.vertex(k, foot.add(side).add(back), n.add(side.normalize_or_zero().scale(0.45)).normalize_or_zero(), v2(u + 0.5, v + 0.5))
+    b.vertex(k, foot.sub(side).add(back).add(bend), n.sub(side.normalize_or_zero().scale(0.45)).normalize_or_zero(), v2(u, v))
+    b.vertex(k, foot.add(bend), n, v2(u + 0.25, v))
+    b.vertex(k, foot.add(side).add(back).add(bend), n.add(side.normalize_or_zero().scale(0.45)).normalize_or_zero(), v2(u + 0.5, v))
+    for i in 0..2u32 { let a = first + i; b.tri(k, a, a + 1, a + 4); b.tri(k, a, a + 4, a + 3) }
+}
+
+/// One card for all twigs in a cube of `size` metres: where they are on average and where they point.
+priv fn Skeleton.clumps(k: Skeleton, size: f32) -> Vec<(Twig, u32)> {
+    let at: Map<u64, u64> = Map.new()
+    let out: Vec<(Twig, u32)> = []
+    for w in k.twigs {
+        let q = w.at.scale(1.0 / size).add(v3(512.0, 512.0, 512.0))
+        let key = q.x.floor().to_u64() << 40 | q.y.floor().to_u64() << 20 | q.z.floor().to_u64()
+        if at.lookup(key) is .Some(i) {
+            let old = out[i]
+            old.0.at = old.0.at.add(w.at)
+            old.0.dir = old.0.dir.add(w.dir)
+            old.1 += 1
+            out[i] = old
+        } else { at.insert(key, out.len()); out.push((w, 1)) }
+    }
+    [(Twig { at: c.0.at.scale(1.0 / c.1.to_f32()), dir: c.0.dir.normalize_or_zero(), out: c.0.out, h: c.0.h }, c.1) for c in out]
+}
+
+/// Level `d` 0..3 of a tree. `bare` leaves out the leaves, for winter.
+/// Near levels have a card for every twig, coarse ones fewer and larger clumps whose picture holds more leaves of the same size.
+pub fn tree(s: Species, bare: bool, d: u64) -> Build {
+    let b = Build {}
+    let k = Skeleton.grow(s)
+    let deepest: u32 = if d == 0 { if bare { 3 } else { 2 } } else if d == 1 { 2 } else if d == 2 { 1 } else { 0 }
+    for l in k.limbs {
+        if l.order > deepest { continue }
+        let sides: u64 = if l.order == 0 { [14u64, 9, 6, 4][d] } else if l.order == 1 { [7u64, 5, 3, 3][d] } else { 3 }
+        // Fewer points for thin wood and far levels.
+        let every: u64 = if l.order == 0 { [1u64, 1, 2, 3][d] } else if d == 0 { 1 } else { 2 }
+        let path: Vec<math.Vec3> = []
+        let radius: Vec<f32> = []
+        let n = l.path.len()
+        let foot = l.order == 0 && l.path[0].y < 0.0
+        if foot { for i in 0..FOOT.len() { if d < 2 || i % 2 == 0 { path.push(l.path[0].lerp(l.path[1], (FOOT[i].0 + 0.3) / (l.path[1].y + 0.3))); radius.push(l.r0 * FOOT[i].1) } } }
+        for i in 0..n {
+            if i % every != 0 && i + 1 != n || foot && i == 0 || foot && l.path[i].y < 1.4 { continue }
+            let t = i.to_f32() / (n - 1).to_f32()
+            path.push(l.path[i])
+            radius.push(l.r0 + (l.r1 - l.r0) * t.pow(0.8))
+        }
+        b.tube(s.bark, path, radius, sides)
+    }
+    if bare { return b }
+    let mid = s.stem + (s.height - s.stem) * 0.42
+    // Small crowns take smaller clumps.
+    let grain = (s.crown / 5.0).clamp(0.42, 1.0)
+    let cards: Vec<(Twig, u32)> = if d == 0 { [(w, 1) for w in k.twigs] } else { k.clumps([0.0f32, 1.05, 2.0, 3.3][d] * grain) }
+    let size = if d == 0 { s.card } else { [0.0f32, 2.0, 3.1, 4.9][d] * grain }
+    for c in cards {
+        let w = c.0
+        let turn = unit(w.h >> 3) * std.f32.TAU
+        // Normals follow the crown, which makes it shade like one volume.
+        let o = v3(w.at.x, (w.at.y - mid) * 0.8, w.at.z).normalize_or_zero()
+        let n = o.scale(0.85).add(v3(0.0, 0.25, 0.0)).normalize_or_zero()
+        let up = (if d == 0 { w.dir } else { w.dir.add(v3(0.0, 0.45, 0.0)) }).sub(v3(0.0, s.droop * 0.35, 0.0)).normalize_or_zero()
+        let (u, v) = basis(up)
+        let (sn, cs) = turn.sin_cos()
+        let side = u.scale(cs).add(v.scale(sn))
+        // Clumps turn their broad side out of the crown, twigs stand any way.
+        if d > 0 { side = o.cross(up).add(side.scale(0.55)).sub(up.scale(o.cross(up).add(side.scale(0.55)).dot(up))).normalize_or_zero() }
+        let scale = size * (0.82 + 0.36 * unit(w.h >> 9)) * (if d > 0 && c.1 == 1 { 0.7 } else { 1.0 })
+        let cell: u32 = if d == 0 { w.h >> 5 & 1 } else if d < 3 && scale < 3.6 { 2 } else { 3 }
+        b.spray(s.leaf, w.at.sub(up.scale(scale * (if d == 0 { 0.1 } else { 0.5 }))), side.scale(scale * 0.5), up.scale(scale), n, cell, if d == 3 { 0.25 } else { 0.45 })
+    }
+    b
+}

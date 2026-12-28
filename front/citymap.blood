@@ -1,0 +1,374 @@
+/// The drawn map: streets, blocks, water and names from map.pak, for the map screen and the minimap.
+namespace front
+
+const MAP_MAGIC: [u8; 4] = b"TMAP"
+const MAP_VERSION: u32 = 1
+
+pub const ROAD_WALK: u8 = 0
+pub const ROAD_LOCAL: u8 = 1
+pub const ROAD_MAIN: u8 = 2
+pub const ROAD_AVENUE: u8 = 3
+
+const AREA_BLOCK: u32 = 0
+const AREA_WATER: u32 = 1
+const AREA_PARK: u32 = 2
+
+const CELL: f32 = 128.0
+const GRID_W: u64 = 32
+const GRID_H: u64 = 30
+const GRID_X: f32 = -1920.0
+const GRID_Z: f32 = -960.0
+
+@derive(Copy)
+pub struct Road { pub first: u32, pub count: u32, pub kind: u8, pub name: u16, pub lo: math.Vec2, pub hi: math.Vec2 }
+
+@derive(Copy)
+priv struct Tri { kind: u32, a: math.Vec2, b: math.Vec2, c: math.Vec2 }
+
+/// A side of an area. The area lies to the right of a to b as seen on the screen.
+@derive(Copy)
+priv struct Edge { kind: u32, a: math.Vec2, b: math.Vec2 }
+
+@derive(Copy)
+priv struct Label { at: math.Vec2, angle: f32, room: f32, name: u32, kind: u32 }
+
+/// Everything whose middle lies in one square, and the box it really covers.
+@derive(Copy)
+priv struct Bucket { tri: u32 = 0, tris: u32 = 0, edge: u32 = 0, edges: u32 = 0, lo: math.Vec2 = math.Vec2 { x: 1e9, y: 1e9 }, hi: math.Vec2 = math.Vec2 { x: -1e9, y: -1e9 } }
+
+pub struct CityMap {
+    pub points: Vec<math.Vec2> = []
+    pub roads: Vec<Road> = []
+    pub places: Vec<math.Vec2> = []
+    priv tris: Vec<Tri> = []
+    priv edges: Vec<Edge> = []
+    priv cells: Vec<Bucket> = []
+    priv labels: Vec<Label> = []
+    priv spans: Vec<Span> = []
+    priv names: Vec<u8> = []
+}
+
+priv fn vec_at(b: [u8], at: u64) -> math.Vec2 { math.Vec2.new(contract.pak.f32_at(b, at), contract.pak.f32_at(b, at + 4)) }
+
+priv fn cell_of(p: math.Vec2) -> u64 {
+    let x = ((p.x - GRID_X) / CELL).to_u64()
+    let z = ((p.y - GRID_Z) / CELL).to_u64()
+    std.num.min(z, GRID_H - 1) * GRID_W + std.num.min(x, GRID_W - 1)
+}
+
+pub fn load_map(b: [u8]) -> CityMap fails { contract.pak.Bad } {
+    let t = contract.pak.open(b, MAP_MAGIC, MAP_VERSION)?
+    let p = t.section(b, 1, 8)?
+    let r = t.section(b, 2, 12)?
+    let a = t.section(b, 3, 28)?
+    let l = t.section(b, 4, 24)?
+    let s = t.section(b, 5, 8)?
+    let q = t.section(b, 7, 8)?
+    let e = t.section(b, 8, 20)?
+    let out = CityMap { names: t.section(b, 6, 1)?.to_vec() }
+    for i in 0..p.len() / 8 { out.points.push(vec_at(p, i * 8)) }
+    for i in 0..q.len() / 8 { out.places.push(vec_at(q, i * 8)) }
+    for i in 0..s.len() / 8 {
+        let x = Span { from: contract.pak.u32_at(s, i * 8), len: contract.pak.u32_at(s, i * 8 + 4) }
+        if x.from.to_u64() + x.len.to_u64() > out.names.len() { fail contract.pak.Bad { fault: .Range, kind: 5 } }
+        out.spans.push(x)
+    }
+    for i in 0..r.len() / 12 {
+        let x = Road {
+            first: contract.pak.u32_at(r, i * 12), count: contract.pak.u32_at(r, i * 12 + 4), kind: contract.pak.u16_at(r, i * 12 + 8).to_u8()
+            name: contract.pak.u16_at(r, i * 12 + 10), lo: math.Vec2.splat(1e9), hi: math.Vec2.splat(-1e9)
+        }
+        if x.first.to_u64() + x.count.to_u64() > out.points.len() || x.name.to_u64() >= out.spans.len() || x.kind > 3 { fail contract.pak.Bad { fault: .Range, kind: 2 } }
+        for j in x.first..x.first + x.count {
+            x.lo = x.lo.min(out.points[j.to_u64()])
+            x.hi = x.hi.max(out.points[j.to_u64()])
+        }
+        out.roads.push(x)
+    }
+    // Thin streets first, so the wide ones lie on top at crossings.
+    out.roads.sort_by { x, y => x.kind.cmp(y.kind) }
+    for i in 0..l.len() / 24 {
+        let at = i * 24
+        let x = Label { at: vec_at(l, at), angle: contract.pak.f32_at(l, at + 8), room: contract.pak.f32_at(l, at + 12), name: contract.pak.u32_at(l, at + 16), kind: contract.pak.u32_at(l, at + 20) }
+        if x.name.to_u64() >= out.spans.len() { fail contract.pak.Bad { fault: .Range, kind: 4 } }
+        // One or two letters are a gap in the data, not a name.
+        if out.spans[x.name.to_u64()].len > 2 { out.labels.push(x) }
+    }
+    for _ in 0..GRID_W * GRID_H { out.cells.push(Bucket {}) }
+    // Count, place, fill: a bucket sort by square.
+    let tris: Vec<Tri> = []
+    for i in 0..a.len() / 28 {
+        let x = Tri { kind: contract.pak.u32_at(a, i * 28), a: vec_at(a, i * 28 + 4), b: vec_at(a, i * 28 + 12), c: vec_at(a, i * 28 + 20) }
+        let c = cell_of(x.a.add(x.b).add(x.c).scale(1.0 / 3.0))
+        let k = out.cells[c]
+        out.cells[c] = Bucket { tris: k.tris + 1, lo: k.lo.min(x.a).min(x.b).min(x.c), hi: k.hi.max(x.a).max(x.b).max(x.c), ..k }
+        tris.push(x)
+    }
+    let edges: Vec<Edge> = []
+    for i in 0..e.len() / 20 {
+        let x = Edge { kind: contract.pak.u32_at(e, i * 20), a: vec_at(e, i * 20 + 4), b: vec_at(e, i * 20 + 12) }
+        let c = cell_of(x.a.add(x.b).scale(0.5))
+        let k = out.cells[c]
+        out.cells[c] = Bucket { edges: k.edges + 1, lo: k.lo.min(x.a).min(x.b), hi: k.hi.max(x.a).max(x.b), ..k }
+        edges.push(x)
+    }
+    let ti: u32 = 0
+    let ei: u32 = 0
+    for i in 0..out.cells.len() {
+        let k = out.cells[i]
+        out.cells[i] = Bucket { tri: ti, tris: 0, edge: ei, edges: 0, ..k }
+        ti += k.tris
+        ei += k.edges
+    }
+    if tris.len() > 0 { out.tris = Vec.filled(tris.len(), tris[0]) }
+    if edges.len() > 0 { out.edges = Vec.filled(edges.len(), edges[0]) }
+    for x in tris {
+        let c = cell_of(x.a.add(x.b).add(x.c).scale(1.0 / 3.0))
+        let k = out.cells[c]
+        out.tris[(k.tri + k.tris).to_u64()] = x
+        out.cells[c] = Bucket { tris: k.tris + 1, ..k }
+    }
+    for x in edges {
+        let c = cell_of(x.a.add(x.b).scale(0.5))
+        let k = out.cells[c]
+        out.edges[(k.edge + k.edges).to_u64()] = x
+        out.cells[c] = Bucket { edges: k.edges + 1, ..k }
+    }
+    out
+}
+
+/// The name of street `i`, UTF-8.
+pub fn CityMap.name(m: CityMap, i: u16) -> [u8] from { m } {
+    if i.to_u64() >= m.spans.len() { return m.names.view_of()[0..0] }
+    let s = m.spans[i.to_u64()]
+    m.names.view_of()[s.from.to_u64()..s.from.to_u64() + s.len.to_u64()]
+}
+
+/// The nearest street to `p` within `reach` metres: its name number and the distance.
+pub fn CityMap.street(m: CityMap, p: math.Vec2, reach: f32) -> Option<(u16, f32)> {
+    let best = reach
+    let name: u16 = 0
+    for r in m.roads {
+        if p.x < r.lo.x - best || p.y < r.lo.y - best || p.x > r.hi.x + best || p.y > r.hi.y + best || r.name == 0 { continue }
+        for i in r.first..r.first + r.count - 1 {
+            let a = m.points[i.to_u64()]
+            let d = m.points[i.to_u64() + 1].sub(a)
+            let t = (p.sub(a).dot(d) / std.f32.max(d.length_sq(), 0.0001)).clamp(0.0, 1.0)
+            let l = p.distance(a.add(d.scale(t)))
+            if l < best {
+                best = l
+                name = r.name
+            }
+        }
+    }
+    if name == 0 { .None } else { .Some((name, best)) }
+}
+
+/// How the city lies on the screen. `turn` is the heading that points up.
+@derive(Copy)
+pub struct Lie {
+    pub area: Rect
+    pub at: math.Vec2
+    /// Where `at` appears.
+    pub px: f32
+    pub py: f32
+    pub scale: f32
+    priv sn: f32 = 0.0
+    priv cs: f32 = 1.0
+    /// Perspective per canvas unit ahead, and the squash of the tilt. 0 and 1 are flat.
+    priv lean: f32 = 0.0
+    priv squash: f32 = 1.0
+}
+
+pub fn Lie.flat(area: Rect, at: math.Vec2, span: f32) -> Lie { Lie { area, at, px: area.x + area.w * 0.5, py: area.y + area.h * 0.5, scale: area.h / span } }
+
+/// Tilted by 35 degrees with `heading` (radians, clockwise from north) up and `ahead` metres visible in front.
+pub fn Lie.tilted(area: Rect, at: math.Vec2, heading: f32, ahead: f32) -> Lie {
+    let (sn, cs) = std.f32.sin_cos(heading)
+    let room = area.h * 0.78
+    // At distance `ahead` the squash and the perspective together end at the top edge.
+    let squash: f32 = 0.819
+    let lean = 0.42 / room
+    Lie { area, at, px: area.x + area.w * 0.5, py: area.y + room, scale: room / (squash - 0.42) / ahead, sn, cs, lean, squash }
+}
+
+pub fn Lie.place(l: Lie, p: math.Vec2) -> math.Vec2 {
+    let d = p.sub(l.at).scale(l.scale)
+    let x = d.x * l.cs + d.y * l.sn
+    let y = (d.y * l.cs - d.x * l.sn) * l.squash
+    // Far behind the car the view would fold over.
+    let k = 1.0 / std.f32.max(1.0 - y * l.lean / l.squash, 0.25)
+    math.Vec2.new(l.px + x * k, l.py + y * k)
+}
+
+/// The city point under a canvas point of a flat map.
+pub fn Lie.under(l: Lie, x: f32, y: f32) -> math.Vec2 { math.Vec2.new(l.at.x + (x - l.px) / l.scale, l.at.y + (y - l.py) / l.scale) }
+
+@derive(Copy)
+priv struct Window { lo: math.Vec2, hi: math.Vec2 }
+
+priv fn seen(l: Lie) -> Window {
+    if l.lean == 0.0 { return Window { lo: l.under(l.area.x, l.area.y), hi: l.under(l.area.right(), l.area.bottom()) } }
+    let r = l.area.w.hypot(l.area.h) / l.scale * 1.6
+    Window { lo: l.at.sub(math.Vec2.splat(r)), hi: l.at.add(math.Vec2.splat(r)) }
+}
+
+priv fn Window.meets(w: Window, lo: math.Vec2, hi: math.Vec2) -> bool { lo.x <= w.hi.x && lo.y <= w.hi.y && hi.x >= w.lo.x && hi.y >= w.lo.y }
+
+priv fn area_colour(kind: u32) -> u32 {
+    match kind {
+        AREA_BLOCK => 0xFF39302A
+        AREA_WATER => 0xFF4A3C2B
+        _ => 0xFF26291B
+    }
+}
+
+const ROAD_WIDTH: [f32; 4] = [1.5, 3.0, 5.0, 8.0]
+const ROAD_COLOUR: [u32; 4] = [0xFF50534F, 0xFF737B7F, 0xFF98A1A6, 0xFFB6C3C9]
+
+/// The whole city, flat, for the map screen.
+pub fn Pen.city(mut p: Pen, m: CityMap, l: Lie) {
+    let w = seen(l)
+    let old = p.clip_to(l.area)
+    p.rect(l.area.x, l.area.y, l.area.w, l.area.h, NOTTE)
+    run(mut p, contract.UI_IMAGE)
+    // Parks and water lie under the blocks.
+    for want in [AREA_PARK, AREA_WATER, AREA_BLOCK] {
+        let c = fade(area_colour(want), p.alpha)
+        for k in m.cells {
+            if !w.meets(k.lo, k.hi) { continue }
+            for i in k.tri..k.tri + k.tris {
+                let t = m.tris[i.to_u64()]
+                if t.kind != want { continue }
+                for q in [t.a, t.b, t.c] {
+                    let v = l.place(q)
+                    put(mut p, px(p, v.x), py(p, v.y), 0.0, 0.0, c, 0)
+                }
+            }
+            for i in k.edge..k.edge + k.edges {
+                let e = m.edges[i.to_u64()]
+                if e.kind != want { continue }
+                let a = pixel(p, l.place(e.a))
+                let b = pixel(p, l.place(e.b))
+                let d = b.sub(a).normalize_or_zero()
+                // One soft pixel outside the edge.
+                let o = math.Vec2.new(d.y, -d.x)
+                quad(mut p, a.add(o), b.add(o), b, a, c & 0xFF_FFFF, c & 0xFF_FFFF, c, c)
+            }
+        }
+    }
+    close_run(mut p)
+    for r in m.roads {
+        if !w.meets(r.lo, r.hi) { continue }
+        let k = r.kind.to_u64()
+        // Wider when close, never hairlines when far.
+        let wide = ROAD_WIDTH[k] * (l.scale * 1.55).clamp(0.55, 3.2)
+        p.start()
+        for i in r.first..r.first + r.count {
+            let v = l.place(m.points[i.to_u64()])
+            p.point(v.x, v.y)
+        }
+        p.stroke(ROAD_COLOUR[k], wide, false)
+    }
+    p.unclip(old)
+}
+
+priv fn pixel(p: Pen, v: math.Vec2) -> math.Vec2 { math.Vec2.new(px(p, v.x), py(p, v.y)) }
+
+/// Whether the route passes within `gap` canvas units of `q`.
+priv fn touches_route(l: Lie, route: [math.Vec2], q: math.Vec2, gap: f32) -> bool {
+    for i in 1..route.len() {
+        let a = l.place(route[i - 1])
+        let d = l.place(route[i]).sub(a)
+        let t = (q.sub(a).dot(d) / std.f32.max(d.length_sq(), 0.0001)).clamp(0.0, 1.0)
+        if q.distance(a.add(d.scale(t))) < gap { return true }
+    }
+    false
+}
+
+/// Street names, longest first, skipping those that would touch an earlier one or hide the route.
+pub fn Pen.street_names(mut p: Pen, m: CityMap, l: Lie, route: [math.Vec2]) {
+    let taken: [math.Vec2; 48] = [math.Vec2 {}; 48]
+    let n: u64 = 0
+    let old = p.clip_to(l.area)
+    for q in m.labels {
+        if n >= 48 { break }
+        let f = Face { font: FONT_LABEL, size: if q.kind == 3 { 21.0 } else { 18.0 }, track: 0.02 }
+        let at = l.place(q.at)
+        if !l.area.has(at.x, at.y) { continue }
+        let s = m.name(q.name.to_u16())
+        let w = p.pack.width(f, s)
+        // Only where the name fits along its street.
+        if w > q.room * l.scale { continue }
+        let clear = true
+        for i in 0..n { clear = clear && taken[i].distance(at) > 74.0 + w * 0.35 }
+        let (sn, cs) = std.f32.sin_cos(q.angle)
+        for k in [-0.5f32, -0.25, 0.0, 0.25, 0.5] { clear = clear && !touches_route(l, route, math.Vec2.new(at.x + cs * w * k, at.y + sn * w * k), 17.0) }
+        if !clear { continue }
+        taken[n] = at
+        n += 1
+        // A dark bed cuts the street line under the letters.
+        p.start()
+        p.point(at.x - cs * (w * 0.5 + 6.0), at.y - sn * (w * 0.5 + 6.0))
+        p.point(at.x + cs * (w * 0.5 + 6.0), at.y + sn * (w * 0.5 + 6.0))
+        p.stroke(fade(NOTTE, 0.86), 22.0, false)
+        p.turned(s, at.x, at.y, q.angle, f, CALCE)
+    }
+    p.unclip(old)
+}
+
+/// The part of a-b inside a convex outline that runs clockwise on screen.
+priv fn cut(a: math.Vec2, b: math.Vec2, edge: [math.Vec2]) -> Option<(math.Vec2, math.Vec2)> {
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    let d = b.sub(a)
+    for i in 0..edge.len() {
+        let e = edge[i]
+        let f = edge[(i + 1) % edge.len()].sub(e)
+        // Inside is where the cross product is not negative.
+        let at = f.x * (a.y - e.y) - f.y * (a.x - e.x)
+        let by = f.x * d.y - f.y * d.x
+        if by.abs() < 0.0001 {
+            if at < 0.0 { return .None }
+            continue
+        }
+        let t = -at / by
+        if by > 0.0 { lo = std.f32.max(lo, t) } else { hi = std.f32.min(hi, t) }
+        if lo >= hi { return .None }
+    }
+    .Some((a.add(d.scale(lo)), a.add(d.scale(hi))))
+}
+
+const RIM: u64 = 19
+
+/// The outline of the bay, for `cut`.
+priv fn bay_rim(r: Rect) -> [math.Vec2; 19] {
+    let out: [math.Vec2; 19] = [math.Vec2 {}; 19]
+    let q = r.w * 0.5
+    out[0] = math.Vec2.new(r.x, r.bottom())
+    for i in 0..17u64 {
+        let (s, c) = std.f32.sin_cos(std.f32.PI * (1.0 + i.to_f32() / 16.0))
+        out[i + 1] = math.Vec2.new(r.x + q + q * c, r.y + q + q * s)
+    }
+    out[18] = math.Vec2.new(r.right(), r.bottom())
+    out
+}
+
+/// Streets inside the bay `l.area`, for the minimap. Opaque, so overlaps at crossings do not show.
+pub fn Pen.bay_streets(mut p: Pen, m: CityMap, l: Lie, route: [math.Vec2]) {
+    let w = seen(l)
+    let rim = bay_rim(l.area)
+    for r in m.roads {
+        if r.kind == ROAD_WALK || !w.meets(r.lo, r.hi) { continue }
+        let k = r.kind.to_u64()
+        for i in r.first..r.first + r.count - 1 {
+            let a = m.points[i.to_u64()]
+            let b = m.points[i.to_u64() + 1]
+            if !w.meets(a.min(b), a.max(b)) { continue }
+            if cut(l.place(a), l.place(b), rim) is .Some(s) { p.line(s.0.x, s.0.y, s.1.x, s.1.y, ROAD_COLOUR[k], [0.0f32, 3.0, 4.5, 6.0][k]) }
+        }
+    }
+    for i in 1..route.len() {
+        if cut(l.place(route[i - 1]), l.place(route[i]), rim) is .Some(s) { p.line(s.0.x, s.0.y, s.1.x, s.1.y, p.pal.accent, 6.0) }
+    }
+}

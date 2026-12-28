@@ -1,0 +1,113 @@
+namespace actors
+
+priv fn near(a: math.Vec3, b: math.Vec3, e: f32) -> bool { a.sub(b).length() < e }
+
+priv fn straight() -> (Skeleton, Clips) {
+    let s = Skeleton { joints: [Joint {}; 52], pelvis: 1.0 }
+    for j in 0..JOINTS {
+        let y: f32 = if j == 0 { 1.0 } else { 0.1 }
+        s.joints[j] = Joint { inverse_bind: math.Transform.from_translation(math.Vec3.new(0.0, 0.0 - 1.0 - 0.1 * j.to_f32(), 0.0)), offset: math.Vec3.new(0.0, y, 0.0), parent: j.to_i32() - 1 }
+    }
+    let c = Clips {}
+    for f in 0..3u64 {
+        c.root.push(RootKey { pelvis: math.Vec3.new(0.0, 2.0, 0.0), travel: f.to_f32() })
+        for j in 0..JOINTS { c.rot.push(quant(if j == 1 && f == 1 { math.Quat.from_rotation_z(std.f32.PI / 2.0) } else { math.Quat.IDENTITY })) }
+    }
+    c.clips.push(Clip { name: "bend", first: 0, frames: 3, speed: 1.0, pelvis: 2.0 })
+    (s, c)
+}
+
+test "clips survive the file, scale to the body and bend its joints" {
+    let (s, made) = straight()
+    let c = Clips.read(made.write())?
+    let id = c.find("bend") ?? 9
+    assert id == 0 && c.clips[0].frames == 3
+    let m: [math.Transform; 52] = [math.Transform {}; 52]
+    assert (c.sample(id, 0.0, s, mut m) - 0.0).abs() < 1.0e-6
+    assert near(m[20].transform_point3(math.Vec3.new(0.3, 3.0, 0.0)), math.Vec3.new(0.3, 3.0, 0.0), 1.0e-3)
+    // Half way: the spine lies flat along -x, one metre along is one metre left of the hip.
+    assert (c.sample(id, 0.5, s, mut m) - 0.5).abs() < 1.0e-4
+    assert near(m[11].transform_point3(math.Vec3.new(0.0, 2.1, 0.0)), math.Vec3.new(-1.0, 1.1, 0.0), 2.0e-3)
+}
+
+test "a person keeps the last picture's pose for motion vectors" {
+    let (s, clips) = straight()
+    let p = Person { name: "x", mesh: 0, skeleton: s, first_weight: 0, first_vertex: 0, vertices: 0, height: 1.8 }
+    let c = Crowd.new()
+    let r = contract.RenderScene {}
+    let v = contract.ActorView { id: 7, phase: 0.0 }
+    c.begin(mut r)
+    assert c.add(p, clips, v, 3, 1.0, mut r) && r.bones.len() == 104 && r.instances[0].material == 0
+    r.instances.clear()
+    c.begin(mut r)
+    v.phase = 0.5
+    v.pose.pos.x = 1.0
+    assert c.add(p, clips, v, 3, 1.0, mut r)
+    assert r.instances[0].prev.translation.x == 0.0 && r.instances[0].now.translation.x == 1.0
+    let top = math.Vec3.new(0.0, 2.0, 0.0)
+    assert !near(r.bones[10].transform_point3(top), r.bones[62].transform_point3(top), 0.1)
+    // Out of sight for a picture: no smear from the old place.
+    c.begin(mut r)
+    c.begin(mut r)
+    r.instances.clear()
+    v.pose.pos.x = 50.0
+    assert c.add(p, clips, v, 3, 1.0, mut r) && r.instances[0].prev.translation.x == 50.0
+    // More people than there is room for.
+    for i in 0..300u32 { let _ = c.add(p, clips, contract.ActorView { id: 100 + i }, 3, 1.0, mut r) }
+    assert r.instances.len() == MAX_WALKERS
+}
+
+test "dents sit in the car's own space, deepen and are bounded" {
+    let d = Dents.new()
+    let body = contract.Pose { pos: math.Vec3.new(10.0, 0.0, 5.0), rot: math.Quat.from_rotation_y(std.f32.PI / 2.0) }
+    // The nose, two metres along -z of the model, points to -x.
+    d.hit(4, body, math.Vec3.new(8.0, 0.5, 5.0), math.Vec3.new(1.0, 0.0, 0.0), 30000.0)
+    d.hit(4, body, math.Vec3.new(8.0, 0.5, 5.0), math.Vec3.new(1.0, 0.0, 0.0), 100.0)
+    let r = contract.RenderScene {}
+    d.put(4, 2, 2, mut r)
+    assert r.dents.len() == 2 && r.dents[0].instance == 2 && r.dents[1].instance == 3
+    assert near(r.dents[0].pos, math.Vec3.new(0.0, 0.5, -2.0), 1.0e-3) && near(r.dents[0].dir, math.Vec3.new(0.0, 0.0, 1.0), 1.0e-3)
+    let was = r.dents[0].depth
+    d.hit(4, body, math.Vec3.new(8.0, 0.5, 5.0), math.Vec3.new(1.0, 0.0, 0.0), 30000.0)
+    assert d.count(4) == 1
+    r.dents.clear()
+    d.put(4, 0, 1, mut r)
+    assert r.dents[0].depth > was && r.dents[0].depth <= 0.35
+    for i in 0..40u32 { d.hit(4, body, math.Vec3.new(8.0 + i.to_f32() * 0.7, 0.5, 5.0), math.Vec3.X, 20000.0) }
+    assert d.count(4) == 8
+    d.repair(4)
+    assert d.count(4) == 0
+}
+
+test "tyre marks: ribbons begin, go on, end and wrap round" {
+    let t = Trails.new()
+    let r = contract.RenderScene {}
+    for i in 0..10u32 { t.roll(1, 0, math.Vec3.new(i.to_f32() * 0.5, 0.0, 0.0), math.Vec3.Z, 0.1, if i < 6 { 0.8 } else { 0.0 }) }
+    t.put(mut r)
+    // Six points and one that closes it with strength 0.
+    assert r.trails.len() == 7 && r.trails[6].strength == 0.0 && r.trails[0].trail == r.trails[6].trail
+    t.roll(1, 0, math.Vec3.new(9.0, 0.0, 0.0), math.Vec3.Z, 0.1, 0.8)
+    t.put(mut r)
+    assert r.trails[7].trail != r.trails[6].trail
+    for i in 0..5000u32 { t.roll(2, 1, math.Vec3.new(i.to_f32() * 0.5, 0.0, 9.0), math.Vec3.Z, 0.1, 0.8) }
+    t.put(mut r)
+    assert r.trails.len() == MAX_TRAIL && r.trails[0].strength == 0.0 && r.trails[2047].strength > 0.7
+    for i in 1..2048u64 { assert r.trails[i].pos.x > r.trails[i - 1].pos.x }
+}
+
+test "lamps, fades and wheels" {
+    let v = contract.VehicleView { lights: contract.LAMP_LOW | contract.LAMP_BRAKE | contract.LAMP_LEFT, dirt: 2.0 }
+    let f = vehicle_flags(v, true)
+    assert f & FLAG_HEAD != 0 && f & FLAG_BRAKE != 0 && f & FLAG_TURN_LEFT != 0 && f & FLAG_TURN_RIGHT == 0 && f >> DIRT_SHIFT & 15 == 15
+    assert vehicle_flags(v, false) & FLAG_TURN_LEFT == 0
+    assert fade_at(5.0, 10.0, 20.0) == 1.0 && fade_at(15.0, 10.0, 20.0) == 0.5 && fade_at(25.0, 10.0, 20.0) == 0.0
+    let r = contract.RenderScene {}
+    let w = contract.WheelView { load: 3000.0, slip: 0.6, surface: contract.SURF_SLAB }
+    let fast = math.Vec3.new(0.0, 0.0, -15.0)
+    assert wheel_effects(w, 0.3, fast, 0.0, false, mut r) > 0.7 && r.emitters.len() == 1 && r.emitters[0].kind == contract.EMIT_SMOKE
+    r.emitters.clear()
+    assert wheel_effects(w, 0.3, fast, 1.0, false, mut r) < 0.2 && r.emitters[0].kind == contract.EMIT_SPRAY
+    r.emitters.clear()
+    w.load = 0.0
+    assert wheel_effects(w, 0.3, fast, 1.0, true, mut r) == 0.0 && r.emitters.is_empty()
+}

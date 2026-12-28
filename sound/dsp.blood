@@ -1,0 +1,219 @@
+/// Small building blocks for the synthesis: noise, filters, ramps, delay reads.
+namespace sound
+
+pub const RATE: f32 = 48000.0
+/// Frames per block. Controls change once per block and ramp inside it.
+pub const BLOCK: u64 = 256
+priv const BLOCK_S: f32 = 0.005333333
+
+@derive(Copy)
+pub struct Rng { s: u32 = 0x9e3779b9 }
+
+/// White noise in -1..1.
+@inline @overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> f32 {
+    let x = r.s
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    r.s = x
+    x.to_i32().to_f32() * 4.656613e-10
+}
+
+@inline
+pub fn Rng.unit(mut r: Rng) -> f32 { r.next() * 0.5 + 0.5 }
+
+@overflow(wrap)
+priv fn seeded(n: u32) -> Rng { Rng { s: (n * 0x9e3779b1) ^ 0x5bd1e995 | 1 } }
+
+@inline
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 { audio.clamp_f32(x, lo, hi) }
+
+@inline
+priv fn unit(x: f32) -> f32 { audio.clamp_f32(x, 0.0, 1.0) }
+
+@inline
+priv fn mix2(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// 0 below `a`, 1 above `b`, straight between.
+@inline
+priv fn ramp01(x: f32, a: f32, b: f32) -> f32 { unit((x - a) / (b - a)) }
+
+@inline
+priv fn db(x: f32) -> f32 { audio.fast_exp2(x * 0.16609640) }
+
+priv fn to_db(x: f32) -> f32 { 8.6858896 * std.f32.ln(std.f32.max(x, 1.0e-9)) }
+
+/// Share of the way a one-pole follower moves in `dt` seconds when its half-life is `half`.
+priv fn follow(half: f32, dt: f32) -> f32 { 1.0 - audio.fast_exp2(-dt / half) }
+
+/// One-pole low-pass coefficient for a corner at `hz`.
+priv fn pole(hz: f32) -> f32 { 1.0 - audio.fast_exp(-6.2831853 * hz / RATE) }
+
+@derive(Copy)
+pub struct Lp { y: f32 = 0.0, a: f32 = 1.0 }
+
+@inline
+pub fn Lp.step(mut f: Lp, x: f32) -> f32 {
+    f.y += (x - f.y) * f.a
+    f.y
+}
+
+/// Trapezoidal state-variable filter. `step` leaves the band and low outputs in `bp` and `lp`.
+@derive(Copy)
+pub struct Svf {
+    s1: f32 = 0.0
+    s2: f32 = 0.0
+    k: f32 = 1.0
+    a1: f32 = 1.0
+    a2: f32 = 0.0
+    a3: f32 = 0.0
+    bp: f32 = 0.0
+    lp: f32 = 0.0
+}
+
+pub fn Svf.tune(mut f: Svf, hz: f32, q: f32, rate: f32) {
+    let w = 3.1415927 * clamp(hz, 10.0, rate * 0.42) / rate
+    let w2 = w * w
+    let g = w * (15.0 - w2) / (15.0 - 6.0 * w2)
+    f.k = 1.0 / q
+    f.a1 = 1.0 / (1.0 + g * (g + f.k))
+    f.a2 = g * f.a1
+    f.a3 = g * f.a2
+}
+
+priv fn svf(hz: f32, q: f32) -> Svf {
+    let f = Svf {}
+    f.tune(hz, q, RATE)
+    f
+}
+
+@inline
+pub fn Svf.step(mut f: Svf, x: f32) {
+    let v3 = x - f.s2
+    f.bp = f.a1 * f.s1 + f.a2 * v3
+    f.lp = f.s2 + f.a2 * f.s1 + f.a3 * v3
+    f.s1 = 2.0 * f.bp - f.s1
+    f.s2 = 2.0 * f.lp - f.s2
+}
+
+@inline
+pub fn Svf.low(mut f: Svf, x: f32) -> f32 {
+    f.step(x)
+    f.lp
+}
+
+/// Band output with unit gain at the centre.
+@inline
+pub fn Svf.band(mut f: Svf, x: f32) -> f32 {
+    f.step(x)
+    f.bp * f.k
+}
+
+@inline
+pub fn Svf.high(mut f: Svf, x: f32) -> f32 {
+    f.step(x)
+    x - f.k * f.bp - f.lp
+}
+
+/// Clears values too small to hear, which would otherwise run slowly.
+pub fn Svf.rest(mut f: Svf) {
+    f.s1 = audio.denorm_guard(f.s1)
+    f.s2 = audio.denorm_guard(f.s2)
+}
+
+/// A gain that reaches its target at the end of the block.
+@derive(Copy)
+pub struct Ramp { v: f32 = 0.0, d: f32 = 0.0 }
+
+pub fn Ramp.to(mut r: Ramp, target: f32) { r.d = (target - r.v) / 256.0 }
+
+@inline
+pub fn Ramp.next(mut r: Ramp) -> f32 {
+    r.v += r.d
+    r.v
+}
+
+@inline
+priv fn wrap(p: f32) -> f32 { if p >= 1.0 { p - 1.0 } else { p } }
+
+/// Sine of a phase in turns.
+@inline
+priv fn sin1(p: f32) -> f32 { audio.fast_sin01(p) }
+
+@inline
+priv fn soft(x: f32) -> f32 { audio.tanh7(x) }
+
+/// Linear read `d` samples behind `head` in a power-of-two ring.
+@inline
+priv fn tap(ring: [f32], head: u64, d: f32) -> f32 {
+    let n = d.to_u64()
+    let f = d - n.to_f32()
+    let mask = ring.len() - 1
+    let i = head + ring.len() - n
+    let a = ring[i & mask]
+    a + (ring[(i - 1) & mask] - a) * f
+}
+
+priv fn zeros(n: u64) -> Vec<f32> { Vec.filled(n, 0.0) }
+
+priv fn clear(mut x: Vec<f32>) { for v in mut x { v = 0.0 } }
+
+/// A stereo group of sources.
+pub struct Bus { l: Vec<f32>, r: Vec<f32> }
+
+priv fn bus() -> Bus { Bus { l: zeros(BLOCK), r: zeros(BLOCK) } }
+
+pub fn Bus.clear(mut b: Bus) {
+    clear(mut b.l)
+    clear(mut b.r)
+}
+
+/// Left, right and reverb-send gains of one source.
+@derive(Copy)
+pub struct Place3 { l: Ramp = Ramp {}, r: Ramp = Ramp {}, s: Ramp = Ramp {} }
+
+pub fn Place3.to(mut p: Place3, l: f32, r: f32, s: f32) {
+    p.l.to(l)
+    p.r.to(r)
+    p.s.to(s)
+}
+
+pub fn Place3.silent(p: Place3) -> bool {
+    p.l.v.abs() + p.r.v.abs() + p.s.v.abs() + (p.l.d.abs() + p.r.d.abs() + p.s.d.abs()) * 256.0 < 1.0e-6
+}
+
+/// Adds a mono block to the direct bus and the reverb send.
+priv fn place(src: [f32], mut p: Place3, mut dry: Bus, mut send: Vec<f32>) {
+    for i in 0..BLOCK {
+        let x = src[i]
+        dry.l[i] += x * p.l.next()
+        dry.r[i] += x * p.r.next()
+        send[i] += x * p.s.next()
+    }
+}
+
+test "filters pass what they should" {
+    let lo = svf(200.0, 0.7)
+    let hi = svf(200.0, 0.7)
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i in 0..4800u64 {
+        let x = sin1(audio.wrap01(i.to_f32() * 2000.0 / RATE))
+        a = std.f32.max(a, if i > 2400 { lo.low(x).abs() } else { lo.low(x) * 0.0 })
+        b = std.f32.max(b, if i > 2400 { hi.high(x).abs() } else { hi.high(x) * 0.0 })
+    }
+    assert a < 0.02 && b > 0.9 && b < 1.1
+}
+
+test "decibels and followers" {
+    assert (db(-6.0206) - 0.5).abs() < 0.001 && (to_db(10.0) - 20.0).abs() < 0.001
+    assert (follow(0.03, 0.03) - 0.5).abs() < 0.001
+}
+
+test "a ramp lands on its target" {
+    let r = Ramp { v: 1.0 }
+    r.to(0.25)
+    for _ in 0..BLOCK { let _ = r.next() }
+    assert (r.v - 0.25).abs() < 1.0e-4
+}

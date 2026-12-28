@@ -1,0 +1,158 @@
+/// The plain mesh of the city, collected while cooking and written as `shell.bin`, one part per 128 m tile.
+/// docs/formats.md gives the layout.
+namespace cook.city
+
+pub const SHELL_MAGIC: [u8; 4] = b"TSHL"
+
+@derive(Copy)
+pub struct Corner { pub p: math.Vec3, pub n: math.Vec3, pub u: f32 = 0.0, pub v: f32 = 0.0 }
+
+/// `tag` is the material in the top 8 bits and an index in the rest: a facade for walls, a volume for roofs.
+@derive(Copy)
+pub struct Face { pub a: u32, pub b: u32, pub c: u32, pub tag: u32, pub tile: u32 }
+
+/// A vertex as it is stored, to find equal ones.
+@derive(Eq, Copy, Hash)
+priv struct Packed { xy: u32, z: u32, n: u32, u: u32, v: u32 }
+
+pub struct Shell { pub corners: Vec<Corner> = [], pub faces: Vec<Face> = [] }
+
+const NO_ID: u32 = 0xff_ffff
+
+pub fn tile_of(x: f32, z: f32) -> u32 {
+    let c = std.f32.clamp((x - world.MIN_X) / 128.0, 0.0, 24.0).to_u32()
+    let r = std.f32.clamp((z - world.MIN_Z) / 128.0, 0.0, 20.0).to_u32()
+    r * world.TILE_COLS + c
+}
+
+priv fn tag(mat: u8, id: u32) -> u32 { (mat.to_u32() << 24) | (id & NO_ID) }
+
+pub fn Shell.corner(mut s: Shell, c: Corner) -> u32 {
+    s.corners.push(c)
+    s.corners.len().to_u32() - 1
+}
+
+pub fn Shell.face(mut s: Shell, a: u32, b: u32, c: u32, tag: u32, tile: u32) { s.faces.push(Face { a, b, c, tag, tile }) }
+
+/// A flat quad `a b c d`, counter-clockwise seen from the side `n` points to. `u` runs from `a` to `b`, `v` is height.
+pub fn Shell.quad(mut s: Shell, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, n: math.Vec3, u0: f32, u1: f32, v: [f32; 4], tag: u32, tile: u32) {
+    let i = s.corner(Corner { p: a, n, u: u0, v: v[0] })
+    let _ = s.corner(Corner { p: b, n, u: u1, v: v[1] })
+    let _ = s.corner(Corner { p: c, n, u: u1, v: v[2] })
+    let _ = s.corner(Corner { p: d, n, u: u0, v: v[3] })
+    s.face(i, i + 1, i + 2, tag, tile)
+    s.face(i, i + 2, i + 3, tag, tile)
+}
+
+/// A vertical quad above the line `a`..`b` with the outside on its left. Heights at `a` and `b`, low then high.
+pub fn Shell.wall(mut s: Shell, a: math.Vec2, b: math.Vec2, la: f32, lb: f32, ha: f32, hb: f32, u0: f32, ground: f32, tag: u32, tile: u32) {
+    let d = b.sub(a)
+    let l = d.length()
+    if l < 1.0e-4 { return }
+    let n = math.Vec3 { x: d.y / l, y: 0.0, z: -d.x / l }
+    // From outside, with the outside on the left of a..b, `b` is on the left hand.
+    s.quad(at3(b, lb), at3(a, la), at3(a, ha), at3(b, hb), n, u0 + l, u0, [lb - ground, la - ground, ha - ground, hb - ground], tag, tile)
+}
+
+/// A level triangle at height `y`, given in the order in which it is counter-clockwise from the side it faces.
+/// A level triangle seen from above or from below, whichever way its corners run.
+pub fn Shell.flat(mut s: Shell, q: [math.Vec2; 3], y: f32, up: bool, tag: u32, tile: u32) {
+    let turn = (q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[2].x - q[0].x) * (q[1].y - q[0].y)
+    let p = if turn < 0.0 == up { q } else { [q[0], q[2], q[1]] }
+    let n = math.Vec3 { x: 0.0, y: if up { 1.0 } else { -1.0 }, z: 0.0 }
+    let i = s.corner(Corner { p: at3(p[0], y), n, u: p[0].x, v: p[0].y })
+    let _ = s.corner(Corner { p: at3(p[1], y), n, u: p[1].x, v: p[1].y })
+    let _ = s.corner(Corner { p: at3(p[2], y), n, u: p[2].x, v: p[2].y })
+    s.face(i, i + 1, i + 2, tag, tile)
+}
+
+pub fn at3(p: math.Vec2, y: f32) -> math.Vec3 { math.Vec3 { x: p.x, y, z: p.y } }
+
+priv fn oct(x: f32, y: f32, z: f32) -> (i16, i16) {
+    let k = 1.0 / (std.f32.abs(x) + std.f32.abs(y) + std.f32.abs(z))
+    let u = x * k
+    let v = z * k
+    if y < 0.0 {
+        let a = (1.0 - std.f32.abs(v)) * (if u < 0.0 { -1.0 } else { 1.0 })
+        v = (1.0 - std.f32.abs(u)) * (if v < 0.0 { -1.0 } else { 1.0 })
+        u = a
+    }
+    // Steps of 16 are 0.03 degrees: enough to look at, and coarse enough for a flat roof to share its corners.
+    (std.f32.round(u * 2047.0).to_i16() * 16, std.f32.round(v * 2047.0).to_i16() * 16)
+}
+
+priv fn snap(x: f32) -> u16 { std.f32.round(std.f32.clamp(x * 128.0, -32768.0, 32767.0)).to_i16().to_u16() }
+
+/// Bytes of shell.bin, and the largest number of triangles in one tile.
+pub fn Shell.write(s: Shell) -> (Vec<u8>, u32) {
+    let tiles = (world.TILE_COLS * world.TILE_ROWS).to_u64()
+    let at: Vec<u32> = Vec.filled(tiles + 1, 0)
+    for t in s.faces { at[t.tile.to_u64() + 1] += 1 }
+    let most: u32 = 0
+    for i in 0..tiles {
+        most = std.num.max(most, at[i + 1])
+        at[i + 1] += at[i]
+    }
+    let order: Vec<u32> = Vec.filled(s.faces.len(), 0)
+    let fill = at.clone()
+    for i in 0..s.faces.len() {
+        let t = s.faces[i].tile.to_u64()
+        order[fill[t].to_u64()] = i.to_u32()
+        fill[t] += 1
+    }
+    let head = std.bytes.Bytes.new()
+    let vtx = std.bytes.Bytes.with_capacity(s.corners.len() * 12)
+    let tri = std.bytes.Bytes.with_capacity(s.faces.len() * 16)
+    // Corners that come out as the same 20 bytes are one vertex.
+    let seen: Map<Packed, u32> = Map.new()
+    let vertices: u32 = 0
+    for t in 0..tiles {
+        let cx = world.MIN_X + 128.0 * (t % world.TILE_COLS.to_u64()).to_f32() + 64.0
+        let cz = world.MIN_Z + 128.0 * (t / world.TILE_COLS.to_u64()).to_f32() + 64.0
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        for k in at[t]..at[t + 1] {
+            let q = s.faces[order[k.to_u64()].to_u64()]
+            for i in [q.a, q.b, q.c] {
+                lo = std.f32.min(lo, s.corners[i.to_u64()].p.y)
+                hi = std.f32.max(hi, s.corners[i.to_u64()].p.y)
+            }
+        }
+        let cy = if lo < hi { std.f32.round((lo + hi) * 0.5) } else { 0.0 }
+        seen = Map.new()
+        let count: u32 = 0
+        for k in at[t]..at[t + 1] {
+            let q = s.faces[order[k.to_u64()].to_u64()]
+            for i in [q.a, q.b, q.c] {
+                let c = s.corners[i.to_u64()]
+                let n = oct(c.n.x, c.n.y, c.n.z)
+                let key = Packed {
+                    xy: snap(c.p.x - cx).to_u32() | (snap(c.p.y - cy).to_u32() << 16)
+                    z: snap(c.p.z - cz).to_u32()
+                    n: n.0.to_u16().to_u32() | (n.1.to_u16().to_u32() << 16)
+                    u: std.f32.to_bits(c.u)
+                    v: std.f32.to_bits(c.v)
+                }
+                if seen.lookup(key) is .Some(v) { tri.push_u32_le(v) } else {
+                    seen.insert(key, count)
+                    tri.push_u32_le(count)
+                    for x in [key.xy, key.z, key.n, key.u, key.v] { vtx.push_u32_le(x) }
+                    count += 1
+                }
+            }
+            tri.push_u32_le(q.tag)
+        }
+        for x in [cx, cy, cz] { head.push_u32_le(std.f32.to_bits(x)) }
+        head.push_u32_le(vertices)
+        head.push_u32_le(count)
+        head.push_u32_le(at[t])
+        head.push_u32_le(at[t + 1] - at[t])
+        head.push_u32_le(0)
+        vertices += count
+    }
+    let w = contract.pak.Writer.new()
+    w.add(1, 32, head)
+    w.add(2, 20, vtx)
+    w.add(3, 16, tri)
+    (contract.pak.Writer.finish(move w, SHELL_MAGIC, 1, 0), most)
+}

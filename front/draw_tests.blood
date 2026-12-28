@@ -1,0 +1,34 @@
+namespace front
+
+test "text colours keep their contrast on the plate" {
+    assert contrast(CALCE, NOTTE) > 16.0 && contrast(PIETRA, NOTTE) > 10.0
+    for c in [MOLASSA, TORET_LIGHT, MATTONE, PO] { assert contrast(c, NOTTE) > 7.0 }
+    for i in 0..4i16 {
+        let p = palette(i)
+        for c in [p.accent, p.good, p.bad, p.info] { assert contrast(c, NOTTE) > 7.0 }
+    }
+    assert contrast(CALCE, TORET) > 4.5
+}
+
+test "the easing curve starts and ends still and never turns back" {
+    assert ease(0.0) < 0.001 && ease(1.0) > 0.999
+    let last: f32 = 0.0
+    for i in 1..=50u32 {
+        let y = ease(i.to_f32() / 50.0)
+        assert y >= last && y <= 1.0
+        last = y
+    }
+}
+
+test "a spring reaches half way in one half-life at any step and never overshoots" {
+    for steps in [1u32, 7, 60] {
+        let s = Spring {}
+        for _ in 0..steps { s.to(1.0, 0.2, 0.2 / steps.to_f32()) }
+        assert (s.x - 0.5).abs() < 0.01
+        for _ in 0..200u32 {
+            s.to(1.0, 0.2, 0.016)
+            assert s.x <= 1.0001
+        }
+        assert s.x > 0.999
+    }
+}

@@ -1,0 +1,310 @@
+/// The Torino hill: ground, woods and houses from `tools/geo/hill.py`, and the three buildings one knows it by.
+namespace cook.mesh
+
+pub const HILL_PARTS: u64 = 4
+
+pub fn hill_name(i: u64) -> str { (["hill/grove", "hill/lone", "hill/house", "hill/block"][i]).clone() }
+
+pub fn hill_part(i: u64, d: u64) -> Build { if i == 0 { grove(9, 20.0, 41, d) } else if i == 1 { grove(3, 9.0, 57, d) } else if i == 2 { house(d) } else { flats(d) } }
+
+/// One crown: an egg from the undergrowth to the top, with lobes.
+priv fn Build.crown(mut b: Build, at: math.Vec3, r: f32, h: f32, seed: u32, d: u64) {
+    let (nu, nv): (u64, u64) = ([9u64, 7, 5, 4][d], [6u64, 4, 3, 2][d])
+    let k = b.part(M_GROVE)
+    let first = b.parts[k].positions.len().to_u32()
+    let (p0, p1, p2) = (unit(seed) * 6.28, unit(dice(seed, 1, 1)) * 6.28, unit(dice(seed, 2, 1)) * 6.28)
+    for j in 0..=nv {
+        let v = j.to_f32() / nv.to_f32()
+        let phi = -0.75 + v * (std.f32.HALF_PI + 0.75)
+        for i in 0..nu {
+            let a = (i.to_f32() + (j % 2).to_f32() * 0.5) * std.f32.TAU / nu.to_f32()
+            let e = ring(a).scale(phi.cos()).add(v3(0.0, phi.sin(), 0.0))
+            let bump = 1.0 + 0.13 * (e.x * 3.7 + p0).sin() + 0.13 * (e.z * 4.1 + p1).sin() + 0.09 * (e.y * 5.3 + p2 + e.x * 2.0).sin()
+            let q = v3(e.x * r * bump, h * 0.56 + e.y * h * 0.44 * (0.5 + 0.5 * bump), e.z * r * bump)
+            let n = v3(e.x / r + 0.09 * (e.x * 3.7 + p0).cos(), e.y / (h * 0.44) + 0.02, e.z / r + 0.09 * (e.z * 4.1 + p1).cos()).normalize_or_zero()
+            b.vertex(k, at.add(q), n, v2(a * r, -q.y))
+        }
+    }
+    let w = nu.to_u32()
+    for j in 0..nv.to_u32() { for i in 0..w {
+        let (a, c) = (first + j * w + i, first + j * w + (i + 1) % w)
+        // Rows are turned by half a step against each other.
+        let last = j + 1 == nv.to_u32()
+        if j % 2 == 0 { b.tri(k, a, c, a + w); if !last { b.tri(k, c, c + w, a + w) } } else { b.tri(k, a, c, c + w); if !last { b.tri(k, a, c + w, a + w) } }
+    } }
+}
+
+/// `n` crowns on a square of `wide` metres, close enough to hide the ground.
+priv fn grove(n: u32, wide: f32, seed: u32, d: u64) -> Build {
+    let b = Build {}
+    let side: u32 = if n > 4 { 3 } else { 2 }
+    for i in 0..n {
+        let h = dice(seed, i, 3)
+        let cell = wide / side.to_f32()
+        let x = -wide * 0.5 + cell * ((i % side).to_f32() + 0.5 + 0.35 * (unit(h) - 0.5))
+        let z = -wide * 0.5 + cell * ((i / side).to_f32() + 0.5 + 0.35 * (unit(h >> 8) - 0.5))
+        b.crown(v3(x, 0.0, z), cell * (0.62 + 0.2 * unit(h >> 4)), 10.5 + 5.5 * unit(h >> 12), h, d)
+    }
+    b
+}
+
+/// A villa of two floors, 12 by 9 m and 7 m to the eaves. Scaled to the size of each.
+priv fn house(d: u64) -> Build {
+    let b = Build {}
+    let (w, h, dp): (f32, f32, f32) = (12.0, 7.0, 9.0)
+    b.cuboid(M_VILLA, v3(-w * 0.5, 0.0, -dp * 0.5), v3(w * 0.5, h, dp * 0.5), F_TOP | F_BOTTOM)
+    let (ex, ez, r) = (w * 0.5 + 0.55, dp * 0.5 + 0.55, w * 0.5 - dp * 0.42)
+    let (y, top) = (h - 0.05, h + 2.3)
+    b.quad(M_ROOF, v3(-ex, y, ez), v3(ex, y, ez), v3(r, top, 0.0), v3(-r, top, 0.0))
+    b.quad(M_ROOF, v3(ex, y, -ez), v3(-ex, y, -ez), v3(-r, top, 0.0), v3(r, top, 0.0))
+    b.face(M_ROOF, [v3(ex, y, ez), v3(ex, y, -ez), v3(r, top, 0.0)])
+    b.face(M_ROOF, [v3(-ex, y, -ez), v3(-ex, y, ez), v3(-r, top, 0.0)])
+    if d >= 3 { return b }
+    b.quad(M_TRIM, v3(-ex, y, -ez), v3(ex, y, -ez), v3(ex, y, ez), v3(-ex, y, ez))
+    if d < 2 { b.cuboid(M_VILLA, v3(1.2, top - 1.2, -0.8), v3(1.9, top + 0.7, -0.1), F_BOTTOM) }
+    b.openings(w, dp, 3, 2, 2, 3.3, 1.0, d)
+    b
+}
+
+/// A block of flats, 20 by 12 m and 20 m high.
+priv fn flats(d: u64) -> Build {
+    let b = Build {}
+    let (w, h, dp): (f32, f32, f32) = (20.0, 20.0, 12.0)
+    b.cuboid(M_VILLA, v3(-w * 0.5, 0.0, -dp * 0.5), v3(w * 0.5, h, dp * 0.5), F_BOTTOM)
+    if d < 3 {
+        b.cuboid(M_TRIM, v3(-w * 0.5 - 0.3, h - 0.1, -dp * 0.5 - 0.3), v3(w * 0.5 + 0.3, h + 0.25, dp * 0.5 + 0.3), 0)
+        b.cuboid(M_VILLA, v3(-3.0, h, -2.5), v3(2.0, h + 2.6, 2.5), F_BOTTOM)
+    }
+    b.openings(w, dp, 5, 3, 6, 3.2, 1.1, d)
+    b
+}
+
+/// Rows of windows with shutters on all four sides, a little proud of the wall. From afar that is all one sees.
+priv fn Build.openings(mut b: Build, w: f32, dp: f32, nx: u64, nz: u64, floors: u64, step: f32, sill: f32, d: u64) {
+    for s in 0..4u64 {
+        let flat = s % 2 == 0
+        let (long, out, n) = if flat { (w, dp * 0.5, nx) } else { (dp, w * 0.5, nz) }
+        b.xf = turn_to(0.0, 0.0, 0.0, s.to_f32() * std.f32.HALF_PI).mul(move_to(0.0, 0.0, out))
+        for i in 0..n { for f in 0..floors {
+            let (x, y) = (long * ((i.to_f32() + 0.5) / n.to_f32() - 0.5), sill + step * f.to_f32())
+            if d < 3 { b.quad(M_DARK, v3(x - 0.5, y, 0.03), v3(x + 0.5, y, 0.03), v3(x + 0.5, y + 1.6, 0.03), v3(x - 0.5, y + 1.6, 0.03)) }
+            if d < 2 { for k in [-1.0f32, 1.0] { b.quad(M_SHUTTER_GREEN, v3(x + k * 0.8 - 0.28, y, 0.05), v3(x + k * 0.8 + 0.28, y, 0.05), v3(x + k * 0.8 + 0.28, y + 1.6, 0.05), v3(x + k * 0.8 - 0.28, y + 1.6, 0.05)) } }
+        } }
+    }
+    b.xf = math.Transform.IDENTITY
+}
+
+/// Santa Maria del Monte on the knoll of the Cappuccini: a square church with an eight-sided drum, and the long convent beside it.
+pub fn cappuccini(d: u64) -> Build {
+    let b = Build {}
+    let m = M_PLASTER
+    let o = Order { wall: m, trim: M_TRIM, y0: -3.0, y1: 11.0, open: 0.9, sill: 7.5, spring: 10.4, post: 1, r: 0.55, ent: 1.1, out: 0.55, rows: 3 }
+    b.block(o, 19.0, 19.0, 3, 3, d)
+    // Its front looks over the river to the city.
+    b.xf = move_to(0.0, 0.0, 9.5)
+    b.cuboid(M_STONE, v3(-6.0, -3.0, 0.0), v3(6.0, 0.4, 3.4), F_BACK | F_BOTTOM)
+    for i in 0..4 { b.capital_column(M_TRIM, -4.8 + 3.2 * i.to_f32(), 1.0, 0.4, 9.8, 0.46, d) }
+    b.cuboid(M_TRIM, v3(-5.6, 9.8, 0.0), v3(5.6, 11.2, 1.7), F_BACK)
+    b.gable(m, M_TRIM, 11.2, 11.2, 1.7, 2.7, 0.5, d)
+    b.quad(M_ROOF, v3(6.0, 11.2, 1.7), v3(6.0, 11.2, -5.0), v3(0.0, 14.0, -5.0), v3(0.0, 14.0, 1.7))
+    b.quad(M_ROOF, v3(-6.0, 11.2, -5.0), v3(-6.0, 11.2, 1.7), v3(0.0, 14.0, 1.7), v3(0.0, 14.0, -5.0))
+    b.cuboid(M_SHOP_WOOD, v3(-1.2, 0.4, 0.05), v3(1.2, 5.0, 0.12), F_BACK)
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI / 8.0)
+    let q: u64 = 8
+    b.lathe(m, [v2(9.4, 11.0), v2(9.4, 11.8), v2(8.6, 12.0), v2(8.6, 20.0)], q, true)
+    b.lathe(M_TRIM, [v2(8.6, 19.2), v2(8.8, 19.3), v2(8.8, 19.9), v2(9.4, 20.4), v2(9.4, 20.8)], q, true)
+    b.lathe(M_ROOF, [v2(9.6, 20.75), v2(9.6, 20.9), v2(5.4, 24.4), v2(2.1, 26.6)], q, true)
+    b.lathe(m, [v2(1.9, 26.2), v2(1.9, 30.0)], q, true)
+    b.lathe(M_TRIM, [v2(1.9, 29.6), v2(2.3, 30.0), v2(2.3, 30.3)], q, true)
+    b.lathe(M_ZINC, [v2(2.4, 30.3), v2(1.6, 31.6), v2(0.4, 33.0), v2(0.0, 33.6)], q, true)
+    let half = (std.f32.PI / 8.0).cos()
+    if d < 3 { for i in 0..8 {
+        b.xf = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.TAU / 8.0).mul(move_to(0.0, 0.0, 8.6 * half))
+        let hole = Hole { x0: -0.95, x1: 0.95, y0: 13.6, spring: 16.6, rise: 0.95 }
+        let c: Vec<math.Vec2> = [v2(-0.95, 13.6), v2(0.95, 13.6)]
+        for p in hole.curve(8) { c.push(p) }
+        b.plate(M_GLASS, c, 0.03)
+        b.surround(M_TRIM, hole, 0.0, 8, band(0.3, 0.14))
+        for s in [-1.0f32, 1.0] { b.cuboid(M_TRIM, v3(s * 3.0 - 0.36, 12.0, 0.0), v3(s * 3.0 + 0.36, 19.3, 0.16), F_BACK) }
+        b.xf = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.TAU / 8.0).mul(move_to(0.0, 0.0, 1.9 * half))
+        b.cuboid(M_DARK, v3(-0.4, 27.0, 0.0), v3(0.4, 29.2, 0.03), F_BACK)
+    } }
+    b.xf = math.Transform.IDENTITY
+    b.cross(33.4, 2.6)
+    // The convent, four storeys of small windows over the slope, and a square bell tower.
+    let c = Order { wall: m, trim: M_TRIM, y0: -5.0, y1: 3.6, open: 0.5, sill: 5.8, spring: 7.2, round: false, post: 0, ent: 0.3, out: 0.15, rows: 2 }
+    let wings: [[f32; 4]; 5] = [[33.6, 14.7, 47.0, 12.0], [33.6, -20.3, 47.0, 12.0], [16.1, -2.8, 12.0, 23.0], [51.1, -2.8, 12.0, 23.0], [39.0, 28.0, 33.0, 14.6]]
+    for g in wings {
+        let (cx, cz, w, dp) = (g[0], g[1], g[2], g[3])
+        b.xf = move_to(cx, 0.0, cz)
+        let (nx, nz) = ((w / 3.3).to_u64(), (dp / 3.3).to_u64())
+        b.block(c, w, dp, nx, nz, std.num.min(d + 1, 3))
+        b.block(Order { y0: 3.6, y1: 6.9, sill: 1.0, spring: 2.5, ..c }, w, dp, nx, nz, std.num.min(d + 1, 3))
+        b.block(Order { y0: 6.9, y1: 10.2, sill: 0.9, spring: 2.3, ent: 0.6, out: 0.4, ..c }, w, dp, nx, nz, std.num.min(d + 1, 3))
+        let (ex, ez) = (w * 0.5 + 0.7, dp * 0.5 + 0.7)
+        let (rx, rz) = if w > dp { (ex - ez, 0.0f32) } else { (0.0f32, ez - ex) }
+        let t: f32 = 13.4
+        b.quad(M_ROOF, v3(-ex, 10.2, ez), v3(ex, 10.2, ez), v3(rx, t, rz), v3(-rx, t, rz))
+        b.quad(M_ROOF, v3(ex, 10.2, -ez), v3(-ex, 10.2, -ez), v3(-rx, t, -rz), v3(rx, t, -rz))
+        b.quad(M_ROOF, v3(ex, 10.2, ez), v3(ex, 10.2, -ez), v3(rx, t, -rz), v3(rx, t, rz))
+        b.quad(M_ROOF, v3(-ex, 10.2, -ez), v3(-ex, 10.2, ez), v3(-rx, t, rz), v3(-rx, t, -rz))
+    }
+    b.xf = move_to(7.0, 0.0, -13.5)
+    b.block(Order { y0: -3.0, y1: 17.0, open: 0.0, post: 1, r: 0.4, ..c }, 4.6, 4.6, 1, 1, d)
+    b.block(Order { y0: 17.0, y1: 22.0, open: 0.7, sill: 0.9, spring: 2.8, round: true, post: 1, r: 0.4, glass: M_DARK, ent: 0.7, out: 0.4, rows: 1, ..c }, 4.4, 4.4, 1, 1, d)
+    b.lathe(M_ROOF, [v2(3.6, 22.0), v2(0.0, 25.0)], 4, true)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// The basilica of Superga: a round church 20 m wide inside, its dome 75 m high, a deep porch before it and two bell towers beside it.
+pub fn superga(d: u64) -> Build {
+    let b = Build {}
+    let (m, s) = (M_PLASTER, M_TRIM)
+    // Terrace.
+    b.cuboid(M_QUAY, v3(-36.0, -22.0, -96.0), v3(36.0, 0.0, 40.0), F_BOTTOM)
+    b.xf = move_to(0.0, 0.0, 0.0)
+    let q = segments(48, d)
+    b.lathe(m, [v2(17.6, 0.0), v2(17.6, 1.5), v2(17.0, 1.7), v2(17.0, 19.0)], q, false)
+    b.lathe(s, [v2(17.0, 18.0), v2(17.3, 18.2), v2(17.3, 19.4), v2(18.2, 20.4), v2(18.2, 21.0), v2(14.0, 21.6)], q, false)
+    b.balustrade_ring(s, 17.6, 21.0, d)
+    b.lathe(m, [v2(12.6, 21.0), v2(12.6, 23.0), v2(12.0, 23.2), v2(12.0, 37.0)], q, false)
+    for i in 0..8u32 {
+        let a = i.to_f32() * std.f32.TAU / 8.0
+        b.xf = turn_to(0.0, 0.0, 0.0, a).mul(move_to(0.0, 0.0, 12.0))
+        let hole = Hole { x0: -1.5, x1: 1.5, y0: 25.6, spring: 32.0, rise: 1.5 }
+        let c: Vec<math.Vec2> = [v2(-1.5, 25.6), v2(1.5, 25.6)]
+        for p in hole.curve(8) { c.push(p) }
+        b.plate(M_GLASS, c, 0.05)
+        if d < 3 { b.surround(s, hole, 0.0, 8, band(0.45, 0.3)) }
+        b.xf = turn_to(0.0, 0.0, 0.0, a + std.f32.PI / 8.0)
+        for k in [-1.0f32, 1.0] { b.capital_column(s, k * 1.25, 12.5, 23.2, 34.6, 0.62, std.num.min(d + 1, 3)) }
+    }
+    b.xf = math.Transform.IDENTITY
+    b.lathe(s, [v2(12.6, 34.4), v2(13.1, 34.6), v2(13.1, 35.6), v2(14.2, 36.6), v2(14.2, 37.2), v2(12.4, 37.6), v2(12.4, 39.6), v2(12.7, 39.8), v2(12.7, 40.2)], q, false)
+    let dome: Vec<math.Vec2> = []
+    for i in 0..=9 { let a = i.to_f32() / 9.0 * 1.36; dome.push(v2(12.3 * a.cos(), 40.2 + 15.4 * a.sin())) }
+    b.lathe(M_ZINC, dome, q, false)
+    if d < 3 { for i in 0..16 {
+        let e = ring((i.to_f32() + 0.5) * std.f32.TAU / 16.0)
+        b.tube(M_ZINC, [e.scale(p.x + 0.06).add(v3(0.0, p.y, 0.0)) for p in dome], [0.34, 0.3, 0.3, 0.28, 0.26, 0.24, 0.22, 0.2, 0.18, 0.16], 5)
+    } }
+    b.lathe(m, [v2(3.2, 54.6), v2(3.2, 55.6), v2(2.3, 55.8), v2(2.3, 61.6), v2(2.9, 62.0), v2(2.9, 62.5)], 16, false)
+    if d < 3 { for i in 0..8 { b.xf = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.TAU / 8.0).mul(move_to(0.0, 0.0, 2.3)); b.cuboid(M_DARK, v3(-0.5, 56.6, -0.2), v3(0.5, 60.6, 0.02), F_BACK) }; b.xf = math.Transform.IDENTITY }
+    b.lathe(M_ZINC, [v2(3.0, 62.5), v2(2.2, 64.4), v2(0.9, 65.8), v2(0.5, 67.6), v2(0.0, 69.4)], 16, false)
+    b.cross(69.0, 4.0)
+    // The porch: four columns wide, three deep.
+    b.xf = move_to(0.0, 0.0, 15.0)
+    b.cuboid(M_STONE, v3(-11.4, -0.5, 0.0), v3(11.4, 1.5, 17.0), F_BOTTOM)
+    for i in 0..4 { let t = (i + 1).to_f32(); b.cuboid(M_STONE, v3(-9.0, -0.5, 17.0), v3(9.0, 1.5 - 0.35 * t, 17.0 + 0.5 * t), F_BOTTOM | F_BACK) }
+    for i in 0..4 { b.capital_column(s, -9.0 + 6.0 * i.to_f32(), 15.4, 1.5, 15.0, 0.8, std.num.min(d + 1, 3)) }
+    for k in [-1.0f32, 1.0] { for z in [10.4f32, 5.6] { b.capital_column(s, k * 9.0, z, 1.5, 15.0, 0.8, std.num.min(d + 1, 3)) } }
+    b.cuboid(m, v3(-10.2, 15.0, 0.0), v3(10.2, 17.8, 16.6), F_BACK)
+    b.sweep(s, [v3(-10.2, 18.0, 0.0), v3(-10.2, 18.0, 16.6), v3(10.2, 18.0, 16.6), v3(10.2, 18.0, 0.0)], false, math.Vec3.Y, entablature(2.8, 1.0, d))
+    b.gable(m, s, 20.4, 18.1, 16.6, 4.4, 0.9, d)
+    b.quad(M_ROOF, v3(11.0, 18.1, 16.6), v3(11.0, 18.1, -2.0), v3(0.0, 22.6, -2.0), v3(0.0, 22.6, 16.6))
+    b.quad(M_ROOF, v3(-11.0, 18.1, -2.0), v3(-11.0, 18.1, 16.6), v3(0.0, 22.6, 16.6), v3(0.0, 22.6, -2.0))
+    // Wings with a bell tower each.
+    let o = Order { wall: m, trim: s, y0: 0.0, y1: 18.8, open: 1.0, sill: 3.0, spring: 8.0, post: 1, r: 0.6, ent: 1.4, out: 0.6, rows: 4 }
+    for k in [-1.0f32, 1.0] {
+        b.xf = move_to(k * 23.0, 0.0, -6.0)
+        b.block(o, 14.0, 18.0, 2, 3, std.num.min(d + 1, 3))
+        b.xf = move_to(k * 24.0, 0.0, -3.0)
+        b.block(Order { y0: 18.8, y1: 26.0, open: 0.8, sill: 1.6, spring: 4.4, r: 0.4, ent: 0.9, out: 0.5, ..o }, 6.6, 6.6, 1, 1, std.num.min(d + 1, 3))
+        b.block(Order { y0: 26.0, y1: 36.0, open: 1.1, sill: 1.4, spring: 6.4, r: 0.45, ent: 1.2, out: 0.7, glass: M_DARK, rows: 1, ..o }, 6.0, 6.0, 1, 1, std.num.min(d + 1, 3))
+        b.xf = b.xf.mul(move_to(0.0, 36.0, 0.0))
+        b.lathe(M_ZINC, [v2(3.2, 0.0), v2(3.4, 1.4), v2(2.6, 3.4), v2(1.3, 4.4), v2(1.2, 6.2), v2(1.6, 6.5), v2(0.7, 8.6), v2(0.0, 11.0)], segments(16, d), false)
+        b.cross(10.6, 2.4)
+    }
+    // The monastery behind.
+    b.xf = move_to(0.0, 0.0, -57.0)
+    let c = Order { y1: 5.4, open: 0.7, sill: 1.3, spring: 3.6, round: false, post: 0, ent: 0.4, out: 0.2, rows: 2, ..o }
+    for i in 0..4 { b.block(Order { y0: 5.4 * i.to_f32(), y1: 5.4 * (i + 1).to_f32(), ..c }, 66.0, 72.0, 16, 18, 2) }
+    let (ex, ez, y, top): (f32, f32, f32, f32) = (33.8, 36.8, 21.7, 25.6)
+    let (ix, iz): (f32, f32) = (ex - 9.0, ez - 9.0)
+    for k in [-1.0f32, 1.0] {
+        // Four ridged wings round a court, seen from outside and from below only.
+        b.quad(M_ROOF, v3(-ex * k, y, ez * k), v3(ex * k, y, ez * k), v3(ix * k, top, iz * k), v3(-ix * k, top, iz * k))
+        b.quad(M_ROOF, v3(ex * k, y, ez * k), v3(ex * k, y, -ez * k), v3(ix * k, top, -iz * k), v3(ix * k, top, iz * k))
+    }
+    b.quad(M_ROOF, v3(-ix, top, iz), v3(ix, top, iz), v3(ix, top, -iz), v3(-ix, top, -iz))
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// A plain parapet round a roof.
+priv fn Build.balustrade_ring(mut b: Build, mat: u16, r: f32, y: f32, d: u64) { b.lathe(mat, [v2(r, y), v2(r, y + 1.4), v2(r - 0.4, y + 1.4), v2(r - 0.4, y)], segments(48, d), false) }
+
+/// Villa della Regina: a palace of three floors between two low wings, at the head of its garden above the Gran Madre.
+pub fn villa_regina(d: u64) -> Build {
+    let b = Build {}
+    let o = Order { wall: M_PLASTER, trim: M_TRIM, y0: -4.0, y1: 6.0, open: 0.8, sill: 5.0, spring: 7.6, post: 1, r: 0.4, ent: 0.5, out: 0.25, rows: 3 }
+    b.block(o, 30.0, 18.0, 7, 4, d)
+    b.block(Order { y0: 6.0, y1: 12.0, sill: 1.0, spring: 3.6, ..o }, 29.6, 17.6, 7, 4, d)
+    b.block(Order { y0: 12.0, y1: 15.6, sill: 0.8, spring: 2.0, round: false, ent: 0.9, out: 0.6, ..o }, 29.4, 17.4, 7, 4, d)
+    b.balustrade(M_TRIM, [v3(-14.6, 15.6, 8.6), v3(14.6, 15.6, 8.6), v3(14.6, 15.6, -8.6), v3(-14.6, 15.6, -8.6), v3(-14.6, 15.6, 8.6)], 1.1, std.num.min(d + 1, 3))
+    b.quad(M_ROOF, v3(-13.6, 15.7, 7.6), v3(13.6, 15.7, 7.6), v3(5.0, 19.0, 0.0), v3(-5.0, 19.0, 0.0))
+    b.quad(M_ROOF, v3(13.6, 15.7, -7.6), v3(-13.6, 15.7, -7.6), v3(-5.0, 19.0, 0.0), v3(5.0, 19.0, 0.0))
+    b.face(M_ROOF, [v3(13.6, 15.7, 7.6), v3(13.6, 15.7, -7.6), v3(5.0, 19.0, 0.0)])
+    b.face(M_ROOF, [v3(-13.6, 15.7, -7.6), v3(-13.6, 15.7, 7.6), v3(-5.0, 19.0, 0.0)])
+    for k in [-1.0f32, 1.0] { b.xf = move_to(k * 22.9, 0.0, 0.0); b.block(o, 16.0, 14.4, 4, 3, d); b.block(Order { y0: 6.0, y1: 12.0, sill: 1.0, spring: 3.6, ent: 0.8, out: 0.4, ..o }, 15.8, 14.2, 4, 3, d); b.quad(M_ROOF, v3(-8.4, 12.1, 7.4), v3(8.4, 12.1, 7.4), v3(8.4, 14.6, 0.0), v3(-8.4, 14.6, 0.0)); b.quad(M_ROOF, v3(8.4, 12.1, -7.4), v3(-8.4, 12.1, -7.4), v3(-8.4, 14.6, 0.0), v3(8.4, 14.6, 0.0)); b.xf = math.Transform.IDENTITY }
+    b
+}
+
+/// Adds the ground of the hill as meshes and its woods and houses as instances.
+pub fn Placer.hill(mut p: Placer, mut l: Library, file: [u8]) needs { Meshopt } fails { contract.pak.Bad } {
+    let t = contract.pak.open(file, b"THIL", 1)?
+    let tiles = t.section(file, 1, 32)?
+    let vs = t.section(file, 2, 24)?
+    let is = t.section(file, 3, 4)?
+    let mats: [u16; 5] = [M_HILL_GRASS, M_HILL_FLOOR, 72, M_GROVE, M_HILL_ROAD]
+    for i in 0..tiles.len() / 32 {
+        let q = i * 32
+        let (v0, nv, i0, ni) = (contract.pak.u32_at(tiles, q).to_u64(), contract.pak.u32_at(tiles, q + 4).to_u64(), contract.pak.u32_at(tiles, q + 8).to_u64(), contract.pak.u32_at(tiles, q + 12).to_u64())
+        let kind = contract.pak.u32_at(tiles, q + 16)
+        let m = RawMesh { material: mats[kind.to_u64()] }
+        let (lo, hi) = (p3(vs, v0 * 24), p3(vs, v0 * 24))
+        for k in v0..v0 + nv { let x = p3(vs, k * 24); lo = lo.min(x); hi = hi.max(x) }
+        // Whole metres, so that tiles share one grid; its 16 bits reach 512 m.
+        let base = v3(lo.x.floor(), lo.y.floor(), lo.z.floor())
+        let reach = hi.sub(base)
+        assert reach.x < 511.0 && reach.y < 511.0 && reach.z < 511.0
+        for k in v0..v0 + nv { let x = p3(vs, k * 24); m.positions.push(x.sub(base)); m.normals.push(p3(vs, k * 24 + 12)); m.uvs.push(v2(x.x, x.z)) }
+        for k in i0..i0 + ni { m.indices.push(contract.pak.u32_at(is, k * 4)) }
+        m.make_tangents()
+        let one = Model {}
+        one.parts.push(move m)
+        // Tiles share corners, so all use one step and none is simplified.
+        let mesh = l.geo.add("hill/ground/$i", pack_single(one, PackOptions { scale: 1.0 / 64.0 }), 0)
+        p.put(mesh, move_to(base.x, base.y, base.z), 0xffff_ffff, i.to_u32(), if kind == 3 { 0 } else { 1 })
+    }
+    let s = t.section(file, 4, 48)?
+    let trees: [str; 3] = ["tree/hackberry", "tree/lime", "tree/chestnut"]
+    for i in 0..s.len() / 48 {
+        let q = i * 48
+        let at = p3(s, q)
+        let (yaw, sx, sy, sz, gx, gz) = (f(s, q + 12), f(s, q + 16), f(s, q + 20), f(s, q + 24), f(s, q + 28), f(s, q + 32))
+        let (kind, seed) = (f(s, q + 36).to_u32(), dice(f(s, q + 40).to_u32(), i.to_u32(), 5))
+        if kind == 4 { p.put(l.mesh(trees[(seed % 3).to_u64()]), leaning(at, seed, sx, sy), leaf_tone(seed), seed, INST_SWAY); continue }
+        if kind > 4 {
+            let hull: [[u8; 3]; 5] = [[206, 212, 208], [92, 124, 140], [148, 54, 44], [70, 96, 78], [226, 220, 200]]
+            let c = hull[(seed % 5).to_u64()]
+            p.put(l.mesh(bank_name(kind.to_u64() - 5)), turn_to(at.x, at.y, at.z, yaw).mul(math.Transform.from_scale(v3(sx, sy, sz))), if kind == 9 { tint(c[0], c[1], c[2]) } else { 0xffff_ffff }, seed, 0)
+            continue
+        }
+        let hidden: u32 = if v2(at.x - 1100.0, at.z - 900.0).length() > 1500.0 { 1 } else { 0 }
+        if kind < 2 {
+            // Patches turn by quarters and lean with the slope, crowns staying upright.
+            let turn = turn_to(0.0, 0.0, 0.0, if kind == 0 { (seed >> 3 & 3).to_f32() * std.f32.HALF_PI } else { yaw }).mul(math.Transform.from_scale(v3(sx, sy, sz)))
+            let shear = math.Transform { x_axis: v3(1.0, gx, 0.0), y_axis: math.Vec3.Y, z_axis: v3(0.0, gz, 1.0), translation: at }
+            p.put(l.mesh(hill_name(kind.to_u64())), shear.mul(turn), leaf_tone(seed), seed, hidden)
+            continue
+        }
+        let size = if kind == 2 { v3(sx / 12.0, sy / 7.0, sz / 9.0) } else { v3(sx / 20.0, sy / 20.0, sz / 12.0) }
+        let paint: [[u8; 3]; 6] = [[226, 208, 166], [214, 178, 128], [232, 222, 198], [206, 150, 116], [222, 214, 204], [198, 176, 140]]
+        let c = paint[(seed % 6).to_u64()]
+        // A house is no wider than a palace: anything else is a fault of the file.
+        assert kind < 4 && size.x < 20.0 && size.z < 20.0
+        p.put(l.mesh(hill_name(kind.to_u64())), turn_to(at.x, at.y, at.z, yaw).mul(math.Transform.from_scale(size)), tint(c[0], c[1], c[2]), seed, hidden)
+    }
+}

@@ -1,0 +1,242 @@
+/// Model 8 and crash tests. The model runs the shipped `save_step` over a small file system that
+/// forgets what was not flushed; the crash tests run the shipped writer over `std.sys.SimFs`.
+namespace rules
+
+/// What a name holds: nothing, a torn file, the save before last, the last one, the new one.
+@derive(Eq, Copy, Hash)
+enum Held { Nothing, Torn, Older, Old, New }
+
+@derive(Eq, Copy)
+enum SaveFault { None, PlaceBeforeFlush, NoFlush, DropBackup }
+
+@derive(Copy)
+struct SaveModel { fault: SaveFault }
+
+/// `tmp_safe` means the bytes of the new file are on the disk. `moved` and `placed` are renames done
+/// but maybe not on the disk yet. `disk` is what a crash would find under tmp, json and bak.
+@derive(Eq, Copy, Hash)
+struct Disk { stage: SaveStage, tmp: Held, json: Held, bak: Held, tmp_safe: bool, named: bool, moved: bool, placed: bool, was: [Held; 2], crashed: bool, done: bool }
+
+@derive(Eq, Copy, Hash)
+enum DiskAct {
+    Next
+    Fail
+    /// Power fails: the bytes of an unflushed file may be torn, and each rename not flushed may be lost.
+    Crash(bool, bool, bool)
+}
+
+priv fn order(f: SaveFault, s: SaveStage) -> SaveStage {
+    match f {
+        .PlaceBeforeFlush => match s { .Write => .Backup, .Place => .Flush, .FlushName => .FlushPlace, _ => save_step(s, true) }
+        .NoFlush => if s is .Write { .FlushName } else { save_step(s, true) }
+        _ => save_step(s, true)
+    }
+}
+
+priv fn whole(h: Held) -> bool { h is .Older | .Old | .New }
+
+impl verify.Named<DiskAct> for SaveModel {
+    fn action_name(_m: Self, a: DiskAct) -> str { match a { .Next => "next", .Fail => "fails", .Crash(a, b, c) => "crash torn=$a backup_lost=$b place_lost=$c" } }
+}
+
+impl verify.Model<Disk, DiskAct> for SaveModel {
+    fn init(_m: Self, mut out: Vec<Disk>) {
+        // A first save, a normal slot, a slot whose json is damaged, and one hit between two renames.
+        for was in [[Held.Nothing, Held.Nothing], [Held.Old, Held.Nothing], [Held.Old, Held.Older], [Held.Torn, Held.Old], [Held.Nothing, Held.Old]] {
+            out.push(Disk { stage: .Idle, tmp: .Nothing, json: was[0], bak: was[1], tmp_safe: false, named: false, moved: false, placed: false, was, crashed: false, done: false })
+        }
+    }
+
+    fn actions(m: Self, s: Disk, mut out: Vec<DiskAct>) {
+        if s.crashed || s.stage is .Done | .Failed { return }
+        out.push(.Next)
+        out.push(.Fail)
+        for torn in [false, true] { for a in [false, true] { for b in [false, true] {
+            if (torn && s.tmp_safe) || (a && !s.moved) || (b && !s.placed) { continue }
+            out.push(.Crash(torn, a, b))
+        } } }
+    }
+
+    fn step(m: Self, s: Disk, a: DiskAct) -> Option<Disk> {
+        let n = s
+        match a {
+            .Next => {
+                n.stage = order(m.fault, s.stage)
+                match n.stage {
+                    .Write => {
+                        n.tmp = .New
+                        if m.fault is .DropBackup { n.bak = .Nothing }
+                    }
+                    .Flush => n.tmp_safe = true
+                    .FlushName => n.named = true
+                    .Backup => if s.json != .Nothing {
+                        n.bak = s.json
+                        n.json = .Nothing
+                        n.moved = true
+                    }
+                    .Place => {
+                        n.json = s.tmp
+                        n.tmp = .Nothing
+                        n.placed = true
+                    }
+                    .FlushPlace => {
+                        n.named = true
+                        n.moved = false
+                        n.placed = false
+                    }
+                    .Done => n.done = true
+                    _ => {}
+                }
+            }
+            .Fail => n.stage = save_step(s.stage, false)
+            .Crash(torn, no_backup, no_place) => {
+                let new: Held = if torn { .Torn } else { .New }
+                if n.tmp == .New { n.tmp = if s.named { new } else { .Torn } }
+                if n.json == .New { n.json = new }
+                if no_place {
+                    n.tmp = if s.named { new } else { .Nothing }
+                    n.json = .Nothing
+                }
+                if no_backup {
+                    n.bak = s.was[1]
+                    // The old name still points at the old file unless the new one took it.
+                    if n.json == .Nothing { n.json = s.was[0] }
+                }
+                n.crashed = true
+            }
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: Disk, mut broken: Vec<verify.FailureId>) {
+        let had = whole(s.was[0]) || whole(s.was[1])
+        let loads: Held = if whole(s.json) { s.json } else if whole(s.bak) { s.bak } else if whole(s.tmp) { s.tmp } else { .Nothing }
+        if had && loads == .Nothing { broken.push(verify.FailureId.invariant("save", .Custom("no whole save left"))) }
+        if had && loads == .Older && s.was[0] == .Old { broken.push(verify.FailureId.invariant("save", .Custom("fell back two saves"))) }
+        if s.json == .Torn && s.was[0] != .Torn { broken.push(verify.FailureId.invariant("save", .Custom("torn file under the real name"))) }
+        if s.done && loads != .New { broken.push(verify.FailureId.invariant("save", .Custom("done but not saved"))) }
+    }
+}
+
+@derive(Eq, Copy, Hash)
+enum DiskAt { End }
+
+@derive(Eq, Copy, Hash)
+enum DiskLaw { Next }
+
+impl verify.Temporal<Disk, DiskAct, DiskAt, DiskLaw> for SaveModel {
+    fn law(_m: Self, a: DiskAct) -> Option<DiskLaw> { if a is .Next { .Some(DiskLaw.Next) } else { .None } }
+    fn law_bit(_m: Self, _l: DiskLaw) -> u8 { 0 }
+    fn holds(_m: Self, _p: DiskAt, s: Disk) -> bool { s.crashed || s.stage is .Done | .Failed }
+    fn properties(_m: Self, mut props: Vec<verify.Property<DiskAt>>, mut fair: Vec<verify.Fairness<DiskLaw>>) {
+        props.push(.Eventually { pred: DiskAt.End })
+        fair.push(.Weak { law: DiskLaw.Next })
+    }
+}
+
+impl verify.Statechart for Disk {
+    fn chart_nodes() -> Vec<verify.ChartNode> {
+        [verify.ChartNode { id: n.clone(), label: n.clone(), mark: if n == "Idle" { verify.ChartMark.Initial } else { verify.ChartMark.Plain }, targets: [], via: "" }
+            for n in ["Idle", "Write", "Flush", "FlushName", "Backup", "Place", "FlushPlace", "Done", "Failed", "Crashed"]]
+    }
+    fn chart_id(s: Self) -> str {
+        if s.crashed { return "Crashed" }
+        match s.stage {
+            .Idle => "Idle", .Write => "Write", .Flush => "Flush", .FlushName => "FlushName", .Backup => "Backup", .Place => "Place"
+            .FlushPlace => "FlushPlace", .Done => "Done", .Failed => "Failed"
+        }
+    }
+}
+
+test "model 8: a whole save survives a crash or an error after any step, and the write ends" {
+    let m = SaveModel { fault: .None }
+    let sp = verify.spec<SaveModel, Disk, DiskAct>(m)
+    let found = sp.try_explore(.{ name: "save" })
+    found.verdict.assert_proved()
+    let chart = verify.Spec.render_statechart(m, "save", found)
+    assert chart.contains("PROVED") && !chart.contains("unreachable")
+    sp.liveness(sp.explore(.{ name: "save" }), .{ name: "save" })
+}
+
+test "model 8: planted faults are caught" {
+    let list: Vec<verify.BreakVerdict> = []
+    for f in [SaveFault.PlaceBeforeFlush, .NoFlush, .DropBackup] {
+        let sp = verify.spec<SaveModel, Disk, DiskAct>(SaveModel { fault: f })
+        let name: str = match f { .PlaceBeforeFlush => "rename before flush", .NoFlush => "no flush", _ => "delete backup first" }
+        list.push(verify.breaks(name, sp.try_explore(.{ name: "save" }).verdict, .{ op: .Some("save") }))
+    }
+    verify.assert_all_break(list)
+}
+
+priv fn sample(k: u32) -> Save {
+    let s = Save { money: 1000 + k * 37, car: (k % 4).to_u16(), done: k & 0xfff, x: 12.25 * k.to_f32(), z: -3.5, minute: 1000.5, metres: 123456.75, busts: k }
+    s.best[(k % 16).to_u64()] = Best { ticks: 5000 + k, medal: 2 }
+    s.cars[2] = CarOwned { owned: k % 2 == 0, paint: 3, paints: 0xff }
+    s
+}
+
+test "a save reads back as it was written" (seed: u64) {
+    let s = sample((seed * 7919 % 60_000).to_u32())
+    let text = std.bytes.of_str(s.to_json())
+    assert Save.from_json(text.view_of()) == .Some(s)
+}
+
+test "no single changed or missing byte is accepted as another save" {
+    let s = sample(77)
+    let text = std.bytes.of_str(s.to_json())
+    let r = std.rand.seeded(4)
+    for i in 0..text.len() {
+        let bad = text.clone()
+        bad[i] = bad[i] ^ (1 + r.below(127).to_u8())
+        if Save.from_json(bad.view_of()) is .Some(x) { assert x == s }
+        let cut = text.clone()
+        cut.truncate(i)
+        if Save.from_json(cut.view_of()) is .Some(x) { assert x == s }
+    }
+}
+
+/// Three saves; the power fails during file operation `at` of the last one. Returns which save loads.
+priv fn crash_during_save(at: u64, seed: u64) -> u32 needs { std.sim.Disk } {
+    let whole: bool = try {
+        provide { std.sys.SimFs } {
+            write_slot("/saves", 0, sample(1))?
+            write_slot("/saves", 0, sample(2))?
+        }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: at, space: 1_000_000 })
+        try { provide { std.sys.SimFs } { write_slot("/saves", 0, sample(3))? }
+            true
+        } catch { _ => false }
+    } catch { _ => false }
+    std.sim.Disk.crash(seed)
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    let got = provide { std.sys.SimFs } { load_slot("/saves", 0) }
+    let .Some(s) = got else { return 0 }
+    if whole { assert s == sample(3) }
+    for k in 1..4u32 { if s == sample(k) { return k } }
+    99
+}
+
+test "the writer survives a failure and a power cut at every operation" {
+    let seen: [u32; 4] = [0; 4]
+    for at in 0..24u64 {
+        for seed in 0..32u64 {
+            let k = provide { std.sim.SimDisk } { crash_during_save(at, seed) }
+            assert k == 2 || k == 3
+            seen[k.to_u64()] += 1
+        }
+    }
+    assert seen[2] > 50 && seen[3] > 50
+}
+
+test "slots are apart, can be erased, and an empty one loads nothing" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs } {
+            assert load_slot("/s", 0).is_none()
+            write_slot("/s", 0, sample(5))?
+            write_slot("/s", 2, sample(6))?
+            assert load_slot("/s", 0) == .Some(sample(5)) && load_slot("/s", 1).is_none() && load_slot("/s", 2) == .Some(sample(6))
+            erase_slot("/s", 0)?
+            assert load_slot("/s", 0).is_none() && load_slot("/s", 2).is_some()
+        }
+    }
+}

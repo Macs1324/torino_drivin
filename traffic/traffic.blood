@@ -1,0 +1,650 @@
+/// The whole of moving Torino around the player: one `step` per 120 Hz tick, and views of the result.
+namespace traffic
+
+/// Bumped when this package changes the meaning of its data.
+pub const REVISION: u32 = 1
+
+/// Cars exist inside this distance of the viewer.
+pub const RANGE: f32 = 420.0
+/// Beyond this, a car may appear even in view.
+pub const UNSEEN: f32 = 200.0
+/// Cars closer than this are drawn and driven in full detail.
+pub const NEAR: f32 = 120.0
+
+/// One tick. `obstacles[0]` should be the player. Events are appended to `ev`.
+pub fn step(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
+    t.tick = clock.tick
+    t.sirens = 0
+    for o in obstacles { if o.siren { t.sirens += 1 } }
+    fill_lists(mut t, net, obstacles)
+    settle_blocks(mut t, net)
+    if clock.tick % DECIDE == 0 { step_signals(mut t, net, clock.night) }
+    for j in 0..t.favours.len() {
+        let x = t.favours[j]
+        if x.who == NONE { continue }
+        let red = t.cars.why[x.who.to_u64()] == 1
+        if red && patient(t, x.who.to_u64()) {
+            t.favours[j].left = 10.0
+            continue
+        }
+        t.favours[j].left -= DT
+        // The room a bus waits for is not given away while it waits: somebody would fill it each time.
+        // Nor may anybody slip in before one who has stood for minutes, just as his turn is renewed.
+        let old = t.cars.still[x.who.to_u64()] > 90.0 && t.cars.still[x.who.to_u64()] < 300.0
+        if (x.full || old) && x.left <= 1.0 && patient(t, x.who.to_u64()) { t.favours[j].left = 10.0 }
+        if x.left <= 0.0 || red || t.cars.lane[x.who.to_u64()] == x.link { t.favours[j].who = NONE }
+    }
+    let n = t.cars.mode.len().to_u32()
+    let i = clock.tick % DECIDE
+    while i < n {
+        if t.cars.mode[i.to_u64()] != MODE_FREE { decide(mut t, net, i.to_u64(), obstacles, mut ev, clock) }
+        i += DECIDE
+    }
+    for k in 0..n.to_u64() {
+        if t.cars.mode[k] == MODE_FREE { continue }
+        advance(mut t, net, k)
+        if t.cars.kind[k] != LANE_TRAM { t.turn_body(net, k) }
+        if t.cars.mode[k] == MODE_FREE { continue }
+        t.cars.pitch[k] += (-t.cars.a[k] * 0.008 - t.cars.pitch[k]) * 5.0 * DT
+        t.cars.roll[k] += (std.f32.clamp(t.cars.v[k] * t.cars.v[k] * t.cars.bend[k] * 0.006, -0.05, 0.05) - t.cars.roll[k]) * 5.0 * DT
+    }
+    step_people(mut t, net, obstacles, clock, mut ev)
+    stock(mut t, net, f, obstacles, clock)
+    if clock.tick % 240 == 7 { return_trams(mut t, net, f) }
+    if clock.tick % 4 == 0 { stock_people(mut t, net, f, clock, false) }
+}
+
+/// Fill the streets behind the loading screen, when nobody is looking yet.
+pub fn populate(mut t: Traffic, net: Net, f: Focus, trams_per_line: u32) {
+    fill_lists(mut t, net, [])
+    stock_trams(mut t, net, trams_per_line)
+    fill_lists(mut t, net, [])
+    for _ in 0..t.max_cars * 12 {
+        if t.live + t.buses >= t.max_cars { break }
+        try_spawn(mut t, net, f, true)
+    }
+    for _ in 0..t.people.state.len() * 4 { stock_people(mut t, net, f, Clock {}, true) }
+}
+
+pub fn Traffic.live_cars(t: Traffic) -> u32 { t.live }
+
+/// Whether the viewer could see something the size of a car at `p`, buildings ignored.
+priv fn sees(f: Focus, p: math.Vec3) -> bool {
+    let dx = p.x - f.eye.x
+    let dz = p.z - f.eye.z
+    let d = (dx * dx + dz * dz).sqrt()
+    if d < 12.0 { return true }
+    let look = (f.look.x * f.look.x + f.look.z * f.look.z).sqrt()
+    if look < 0.01 { return true }
+    (dx * f.look.x + dz * f.look.z) / (d * look) > f.cos_half - 0.08
+}
+
+// ---- coming and going ---------------------------------------------------------------------------
+
+priv fn stock(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Clock) {
+    if t.max_cars == 0 { return }
+    // One row per tick is enough: a car needs seconds to drive out of range.
+    let i = (clock.tick % t.max_cars).to_u64()
+    if i == 0 {
+        t.jam = t.standing
+        t.standing = 0
+    }
+    if t.cars.mode[i] != MODE_FREE && t.cars.still[i] > 38.0 { t.standing += 1 }
+    // Nobody joins a jam: where more than one car in sixty stands long, fewer come.
+    let share = t.jam.to_f32() / std.f32.max(t.live.to_f32(), 12.0)
+    let ease = 1.0 - std.f32.clamp((share - 0.015) * 14.0, 0.0, 0.6)
+    let want = ((t.max_cars - t.buses).to_f32() * std.f32.clamp(clock.density, 0.0, 1.0)).to_u32()
+    let come = (want.to_f32() * ease).to_u32()
+    if t.cars.mode[i] != MODE_FREE && t.cars.kind[i] == LANE_CAR && t.cars.line[i] == NO_LINE {
+        let p = net.at(t.cars.lane[i], t.cars.s[i]).pos
+        let d = flat(p, f.pos)
+        let stuck = t.cars.still[i] > 45.0 && d > 40.0
+        let surplus = t.live > want && d > 90.0
+        if d > RANGE || ((stuck || surplus) && !sees(f, p)) { drop_car(mut t, i) }
+    }
+    if t.live < come { try_spawn(mut t, net, f, false) }
+    t.next_unpark -= DT
+    if t.next_unpark <= 0.0 {
+        t.next_unpark = 1.0
+        if t.live < come { leave_slot(mut t, net, f, obstacles) }
+    }
+}
+
+priv fn free_row(t: Traffic) -> u64 {
+    for i in 0..(t.max_cars - t.buses).to_u64() { if t.cars.mode[i] == MODE_FREE { return i } }
+    t.max_cars.to_u64()
+}
+
+priv fn set_row(mut t: Traffic, net: Net, i: u64, lane: u32, s: f32, v: f32, model: u16, paint: u16) {
+    let b = body_of(model)
+    let base = i * AHEAD.to_u64()
+    for k in 0..AHEAD.to_u64() {
+        t.cars.route[base + k] = NONE
+        t.cars.trail[base + k] = NONE
+    }
+    t.cars.kind[i] = net.lanes[lane.to_u64()].kind
+    t.cars.id[i] = ((t.cars.id[i] >> 16).wrapping_add(1) << 16) | i.to_u32()
+    t.cars.model[i] = model
+    t.cars.paint[i] = paint
+    t.cars.lane[i] = lane
+    t.cars.s[i] = s
+    t.cars.v[i] = v
+    t.cars.a[i] = 0.0
+    t.cars.len[i] = b.len
+    t.cars.temper[i] = random_temper(mut t.rng, model)
+    t.cars.permit[i] = model == MODEL_TAXI || net.lanes[lane.to_u64()].flags & LANE_PERMIT != 0
+    t.cars.react[i] = 0.0
+    t.cars.hush[i] = 3.0
+    t.cars.wish[i] = NONE
+    t.cars.line[i] = NO_LINE
+    t.cars.held[i] = 0
+    t.cars.lat0[i] = 0.0
+    t.cars.lat1[i] = 0.0
+    t.cars.turn_at[i] = 0.0
+    t.cars.turn_len[i] = 1.0
+    t.cars.odo[i] = 0.0
+    t.cars.leaving[i] = NONE
+    t.cars.wait[i] = 0.0
+    t.cars.still[i] = 0.0
+    t.cars.why[i] = 0
+    t.cars.timer[i] = 20.0 + t.rng.unit_f32() * 200.0
+    t.cars.slot[i] = NONE
+    t.cars.stop[i] = NONE
+    t.cars.lights[i] = 0
+    t.cars.pitch[i] = 0.0
+    t.cars.roll[i] = 0.0
+    t.cars.bend[i] = 0.0
+    t.cars.nose[i] = math.Vec3 {}
+    t.cars.mode[i] = MODE_DRIVE
+    put(mut t, lane, i.to_u32(), s, s - b.len, v)
+}
+
+/// Whether a new vehicle fits at `s` on `lane` without making anyone brake hard.
+priv fn fits(t: Traffic, net: Net, lane: u32, s: f32, len: f32, v: f32) -> bool {
+    let ahead = lead_on(t, net, NONE - 1, lane, -s, NO_LEAD)
+    let behind = chaser_on(t, net, NONE - 1, lane, s)
+    ahead.gap > 5.0 + v * 1.5 && behind.gap > len + 5.0 + behind.v * 2.0 + behind.v * behind.v / 5.0
+}
+
+priv fn try_spawn(mut t: Traffic, net: Net, f: Focus, anywhere: bool) {
+    let far = t.rng.below(5) < 3
+    let r = if anywhere { 15.0 + (RANGE - 60.0) * t.rng.unit_f32().sqrt() } else { if far { UNSEEN + 170.0 * t.rng.unit_f32() } else { 60.0 + 140.0 * t.rng.unit_f32() } }
+    let (sin, cos) = (t.rng.unit_f32() * 6.2831855).sin_cos()
+    let at = math.Vec3 { x: f.pos.x + r * cos, y: f.pos.y, z: f.pos.z + r * sin }
+    let hits = std.mem.take(mut t.hits)
+    net.near(at, 20.0, LANE_CAR, mut hits)
+    let h = if hits.is_empty() { Hit { lane: NONE, s: 0.0, dist: 0.0, side: 0.0 } } else { hits[t.rng.below(hits.len())] }
+    t.hits = hits
+    if h.lane == NONE { return }
+    let l = net.lanes[h.lane.to_u64()]
+    if l.flags & (LANE_LINK | LANE_NO_SPAWN | LANE_CLOSED) != 0 || l.crossed { return }
+    // A restricted street gets its cars from those who may be there.
+    let model = if l.flags & LANE_PERMIT != 0 { random_permit(mut t.rng) } else { random_model(mut t.rng) }
+    let b = body_of(model)
+    if h.s < b.len + 1.0 || h.s > l.len - 4.0 { return }
+    let p = net.at(h.lane, h.s).pos
+    let d = flat(p, f.pos)
+    if d < 12.0 || (!anywhere && d < UNSEEN && sees(f, p)) { return }
+    if d < NEAR && t.near_cars(net, f.pos) >= t.max_near { return }
+    let v = std.f32.min(l.speed * 0.9, (2.0 * 1.2 * std.f32.max(l.len - h.s - 3.0, 0.0)).sqrt())
+    if !fits(t, net, h.lane, h.s, b.len, v) { return }
+    let i = free_row(t)
+    if i == t.max_cars.to_u64() { return }
+    let paint = random_paint(mut t.rng, model)
+    set_row(mut t, net, i, h.lane, h.s, v, model, paint)
+    plan(mut t, net, i)
+    t.live += 1
+}
+
+/// Cars within `NEAR` of `p`.
+pub fn Traffic.near_cars(t: Traffic, net: Net, p: math.Vec3) -> u32 {
+    let n: u32 = 0
+    for i in 0..t.max_cars.to_u64() {
+        if t.cars.mode[i] != MODE_FREE && flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, p) < NEAR { n += 1 }
+    }
+    n
+}
+
+/// Some parking place in one of the squares around `p`, or a number too large.
+priv fn random_slot(mut t: Traffic, net: Net, p: math.Vec3) -> u64 {
+    let (x0, x1, z0, z1) = squares_near(net.slot_cells, p, 200.0)
+    if x1 < x0 { return net.slots.len() }
+    let x = x0 + t.rng.below((x1 - x0 + 1).to_u64()).to_u32()
+    let z = z0 + t.rng.below((z1 - z0 + 1).to_u64()).to_u32()
+    let c = (z * net.slot_cells.nx + x).to_u64()
+    let n = net.slot_cells.at[c + 1] - net.slot_cells.at[c]
+    if n == 0 { return net.slots.len() }
+    net.slot_cells.rows[(net.slot_cells.at[c] + t.rng.below(n.to_u64()).to_u32()).to_u64()].to_u64()
+}
+
+/// Let one parked car near the viewer drive off, if the street behind it is clear.
+priv fn leave_slot(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle]) {
+    if net.slots.len() < 2 { return }
+    for _ in 0..12u32 {
+        let k = random_slot(mut t, net, f.pos)
+        if k + 1 >= net.slots.len() { continue }
+        let q = net.slots[k]
+        if t.slots[k] != 1 || t.slots[k + 1] != 0 || net.slots[k + 1].lane != q.lane { continue }
+        let l = net.lanes[q.lane.to_u64()]
+        if l.len - q.s < 40.0 || flat(net.at(q.lane, q.s).pos, f.pos) > 300.0 { continue }
+        let look = t.slot_look[k]
+        let model = (look & 0xffff).to_u16()
+        let b = body_of(model)
+        let ahead = lead_on(t, net, NONE - 1, q.lane, -q.s, NO_LEAD)
+        let behind = chaser_on(t, net, NONE - 1, q.lane, q.s)
+        if ahead.gap < 14.0 || (behind.who != NONE && behind.gap < b.len + 10.0 + behind.v * 4.0) { continue }
+        // Somebody may stand beside it, too.
+        let shut = false
+        for o in obstacles { if flat(o.pos, net.slot_spots[k].pos) < 9.0 { shut = true } }
+        if shut { continue }
+        let i = free_row(t)
+        if i == t.max_cars.to_u64() { return }
+        // A car already parking here would show up as taken, so the row is ours.
+        set_row(mut t, net, i, q.lane, q.s, 0.0, model, (look >> 16).to_u16())
+        t.cars.mode[i] = MODE_PARK_OUT
+        t.cars.slot[i] = k.to_u32()
+        t.cars.lat0[i] = q.side
+        t.cars.turn_at[i] = -b.overhang + 0.3
+        t.cars.turn_len[i] = 10.0
+        t.slots[k] = 2
+        t.slots[k + 1] = 2
+        plan(mut t, net, i)
+        t.live += 1
+        return
+    }
+}
+
+/// Buses that each bus line keeps on the map.
+const BUSES_PER_LINE: u32 = 3
+
+/// The rows of the vehicles of line `n`, first and one past the last, when `per_line` trams run on each.
+priv fn rows_of(t: Traffic, net: Net, n: u64, per_line: u32) -> (u64, u64) {
+    let tram = t.max_cars.to_u64()
+    let bus = (t.max_cars - t.buses).to_u64()
+    for k in 0..n { if net.lines[k].bus { bus += BUSES_PER_LINE.to_u64() } else { tram += per_line.to_u64() } }
+    if net.lines[n].bus { (bus, std.num.min(bus + BUSES_PER_LINE.to_u64(), t.max_cars.to_u64())) } else { (tram, std.num.min(tram + per_line.to_u64(), t.cars.mode.len())) }
+}
+
+/// Each line starts with its own trams or buses, evenly spread.
+priv fn stock_trams(mut t: Traffic, net: Net, per_line: u32) {
+    for n in 0..net.lines.len() {
+        let line = net.lines[n]
+        let (row, end) = rows_of(t, net, n, per_line)
+        let all = if line.bus { BUSES_PER_LINE } else { per_line }
+        for k in 0..all {
+            if row >= end { break }
+            t.cars.line[row] = n.to_u16()
+            let start = k * line.count / all
+            for j in 0..line.count {
+                let lane = net.line_lanes[(line.at + (start + j) % line.count).to_u64()]
+                let l = net.lanes[lane.to_u64()]
+                let len = if line.bus { 12.0f32 } else { 28.0 }
+                if l.is_link() || l.len < len + 8.0 || !fits(t, net, lane, len + 2.0, len, 0.0) { continue }
+                set_service(mut t, net, row, n.to_u16(), lane, len + 2.0, if line.bus { MODEL_BUS } else { MODEL_TRAM + (n.to_u16() + k.to_u16()) % TRAM_MODELS })
+                break
+            }
+            row += 1
+        }
+    }
+}
+
+priv fn set_service(mut t: Traffic, net: Net, row: u64, line: u16, lane: u32, s: f32, model: u16) {
+    let bus = net.lines[line.to_u64()].bus
+    set_row(mut t, net, row, lane, s, 0.0, model, if bus { 0 } else { net.lines[line.to_u64()].number })
+    t.cars.line[row] = line
+    t.cars.permit[row] = true
+    plan(mut t, net, row)
+}
+
+/// A tram or bus that left the map comes back at the start of its line, once there is room for it.
+priv fn return_trams(mut t: Traffic, net: Net, f: Focus) {
+    for i in (t.max_cars - t.buses).to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] != MODE_FREE || t.cars.line[i] == NO_LINE { continue }
+        let n = t.cars.line[i]
+        let line = net.lines[n.to_u64()]
+        let len = if line.bus { 12.0f32 } else { 28.0 }
+        // The first lane long enough; lines begin with a few short pieces.
+        let lane = NONE
+        for k in 0..std.num.min(line.count, 8) {
+            let x = net.line_lanes[(line.at + k).to_u64()]
+            if !net.lanes[x.to_u64()].is_link() && net.lanes[x.to_u64()].len > len + 4.0 {
+                lane = x
+                break
+            }
+        }
+        if lane == NONE || !fits(t, net, lane, len + 2.0, len + 2.0, 0.0) { continue }
+        let p = net.at(lane, len * 0.5).pos
+        if flat(p, f.pos) < 250.0 && sees(f, p) { continue }
+        set_service(mut t, net, i, n, lane, len + 2.0, if line.bus { MODEL_BUS } else { t.cars.model[i] })
+        return
+    }
+}
+
+// ---- cars that hit something --------------------------------------------------------------------
+
+/// Bit in the id of a parked car; the rest is its parking place.
+pub const PARKED: u32 = 0x8000_0000
+
+/// A car taken off its lane, for the vehicle simulation to carry on with. `pose` as in `VehicleView`: on the
+/// ground, halfway between the axles.
+@derive(Copy)
+pub struct Loose { pub model: u16, pub paint: u16, pub pose: contract.Pose, pub vel: math.Vec3 }
+
+/// Hand car `id` over, moving or parked. From now on the caller must pass it as an obstacle. Trams and buses
+/// stay: they are too heavy to push.
+pub fn Traffic.detach(mut t: Traffic, net: Net, id: u32) -> Option<Loose> {
+    if id & PARKED != 0 {
+        let k = (id & ~PARKED).to_u64()
+        if k >= t.slots.len() || t.slots[k] != 1 { return .None }
+        t.slots[k] = 0
+        let model = (t.slot_look[k] & 0xffff).to_u16()
+        let at = parked_at(net, k, body_of(model))
+        return .Some(Loose { model, paint: (t.slot_look[k] >> 16).to_u16(), pose: contract.Pose { pos: at.pos, rot: facing(at.dir, 0.0, 0.0) }, vel: math.Vec3 {} })
+    }
+    let i = (id & 0xffff).to_u64()
+    if i >= (t.max_cars - t.buses).to_u64() || t.cars.mode[i] == MODE_FREE || t.cars.id[i] != id { return .None }
+    let at = t.axle_mid(net, i)
+    let out = Loose { model: t.cars.model[i], paint: t.cars.paint[i], pose: contract.Pose { pos: at.pos, rot: facing(at.dir, 0.0, 0.0) }, vel: at.dir.scale(t.cars.v[i]) }
+    drop_car(mut t, i)
+    .Some(out)
+}
+
+/// Put a car back on the nearest lane it lines up with. `None` when none is near enough or free.
+pub fn Traffic.attach(mut t: Traffic, net: Net, x: Loose) -> Option<u32> {
+    let b = body_of(x.model)
+    let dir = x.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+    let front = x.pose.pos.add(dir.scale(b.overhang + b.wheelbase * 0.5))
+    let hits = std.mem.take(mut t.hits)
+    let hit = net.nearest(front, 1.5, LANE_CAR, mut hits)
+    t.hits = hits
+    let .Some(h) = hit else { return .None }
+    let l = net.lanes[h.lane.to_u64()]
+    if l.is_link() || h.s < b.len + 1.0 || l.len - h.s < 20.0 || net.at(h.lane, h.s).dir.dot(dir) < 0.97 { return .None }
+    let v = std.f32.min(x.vel.length(), l.speed)
+    let i = free_row(t)
+    if i == t.max_cars.to_u64() || !fits(t, net, h.lane, h.s, b.len, v) { return .None }
+    set_row(mut t, net, i, h.lane, h.s, v, x.model, x.paint)
+    t.cars.lat0[i] = h.side
+    t.cars.turn_at[i] = -b.overhang
+    t.cars.turn_len[i] = 12.0
+    plan(mut t, net, i)
+    t.live += 1
+    .Some(t.cars.id[i])
+}
+
+// ---- views --------------------------------------------------------------------------------------
+
+/// The point of vehicle `i` that is `back` metres behind its front bumper, on its path.
+pub fn Traffic.point_at(t: Traffic, net: Net, i: u64, back: f32) -> Spot {
+    let s = t.cars.s[i] - back
+    let lane = t.cars.lane[i]
+    let base = i * BEHIND.to_u64()
+    for k in 0..BEHIND.to_u64() {
+        if s >= 0.0 { break }
+        let p = t.cars.trail[base + k]
+        if p == NONE { break }
+        lane = p
+        s += net.lanes[p.to_u64()].len
+    }
+    let p = net.at(lane, s)
+    let side = if t.cars.lat0[i] == 0.0 && t.cars.lat1[i] == 0.0 { 0.0 } else { aside(t, i, back) }
+    let l = net.lanes[lane.to_u64()]
+    if !l.is_link() && l.kind == LANE_CAR {
+        // Nobody keeps exactly to the middle, except where paths cross.
+        let edge = std.f32.clamp(std.f32.min(s, l.len - s) / 14.0, 0.0, 1.0)
+        side += t.cars.temper[i].keep * std.f32.max(1.0 - side.abs() / 1.5, 0.0) * edge * edge * (3.0 - 2.0 * edge)
+    }
+    // Round a corner the side turns with the lane and not at its points.
+    let d = if side != 0.0 && l.is_link() { net.at(lane, std.f32.max(s - 0.5, 0.0)).dir.add(net.at(lane, std.f32.min(s + 0.5, l.len)).dir).normalize_or_zero() } else { p.dir }
+    Spot { pos: math.Vec3 { x: p.pos.x - d.z * side, y: p.pos.y, z: p.pos.z + d.x * side }, dir: p.dir }
+}
+
+/// Centre and heading of a car's body, or of section `part` of a tram.
+pub fn Traffic.box_of(t: Traffic, net: Net, i: u64, part: u32) -> Spot {
+    let b = body_of(t.cars.model[i])
+    if t.cars.kind[i] == LANE_TRAM {
+        let each = b.len / TRAM_SECTIONS.to_f32()
+        let front = t.point_at(net, i, each * (part.to_f32() + 0.22)).pos
+        let rear = t.point_at(net, i, each * (part.to_f32() + 0.78)).pos
+        return Spot { pos: front.lerp(rear, 0.5), dir: front.sub(rear).normalize_or_zero() }
+    }
+    let front = t.point_at(net, i, b.overhang).pos
+    let dir = t.heading(net, i, b, front)
+    Spot { pos: front.add(dir.scale(b.overhang - b.len * 0.5)), dir }
+}
+
+/// The ground point halfway between a car's axles, and its heading.
+pub fn Traffic.axle_mid(t: Traffic, net: Net, i: u64) -> Spot {
+    let b = body_of(t.cars.model[i])
+    let front = t.point_at(net, i, b.overhang).pos
+    let dir = t.heading(net, i, b, front)
+    Spot { pos: front.sub(dir.scale(b.wheelbase * 0.5)), dir }
+}
+
+/// Where the body of car `i` points, whose front axle is at `front`.
+priv fn Traffic.heading(t: Traffic, net: Net, i: u64, b: Body, front: math.Vec3) -> math.Vec3 {
+    let d = t.cars.nose[i]
+    if d.x != 0.0 || d.z != 0.0 { d } else { front.sub(t.point_at(net, i, b.overhang + b.wheelbase).pos).normalize_or_zero() }
+}
+
+/// One tick of turning: along the line through both axles, except where a lane turns back on the spot and that line
+/// would spin round.
+priv fn Traffic.turn_body(mut t: Traffic, net: Net, i: u64) {
+    let b = body_of(t.cars.model[i])
+    let to = t.point_at(net, i, b.overhang).pos.sub(t.point_at(net, i, b.overhang + b.wheelbase).pos).normalize_or_zero()
+    let d = t.cars.nose[i]
+    let most = 0.45 * t.cars.v[i] * DT
+    let cross = d.x * to.z - d.z * to.x
+    let dot = d.x * to.x + d.z * to.z
+    if (d.x == 0.0 && d.z == 0.0) || (dot > 0.9 && cross.abs() <= most) {
+        t.cars.nose[i] = to
+        return
+    }
+    let (sin, cos) = (std.f32.copysign(most, cross)).sin_cos()
+    // The slope of the road at once, the rest in small steps.
+    let flat = (to.x * to.x + to.z * to.z).sqrt()
+    let n = math.Vec3 { x: d.x * cos - d.z * sin, y: 0.0, z: d.x * sin + d.z * cos }.normalize_or_zero()
+    t.cars.nose[i] = math.Vec3 { x: n.x * flat, y: to.y, z: n.z * flat }
+}
+
+priv fn parked_at(net: Net, k: u64, b: Body) -> Spot {
+    let p = net.slot_spots[k]
+    Spot { pos: p.pos.sub(p.dir.scale(b.overhang + b.wheelbase * 0.5)), dir: p.dir }
+}
+
+/// The rotation of a model that faces `dir`, with extra pitch (nose up) and roll (right side down).
+pub fn facing(dir: math.Vec3, pitch: f32, roll: f32) -> math.Quat {
+    let level = (dir.x * dir.x + dir.z * dir.z).sqrt()
+    let yaw = math.Quat.from_rotation_y(std.f32.atan2(-dir.x, -dir.z))
+    let q = yaw.mul(math.Quat.from_rotation_x(std.f32.atan2(dir.y, level) + pitch))
+    if roll == 0.0 { q } else { q.mul(math.Quat.from_rotation_z(-roll)) }
+}
+
+/// Every car on the road, buses included. Like the player's: `pose.pos` is on the ground halfway between the
+/// axles, wheel poses are the hubs in the world with spin and steering applied, `spin` is in rad/s.
+/// Indicators blink by themselves.
+pub fn Traffic.views(t: Traffic, net: Net, dark: bool, mut out: Vec<contract.VehicleView>) {
+    out.clear()
+    for i in 0..t.max_cars.to_u64() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        let b = body_of(t.cars.model[i])
+        let at = t.axle_mid(net, i)
+        let v = t.cars.v[i]
+        let lamps = t.cars.lights[i] | (if dark { contract.LAMP_LOW } else { 0 })
+        // Every relay ticks at its own pace.
+        if (t.tick + i.to_u32() * 37) % (78 + i.to_u32() % 17) >= 42 { lamps = lamps & ~(contract.LAMP_LEFT | contract.LAMP_RIGHT) }
+        let view = contract.VehicleView {
+            id: t.cars.id[i], model: t.cars.model[i], paint: t.cars.paint[i]
+            pose: contract.Pose { pos: at.pos, rot: facing(at.dir, t.cars.pitch[i], t.cars.roll[i]) }
+            vel: at.dir.scale(v), yaw_rate: -v * t.cars.bend[i]
+            rpm: 800.0 + (v * 240.0) % 2200.0, throttle: std.f32.clamp(t.cars.a[i] / b.accel, 0.0, 1.0), gear: 1 + (v / 6.0).to_i8()
+            lights: lamps
+        }
+        put_wheels(mut view, b, facing(at.dir, 0.0, 0.0), t.cars.odo[i], v, std.f32.clamp(b.wheelbase * t.cars.bend[i], -0.62, 0.62))
+        out.push(view)
+    }
+}
+
+/// Four hubs under a car on level wheels: front left, front right, rear left, rear right.
+priv fn put_wheels(mut view: contract.VehicleView, b: Body, level: math.Quat, odo: f32, v: f32, steer: f32) {
+    let turn = math.Quat.from_rotation_x(-((odo / b.radius) % 6.2831855))
+    for w in 0..4u64 {
+        let hub = math.Vec3 { x: (if w % 2 == 0 { -0.5f32 } else { 0.5 }) * b.track, y: b.radius, z: (if w < 2 { -0.5f32 } else { 0.5 }) * b.wheelbase }
+        let rot = if w < 2 { level.mul(math.Quat.from_rotation_y(-steer)) } else { level }
+        view.wheels[w] = contract.WheelView { pose: contract.Pose { pos: view.pose.pos.add(level.mul_vec3(hub)), rot: rot.mul(turn) }, spin: v / b.radius, load: 3000.0 }
+    }
+}
+
+/// Parked cars within `r` of `p`. Their ids have the top bit set and stay with the parking place.
+pub fn Traffic.parked_views(t: Traffic, net: Net, p: math.Vec3, r: f32, mut out: Vec<contract.VehicleView>) {
+    let (x0, x1, z0, z1) = squares_near(net.slot_cells, p, r)
+    for z in z0..z1 + 1 { for x in x0..x1 + 1 {
+        let c = (z * net.slot_cells.nx + x).to_u64()
+        for q in net.slot_cells.at[c]..net.slot_cells.at[c + 1] {
+            let k = net.slot_cells.rows[q.to_u64()].to_u64()
+            if t.slots[k] != 1 || flat(net.slot_spots[k].pos, p) > r { continue }
+            let model = (t.slot_look[k] & 0xffff).to_u16()
+            let b = body_of(model)
+            let at = parked_at(net, k, b)
+            let view = contract.VehicleView { id: PARKED | k.to_u32(), model, paint: (t.slot_look[k] >> 16).to_u16(), pose: contract.Pose { pos: at.pos, rot: facing(at.dir, 0.0, 0.0) } }
+            put_wheels(mut view, b, view.pose.rot, k.to_f32(), 0.0, if k % 7 == 0 { 0.3 } else { 0.0 })
+            out.push(view)
+        }
+    } }
+}
+
+/// One view per tram section, front section first. `phase` is 1.0 while the doors are open.
+pub fn Traffic.tram_views(t: Traffic, net: Net, mut out: Vec<contract.ActorView>) {
+    out.clear()
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        for part in 0..TRAM_SECTIONS {
+            let at = t.box_of(net, i, part)
+            out.push(contract.ActorView {
+                id: t.cars.id[i] | (part << 12), model: t.cars.model[i], clip: part.to_u16()
+                phase: if t.cars.mode[i] == MODE_DWELL && t.cars.timer[i] > 2.5 { 1.0 } else { 0.0 }
+                pose: contract.Pose { pos: at.pos, rot: facing(at.dir, 0.0, 0.0) }, vel: at.dir.scale(t.cars.v[i]), tint: t.cars.paint[i].to_u32()
+            })
+        }
+    }
+}
+
+/// People as actors. `clip` is a `CLIP_*`; `phase` runs 0 to 1 over the whole clip, for walks and runs over one
+/// cycle of the legs. The id changes when somebody else takes the row, so nobody is blended into a stranger.
+pub fn Traffic.people_views(t: Traffic, net: Net, mut out: Vec<contract.ActorView>) {
+    out.clear()
+    for i in 0..t.people.state.len() {
+        if t.people.state[i] == WALK_GONE { continue }
+        let f = t.people.face[i]
+        let d = math.Vec3 { x: -f.sin(), y: 0.0, z: -f.cos() }
+        out.push(contract.ActorView {
+            id: i.to_u32() | t.people.turn[i].to_u32() << 16, model: person_model(t.people.look[i]), clip: t.people.clip[i], phase: t.people.phase[i]
+            pose: contract.Pose { pos: t.person_at(net, i).pos, rot: math.Quat.from_rotation_y(f) }
+            vel: if t.people.state[i] == WALK_DODGE { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else { d.scale(t.people.v[i]) }, tint: t.people.look[i] >> 8
+        })
+    }
+}
+
+// ---- what the player does wrong -----------------------------------------------------------------
+
+/// Where the player drives, for the police, the speed cameras and the HUD.
+@derive(Copy)
+pub struct LaneFix {
+    pub lane: u32 = 0xffff_ffff
+    pub limit: f32 = 13.9
+    /// Cosine between the car and the lane: below -0.5 is the wrong way.
+    pub along: f32 = 1.0
+    pub closed: bool = false
+}
+
+/// The lane under `p` for a car heading `dir`. When lanes overlap, the best aligned one wins.
+pub fn Traffic.fix(mut t: Traffic, net: Net, p: math.Vec3, dir: math.Vec3) -> LaneFix {
+    let hits = std.mem.take(mut t.hits)
+    net.near(p, 2.5, LANE_CAR, mut hits)
+    let best = LaneFix {}
+    let score = -std.f32.INFINITY
+    for h in hits {
+        let l = net.lanes[h.lane.to_u64()]
+        let along = net.at(h.lane, h.s).dir.dot(dir)
+        if along - h.dist * 0.4 <= score { continue }
+        score = along - h.dist * 0.4
+        best = LaneFix { lane: h.lane, limit: l.speed, along, closed: l.flags & LANE_CLOSED != 0 }
+    }
+    t.hits = hits
+    best
+}
+
+/// Whether moving from `a` to `b` in one tick crossed a red stop line in the lane's direction.
+pub fn Traffic.ran_red(mut t: Traffic, net: Net, a: math.Vec3, b: math.Vec3) -> bool {
+    let hits = std.mem.take(mut t.hits)
+    net.near(b, 2.5, LANE_CAR, mut hits)
+    let red = false
+    for h in hits {
+        let l = net.lanes[h.lane.to_u64()]
+        if !l.is_link() || l.group == NONE || t.colours[l.group.to_u64()] != contract.SIG_RED { continue }
+        let q = net.at(h.lane, 0.0)
+        let before = (a.x - q.pos.x) * q.dir.x + (a.z - q.pos.z) * q.dir.z
+        let after = (b.x - q.pos.x) * q.dir.x + (b.z - q.pos.z) * q.dir.z
+        if before < 0.0 && after >= 0.0 { red = true }
+    }
+    t.hits = hits
+    red
+}
+
+/// Everything that drives within `r` metres of `p`, as boxes in motion: for whoever drives by other rules, like the
+/// police. A tram gives one box for every section. Adds to `out`.
+pub fn Traffic.boxes(t: Traffic, net: Net, p: math.Vec3, r: f32, mut out: Vec<Obstacle>) {
+    for i in 0..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        let b = body_of(t.cars.model[i])
+        if flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, p) > r + b.len { continue }
+        let tram = t.cars.kind[i] == LANE_TRAM
+        for k in 0..(if tram { TRAM_SECTIONS } else { 1u32 }) {
+            let q = t.box_of(net, i, k)
+            if flat(q.pos, p) > r { continue }
+            out.push(Obstacle { pos: q.pos, dir: q.dir, vel: q.dir.scale(t.cars.v[i]), half_len: if tram { b.len / TRAM_SECTIONS.to_f32() * 0.5 } else { b.len * 0.5 }, half_width: b.width * 0.5 })
+        }
+    }
+}
+
+/// The same for the parked cars, which seldom change.
+pub fn Traffic.parked_boxes(t: Traffic, net: Net, p: math.Vec3, r: f32, mut out: Vec<Obstacle>) {
+    for k in 0..net.slot_spots.len() {
+        if t.slots[k] != 1 || flat(net.slot_spots[k].pos, p) > r { continue }
+        let b = body_of((t.slot_look[k] & 0xffff).to_u16())
+        let q = net.slot_spots[k]
+        out.push(Obstacle { pos: q.pos.sub(q.dir.scale(b.len * 0.5)), dir: q.dir, half_len: b.len * 0.5, half_width: b.width * 0.5 })
+    }
+}
+
+/// The stop lines within `r` metres of `p` where the signal does not show green. Adds to `out`.
+pub fn Traffic.red_lines(mut t: Traffic, net: Net, p: math.Vec3, r: f32, mut out: Vec<Obstacle>) {
+    let hits = std.mem.take(mut t.hits)
+    net.near(p, r, LANE_CAR, mut hits)
+    for h in hits {
+        let l = net.lanes[h.lane.to_u64()]
+        if !l.is_link() || l.group == NONE { continue }
+        let c = t.colours[l.group.to_u64()]
+        if c != contract.SIG_RED && c != contract.SIG_YELLOW { continue }
+        let q = net.at(h.lane, 0.0)
+        if flat(q.pos, p) < r { out.push(Obstacle { pos: q.pos, dir: q.dir, half_len: 0.1, half_width: 1.2 }) }
+    }
+    t.hits = hits
+}
+
+/// A fingerprint of everything that moves, for replays.
+@overflow(wrap)
+pub fn Traffic.hash(t: Traffic) -> u64 {
+    let h: u64 = 0x9e37_79b9_7f4a_7c15
+    for i in 0..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        h = (h ^ (t.cars.s[i].to_bits().to_u64() << 32 | t.cars.v[i].to_bits().to_u64())) * 0xff51_afd7_ed55_8ccd
+        h = (h ^ (h >> 32) ^ (t.cars.lane[i].to_u64() << 32 | i)) * 0xff51_afd7_ed55_8ccd
+    }
+    for i in 0..t.people.state.len() {
+        h = (h ^ (t.people.s[i].to_bits().to_u64() << 32 | t.people.ox[i].to_bits().to_u64())) * 0xff51_afd7_ed55_8ccd
+        h = h ^ (h >> 32)
+    }
+    for c in t.colours { h = (h ^ c.to_u64()) * 0x100_0000_01b3 }
+    h
+}

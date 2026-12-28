@@ -1,0 +1,303 @@
+/// Reads the parts of glTF 2.0 the downloaded models use: `.glb`, or `.gltf` with one `.bin`.
+/// Everything is bounds-checked: these files come from strangers.
+namespace cook.asset
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GBuffer { uri: str = "", byte_length: u64 = 0 }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GView { buffer: u64 = 0, byte_offset: u64 = 0, byte_length: u64, byte_stride: u64 = 0 }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GAccessor { buffer_view: Option<u64>, byte_offset: u64 = 0, component_type: u32, count: u64, @std.Json(rename: "type") kind: str, normalized: bool = false }
+
+@derive(std.Json)
+struct GAttributes {
+    @std.Json(rename: "POSITION") position: Option<u64>
+    @std.Json(rename: "NORMAL") normal: Option<u64>
+    @std.Json(rename: "TANGENT") tangent: Option<u64>
+    @std.Json(rename: "TEXCOORD_0") uv: Option<u64>
+    @std.Json(rename: "JOINTS_0") joints: Option<u64>
+    @std.Json(rename: "WEIGHTS_0") weights: Option<u64>
+}
+
+@derive(std.Json)
+struct GPrimitive { attributes: GAttributes, indices: Option<u64>, material: Option<u64>, mode: u32 = 4 }
+
+@derive(std.Json)
+struct GMesh { name: str = "", primitives: Vec<GPrimitive> }
+
+@derive(std.Json)
+struct GNode {
+    name: str = ""
+    children: Vec<u64> = []
+    mesh: Option<u64>
+    skin: Option<u64>
+    matrix: Vec<f64> = []
+    translation: Vec<f64> = []
+    rotation: Vec<f64> = []
+    scale: Vec<f64> = []
+}
+
+@derive(std.Json)
+struct GScene { nodes: Vec<u64> = [] }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GPbr { base_color_factor: Vec<f64> = [1.0, 1.0, 1.0, 1.0], metallic_factor: f64 = 1.0, roughness_factor: f64 = 1.0 }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GMaterial { name: str = "", pbr_metallic_roughness: Option<GPbr>, alpha_mode: str = "OPAQUE", double_sided: bool = false }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GSkin { joints: Vec<u64>, inverse_bind_matrices: Option<u64> }
+
+@derive(std.Json)
+struct GTarget { node: Option<u64>, path: str }
+
+@derive(std.Json)
+struct GChannel { sampler: u64, target: GTarget }
+
+@derive(std.Json)
+struct GSampler { input: u64, output: u64, interpolation: str = "LINEAR" }
+
+@derive(std.Json)
+struct GAnimation { name: str = "", channels: Vec<GChannel>, samplers: Vec<GSampler> }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+struct GRoot {
+    scene: u64 = 0
+    scenes: Vec<GScene> = []
+    nodes: Vec<GNode> = []
+    meshes: Vec<GMesh> = []
+    materials: Vec<GMaterial> = []
+    accessors: Vec<GAccessor> = []
+    buffer_views: Vec<GView> = []
+    buffers: Vec<GBuffer> = []
+    skins: Vec<GSkin> = []
+    animations: Vec<GAnimation> = []
+}
+
+pub struct Glb { root: GRoot, bin: Vec<u8>, file: str }
+
+/// A node with its place in the scene. `parent` indexes the same list; roots have `NO_PARENT`.
+@derive(Copy)
+struct Placed { node: u64, parent: u64, world: math.Transform }
+
+const NO_PARENT: u64 = 0xffff_ffff
+
+pub fn Glb.parse(b: [u8], file: str) -> Glb fails { Broken, std.Malformed, std.json.Bad } {
+    let n = b.len()
+    if n < 28 || contract.pak.u32_at(b, 0) != 0x46546c67 || contract.pak.u32_at(b, 4) != 2 { fail Broken { why: "${file}: not a GLB 2 file" } }
+    let j = contract.pak.u32_at(b, 12).to_u64()
+    if contract.pak.u32_at(b, 16) != 0x4e4f534a || j > n - 28 { fail Broken { why: "${file}: bad JSON chunk" } }
+    let len = contract.pak.u32_at(b, 20 + j).to_u64()
+    if len > n - 28 - j { fail Broken { why: "${file}: short data chunk" } }
+    let root: GRoot = std.json.decode_bytes<GRoot>(b[20..20 + j])?
+    Glb { root, bin: b[28 + j..28 + j + len].to_vec(), file: file.clone() }
+}
+
+pub fn Glb.open(path: str) -> Glb needs { std.sys.Fs } fails { std.sys.IoError, Broken, std.Malformed, std.json.Bad } {
+    let b = std.sys.Fs.read(path)?
+    if !path.ends_with(".gltf") { return Glb.parse(b, path)? }
+    let root: GRoot = std.json.decode_bytes<GRoot>(b)?
+    if root.buffers.len() != 1 || root.buffers[0].uri.contains("/") { fail Broken { why: "${path}: one buffer beside the file, please" } }
+    let dir: Vec<str> = [p.clone() for p in path.split("/")]
+    let file = path.replace(dir[dir.len() - 1], root.buffers[0].uri)
+    Glb { bin: std.sys.Fs.read(file)?, root, file: path.clone() }
+}
+
+/// Accessor `at` as floats, `width` a row. Integers come out normalised when the file says so, else as they are.
+pub fn Glb.floats(g: Glb, at: u64, width: u64) -> Vec<f32> fails { Broken } {
+    if at >= g.root.accessors.len() { fail Broken { why: "${g.file}: accessor ${at}" } }
+    let a = g.root.accessors[at]
+    let have: u64 = if a.kind == "SCALAR" { 1 } else if a.kind == "VEC2" { 2 } else if a.kind == "VEC3" { 3 } else if a.kind == "VEC4" { 4 } else if a.kind == "MAT4" { 16 } else { 0 }
+    let size: u64 = if a.component_type == 5126 || a.component_type == 5125 { 4 } else if a.component_type == 5122 || a.component_type == 5123 { 2 } else { 1 }
+    let .Some(v) = a.buffer_view else { fail Broken { why: "${g.file}: sparse accessor" } }
+    if have != width || v >= g.root.buffer_views.len() { fail Broken { why: "${g.file}: accessor ${at} is ${a.kind}" } }
+    let w = g.root.buffer_views[v]
+    let step = if w.byte_stride == 0 { have * size } else { w.byte_stride }
+    let from = w.byte_offset + a.byte_offset
+    if a.count == 0 { return [] }
+    if a.count > 1 << 28 || step > 4096 || from > g.bin.len() || step * (a.count - 1) + have * size > g.bin.len() - from { fail Broken { why: "${g.file}: accessor ${at} runs past the data" } }
+    let out: Vec<f32> = Vec.with_capacity(a.count * have)
+    let b = g.bin.view_of()
+    for i in 0..a.count {
+        for k in 0..have {
+            let p = from + i * step + k * size
+            let c = a.component_type
+            let x: f32 = if c == 5126 { contract.pak.f32_at(b, p) } else if c == 5125 { contract.pak.u32_at(b, p).to_f32() } else if c == 5123 { contract.pak.u16_at(b, p).to_f32() } else if c == 5122 { contract.pak.i16_at(b, p).to_f32() } else if c == 5121 { b[p].to_f32() } else { b[p].to_i8().to_f32() }
+            let d: f32 = if !a.normalized { 1.0 } else if c == 5123 { 65535.0 } else if c == 5122 { 32767.0 } else if c == 5121 { 255.0 } else if c == 5120 { 127.0 } else { 1.0 }
+            if !std.f32.is_finite(x) { fail Broken { why: "${g.file}: accessor ${at} holds a bad number" } }
+            out.push(x / d)
+        }
+    }
+    out
+}
+
+/// Accessor `at` as whole numbers.
+pub fn Glb.indices(g: Glb, at: u64) -> Vec<u32> fails { Broken } {
+    // Indices stay under 2^24 in every model here, so floats hold them exactly.
+    let out: Vec<u32> = Vec.new()
+    for x in g.floats(at, 1)? {
+        if x >= 16777216.0 { fail Broken { why: "${g.file}: index too large" } }
+        out.push(x.to_u32())
+    }
+    out
+}
+
+priv fn vec3_of(v: Vec<f64>, other: math.Vec3) -> math.Vec3 { if v.len() == 3 { math.Vec3.new(v[0].to_f32(), v[1].to_f32(), v[2].to_f32()) } else { other } }
+
+@inline
+priv fn row3(v: [f32], at: u64) -> math.Vec3 { math.Vec3.new(v[at], v[at + 1], v[at + 2]) }
+
+@inline
+priv fn row4(v: [f32], at: u64) -> math.Quat { math.Quat.from_xyzw(v[at], v[at + 1], v[at + 2], v[at + 3]) }
+
+/// The node's own transform, with some of its parts replaced by an animation.
+priv fn node_local(n: GNode, t: Option<math.Vec3>, r: Option<math.Quat>, s: Option<math.Vec3>) -> math.Transform {
+    if n.matrix.len() == 16 {
+        let m: Vec<f32> = [x.to_f32() for x in n.matrix]
+        return math.Transform.from_cols(row3(m, 0), row3(m, 4), row3(m, 8), row3(m, 12))
+    }
+    let q = if n.rotation.len() == 4 { math.Quat.from_xyzw(n.rotation[0].to_f32(), n.rotation[1].to_f32(), n.rotation[2].to_f32(), n.rotation[3].to_f32()) } else { math.Quat.IDENTITY }
+    math.Transform.from_scale_rotation_translation(s ?? vec3_of(n.scale, math.Vec3.ONE), (r ?? q).normalize_or_identity(), t ?? vec3_of(n.translation, math.Vec3.ZERO))
+}
+
+/// Every node of the scene, parents first.
+pub fn Glb.nodes(g: Glb, pose: Pose) -> Vec<Placed> fails { Broken } {
+    let out: Vec<Placed> = []
+    if g.root.scene >= g.root.scenes.len() { fail Broken { why: "${g.file}: no scene" } }
+    let todo: Vec<(u64, u64)> = [(n, NO_PARENT) for n in g.root.scenes[g.root.scene].nodes]
+    let at: u64 = 0
+    while at < todo.len() {
+        let (n, parent) = todo[at]
+        at += 1
+        if n >= g.root.nodes.len() || at > g.root.nodes.len() { fail Broken { why: "${g.file}: node tree" } }
+        let node = g.root.nodes[n]
+        let own = if pose.set.len() == g.root.nodes.len() { node_local(node, pose.set[n].t, pose.set[n].r, pose.set[n].s) } else { node_local(node, .None, .None, .None) }
+        let world = if parent == NO_PARENT { own } else { out[parent].world.mul(own) }
+        for c in node.children { todo.push((c, out.len())) }
+        out.push(Placed { node: n, parent, world })
+    }
+    out
+}
+
+@derive(Copy)
+struct PoseNode { t: Option<math.Vec3> = .None, r: Option<math.Quat> = .None, s: Option<math.Vec3> = .None }
+
+/// Animated parts of every node at one time. Empty means the rest pose.
+pub struct Pose { set: Vec<PoseNode> = [] }
+
+/// A decoded animation channel.
+struct Curve { node: u64, path: str, times: Vec<f32>, values: Vec<f32> }
+
+pub fn Glb.curves(g: Glb, anim: u64) -> Vec<Curve> fails { Broken } {
+    let out: Vec<Curve> = []
+    if anim >= g.root.animations.len() { fail Broken { why: "${g.file}: no animation" } }
+    let a = g.root.animations[anim]
+    for c in a.channels {
+        let .Some(node) = c.target.node else { continue }
+        if c.sampler >= a.samplers.len() || node >= g.root.nodes.len() || a.samplers[c.sampler].interpolation == "CUBICSPLINE" { fail Broken { why: "${g.file}: animation channel" } }
+        let width: u64 = if c.target.path == "rotation" { 4 } else { 3 }
+        let k = Curve { node, path: c.target.path.clone(), times: g.floats(a.samplers[c.sampler].input, 1)?, values: g.floats(a.samplers[c.sampler].output, width)? }
+        if k.times.is_empty() || k.values.len() != k.times.len() * width { fail Broken { why: "${g.file}: animation keys" } }
+        out.push(k)
+    }
+    out
+}
+
+pub fn curves_end(c: [Curve]) -> f32 {
+    let t: f32 = 0.0
+    for k in c { t = t.max(k.times[k.times.len() - 1]) }
+    t
+}
+
+pub fn Glb.pose(g: Glb, curves: [Curve], t: f32) -> Pose {
+    let p = Pose { set: Vec.filled(g.root.nodes.len(), PoseNode {}) }
+    for c in curves {
+        let i: u64 = 0
+        while i + 2 < c.times.len() && c.times[i + 1] <= t { i += 1 }
+        let j = std.num.min(i + 1, c.times.len() - 1)
+        let span = c.times[j] - c.times[i]
+        let f = if span > 0.0 { ((t - c.times[i]) / span).clamp(0.0, 1.0) } else { 0.0 }
+        if c.path == "rotation" {
+            let (a, b) = (row4(c.values, i * 4), row4(c.values, j * 4))
+            p.set[c.node].r = .Some(a.slerp(if a.dot(b) < 0.0 { b.neg() } else { b }, f))
+        } else {
+            let x = row3(c.values, i * 3).lerp(row3(c.values, j * 3), f)
+            if c.path == "translation" { p.set[c.node].t = .Some(x) } else if c.path == "scale" { p.set[c.node].s = .Some(x) }
+        }
+    }
+    p
+}
+
+/// One primitive in scene space.
+pub struct Piece {
+    pub node: str
+    pub material: u64
+    pub mesh: cook.mesh.RawMesh
+    /// Four joints and four weights a vertex, for skinned primitives.
+    pub joints: Vec<f32> = []
+    pub weights: Vec<f32> = []
+}
+
+/// Every triangle of the scene after `to`, winding kept outward even under mirrored nodes.
+pub fn Glb.pieces(g: Glb, to: math.Transform) -> Vec<Piece> fails { Broken } {
+    let out: Vec<Piece> = []
+    for p in g.nodes(Pose {})? {
+        let .Some(m) = g.root.nodes[p.node].mesh else { continue }
+        if m >= g.root.meshes.len() { fail Broken { why: "${g.file}: mesh ${m}" } }
+        let xf = to.mul(p.world)
+        let x = xf.matrix3()
+        let flip = x.determinant() < 0.0
+        let nm = (x.try_inverse() ?? math.Mat3.IDENTITY).transpose()
+        for q in g.root.meshes[m].primitives {
+            if q.mode != 4 { continue }
+            let .Some(pos) = q.attributes.position else { fail Broken { why: "${g.file}: no positions" } }
+            let raw = cook.mesh.RawMesh {}
+            let v = g.floats(pos, 3)?
+            let n = v.len() / 3
+            for i in 0..n { raw.positions.push(xf.transform_point3(row3(v, i * 3))) }
+            raw.indices = match q.indices { .Some(i) => g.indices(i)?, .None => [i.to_u32() for i in 0..n] }
+            if raw.indices.len() % 3 != 0 { fail Broken { why: "${g.file}: odd index count" } }
+            for i in raw.indices { if i.to_u64() >= n { fail Broken { why: "${g.file}: index out of range" } } }
+            if flip { for k in 0..raw.indices.len() / 3 { let t = raw.indices[k * 3 + 1]; raw.indices[k * 3 + 1] = raw.indices[k * 3 + 2]; raw.indices[k * 3 + 2] = t } }
+            match q.attributes.normal {
+                .Some(a) => {
+                    let f = g.floats(a, 3)?
+                    if f.len() != n * 3 { fail Broken { why: "${g.file}: normals" } }
+                    for i in 0..n { raw.normals.push(unit(nm.mul_vec3(row3(f, i * 3)))) }
+                }
+                .None => { flat_normals(mut raw) }
+            }
+            match q.attributes.uv {
+                .Some(a) => {
+                    let f = g.floats(a, 2)?
+                    if f.len() != n * 2 { fail Broken { why: "${g.file}: uvs" } }
+                    for i in 0..n { raw.uvs.push(math.Vec2.new(f[i * 2], f[i * 2 + 1])) }
+                }
+                .None => { raw.uvs = Vec.filled(n, math.Vec2.ZERO) }
+            }
+            raw.make_tangents()
+            let piece = Piece { node: g.root.nodes[p.node].name.clone(), material: q.material ?? NO_PARENT, mesh: raw }
+            if q.attributes.joints is .Some(a) { piece.joints = g.floats(a, 4)? }
+            if q.attributes.weights is .Some(a) { piece.weights = g.floats(a, 4)? }
+            if piece.joints.len() != piece.weights.len() || !piece.joints.is_empty() && piece.joints.len() != n * 4 { fail Broken { why: "${g.file}: skin weights" } }
+            out.push(piece)
+        }
+    }
+    out
+}
+
+priv fn unit(v: math.Vec3) -> math.Vec3 { v.try_normalize() ?? math.Vec3.Y }
+
+/// Area-weighted vertex normals, for files that carry none.
+pub fn flat_normals(mut m: cook.mesh.RawMesh) {
+    m.normals = Vec.filled(m.positions.len(), math.Vec3.ZERO)
+    for k in 0..m.indices.len() / 3 {
+        let (a, b, c) = (m.indices[k * 3].to_u64(), m.indices[k * 3 + 1].to_u64(), m.indices[k * 3 + 2].to_u64())
+        let n = m.positions[b].sub(m.positions[a]).cross(m.positions[c].sub(m.positions[a]))
+        for i in [a, b, c] { m.normals[i] = m.normals[i].add(n) }
+    }
+    for i in 0..m.normals.len() { m.normals[i] = unit(m.normals[i]) }
+}

@@ -1,0 +1,164 @@
+/// Model 6: the shipped `pursuit_step` with short timers against a player who may do anything.
+namespace rules
+
+const QUICK: PursuitTuning = PursuitTuning { unseen: 2, boxed: 2, search: 2, search_per_heat: 1, booked: 2, deploy: 2, forget: 1 }
+
+@derive(Eq, Copy)
+enum ChaseFault { None, BustUnseen, KeepHeat, ExtraUnit, NeverForget }
+
+/// With `calm` the player has stopped offending and stays hidden: then the police must give up.
+@derive(Copy)
+struct ChaseModel { fault: ChaseFault, calm: bool }
+
+/// `saw` is whether the last step had an officer looking.
+@derive(Eq, Copy, Hash)
+struct Chase { p: Pursuit, saw: bool }
+
+priv fn faulty(m: ChaseModel, p: Pursuit, a: PursuitAct) -> Pursuit {
+    match m.fault {
+        .BustUnseen => {
+            let n = pursuit_step(p, QUICK, a)
+            if p.phase is .Search && a.boxed && !a.seen { Pursuit { phase: .Busted, heat: 0, booked: p.heat, t: 0, box: 0, ..n } } else { n }
+        }
+        .KeepHeat => {
+            let n = pursuit_step(p, QUICK, a)
+            if p.phase is .Search && n.phase is .Clear { Pursuit { heat: p.heat, ..n } } else { n }
+        }
+        .ExtraUnit => {
+            let n = pursuit_step(p, QUICK, a)
+            if n.phase is .Search && p.phase is .Pursuit { Pursuit { units: n.units + 1, ..n } } else { n }
+        }
+        .NeverForget => if p.phase is .Search && !a.seen { p } else { pursuit_step(p, QUICK, a) }
+        .None => pursuit_step(p, QUICK, a)
+    }
+}
+
+impl verify.Named<PursuitAct> for ChaseModel {
+    fn action_name(_m: Self, a: PursuitAct) -> str {
+        let s: str = if a.seen { "seen" } else { "hidden" }
+        if a.boxed { s.push(" boxed") }
+        if a.points > 0 { s.push(" +${a.points}") }
+        s
+    }
+}
+
+impl verify.Model<Chase, PursuitAct> for ChaseModel {
+    fn init(m: Self, mut out: Vec<Chase>) {
+        if !m.calm {
+            out.push(Chase { p: Pursuit {}, saw: false })
+            return
+        }
+        // Every way a chase can stand when the player goes to ground.
+        for heat in 1..6u8 {
+            for phase in [PursuitPhase.Pursuit, PursuitPhase.Search, PursuitPhase.Busted] {
+                let on = !(phase is .Busted)
+                out.push(Chase { p: Pursuit { phase, points: 20, heat: if on { heat } else { 0 }, booked: if on { 0 } else { heat }, units: 1 }, saw: true })
+            }
+        }
+    }
+
+    fn actions(m: Self, _s: Chase, mut out: Vec<PursuitAct>) {
+        if m.calm {
+            out.push(PursuitAct {})
+            return
+        }
+        for points in [0u16, 25, 60] { for seen in [false, true] { for boxed in [false, true] { out.push(PursuitAct { points, seen, boxed }) } } }
+    }
+
+    fn step(m: Self, s: Chase, a: PursuitAct) -> Option<Chase> { .Some(Chase { p: faulty(m, s.p, a), saw: a.seen }) }
+
+    fn check(_m: Self, s: Chase, mut broken: Vec<verify.FailureId>) {
+        let p = s.p
+        if (p.heat > 0) != p.wanted() { broken.push(verify.FailureId.invariant("pursuit", .Custom("heat positive iff wanted"))) }
+        if p.phase is .Busted && p.t == 0 && !s.saw { broken.push(verify.FailureId.invariant("pursuit", .Custom("busted unseen"))) }
+        if p.units > units_for(std.num.max(p.heat, p.booked)) { broken.push(verify.FailureId.invariant("pursuit", .Custom("too many units"))) }
+        if p.heat > MAX_HEAT || (p.phase is .Clear && p.booked != 0) { broken.push(verify.FailureId.invariant("pursuit", .Custom("range"))) }
+    }
+}
+
+@derive(Eq, Copy, Hash)
+enum ChaseAt { Clear }
+
+@derive(Eq, Copy, Hash)
+enum ChaseLaw { Time }
+
+impl verify.Temporal<Chase, PursuitAct, ChaseAt, ChaseLaw> for ChaseModel {
+    fn law(_m: Self, _a: PursuitAct) -> Option<ChaseLaw> { .Some(ChaseLaw.Time) }
+    fn law_bit(_m: Self, _l: ChaseLaw) -> u8 { 0 }
+    fn holds(_m: Self, _p: ChaseAt, s: Chase) -> bool { s.p.phase is .Clear }
+    fn properties(_m: Self, mut props: Vec<verify.Property<ChaseAt>>, mut fair: Vec<verify.Fairness<ChaseLaw>>) {
+        props.push(.EventuallyAlways { pred: ChaseAt.Clear })
+        fair.push(.Weak { law: ChaseLaw.Time })
+    }
+}
+
+impl verify.Statechart for Chase {
+    fn chart_nodes() -> Vec<verify.ChartNode> {
+        [verify.ChartNode { id: n.clone(), label: n.clone(), mark: if n == "Clear" { verify.ChartMark.Initial } else { verify.ChartMark.Plain }, targets: [], via: "" } for n in ["Clear", "Pursuit", "Search", "Busted"]]
+    }
+    fn chart_id(s: Self) -> str { match s.p.phase { .Clear => "Clear", .Pursuit => "Pursuit", .Search => "Search", .Busted => "Busted" } }
+}
+
+test "model 6: heat, sight and unit limits hold whatever the player does" {
+    let sp = verify.spec<ChaseModel, Chase, PursuitAct>(ChaseModel { fault: .None, calm: false })
+    let found = sp.try_explore(.{ name: "pursuit", deadlock: true })
+    found.verdict.assert_proved()
+    let chart = verify.Spec.render_statechart(ChaseModel { fault: .None, calm: false }, "pursuit", found)
+    assert chart.contains("PROVED") && !chart.contains("unreachable")
+}
+
+test "model 6: a hidden player is always forgotten in the end" {
+    let sp = verify.spec<ChaseModel, Chase, PursuitAct>(ChaseModel { fault: .None, calm: true })
+    let found = sp.explore(.{ name: "pursuit", deadlock: true })
+    sp.liveness(found, .{ name: "pursuit" })
+}
+
+test "model 6: planted faults are caught" {
+    let unseen = verify.spec<ChaseModel, Chase, PursuitAct>(ChaseModel { fault: .BustUnseen, calm: false })
+    let heat = verify.spec<ChaseModel, Chase, PursuitAct>(ChaseModel { fault: .KeepHeat, calm: false })
+    let units = verify.spec<ChaseModel, Chase, PursuitAct>(ChaseModel { fault: .ExtraUnit, calm: false })
+    let stuck = verify.spec<ChaseModel, Chase, PursuitAct>(ChaseModel { fault: .NeverForget, calm: true })
+    let space = stuck.explore(.{ name: "pursuit" })
+    verify.assert_all_break([
+        verify.breaks("busted while unseen", unseen.try_explore(.{ name: "pursuit" }).verdict, .{ op: .Some("pursuit") }),
+        verify.breaks("heat kept after clear", heat.try_explore(.{ name: "pursuit" }).verdict, .{ op: .Some("pursuit") }),
+        verify.breaks("one unit too many", units.try_explore(.{ name: "pursuit" }).verdict, .{ op: .Some("pursuit") }),
+        verify.breaks("search never ends", stuck.try_liveness(space, .{ name: "pursuit" }), .{ kind: .Some(verify.FailureKind.Liveness) }),
+    ])
+}
+
+test "shipped timings: three seconds unseen, four boxed, search grows with heat" (seed: u64) {
+    let k = PursuitTuning {}
+    let r = std.rand.seeded(seed)
+    let points = 20 + r.below(230).to_u16()
+    let p = pursuit_step(Pursuit {}, k, PursuitAct { points, seen: true })
+    assert p.phase is .Pursuit && p.heat == heat_of(points)
+    for i in 0..30u32 {
+        assert p.phase is .Pursuit
+        p = pursuit_step(p, k, PursuitAct {})
+    }
+    assert p.phase is .Search
+    let n: u32 = 0
+    while p.phase is .Search {
+        p = pursuit_step(p, k, PursuitAct {})
+        n += 1
+        assert n < 1000
+    }
+    assert n == 150 + 80 * heat_of(points).to_u32() && p == Pursuit {}
+    p = pursuit_step(p, k, PursuitAct { points, seen: true })
+    for i in 0..39u32 { p = pursuit_step(p, k, PursuitAct { seen: true, boxed: true }) }
+    assert p.phase is .Pursuit && p.units >= 1
+    p = pursuit_step(p, k, PursuitAct { seen: true, boxed: true })
+    assert p.phase is .Busted && p.booked == heat_of(points)
+}
+
+test "offences need a witness, except crashes" {
+    let o = Offences {}
+    assert o.count(Conduct { ran_red: true, over: 20.0, wrong_way: true, closed: true }, false) == 0
+    assert o.count(Conduct { ran_red: true, over: 20.0, wrong_way: true, closed: true }, true) == 5 + 8 + 6 + 10
+    assert o.count(Conduct { over: 20.0, wrong_way: true }, true) == 0
+    assert o.count(Conduct { hit_car: true }, false) == 12
+    assert o.count(Conduct { hit_car: true }, false) == 0
+    for _ in 0..60u32 { o.count(Conduct {}, true) }
+    assert o.count(Conduct { over: 20.0 }, true) == 8 && o.count(Conduct { hit_police: true, hit_car: true }, false) == 25
+}

@@ -1,0 +1,191 @@
+// Clouds as a picture of the whole dome, drawn a few rows a frame, and their shadow on the ground.
+// Two finished pictures half a second apart are cross-faded while the third grows.
+#include "air.slang"
+//# pipe cloud_noise compute=cloud_noise
+//# pipe cloud_dome compute=cloud_dome
+//# pipe cloud_shadow_map compute=cloud_shadow_map
+
+float3 cell_point(int3 c, int n) {
+    c = ((c % n) + n) % n;
+    uint h = hash(uint(c.x) + 131u * uint(c.y) + 17161u * uint(c.z) + 7u * uint(n));
+    return float3(h & 1023, h >> 10 & 1023, h >> 20 & 1023) / 1023;
+}
+float worley(float3 p, int n) {
+    p *= n;
+    int3 b = int3(floor(p));
+    float best = 1;
+    for (int z = -1; z < 2; z++) for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
+        float3 d = float3(b + int3(x, y, z)) + cell_point(b + int3(x, y, z), n) - p;
+        best = min(best, dot(d, d));
+    }
+    return 1 - sqrt(best);
+}
+float perlin(float3 p, int n) {
+    p *= n;
+    int3 b = int3(floor(p));
+    float3 t = p - b, u = t * t * t * (t * (t * 6 - 15) + 10);
+    float r = 0;
+    for (uint k = 0; k < 8; k++) {
+        int3 o = int3(k & 1, k >> 1 & 1, k >> 2);
+        float3 g = cell_point(b + o, n) * 2 - 1, w = lerp(1 - u, u, float3(o));
+        r += dot(g, t - o) * w.x * w.y * w.z;
+    }
+    return r;
+}
+
+// r: billows, g: fine cells, b: broad patches, a: wisps. Tiles in all directions.
+[shader("compute")] [numthreads(4, 4, 4)]
+void cloud_noise(uint3 id: SV_DispatchThreadID) {
+    float3 p = (id + 0.5) / 128;
+    float soft = 0, amp = 0.6;
+    for (int i = 0, n = 4; i < 5; i++, n *= 2) { soft += perlin(p, n) * amp; amp *= 0.55; }
+    float w0 = worley(p, 4), w1 = worley(p, 8), w2 = worley(p, 16), w3 = worley(p, 32);
+    float cells = w0 * 0.625 + w1 * 0.25 + w2 * 0.125;
+    float base = saturate(soft * 0.75 + 0.5);
+    float r = saturate((base - (1 - cells)) / max(cells, 0.05) * 0.5 + cells * 0.5);
+    float patches = saturate(0.5 + 1.1 * perlin(p, 2) + 0.55 * perlin(p.yzx, 5) + 0.3 * perlin(p.zxy, 11));
+    rw3d[FX_NOISE][id] = float4(r, w1 * 0.5 + w2 * 0.3 + w3 * 0.2, patches, saturate(0.5 + soft));
+}
+
+static const float CLOUD_LOW = 1.35, CLOUD_HIGH = 3.6;  // km
+
+float4 noise(float3 p) { return tex3d[FX_NOISE].SampleLevel(samplers[WRAP], p, 0); }
+
+// Extinction a km at `p`, km from the eye's column with y above the sea.
+float cloud_density(Fx* q, float3 p, bool fine) {
+    float3 w = p + q.cloud_at / 1000;
+    float h = (p.y - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW);
+    if (h <= 0 || h >= 1) return 0;
+    float patches = noise(float3(w.x / 38, 0.37, w.z / 38)).b;
+    // Fair weather makes flat bases with towers; a front makes a deep even deck.
+    float deck = smoothstep(0.7, 0.95, q.cover);
+    float cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, deck));
+    // The deck is thick and thin by turns, which is what gives a grey sky its folds.
+    float folds = deck > 0 ? noise(float3(w.x / 13, 0.71, w.z / 8.5)).a * 0.65 + noise(float3(w.x / 3.9, 0.13, w.z / 2.9)).a * 0.35 : 0.5;
+    float tall = lerp(0.3 + 0.55 * patches, 0.2 + 1.1 * saturate(folds * 2 - 0.55), deck);
+    float shape = smoothstep(0, 0.09, h) * (1 - smoothstep(tall * 0.45, tall, h));
+    float billow = noise(w / float3(7.5, 6, 7.5)).r * shape;
+    float d = saturate((billow - (1 - cover) * 0.82) / max(1 - (1 - cover) * 0.82, 0.05));
+    d = lerp(d, max(d, shape * 0.45 * (0.6 + 0.8 * noise(w / float3(11, 9, 11)).a)), deck);
+    if (d <= 0) return 0;
+    if (fine) {
+        float4 e = noise(w / 1.55 + float3(0, q.cloud_at.y / 3000, 0));
+        float bite = lerp(1 - e.g, e.g, saturate(h * 5));
+        float4 e2 = noise(w / 0.47 + e.a * 0.2);
+        bite = bite * 0.75 + (1 - e2.g) * 0.25;
+        d = saturate((d - bite * 0.42 * (1 - deck * 0.6)) / (1 - bite * 0.42 * (1 - deck * 0.6)));
+    }
+    // Water clouds have hard rims.
+    return lerp(smoothstep(0, 0.32, d) * 42, d * (18 + 26 * q.storm), deck);
+}
+
+float hg(float g, float c) { return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * c, 1e-4), 1.5)); }
+
+// a.x: first row, a.y: 1 when there is no picture before this one, a.z: first column.
+[shader("compute")] [numthreads(8, 8, 1)]
+void cloud_dome(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    Fx* q = fx_of(f);
+    uint2 at = id.xy + uint2(pc.a.z, pc.a.x), size = uint2(2560, 640);
+    if (at.y >= size.y) return;
+    // Each picture looks through other points; the one before it takes the noise out.
+    float jitter = ign(at, q.cloud_turn);
+    float2 uv = (at + frac(q.cloud_turn * float2(0.7548777, 0.5698403) + 0.5)) / size;
+    float lat = uv.y * uv.y * PI / 2, az = uv.x * 2 * PI;
+    float3 d = float3(cos(lat) * cos(az), sin(lat), cos(lat) * sin(az));
+    float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
+    bool night = f.sun_dir.y < -0.12;
+    float eye = 0.24 + max(f.eye.y, 0) / 1000, rr = GROUND + eye;
+    float from = to_sphere(rr, d.y, GROUND + CLOUD_LOW), to = to_sphere(rr, d.y, GROUND + CLOUD_HIGH);
+    to = min(to, from + 14);
+    float3 sum = 0;
+    float through = 1, depth = 0, weight = 0;
+    if (from > 0 && from < 90 && q.cover > 0.01) {
+        // Long steps through clear air; at the first cloud one step back and then short ones.
+        float dt = clamp((to - from) / (pc.a.y != 0 ? 200 : 110), 0.025, 0.11) * (level_of(f, 3) == 0 ? 1.7 : level_of(f, 3) == 1 ? 1.3 : 1), t = from + dt * 3 * jitter;
+        float c = dot(d, key);
+        float3 sun = night ? float3(0.75, 0.85, 1) * 0.12 * saturate(key.y * 4) : f.sun_colour * sun_through(GROUND + 2.2, key.y);
+        // What the sky above and the ground below give the cloud.
+        float3 top = 0, low = 0;
+        for (uint i = 0; i < 4; i++) { float a = i * PI / 2 + 0.4; top += sky_clear(normalize(float3(cos(a), 1.2, sin(a))), f.sun_dir) * 0.25; low += sky_clear(normalize(float3(cos(a), 0.06, sin(a))), f.sun_dir) * 0.25; }
+        low = low * 0.35 + (top * PI + sun * max(key.y, 0)) * 0.13 / PI * (1 - 0.75 * smoothstep(0.5, 1, q.cover));
+        // The city lights the clouds from below.
+        low += float3(1, 0.62, 0.32) * 0.16 * saturate(0.1 - f.sun_dir.y * 4);
+        int near = 0;
+        for (uint i = 0; i < 220 && t < to && through > 0.01; i++) {
+            float3 p = d * t;
+            float up = sqrt(rr * rr + t * t + 2 * rr * t * d.y) - GROUND;
+            p.y = up;
+            if (near == 0) {
+                if (cloud_density(q, p, false) > 0) { t -= dt * 2.5; near = 6; }
+                t += dt * 3;
+                continue;
+            }
+            float e = cloud_density(q, p, true);
+            if (e <= 0) { near--; t += dt; continue; }
+            near = 6;
+            float tau = 0, s = 0.04;
+            for (uint k = 0; k < 6; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
+            float h = saturate((up - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW));
+            // Many bounces as weaker, wider and deeper copies of one (Wrenninge).
+            float lit = 0, a = 1, b = 1, g = 1;
+            for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.82 * g, c), 0.55) * exp(-tau * b); a *= 0.62; b *= 0.26; g *= 0.5; }
+            float powder = 1 - 0.6 * exp(-e * 0.35) * saturate(0.5 - 0.5 * c);
+            float3 l = sun * lit * powder + top * (0.25 + 0.75 * h) * exp(-(1 - h) * e * 0.05) + low * (1 - h) * 0.8;
+            float k = exp(-e * dt), w = through * (1 - k);
+            sum += l * w;
+            depth += t * w;
+            weight += w;
+            through *= k;
+            t += dt;
+        }
+    }
+    // High ice: thin streaks that never block the sun.
+    float ice = to_sphere(rr, d.y, GROUND + 8.5);
+    if (d.y > 0.01) {
+        float3 w = (d * ice + q.cloud_at * 0.0022) / float3(34, 1, 12);
+        float a = noise(float3(w.x, 0.6, w.z)).a, b = noise(float3(w.x * 3.1 + a * 0.5, 0.2, w.z * 1.3)).a;
+        float thin = saturate((a * 0.65 + b * 0.35 - 0.47) * 2.6) * smoothstep(0.02, 0.25, d.y) * 0.34 * (0.35 + q.cover);
+        float c = dot(d, key);
+        float3 l = (night ? float3(0.75, 0.85, 1) * 0.12 : f.sun_colour * sun_through(GROUND + 8.5, key.y)) * (hg(0.75, c) * 0.55 + 0.06) + sky_clear(float3(0, 1, 0), f.sun_dir) * 0.5;
+        sum += l * thin * through;
+        through *= 1 - thin;
+    }
+    // Air in front of far clouds takes their contrast.
+    if (weight > 0) {
+        float far = depth / weight, dust = 3.912 / max(f.haze, 0.5);
+        float path = min(far, 1.2 / max(d.y, 0.012)) * dust * 0.45 + far * 0.012;
+        float clear = exp(-path);
+        sum = lerp(sky_clear(d, f.sun_dir) * (1 - through), sum, clear);
+    }
+    // The dome ends in the haze.
+    float low_fade = smoothstep(0.0, 0.035, d.y);
+    float4 now = float4(min(sum * low_fade, 60000), lerp(1, through, low_fade));
+    if (pc.a.y == 0) {
+        float3 was = d + q.cloud_step / 1000 / (weight > 0 ? max(depth / weight, 1) : 9);
+        float2 old = float2(frac(atan2(was.z, was.x) / (2 * PI)), sqrt(saturate(asin(saturate(normalize(was).y)) / (PI / 2))));
+        now = lerp(tex2d[NonUniformResourceIndex(FX_CLOUD + q.cloud_b)].SampleLevel(samplers[WRAP_U], old, 0), now, 0.3);
+    }
+    rw2d[FX_CLOUD + q.cloud_new][at] = now;
+}
+
+// a.x: first row. Share of sunlight that passes, over 16 km around the eye at the height of the ground.
+[shader("compute")] [numthreads(8, 8, 1)]
+void cloud_shadow_map(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    id.y += pc.a.x;
+    Fx* q = fx_of(f);
+    float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
+    float2 o = ((id.xy + 0.5) / 256 - 0.5) * 16;
+    float y = max(key.y, 0.06), tau = 0;
+    const uint N = 10;
+    for (uint i = 0; i < N; i++) {
+        float h = lerp(CLOUD_LOW, CLOUD_HIGH, (i + 0.5) / N);
+        float3 p = float3(o.x, 0, o.y) + key * ((h - 0.24) / y);
+        p.y = h;
+        tau += cloud_density(q, p, false);
+    }
+    tau *= (CLOUD_HIGH - CLOUD_LOW) / N / max(y, 0.25);
+    // Thick cloud still glows, but that light comes from everywhere and is part of the sky.
+    rw_r[FX_CLOUD_SHADOW][id.xy] = max(exp(-tau * 0.7), 0.012);
+}

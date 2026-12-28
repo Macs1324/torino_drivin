@@ -1,0 +1,635 @@
+/// The renderer: one `begin` and one `frame` a picture.
+namespace render
+
+// R2, R3: docs/wave2-owners.md answers R3's question. R3 may edit record, slots, geo and shaders/geom; slots 100-199 are R3's.
+
+const BUF_EXTRAS: u32 = 8
+const BUF_WORK: u32 = 9
+const BUF_LATE: u32 = 10
+const BUF_LATE_SMALL: u32 = 11
+const BUF_VISIBLE: u32 = 12
+const BUF_CULL: u32 = 13
+const BUF_ARGS: u32 = 14
+const BUF_EXPOSURE: u32 = 15
+const BUF_SKY: u32 = 16
+const BUF_STATS: u32 = 17
+const BUF_CAPTURE: u32 = 18
+const BUF_STATS_ODD: u32 = 19
+
+// Must match shaders/shared/frame.slang.
+const VIEWS: u32 = 6
+const REGIONS: u32 = 24
+const MAX_WORK: u64 = 196608
+const MAX_LATE: u64 = 65536
+const MAX_LATE_MESHLETS: u64 = 262144
+const MAX_VISIBLE: u64 = 2064384
+const CULL_BYTES: u64 = 216
+const ARGS_LATE: u64 = 24
+const ARGS_LATE_SMALL: u64 = 36
+const ARGS_DRAW: u64 = 48
+const ARGS_BYTES: u64 = 624
+const EXPOSURE_BYTES: u64 = 528
+const SKY_BYTES: u64 = 160
+const MAX_LIGHTS: u64 = 512
+const PYRAMID_LEVELS: u32 = 10
+const BLOOM_LEVELS: u32 = 6
+
+pub struct Options {
+    pub geo: Vec<Source> = []
+    pub textures: str = ""
+    /// A second texture pack (extras.pak) for sets that the first one lacks; missing is fine.
+    pub more: str = ""
+    /// A third, for trees, castle and quays.
+    pub land: str = ""
+    /// A set of either pack to show while everything loads and until the first `frame`, for example `art_san_carlo`.
+    pub splash: str = ""
+    /// Levels of textures larger than this stay on disk.
+    pub max_side: u32 = 4096
+    pub width: u32 = 1280
+    pub height: u32 = 720
+    /// Render size over output size, 0.5 to 1.
+    pub scale: f32 = 0.6667
+    pub async: bool = true
+    pub ring_mb: u32 = 32
+    /// The hills around the city; missing is fine.
+    pub horizon: str = "data/cooked/horizon.pak"
+    /// Runs the hazard oracle over every frame. For tests: slow.
+    pub check: bool = false
+}
+
+pub struct Renderer {
+    pub geo: Geo
+    pub stats: Stats
+    /// Output and render size.
+    pub out: (u32, u32)
+    pub size: (u32, u32)
+    pub scale: f32
+    /// The render size follows the GPU's time: `size` is `share` of `full`, never under `Quality.scale_min` of it.
+    pub dynamic: bool = true
+    pub target_ms: f32 = 11.6
+    pub share: f32 = 1.0
+    pub full: (u32, u32)
+    /// Tests: draw everything, white furnace, no occlusion.
+    pub flags: u32 = 0
+    /// Exposure value to hold, 0 = automatic.
+    pub fixed_ev: f32 = 0.0
+    pub frames: core.Frames
+    pub hazards: Vec<core.Hazard>
+    /// `SimView.signals`; empty shows green everywhere.
+    pub signals: Vec<u8> = []
+    /// How the picture is finished; the game sets it before `frame`.
+    pub look: Look = Look {}
+    priv packs: [str; 2]
+    /// Of the frame being drawn.
+    priv quality: contract.Quality = contract.Quality {}
+    priv g: core.Graph
+    priv oracle: core.Oracle
+    priv check: bool
+    priv async: bool
+    priv retire: core.Retire
+    priv pipes: core.Pipelines
+    priv p: Slots
+    priv fx: Effects
+    pub light: LightWork
+    priv at: Addresses
+    priv ring: std.bytes.Bytes
+    priv fields_checked: bool = false
+    priv first: u64 = 0
+    priv number: u32 = 0
+    priv jitter: (f32, f32)
+    priv last_eye: Eye
+    priv history: bool = false
+    priv pyramid: bool = false
+    // Bit i: shadow view i keeps its picture of what stands still.
+    priv kept: u32 = 0
+    priv held: [Held; 5] = [Held { view: View { clip: Rows { r: [[0.0; 4]; 4] }, planes: [[0.0; 4]; 5], lod_scale: 0.0, ortho: 1 }, eye: math.Vec3 {}, texel: 0.0, ball: math.Vec3 {}, key: math.Vec3 {}, age: 0 }; 5]
+    priv tone_ready: bool = false
+    priv capture: bool = false
+    priv captured: bool = false
+    priv near_lights: Vec<contract.Light>
+    priv rows: Vec<gpuabi.GpuTiming>
+}
+
+/// Pipeline slots, looked up once.
+@derive(Copy)
+struct Slots {
+    cull_cells: u32, cull_late: u32, cull_meshlets: u32, cull_late_meshlets: u32, cull_args: u32, pyramid: u32
+    vis: u32, vis_both: u32, vis_cut: u32, shadow: u32, shadow_cut: u32
+    sky_transmit: u32, sky_multi: u32, sky_view: u32, sky_aerial: u32, sky_state: u32, sky_spec: u32
+    resolve: u32, ao: u32, ao_blur: u32, shade: u32, glass: u32, taa: u32, meter: u32, expose: u32
+    bloom_down: u32, bloom_up: u32, tone_table: u32, final: u32, debug: u32, ui: u32
+}
+
+@derive(Copy)
+struct Addresses { extras: u64, work: u64, late: u64, late_small: u64, visible: u64, cull: u64, args: u64, exposure: u64, sky: u64 }
+
+fn slots(p: core.Pipelines) -> Slots fails { core.Failed } {
+    Slots {
+        cull_cells: p.slot("cull_cells")?, cull_late: p.slot("cull_late")?, cull_meshlets: p.slot("cull_meshlets")?, cull_late_meshlets: p.slot("cull_late_meshlets")?, cull_args: p.slot("cull_args")?, pyramid: p.slot("pyramid")?
+        vis: p.slot("vis")?, vis_both: p.slot("vis_both")?, vis_cut: p.slot("vis_cut")?, shadow: p.slot("shadow")?, shadow_cut: p.slot("shadow_cut")?
+        sky_transmit: p.slot("sky_transmit")?, sky_multi: p.slot("sky_multi")?, sky_view: p.slot("sky_view")?, sky_aerial: p.slot("sky_aerial")?, sky_state: p.slot("sky_state")?, sky_spec: p.slot("sky_spec")?
+        resolve: p.slot("resolve")?, ao: p.slot("ao")?, ao_blur: p.slot("ao_blur")?, shade: p.slot("shade")?, glass: p.slot("glass")?, taa: p.slot("taa")?, meter: p.slot("meter")?, expose: p.slot("expose")?
+        bloom_down: p.slot("bloom_down")?, bloom_up: p.slot("bloom_up")?, tone_table: p.slot("tone_table")?, final: p.slot("final")?, debug: p.slot("debug")?, ui: p.slot("ui")?
+    }
+}
+
+fn scaled(n: u32, scale: f32) -> u32 { std.num.min(std.num.max((n.to_f32() * scale).round().to_u32(), 16u32), n) }
+
+fn render_size(out: (u32, u32), scale: f32) -> (u32, u32) {
+    (scaled(out.0, scale), scaled(out.1, scale))
+}
+
+/// After `native.open`. `shaders` is the content of shaders.pak. Blocks until everything is on the GPU.
+pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+    let g = core.Graph.new()
+    let f = core.Frames {}
+    let l = core.Loader.new((o.ring_mb.to_u64() << 20) - 65536)
+    if o.splash != "" {
+        let sets = TextureSets.new()
+        sets.open(o.textures)?
+        sets.open(o.more)?
+        if picture(sets, o.splash, PICTURE_SPLASH, mut l, mut g, mut f)? { g.splash = PICTURE_SPLASH }
+        l.flush(mut g, mut f)?
+    }
+    let pipes = core.Pipelines.load(shaders)?
+    let p = slots(pipes)?
+    let geo = load_geo(o.geo, o.textures, o.more, o.land, o.max_side, mut l, mut g, mut f)?
+    let light = load_light(o.geo, geo, pipes, mut l, mut g, mut f)?
+    let at = Addresses {
+        extras: core.make_buffer(BUF_EXTRAS, MAX_DYN.to_u64() * 64, 0, "extras")?
+        work: core.make_buffer(BUF_WORK, MAX_WORK * 12, 0, "work")?
+        late: core.make_buffer(BUF_LATE, MAX_LATE * 4, 0, "late instances")?
+        late_small: core.make_buffer(BUF_LATE_SMALL, MAX_LATE_MESHLETS * 8, 0, "late meshlets")?
+        visible: core.make_buffer(BUF_VISIBLE, MAX_VISIBLE * 8, 0, "visible")?
+        cull: core.make_buffer(BUF_CULL, CULL_BYTES, 0, "cull")?
+        args: core.make_buffer(BUF_ARGS, ARGS_BYTES, 0, "args")?
+        exposure: core.make_buffer(BUF_EXPOSURE, EXPOSURE_BYTES, 0, "exposure")?
+        sky: core.make_buffer(BUF_SKY, SKY_BYTES, 0, "sky")?
+    }
+    for b in [BUF_STATS, BUF_STATS_ODD] { core.make_buffer(b, 256, native.BUFFER_READBACK, "stats")? }
+    // A first exposure to light the first frame with.
+    l.reserve(mut g, mut f, EXPOSURE_BYTES)?
+    l.staging.push_u32_le(0.0001f32.to_bits())
+    l.staging.push_u32_le(1.0f32.to_bits())
+    while l.staging.len() % EXPOSURE_BYTES != 0 { l.staging.push_byte(0) }
+    l.to_buffer(BUF_EXPOSURE, 0, EXPOSURE_BYTES)
+    let fx = effects(pipes)?
+    fx.load(o.horizon, mut l, mut g, mut f)?
+    fx.weights_at = geo.weights_at
+    l.flush(mut g, mut f)?
+    let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
+    let half = gpuabi.FMT_RGBA16F
+    core.make_image(IMG_TRANSMIT, gpuabi.ImageDesc { format: half, width: 256, height: 64, usage: both, flags: native.IMAGE_ASYNC }, "transmittance")?
+    core.make_image(IMG_MULTI, gpuabi.ImageDesc { format: half, width: 32, height: 32, usage: both, flags: native.IMAGE_ASYNC }, "multiple scattering")?
+    core.make_image(IMG_SKYVIEW, gpuabi.ImageDesc { format: half, width: 256, height: 160, usage: both, flags: native.IMAGE_ASYNC }, "sky view")?
+    core.make_image(IMG_AERIAL, gpuabi.ImageDesc { format: half, width: 32, height: 32, depth: 32, usage: both, flags: native.IMAGE_ASYNC | native.IMAGE_VOLUME }, "aerial")?
+    core.make_image(IMG_SKYSPEC, gpuabi.ImageDesc { format: half, width: 256, height: 256, layers: 6, mips: 5, usage: both, flags: native.IMAGE_ASYNC | native.IMAGE_CUBE }, "sky mirror")?
+    core.make_image(IMG_TONE, gpuabi.ImageDesc { format: half, width: 48, height: 48, depth: 48, usage: both, flags: native.IMAGE_VOLUME }, "tone table")?
+    core.make_image(IMG_SHADOW, gpuabi.ImageDesc { format: gpuabi.FMT_D16, width: 2048, height: 2048, layers: 8, usage: native.IMAGE_SAMPLED | native.IMAGE_DEPTH }, "cascades")?
+    let r = Renderer {
+        geo, stats: Stats {}, out: (0, 0), size: (0, 0), full: (0, 0), scale: o.scale, frames: f, hazards: [], g, oracle: core.Oracle.new(), check: o.check, async: o.async, packs: [o.textures.clone(), o.more.clone()], retire: core.Retire.new(), pipes, p, fx, light, at
+        ring: std.bytes.Bytes.with_capacity(4194304), last_eye: Eye {}, jitter: (0.0, 0.0), near_lights: Vec.with_capacity(MAX_LIGHTS), rows: Vec.filled(256, gpuabi.GpuTiming {})
+    }
+    r.settle()?
+    r.resize(o.width, o.height)?
+    r
+}
+
+/// Turns everything that was loaded into its reading state, for every shader stage.
+fn Renderer.settle(mut r: Renderer) needs { native.Native } fails { core.Failed } {
+    core.begin_waiting(mut r.frames)?
+    r.g.reset(0)
+    r.g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+    r.g.begin(SCOPE_LOAD)
+    for state in [gpuabi.STATE_SAMPLED_CS, gpuabi.STATE_SAMPLED_GFX] {
+        for i in TEX_FIRST..native.MAX_IMAGES { if r.g.state(gpuabi.KIND_IMAGE, i) != gpuabi.STATE_NONE { r.g.image(i, state) } }
+        if state == gpuabi.STATE_SAMPLED_CS { for b in BUF_VERTICES..BUF_MATERIALS + 1 { if r.g.state(gpuabi.KIND_BUFFER, b) != gpuabi.STATE_NONE { r.g.buffer(b, gpuabi.STATE_STORAGE_R) } } }
+        if state == gpuabi.STATE_SAMPLED_CS { for b in [BUF_WEIGHTS, BUF_HILLS] { if r.g.state(gpuabi.KIND_BUFFER, b) != gpuabi.STATE_NONE { r.g.buffer(b, gpuabi.STATE_STORAGE_R) } } }
+        r.g.dispatch(0, 0, [], 0, 0, 0)
+    }
+    r.g.end()
+    core.submit(mut r.g, mut r.frames)?
+}
+
+/// New output size. Waits for the GPU, since every target changes.
+pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.Native } fails { core.Failed } {
+    if (width, height) == r.out && render_size(r.out, r.scale) == r.full { return }
+    if r.out.0 != 0 {
+        for i in [IMG_VIS, IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_MOTION, IMG_LIT, IMG_AO, IMG_AO_RAW, IMG_HISTORY, IMG_HISTORY + 1, IMG_FINAL, IMG_BLOOM, IMG_PYRAMID, FX_BLUR, FX_TILES, FX_LENS, FX_LOCAL, FX_LOCAL + 1] { r.drop_image(i) }
+        for (i, _) in HALF_IMAGES { r.drop_image(i) }
+        for i in [IMG_TRUTH, IMG_MIRROR, IMG_MIRROR_OLD] { r.drop_image(i) }
+        r.retire.push(r.frames, gpuabi.KIND_BUFFER, BUF_CAPTURE)
+        r.g.forget(gpuabi.KIND_BUFFER, BUF_CAPTURE)
+        core.drain(mut r.frames)?
+        r.retire.collect(r.frames) { kind, slot => core.must(native.Native.destroy(kind, slot), "destroy")? }?
+    }
+    r.out = (width, height)
+    r.full = render_size(r.out, r.scale)
+    r.size = r.full
+    r.share = 1.0
+    let (w, h) = r.size
+    let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
+    let half = gpuabi.FMT_RGBA16F
+    let t = gpuabi.ImageDesc { width: w, height: h, usage: both }
+    core.make_image(IMG_VIS, gpuabi.ImageDesc { format: gpuabi.FMT_R32U, usage: native.IMAGE_SAMPLED | native.IMAGE_COLOR, ..t }, "visibility")?
+    core.make_image(IMG_DEPTH, gpuabi.ImageDesc { format: gpuabi.FMT_D32F, usage: native.IMAGE_SAMPLED | native.IMAGE_DEPTH, ..t }, "depth")?
+    core.make_image(IMG_GB0, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, ..t }, "gb0")?
+    core.make_image(IMG_GB1, gpuabi.ImageDesc { format: gpuabi.FMT_R32U, ..t }, "gb1")?
+    core.make_image(IMG_GB2, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, ..t }, "gb2")?
+    core.make_image(IMG_MOTION, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, ..t }, "motion")?
+    core.make_image(IMG_LIT, gpuabi.ImageDesc { format: half, usage: both | native.IMAGE_COLOR, ..t }, "lit")?
+    core.make_image(IMG_AO, gpuabi.ImageDesc { format: gpuabi.FMT_R8, ..t }, "ao")?
+    core.make_image(IMG_AO_RAW, gpuabi.ImageDesc { format: gpuabi.FMT_R8, ..t }, "ao raw")?
+    let o = gpuabi.ImageDesc { width, height, usage: both }
+    core.make_image(IMG_HISTORY, gpuabi.ImageDesc { format: half, ..o }, "history a")?
+    core.make_image(IMG_HISTORY + 1, gpuabi.ImageDesc { format: half, ..o }, "history b")?
+    core.make_image(IMG_FINAL, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, usage: both | native.IMAGE_COLOR, ..o }, "final")?
+    core.make_image(IMG_BLOOM, gpuabi.ImageDesc { format: half, width: std.num.max(width / 2, 64u32), height: std.num.max(height / 2, 64u32), mips: BLOOM_LEVELS, usage: both }, "bloom")?
+    let (pw, ph) = r.pyramid_size()
+    core.make_image(IMG_PYRAMID, gpuabi.ImageDesc { format: gpuabi.FMT_R32F, width: pw, height: ph, mips: levels(pw, ph), usage: native.IMAGE_STORAGE }, "pyramid")?
+    effects_resize(width, height, r.size)?
+    core.make_buffer(BUF_CAPTURE, width.to_u64() * height.to_u64() * 4, native.BUFFER_READBACK, "capture")?
+    make_light_images(r.size)?
+    r.history = false
+    r.pyramid = false
+    r.captured = false
+}
+
+/// A power of two at least half the render size, so that halving stays exact.
+fn Renderer.pyramid_size(r: Renderer) -> (u32, u32) { (power_of_two((r.size.0 + 1) / 2), power_of_two((r.size.1 + 1) / 2)) }
+
+fn power_of_two(n: u32) -> u32 {
+    let p: u32 = 1
+    while p < n { p = p * 2 }
+    p
+}
+
+fn levels(w: u32, h: u32) -> u32 {
+    let n: u32 = 1
+    while std.num.max(w, h) >> n != 0 && n < PYRAMID_LEVELS { n += 1 }
+    n
+}
+
+fn Renderer.drop_image(mut r: Renderer, slot: u32) {
+    r.retire.push(r.frames, gpuabi.KIND_IMAGE, slot)
+    r.g.forget(gpuabi.KIND_IMAGE, slot)
+}
+
+/// Puts a whole image of one level into a slot below 10 (the front end's atlas pages). Between frames.
+pub fn Renderer.load_image(mut r: Renderer, slot: u32, format: u32, width: u32, height: u32, texels: [u8]) needs { native.Native } fails { core.Failed } {
+    core.make_image(slot, gpuabi.ImageDesc { format, width, height, usage: native.IMAGE_SAMPLED }, "atlas")?
+    let l = core.Loader.new(std.num.max(texels.len(), 65536u64))
+    l.staging.push_bytes(texels)
+    l.to_image(slot, 0, width, height, texels.len())
+    l.flush(mut r.g, mut r.frames)?
+    r.show_to_shaders(slot)?
+}
+
+fn Renderer.show_to_shaders(mut r: Renderer, slot: u32) needs { native.Native } fails { core.Failed } {
+    core.begin_waiting(mut r.frames)?
+    r.g.reset(0)
+    r.g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+    r.g.begin(SCOPE_LOAD)
+    r.g.image(slot, gpuabi.STATE_SAMPLED_GFX)
+    r.g.dispatch(0, 0, [], 0, 0, 0)
+    r.g.end()
+    core.submit(mut r.g, mut r.frames)?
+}
+
+/// Puts a picture of the texture packs (`art_menu` ...) into slot PICTURE_FIRST + `n`, n under 8, for `UiVertex.image`.
+/// Its size; `.None` when no pack has it. Between frames; a frame or two of time. The slot's old picture goes.
+pub fn Renderer.load_picture(mut r: Renderer, n: u32, name: str) -> Option<(u32, u32)> needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+    assert n < 8
+    let slot = PICTURE_FIRST + n
+    if r.g.state(gpuabi.KIND_IMAGE, slot) != gpuabi.STATE_NONE {
+        r.drop_image(slot)
+        core.drain(mut r.frames)?
+        r.retire.collect(r.frames) { kind, slot => core.must(native.Native.destroy(kind, slot), "destroy")? }?
+    }
+    let sets = TextureSets.new()
+    for p in r.packs { sets.open(p)? }
+    let l = core.Loader.new(16777216)
+    if !picture(sets, name, slot, mut l, mut r.g, mut r.frames)? { return .None }
+    l.flush(mut r.g, mut r.frames)?
+    r.show_to_shaders(slot)?
+    let .Some(s) = sets.sets.lookup(name) else { return .None }
+    let i = sets.images[s[0].to_u64() - 1]
+    .Some((i.w, i.h))
+}
+
+/// Opens a frame. `.None`: nothing can be drawn now; poll the window and call again.
+pub fn Renderer.begin(mut r: Renderer) -> Option<gpuabi.FrameInfo> needs { native.Native } fails { core.Failed } {
+    let info = gpuabi.FrameInfo {}
+    let code = core.try_begin(mut r.frames, mut info)?
+    if code == native.RESIZED && info.width != 0 && info.height != 0 { r.resize(info.width, info.height)? }
+    if code != native.OK { return .None }
+    r.read_stats()?
+    .Some(info)
+}
+
+fn Renderer.read_stats(mut r: Renderer) needs { native.Native } fails { core.Failed } {
+    let n = std.num.min(native.Native.timings(mut r.rows.items.slice_mut(0, 256)), 256u64)
+    if n == 0 { return }
+    r.stats.frame = native.Native.timings_frame()
+    r.stats.gpu = [0.0; 32]
+    for i in 0..n {
+        let t = r.rows[i]
+        let ms = (t.end_ns - t.begin_ns).to_f32() * 0.000001
+        if t.scope == native.SCOPE_FRAME { if t.queue == gpuabi.QUEUE_GRAPHICS { r.stats.total = ms } } else { if t.scope.to_u64() < SCOPE_COUNT { r.stats.gpu[t.scope.to_u64()] += ms } }
+    }
+    // The counters of the slot that is free again.
+    let b: [u8; 232] = [0; 232]
+    core.must(native.Native.readback(if r.frames.frame & 1 == 0 { BUF_STATS } else { BUF_STATS_ODD }, 0, mut b), "stats")?
+    let late = contract.pak.u32_at(b, 8) + contract.pak.u32_at(b, 12)
+    let meshlets: u32 = 0
+    r.stats.by_view = [0; 6]
+    for k in 0..REGIONS.to_u64() {
+        let n = contract.pak.u32_at(b, 16 + k * 4)
+        meshlets += n
+        r.stats.by_view[k / 4] += n
+    }
+    r.stats.meshlets = meshlets
+    r.stats.late = late
+    r.stats.overflow = contract.pak.u32_at(b, 208)
+    r.stats.triangles = contract.pak.u32_at(b, 212)
+    r.stats.ev = contract.pak.f32_at(b, 224)
+}
+
+/// The next frame's picture is kept for `take_capture`.
+pub fn Renderer.want_capture(mut r: Renderer) { r.capture = true }
+
+/// The kept picture, RGBA 8 bit, `out` in size. Waits for the GPU. Between frames.
+pub fn Renderer.take_capture(mut r: Renderer) -> Option<Vec<u8>> needs { native.Native } fails { core.Failed } {
+    if !r.captured { return .None }
+    r.captured = false
+    core.drain(mut r.frames)?
+    let n = r.out.0.to_u64() * r.out.1.to_u64() * 4
+    let b: Vec<u8> = Vec.filled(n, 0)
+    core.must(native.Native.readback(BUF_CAPTURE, 0, mut b.items.slice_mut(0, n)), "readback")?
+    .Some(b)
+}
+
+/// Draws and submits. Only after `begin` gave a frame.
+pub fn Renderer.frame(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList) needs { native.Native } fails { core.Failed } {
+    if s.reset_history || s.cam.cut {
+        r.history = false
+        r.pyramid = false
+    }
+    if r.g.splash != 0 { r.drop_image(r.g.splash); r.g.splash = 0 }
+    r.quality = s.quality
+    r.adapt(s)
+    let c = r.constants(s, ui)?
+    core.must(native.Native.upload(0, r.ring), "upload")?
+    r.record(s, ui, c)
+    if r.check {
+        r.oracle.frame(r.g.cmds, r.g.data, r.g.uses)
+        r.hazards.append_move(std.mem.take(mut r.oracle.found))
+        r.g.logging = true
+    }
+    core.submit(mut r.g, mut r.frames)?
+    r.number += 1
+    r.history = true
+    r.pyramid = true
+    r.tone_ready = true
+    if r.capture { r.captured = true }
+    r.capture = false
+}
+
+/// Where the parts of the ring stand this frame.
+@derive(Copy)
+struct Ring { base: u64, instances: u64, extras: u64, vertices: u64, dyn: u32 }
+
+fn align(mut b: std.bytes.Bytes) { while b.len() % 256 != 0 { b.push_byte(0) } }
+
+fn Renderer.field(mut r: Renderer, name: str) fails { core.Failed } {
+    if r.fields_checked { return }
+    if r.pipes.offset(name) != .Some((r.ring.len() - r.first).to_u32()) { fail core.Failed { what: "frame constant $name is at ${r.ring.len() - r.first} here and at ${r.pipes.offset(name)} in the shaders" } }
+}
+
+fn Renderer.put_ptr(mut r: Renderer, name: str, at: u64) fails { core.Failed } { r.field(name)?; r.ring.push_u64_le(at) }
+
+fn Renderer.put_u(mut r: Renderer, name: str, x: u32) fails { core.Failed } { r.field(name)?; r.ring.push_u32_le(x) }
+
+fn Renderer.put_f(mut r: Renderer, name: str, x: f32) fails { core.Failed } { r.field(name)?; r.ring.push_u32_le(x.to_bits()) }
+
+fn Renderer.put_v(mut r: Renderer, name: str, v: math.Vec3) fails { core.Failed } { r.field(name)?; push3(mut r.ring, v) }
+
+fn Renderer.put_m(mut r: Renderer, name: str, m: Rows) fails { core.Failed } { r.field(name)?; push_rows(mut r.ring, m) }
+
+fn push3(mut b: std.bytes.Bytes, v: math.Vec3) { for x in [v.x, v.y, v.z] { b.push_u32_le(x.to_bits()) } }
+
+fn push_rows(mut b: std.bytes.Bytes, m: Rows) { for q in m.r { for x in q { b.push_u32_le(x.to_bits()) } } }
+
+fn push_transform(mut b: std.bytes.Bytes, t: math.Transform) {
+    for q in [[t.x_axis.x, t.y_axis.x, t.z_axis.x, t.translation.x], [t.x_axis.y, t.y_axis.y, t.z_axis.y, t.translation.y], [t.x_axis.z, t.y_axis.z, t.z_axis.z, t.translation.z]] { for x in q { b.push_u32_le(x.to_bits()) } }
+}
+
+fn key_light(s: contract.RenderScene) -> math.Vec3 { if s.time.sun_dir.y < -0.12 { s.time.moon_dir } else { s.time.sun_dir } }
+
+/// Keeps the lights that matter most at the eye. Fixed lamps burn from dusk on.
+fn Renderer.choose_lights(mut r: Renderer, s: contract.RenderScene) {
+    r.near_lights.clear()
+    for l in s.lights { r.consider(s.cam.pose.pos, l) }
+    if s.time.sun_dir.y < 0.06 {
+        for i in 0..r.geo.lamps.len() {
+            let q = r.geo.lamps[i]
+            if q.pos.sub(s.cam.pose.pos).length_sq() > 67600.0 { continue }
+            r.consider(s.cam.pose.pos, burning(q, i.to_u32()))
+        }
+    }
+}
+
+/// A fixed lamp as it burns. No two are alike: old lanterns glow yellow and some are weak, and part of the street lamps
+/// has been changed for whiter ones, as in the real city.
+fn burning(q: Lamp, i: u32) -> contract.Light {
+    let hangs = q.dir.length_sq() < 0.1
+    let (a, b) = (unit_hash(i * 97 + 13), unit_hash(i * 61 + 5))
+    let l = contract.Light { kind: if hangs { contract.LIGHT_POINT } else { contract.LIGHT_SPOT }, pos: q.pos, dir: q.dir, lumens: q.lumens, kelvin: q.kelvin, range: 20.0, cone: 1.2 }
+    if hangs {
+        l.lumens *= if a < 0.18 { 0.22 } else { 0.55 + 0.75 * a }
+        l.kelvin = if b < 0.25 { 3900.0 } else { 2650.0 + 500.0 * b }
+    } else {
+        l.lumens *= 0.75 + 0.5 * a
+        l.kelvin = if b < 0.4 { 4100.0 } else { 2900.0 + 400.0 * b }
+    }
+    l
+}
+
+test "lamps differ but stay lamps" {
+    let q = Lamp { pos: math.Vec3 {}, lumens: 1000.0, dir: math.Vec3 {}, kelvin: 3000.0 }
+    let (sum, white) = (0.0f32, 0u32)
+    for i in 0..400u32 {
+        let l = burning(q, i)
+        assert l.lumens > 200.0 && l.lumens < 1350.0 && l.kelvin > 2600.0 && l.kelvin < 4000.0 && l.lumens == burning(q, i).lumens
+        sum += l.lumens / 400.0
+        if l.kelvin > 3800.0 { white += 1 }
+    }
+    assert sum > 800.0 && sum < 1000.0 && white > 60 && white < 140
+}
+
+fn weight(eye: math.Vec3, l: contract.Light) -> f32 { l.lumens / (l.pos.sub(eye).length_sq() + 25.0) }
+
+fn Renderer.consider(mut r: Renderer, eye: math.Vec3, l: contract.Light) {
+    if l.lumens <= 0.0 { return }
+    if r.near_lights.len() < MAX_LIGHTS { r.near_lights.push(l); return }
+    let least: u64 = 0
+    for i in 1..MAX_LIGHTS { if weight(eye, r.near_lights[i]) < weight(eye, r.near_lights[least]) { least = i } }
+    if weight(eye, l) > weight(eye, r.near_lights[least]) { r.near_lights[least] = l }
+}
+
+/// Fills the ring: views, lights, moving instances, UI, then the frame's constants, whose place is returned.
+fn Renderer.constants(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList) -> Ring needs { native.Native } fails { core.Failed } {
+    let base = native.Native.address(0)
+    let (w, h) = (r.size.0.to_f32(), r.size.1.to_f32())
+    let aspect = r.out.0.to_f32() / r.out.1.to_f32()
+    let e = eye_of(s.cam, aspect)
+    if !r.history { r.last_eye = e }
+    let phases = std.num.max((8.0 / (r.scale * r.scale)).to_u32(), 8u32)
+    let j = (halton(r.number % phases + 1, 2), halton(r.number % phases + 1, 3))
+    let (jx, jy) = (j.0 * 2.0 / w, j.1 * 2.0 / h)
+    let key = key_light(s)
+
+    r.ring.clear()
+    let texels: [f32; 5] = [0.0; 5]
+    let need: [f32; 5] = [9.0; 5]
+    let age: [u32; 5] = [0; 5]
+    for i in 0..5u64 {
+        r.held[i].age += 1
+        age[i] = r.held[i].age
+        if r.history { need[i] = r.held[i].need(e, key, i) }
+    }
+    r.kept = keep_cascades(need, age)
+    for i in 0..VIEWS.to_u64() {
+        let v = e.view(jx, jy, h)
+        if i > 0 {
+            if r.kept >> i.to_u32() & 1 == 0 {
+                let (box, texel) = cascade(e, key, i - 1, ROOM)
+                r.held[i - 1] = Held { view: box, eye: e.pos, texel, ball: cascade_ball(e, i - 1).0, key, age: 0 }
+            }
+            v = r.held[i - 1].view.moved(e.pos.sub(r.held[i - 1].eye))
+            texels[i - 1] = r.held[i - 1].texel
+        }
+        push_rows(mut r.ring, v.clip)
+        for q in v.planes { for x in q { r.ring.push_u32_le(x.to_bits()) } }
+        r.ring.push_u32_le((if i == 0 { v.lod_scale * detail_scale(r.look.detail) } else { v.lod_scale }).to_bits())
+        for x in [v.ortho, 0u32, 0] { r.ring.push_u32_le(x) }
+    }
+    align(mut r.ring)
+    let lights = r.ring.len()
+    r.choose_lights(s)
+    for l in r.near_lights {
+        push3(mut r.ring, l.pos)
+        r.ring.push_u32_le(l.lumens.to_bits())
+        push3(mut r.ring, l.dir)
+        for x in [l.kelvin, l.range, l.cone] { r.ring.push_u32_le(x.to_bits()) }
+        r.ring.push_u32_le(l.kind)
+        r.ring.push_u32_le(lamp_tint(l.kelvin))
+    }
+    align(mut r.ring)
+    let signals = r.ring.len()
+    for x in r.signals { r.ring.push_u32_le(x.to_u32()) }
+    align(mut r.ring)
+    let instances = r.ring.len()
+    let count = std.num.min(s.instances.len(), MAX_DYN.to_u64())
+    for i in 0..count {
+        let d = s.instances[i]
+        push_transform(mut r.ring, d.now)
+        for x in [d.mesh, if d.material >> 31 != 0 { d.material & 0xff_ffff } else { 0xff_ffff }, d.seed, d.flags] { r.ring.push_u32_le(x) }
+    }
+    align(mut r.ring)
+    let extras = r.ring.len()
+    let dent: u64 = 0
+    for i in 0..count {
+        let d = s.instances[i]
+        push_transform(mut r.ring, d.prev)
+        while dent < s.dents.len() && s.dents[dent].instance.to_u64() < i { dent += 1 }
+        let first = dent
+        while dent < s.dents.len() && s.dents[dent].instance.to_u64() == i { dent += 1 }
+        let dents = if dent > MAX_ALL_DENTS { 0u32 } else { (first | dent - first << 16).to_u32() }
+        for x in [if d.material >> 31 != 0 { 0u32 } else { d.material }, d.fade.to_bits(), if d.mesh.to_u64() < r.geo.weight_shift.len() { r.geo.weight_shift[d.mesh.to_u64()] } else { 0 }, dents] { r.ring.push_u32_le(x) }
+    }
+    align(mut r.ring)
+    let vertices = r.ring.len()
+    for v in ui.vertices {
+        for x in [v.x, v.y, v.u, v.v] { r.ring.push_u32_le(x.to_bits()) }
+        r.ring.push_u32_le(v.rgba)
+        r.ring.push_u32_le(v.image)
+    }
+    align(mut r.ring)
+    r.fx_lists(s)
+    let light = r.light_data(s, base)
+    r.first = r.ring.len()
+
+    let b = r.geo.at
+    for (name, slot) in [("vertices", BUF_VERTICES), ("triangles", BUF_TRIANGLES), ("meshlets", BUF_MESHLETS), ("meshes", BUF_MESHES), ("instances", BUF_INSTANCES), ("cells", BUF_CELLS), ("materials", BUF_MATERIALS)] { r.put_ptr(name, b[slot.to_u64()])? }
+    let a = r.at
+    for (name, at) in [("extras", a.extras), ("work", a.work), ("late", a.late), ("late_small", a.late_small), ("visible", a.visible), ("cull", a.cull), ("args", a.args), ("exposure", a.exposure), ("sky", a.sky), ("lights", base + lights), ("views", base), ("signals", base + signals)] { r.put_ptr(name, at)? }
+    let step = e.pos.sub(r.last_eye.pos)
+    r.put_m("clip_from_rel", e.clip(jx, jy))?
+    r.put_m("rel_from_clip", e.unclip(jx, jy))?
+    r.put_m("clip_from_rel_flat", e.clip(0.0, 0.0))?
+    r.put_m("prev_clip_from_rel", r.last_eye.clip(0.0, 0.0))?
+    r.put_v("eye", e.pos)?
+    r.put_f("near", e.near)?
+    r.put_v("prev_eye", r.last_eye.pos)?
+    r.put_f("seconds", s.seconds.to_f32())?
+    r.put_v("eye_step", step)?
+    r.put_f("dt", s.dt)?
+    r.put_v("right", e.right)?
+    r.put_f("focal_x", e.fx)?
+    r.put_v("up", e.up)?
+    r.put_f("focal_y", e.fy)?
+    r.put_v("ahead", e.ahead)?
+    r.put_f("aspect", aspect)?
+    r.put_v("prev_right", r.last_eye.right)?
+    r.put_f("prev_focal_x", r.last_eye.fx)?
+    r.put_v("prev_up", r.last_eye.up)?
+    r.put_f("prev_focal_y", r.last_eye.fy)?
+    r.put_v("prev_ahead", r.last_eye.ahead)?
+    r.put_u("frame", r.number)?
+    r.put_v("sun_dir", s.time.sun_dir)?
+    r.put_f("cos_sun", 0.99998918)?
+    r.put_v("moon_dir", s.time.moon_dir)?
+    r.put_f("haze", s.weather.haze_km / (1.0 + s.weather.fog * 60.0))?
+    r.put_v("sun_colour", math.Vec3.new(128000.0, 128000.0, 128000.0))?
+    r.put_f("cloud", s.weather.cloud)?
+    r.put_u("size", r.size.0)?
+    r.ring.push_u32_le(r.size.1)
+    r.put_u("out_size", r.out.0)?
+    r.ring.push_u32_le(r.out.1)
+    r.put_f("jitter", j.0)?
+    r.ring.push_u32_le(j.1.to_bits())
+    r.put_f("prev_jitter", r.jitter.0)?
+    r.ring.push_u32_le(r.jitter.1.to_bits())
+    let (pw, ph) = r.pyramid_size()
+    r.put_u("pyramid", pw)?
+    r.ring.push_u32_le(ph)
+    r.put_u("static_count", r.geo.static_count)?
+    r.put_u("dyn_count", count.to_u32())?
+    r.put_u("cell_count", r.geo.cell_count)?
+    r.put_u("light_count", r.near_lights.len().to_u32())?
+    r.put_u("flags", r.flags | (if r.pyramid { FLAG_PYRAMID } else { 0 }) | (if r.history { FLAG_HISTORY } else { 0 }))?
+    r.put_u("debug_view", s.debug_view)?
+    r.put_f("exposure_scale", s.cam.ev_bias.exp2())?
+    r.put_f("exposure_fixed", r.fixed_ev)?
+    r.put_f("wet", s.weather.wet)?
+    r.put_f("puddle", s.weather.puddle)?
+    r.put_f("cascade_far", CASCADE_FAR[0])?
+    for i in 1..5u64 { r.ring.push_u32_le(CASCADE_FAR[i].to_bits()) }
+    r.put_f("cascade_texel", texels[0])?
+    for i in 1..5u64 { r.ring.push_u32_le(texels[i].to_bits()) }
+    r.put_f("grain", s.quality.grain)?
+    r.put_u("rooms", r.geo.rooms)?
+    r.put_u("shops", r.geo.shops)?
+    r.put_u("signal_count", r.signals.len().to_u32())?
+    r.put_u("kept_views", r.kept)?
+    r.put_u("lamps_far", 0)?
+    r.put_ptr("light", base + light)?
+    align(mut r.ring)
+    r.fx_constants(s, base, e.ahead, e.fx)
+    r.fields_checked = true
+    r.last_eye = e
+    r.jitter = j
+    r.g.reset(base + r.first)
+    Ring { base, instances, extras, vertices, dyn: count.to_u32() }
+}

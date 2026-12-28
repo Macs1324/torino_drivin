@@ -1,0 +1,81 @@
+namespace sound
+
+/// Two seconds would be slow in the interpreter; a little over one QOA frame covers the frame change.
+priv fn tone(frames: u64, channels: u64) -> Vec<i16> {
+    let x: Vec<i16> = Vec.with_capacity(frames * channels)
+    for i in 0..frames {
+        for c in 0..channels {
+            let hz: f32 = if c == 0 { 440.0 } else { 1000.0 }
+            x.push((12000.0 * sin1(audio.wrap01((i % 4800).to_f32() * hz / RATE))).to_i16())
+        }
+    }
+    x
+}
+
+test "a packed clip plays back within QOA noise" {
+    let x = tone(6000, 2)
+    let w = BankWriter.new()
+    w.add(CLIP_CAFE, 2, x, 1.0, true)
+    let b = Bank.load(BankWriter.finish(move w))?
+    assert b.has(CLIP_CAFE) && !b.has(CLIP_RIVER)
+    let v = Voice {}
+    v.start(b, CLIP_CAFE, 0.0)
+    v.gain = Ramp { v: 1.0 }
+    let err: f32 = 0.0
+    let sum: f32 = 0.0
+    for k in 0..23u64 {
+        let l = zeros(BLOCK)
+        let r = zeros(BLOCK)
+        v.play(b, 1.0, mut l, mut r)
+        for i in 0..BLOCK {
+            let f = k * BLOCK + i + 1
+            let want = x[f * 2].to_f32() / 32768.0
+            let right = x[f * 2 + 1].to_f32() / 32768.0
+            sum += want * want + right * right
+            err += (l[i] - want) * (l[i] - want) + (r[i] - right) * (r[i] - right)
+        }
+    }
+    assert 10.0 * std.f32.log10(sum / err) > 40.0
+    assert v.playing()
+}
+
+test "a one-shot stops and a missing clip is silent" {
+    let w = BankWriter.new()
+    w.add(CLIP_GLASS, 1, tone(700, 1), 1.0, false)
+    let b = Bank.load(BankWriter.finish(move w))?
+    let v = Voice {}
+    v.start(b, CLIP_GLASS, 0.0)
+    v.gain = Ramp { v: 1.0 }
+    let l = zeros(BLOCK)
+    let r = zeros(BLOCK)
+    for _ in 0..4 { v.play(b, 1.0, mut l, mut r) }
+    assert !v.playing()
+    v.start(b, CLIP_RIVER, 0.0)
+    assert !v.playing()
+}
+
+test "damaged banks are refused" {
+    let w = BankWriter.new()
+    w.add(CLIP_GLASS, 1, tone(700, 1), 1.0, false)
+    let f = BankWriter.finish(move w)
+    assert (try Bank.load(f)).is_ok()
+    f[600] = f[600] ^ 1
+    assert (try Bank.load(f)).is_err()
+}
+
+test "a second pak adds its clips" {
+    let w = BankWriter.new()
+    w.add(CLIP_GLASS, 1, tone(700, 1), 1.0, false)
+    let b = Bank.load(BankWriter.finish(move w))?
+    let v = BankWriter.new()
+    v.add(SAY_MURAZZI, 1, tone(900, 1), 1.0, false)
+    b.add(BankWriter.finish(move v))?
+    assert b.clip(CLIP_GLASS).data == 0 && b.clip(SAY_MURAZZI).data == b.clip(CLIP_GLASS).bytes
+    assert b.data.len() == b.clip(CLIP_GLASS).bytes + b.clip(SAY_MURAZZI).bytes
+}
+
+test "names and ids agree" {
+    assert NAMES.len() == CLIP_VALENTINO_1.to_u64() && CLIPS == 170
+    assert clip_id("heist") == .Some(CLIP_HEIST) && clip_id("glass") == .Some(CLIP_GLASS) && clip_id("menu") == .Some(CLIP_MENU)
+    assert clip_name(CLIP_TRAM_CURVE) == "tram_curve" && clip_id("nope").is_none()
+}

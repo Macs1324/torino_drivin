@@ -1,0 +1,1162 @@
+/// The menu screens. Each function draws one screen into the pen from plain state.
+namespace front
+
+priv fn title_at(mut p: Pen, id: u16) -> f32 {
+    let base = MARGIN + p.cap(T_TITLE)
+    let _ = p.text(id, MARGIN, base, T_TITLE, CALCE, LEFT)
+    base
+}
+
+const HELP_MENU: [Help; 2] = [Help { pad: PAD_SOUTH, key: K_ENTER, text: S_SELECT }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }]
+const HELP_SETTINGS: [Help; 4] = [
+    Help { pad: PAD_SOUTH, key: K_ENTER, text: S_CHANGE }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }
+    Help { pad: PAD_RB, key: K_E, text: S_TAB_NEXT }, Help { pad: PAD_WEST, key: K_R, text: S_RESET_TAB }
+]
+const HELP_MAP: [Help; 5] = [
+    Help { pad: PAD_SOUTH, key: K_ENTER, text: S_MAP_BRIEF }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }
+    Help { pad: PAD_WEST, key: K_R, text: S_MAP_ROUTE }, Help { pad: PAD_NORTH, key: K_F, text: S_MAP_HERE }, Help { pad: PAD_RB, key: K_E, text: S_TAB_NEXT }
+]
+const HELP_PLACES: [Help; 5] = [
+    Help { pad: PAD_SOUTH, key: K_ENTER, text: S_MAP_ROUTE }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }
+    Help { pad: PAD_NORTH, key: K_F, text: S_MAP_TRAVEL }, Help { pad: PAD_RT, key: 46, text: S_MAP_ZOOM }, Help { pad: PAD_RB, key: K_E, text: S_TAB_NEXT }
+]
+const HELP_JOBS: [Help; 3] = [Help { pad: PAD_SOUTH, key: K_ENTER, text: S_MAP_BRIEF }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }, Help { pad: PAD_RB, key: K_E, text: S_TAB_NEXT }]
+const HELP_LEGEND: [Help; 3] = [Help { pad: PAD_SOUTH, key: K_ENTER, text: S_CHANGE }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }, Help { pad: PAD_RB, key: K_E, text: S_TAB_NEXT }]
+const HELP_PHOTO: [Help; 3] = [Help { pad: PAD_SOUTH, key: K_ENTER, text: S_PH_SHOOT }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }, Help { pad: PAD_WEST, key: K_R, text: S_PH_HIDE }]
+const HELP_GARAGE: [Help; 4] = [
+    Help { pad: PAD_SOUTH, key: K_ENTER, text: S_CHANGE }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }
+    Help { pad: PAD_RB, key: K_E, text: S_GAR_CAR }, Help { pad: PAD_RS, key: 601, text: S_GAR_ROTATE }
+]
+const HELP_SLOTS: [Help; 3] = [Help { pad: PAD_SOUTH, key: K_ENTER, text: S_SELECT }, Help { pad: PAD_WEST, key: K_R, text: S_SLOT_NEW }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }]
+const HELP_FIRST: [Help; 3] = [Help { pad: PAD_SOUTH, key: K_ENTER, text: S_NEXT }, Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }, Help { pad: PAD_WEST, key: K_R, text: S_SKIP }]
+const HELP_CREDITS: [Help; 2] = [Help { pad: PAD_EAST, key: K_BACK, text: S_BACK }, Help { pad: PAD_SOUTH, key: K_ENTER, text: S_CREDITS_SPEED }]
+const HELP_TITLE: [Help; 1] = [Help { pad: PAD_WEST, key: K_R, text: S_TAB_ACCESS }]
+
+priv fn draw_boot(mut p: Pen, s: UiState) {
+    let t = ease(s.boot / 0.5)
+    let old = p.alpha
+    p.alpha = p.alpha * t
+    let _ = wordmark(mut p, (p.w - wordmark_width(p, 1.15)) * 0.5, p.h * 0.5 + 18.0, 1.15)
+    p.alpha = old
+}
+
+priv fn draw_title(mut p: Pen, m: Motion, s: UiState, dev: u8) {
+    let base = wordmark(mut p, MARGIN, p.h - 250.0 - 60.0 * (p.ts - 1.0), 1.35)
+    // A slow breath, well under any flicker limit. Still when motion is reduced.
+    let a = if m.still { 1.0 } else { 0.78 + 0.22 * (s.shown * 1.6).cos() }
+    let _ = p.text(S_PRESS_KEY, MARGIN, base + 34.0 + 40.0 * p.ts, T_BODY, fade(CALCE, a), LEFT)
+    bottom_bar(mut p, dev, HELP_TITLE)
+}
+
+priv fn draw_main(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let _ = wordmark(mut p, MARGIN, 132.0, 0.92)
+    let step = 40.0 + 20.0 * p.ts
+    let foot = p.h - bar_height(mut p, dev, HELP_MENU)
+    let y = std.f32.min(330.0, foot - step * 6.0 - 40.0 - p.lead(T_LABEL) * 2.4)
+    let end = menu(mut p, mut m, s, v.know, MENU_LABELS, MARGIN, y, step)
+    let _ = p.block_of(MENU_HINTS[s.item().to_u64()], MARGIN + 34.0, end + 6.0 + p.cap(T_LABEL), 520.0 + 160.0 * (p.ts - 1.0), T_LABEL, PIETRA, LEFT, 3)
+    bottom_bar(mut p, dev, HELP_MENU)
+}
+
+priv fn draw_pause(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let base = title_at(mut p, S_PAUSED)
+    // As many rows as are shown must fit, with their hint, above the bar.
+    let foot = p.h - bar_height(mut p, dev, HELP_MENU)
+    let step = std.f32.min(24.0 + 32.0 * p.ts, (foot - base - 60.0 - p.lead(T_LABEL)) / (if s.flow.mission { 9.6f32 } else { 7.6f32 }))
+    let end = menu(mut p, mut m, s, v.know, PAUSE_LABELS, MARGIN, base + 88.0, step)
+    let _ = p.block_of(PAUSE_HINTS[s.item().to_u64()], MARGIN + 34.0, end + 6.0 + p.cap(T_LABEL), 520.0 + 160.0 * (p.ts - 1.0), T_LABEL, PIETRA, LEFT, 3)
+    // What the player was doing, on the right.
+    if s.flow.mission && p.w > 1500.0 {
+        let x = p.w - MARGIN - 560.0
+        let id = mission_text(s.mission, 0)
+        p.double_rule(x - 34.0, MARGIN + 6.0, 170.0, fade(PIETRA, 0.4))
+        let y = p.block_of(id, x, MARGIN + p.cap(T_CARD) + 6.0, 560.0, T_CARD, CALCE, LEFT, 2)
+        if v.hud.objective != 0 { let _ = p.block_of(v.hud.objective, x, y + 6.0, 560.0, T_BODY, PIETRA, LEFT, 3) }
+    }
+    bottom_bar(mut p, dev, HELP_MENU)
+}
+
+/// String `part` of a mission or job: 0 title, 1 summary, 2 and up the objectives.
+pub fn mission_text(mission: u8, part: u8) -> u16 {
+    if mission < MISSIONS { S_M1_TITLE + mission.to_u16() * 16 + part.to_u16() } else { S_JOB_1_TITLE + (mission - MISSIONS).to_u16() * 3 + std.num.min(part, 2).to_u16() }
+}
+
+priv fn draw_slots(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let base = title_at(mut p, S_SLOTS_TITLE)
+    let gap: f32 = 32.0
+    let w = (p.w - MARGIN * 2.0 - gap * 2.0) / 3.0
+    let ph = w * 0.5625
+    let bh = 22.0 + 30.0 * p.ts
+    let h = ph + 60.0 + p.lead(T_CARD) + p.lead(T_LABEL) * 2.1 + bh * 2.0 + 22.0
+    let y = base + 70.0
+    for i in 0..3u8 {
+        let x = MARGIN + (w + gap) * i.to_f32()
+        let on = s.item() == i
+        let q = v.slots[i.to_u64()]
+        p.round_rect(Rect { x, y, w, h }, 2.0, if p.solid { NOTTE } else { fade(GHISA, 0.92) })
+        let pic = Rect { x, y, w, h: ph }
+        if q.used {
+            let art = p.slots.of_place(q.place)
+            if art != 0 { p.picture(art, pic, 1.7778, if on { 0xFFFF_FFFF } else { 0xFFB4_B4B4 }) } else { p.rect(pic.x, pic.y, pic.w, pic.h, blend(GHISA, PO, 0.18)) }
+        } else {
+            p.rect(pic.x, pic.y, pic.w, pic.h, fade(NOTTE, 0.6))
+            let _ = p.text(S_SLOT_EMPTY, x + w * 0.5, y + ph * 0.5 + p.cap(T_CARD) * 0.5, T_CARD, fade(PIETRA, 0.8), CENTRE)
+        }
+        if on {
+            p.round_path(Rect { x: x + 1.5, y: y + 1.5, w: w - 3.0, h: h - 3.0 }, 2.0)
+            p.stroke(p.pal.accent, 3.0, true)
+        }
+        let tx = x + 28.0
+        let ty = y + ph + 28.0 + p.cap(T_CARD)
+        let b = p.take_buf()
+        let n = std.bytes.Bytes.new()
+        n.push_u64(i.to_u64() + 1)
+        push_with(mut b, p.pack.string(S_SLOT_N, p.lang), n)
+        let _ = p.raw(b, tx, ty, T_CARD, CALCE, LEFT)
+        let ly = ty + p.lead(T_LABEL) * 1.25
+        if q.used {
+            let _ = p.text(S_PLACE_SANCARLO + q.place.to_u16(), tx, ly, T_LABEL, PIETRA, LEFT)
+            b.clear()
+            b.push_u64((q.minutes / 60).to_u64())
+            b.push_str(" h ")
+            push_digits(mut b, q.minutes % 60, 2)
+            b.push_str(" min")
+            b.push_str("   ·   ")
+            b.push_u64(q.done.to_u64())
+            b.push_str("/12")
+            let _ = p.raw(b, tx, ly + p.lead(T_LABEL), T_LABEL, PIETRA, LEFT)
+        }
+        p.buf = move b
+        p.hit(Rect { x, y, w, h }, i, PART_BODY)
+        let first = Rect { x: x + 20.0, y: y + h - bh * 2.0 - 28.0, w: w - 40.0, h: bh }
+        let next = Rect { y: first.y + bh + 10.0, ..first }
+        if q.used {
+            card_button(mut p, first, S_SLOT_CONTINUE, on && !s.afresh, i, PART_LESS)
+            card_button(mut p, next, S_SLOT_NEW, on && s.afresh, i, PART_MORE)
+        } else { card_button(mut p, next, S_SLOT_START, on, i, PART_LESS) }
+    }
+    m.pull(mut m.focus, 0.0)
+    if (v.know.slots >> s.item()) & 1 == 1 { bottom_bar(mut p, dev, HELP_SLOTS) } else { bottom_bar(mut p, dev, HELP_MENU) }
+}
+
+/// A button as wide as its card.
+priv fn card_button(mut p: Pen, r: Rect, name: u16, on: bool, item: u8, part: u8) {
+    if on { p.round_rect(r, 2.0, p.pal.accent) } else {
+        p.round_path(Rect { x: r.x + 0.5, y: r.y + 0.5, w: r.w - 1.0, h: r.h - 1.0 }, 2.0)
+        p.stroke(fade(PIETRA, 0.4), 1.5, true)
+    }
+    let _ = p.text(name, r.x + r.w * 0.5, r.y + r.h * 0.5 + p.cap(T_BODY) * 0.5, T_BODY, if on { NOTTE } else { PIETRA }, CENTRE)
+    p.hit(r, item, part)
+}
+
+/// Nine bays that light one by one with the real progress.
+priv fn draw_load(mut p: Pen, v: View) {
+    let art = p.slots.of_place(v.place)
+    if art != 0 { p.picture(art, Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, 1.7778, 0xFFFF_FFFF) }
+    let deep = p.h * 0.62
+    let clear = fade(NOTTE, 0.0)
+    let full = fade(NOTTE, 0.94)
+    p.shade(0.0, p.h - deep, p.w, deep, clear, clear, full, full)
+    let bw: f32 = 34.0
+    let bh = bw * 1.75
+    let gap: f32 = 13.0
+    let y = p.h - MARGIN - bh
+    let lit = v.loading.clamp(0.0, 1.0) * 9.0
+    for i in 0..9u8 {
+        let r = Rect { x: MARGIN + (bw + gap) * i.to_f32(), y, w: bw, h: bh }
+        let t = (lit - i.to_f32()).clamp(0.0, 1.0)
+        if t < 1.0 {
+            p.bay_path(Rect { x: r.x + 1.0, y: r.y + 1.0, w: bw - 2.0, h: bh - 1.0 })
+            p.stroke(fade(PIETRA, 0.55), 2.0, false)
+        }
+        if t > 0.0 {
+            // The light rises from the ground.
+            let old = p.clip_to(Rect { x: r.x - 1.0, y: r.y + bh * (1.0 - t), w: bw + 2.0, h: bh * t + 1.0 })
+            p.bay_path(r)
+            p.fill(p.pal.accent)
+            p.unclip(old)
+        }
+    }
+    let fx = MARGIN + (bw + gap) * 9.0 + 60.0
+    let fw = std.f32.min(p.w - fx - MARGIN, 900.0)
+    let id = S_FACT_1 + v.fact.to_u16() % 8
+    let n = p.height_of(id, fw, T_LABEL)
+    let _ = p.block_of(id, fx, p.h - MARGIN - n + p.cap(T_LABEL) + (p.lead(T_LABEL) - p.cap(T_LABEL)) * 0.75, fw, T_LABEL, PIETRA, LEFT, 5)
+    let ty = std.f32.min(y, p.h - MARGIN - n) - 46.0
+    let _ = p.text(S_PLACE_SANCARLO + v.place.to_u16(), MARGIN, ty, T_TITLE, CALCE, LEFT)
+    let _ = p.text(S_LOADING, MARGIN, ty - p.cap(T_TITLE) - 26.0, T_LABEL, PIETRA, LEFT)
+}
+
+/// Write the value of a settings row.
+priv fn push_value(p: Pen, mut b: std.bytes.Bytes, set: Settings, row: u8) {
+    let r = TABLE[row.to_u64()]
+    let v = set.get(row)
+    match r.kind {
+        .Toggle => p.say(mut b, if v != 0 { S_ON } else { S_OFF })
+        .Choice => p.say(mut b, if v < 0 { S_CUSTOM } else { r.first + v.to_u16() })
+        .Range => {
+            if (r.unit is .Signed | .Fov) && v > 0 { b.push_byte('+') }
+            if v < 0 { b.push_str("−") }
+            let a = v.abs().to_u32()
+            match r.unit {
+                .Tenths => {
+                    push_decimal(mut b, a.to_f32() / 10.0, 1, p.lang)
+                    b.push_str(" s")
+                }
+                _ => b.push_u64(a.to_u64())
+            }
+            match r.unit {
+                .Percent => push_percent(mut b, p.lang)
+                .Fov => b.push_str("°")
+                _ => ()
+            }
+        }
+    }
+}
+
+const TAB_NAMES: [u16; 7] = [S_TAB_GAME, S_TAB_CONTROLS, S_TAB_BINDS, S_TAB_CAMERA, S_TAB_GRAPHICS, S_TAB_AUDIO, S_TAB_ACCESS]
+
+/// Keep item `at` of `n` in view with one neighbour on each side. Returns the scroll offset.
+priv fn scroll_to(mut m: Motion, at: f32, n: f32, step: f32, room: f32) -> f32 {
+    let most = std.f32.max(n * step - room, 0.0)
+    let want = std.f32.max(std.f32.min(at * step - room * 0.5 + step * 0.5, most), 0.0)
+    m.pull(mut m.scroll, want)
+    if m.leaving { want } else { m.scroll.x }
+}
+
+/// A thin mark that shows where a long list stands.
+priv fn scroll_mark(mut p: Pen, x: f32, y: f32, room: f32, total: f32, shift: f32) {
+    if total <= room + 1.0 { return }
+    p.rect(x, y, 2.0, room, fade(PIETRA, 0.18))
+    p.rect(x, y + room * shift / total, 2.0, room * room / total, fade(PIETRA, 0.7))
+}
+
+priv fn draw_settings(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8, stick: math.Vec2) {
+    let base = title_at(mut p, S_MENU_SETTINGS)
+    let ty = base + 28.0
+    let th = 22.0 + 34.0 * p.ts
+    tabs(mut p, mut m, TAB_NAMES, s.tab, Rect { x: MARGIN, y: ty, w: p.w - MARGIN * 2.0, h: th })
+    let foot = p.h - bar_height(mut p, dev, HELP_SETTINGS)
+    let top = ty + th + 20.0
+    let room = foot - top - 20.0
+    // Large text puts the value under the name.
+    let tall = p.ts > 1.35 && s.tab != TAB_BINDS
+    let step = if tall { 20.0 + 58.0 * p.ts } else { 22.0 + 34.0 * p.ts }
+    let lw = (p.w - MARGIN * 2.0) * 0.6
+    let n = item_count(s)
+    let shift = scroll_to(mut m, s.item().to_f32(), n.to_f32(), step, room)
+    let old = p.clip_to(Rect { x: 0.0, y: top, w: MARGIN + lw + 20.0, h: room })
+    let focus_y = top + s.item().to_f32() * step
+    m.pull(mut m.focus, focus_y)
+    let fy = if m.leaving { focus_y } else { m.focus.x }
+    p.rect(MARGIN, fy - shift, lw, step, if p.solid { GHISA } else { fade(CALCE, 0.07) })
+    p.double_rule(MARGIN, fy - shift + 6.0, step - 12.0, p.pal.accent)
+    for i in 0..n {
+        let y = top + i.to_f32() * step - shift
+        if y + step < top || y > top + room { continue }
+        p.rect(MARGIN, y + step - 1.0, lw, 1.0, fade(PIETRA, 0.12))
+        let mine = i == s.item()
+        if s.tab == TAB_BINDS { bind_row(mut p, s, i, y, step, lw, mine) } else { setting_row(mut p, s, v, i, y, step, lw, mine, tall) }
+        let seen = Rect { x: MARGIN, y: std.f32.max(y, top), w: lw, h: std.f32.min(y + step, top + room) - std.f32.max(y, top) }
+        p.hit(seen, i, PART_BODY)
+    }
+    p.unclip(old)
+    scroll_mark(mut p, MARGIN + lw + 14.0, top, room, n.to_f32() * step, shift)
+    describe(mut p, s, v, Rect { x: MARGIN + lw + 64.0, y: top, w: p.w - MARGIN * 2.0 - lw - 64.0, h: room }, stick)
+    bottom_bar(mut p, dev, HELP_SETTINGS)
+}
+
+priv fn setting_row(mut p: Pen, s: UiState, v: View, i: u8, y: f32, step: f32, lw: f32, mine: bool, tall: bool) {
+    let row = first_row(s.tab) + i
+    let r = TABLE[row.to_u64()]
+    let on = is_enabled(s, v.know, i)
+    let c = if on { if mine { CALCE } else { PIETRA } } else { fade(PIETRA, 0.4) }
+    let drop = p.cap(T_BODY) * 0.5
+    let line = if tall { y + step * 0.29 } else { y + step * 0.5 }
+    let low = if tall { y + step * 0.72 } else { line }
+    let end = MARGIN + lw - 24.0
+    let b = p.take_buf()
+    push_value(p, mut b, s.set, row)
+    let vw = p.wide_raw(T_BODY, b)
+    // The widest value keeps its place, so the arrows do not move while a value changes.
+    let slot = std.f32.max(vw, if r.kind is .Range { 92.0 * p.ts } else { 170.0 * p.ts })
+    let right = end - 30.0
+    let bar: f32 = if r.kind is .Range { 190.0 } else { 0.0 }
+    let _ = p.fit(r.name, MARGIN + 34.0, line + drop, if tall { lw - 70.0 } else { right - slot - bar - 80.0 - MARGIN - 34.0 }, T_BODY, c, LEFT)
+    let vc = if on { CALCE } else { fade(PIETRA, 0.4) }
+    let bw = std.f32.min(vw, right - MARGIN - 80.0 - bar)
+    let f = if bw < vw { Face { size: T_BODY.size * bw / vw, ..T_BODY } } else { T_BODY }
+    let _ = p.raw(b, right, low + drop, f, vc, RIGHT)
+    p.buf = move b
+    let left = right - slot - 30.0
+    if r.kind is .Range {
+        let span = (r.hi - r.lo).to_f32()
+        slider(mut p, left - bar - 6.0, low, bar, (s.set.get(row) - r.lo).to_f32() / span, if r.lo < 0 { -r.lo.to_f32() / span } else { 0.0 }, if on { if mine { p.pal.accent } else { CALCE } } else { fade(PIETRA, 0.3) })
+    }
+    if mine && on {
+        chevron(mut p, left + 8.0, low, 16.0, false, CALCE)
+        chevron(mut p, end - 8.0, low, 16.0, true, CALCE)
+        p.hit(Rect { x: end - 40.0, y, w: 60.0, h: step }, i, PART_MORE)
+        p.hit(Rect { x: left - 14.0, y, w: 40.0, h: step }, i, PART_LESS)
+    }
+}
+
+priv fn bind_row(mut p: Pen, s: UiState, i: u8, y: f32, step: f32, lw: f32, mine: bool) {
+    let mid = y + step * 0.5
+    let drop = p.cap(T_BODY) * 0.5
+    let c = if mine { CALCE } else { PIETRA }
+    if i == ACTS {
+        let _ = p.text(S_RESET_TAB, MARGIN + 34.0, mid + drop, T_BODY, c, LEFT)
+        return
+    }
+    let col = std.f32.max(lw * 0.24, 150.0)
+    let _ = p.fit(S_ACT_GAS + i.to_u16(), MARGIN + 34.0, mid + drop, lw - col * 2.0 - 60.0, T_BODY, c, LEFT)
+    for dev in 0..2u8 {
+        let x = MARGIN + lw - col * (2 - dev).to_f32()
+        let chosen = mine && s.bind_dev == dev
+        if chosen {
+            p.round_path(Rect { x: x + 1.0, y: y + 7.0, w: col - 18.0, h: step - 14.0 }, 2.0)
+            p.stroke(p.pal.accent, 2.0, true)
+        }
+        let _ = p.symbol(dev, s.binds.get(i, dev), x + 18.0, mid, std.f32.min(34.0 * p.ts, step - 18.0), if is_fixed(i, dev) { fade(PIETRA, 0.6) } else { if chosen { CALCE } else { PIETRA } })
+        p.hit(Rect { x, y, w: col, h: step }, i, if dev == DEV_PAD { PART_PAD } else { PART_KEYS })
+    }
+}
+
+/// The right half of the settings: what the row does, what it costs, and a live picture where one helps.
+priv fn describe(mut p: Pen, s: UiState, v: View, r: Rect, stick: math.Vec2) {
+    p.double_rule(r.x - 28.0, r.y + 4.0, 74.0, fade(PIETRA, 0.4))
+    if s.tab == TAB_BINDS {
+        let i = s.item()
+        let y = p.block_of(if i == ACTS { S_RESET_TAB } else { S_ACT_GAS + i.to_u16() }, r.x, r.y + p.cap(T_CARD) + 4.0, r.w, T_CARD, CALCE, LEFT, 3)
+        let _ = p.text(if s.bind_dev == DEV_PAD { S_BIND_COL_PAD } else { S_BIND_COL_KEY }, r.x, y + 8.0, T_BODY, PIETRA, LEFT)
+        return
+    }
+    let row = first_row(s.tab) + s.item()
+    let q = TABLE[row.to_u64()]
+    let y = p.block_of(q.name, r.x, r.y + p.cap(T_CARD) + 4.0, r.w, T_CARD, CALCE, LEFT, 3)
+    y = p.block_of(q.help, r.x, y + 8.0, r.w, T_BODY, PIETRA, LEFT, 8) + 18.0
+    if q.cost != 0 {
+        let w = p.text(S_COST, r.x, y, T_LABEL, PIETRA, LEFT)
+        for i in 0..3u8 { p.rect(r.x + w + 18.0 + 16.0 * i.to_f32(), y - 16.0, 9.0, 18.0, if i < q.cost { CALCE } else { fade(PIETRA, 0.25) }) }
+        let _ = p.text(S_COST_1 + (q.cost - 1).to_u16(), r.x + w + 78.0, y, T_LABEL, CALCE, LEFT)
+        y += p.lead(T_LABEL)
+    }
+    if row == SET_TEXTURES && v.vram_max > 0 {
+        let b = p.take_buf()
+        p.say(mut b, S_VRAM)
+        b.push_str("  ")
+        push_decimal(mut b, v.vram_mb.to_f32() / 1024.0, 1, p.lang)
+        b.push_str(" / ")
+        push_decimal(mut b, v.vram_max.to_f32() / 1024.0, 1, p.lang)
+        b.push_str(" GB")
+        let _ = p.raw(b, r.x, y, T_LABEL, PIETRA, LEFT)
+        p.buf = move b
+        let t = (v.vram_mb.to_f32() / v.vram_max.to_f32()).clamp(0.0, 1.0)
+        p.rect(r.x, y + 16.0, r.w, 6.0, fade(PIETRA, 0.25))
+        p.rect(r.x, y + 16.0, r.w * t, 6.0, if t > 0.92 { p.pal.bad } else { CALCE })
+        y += p.lead(T_LABEL) + 24.0
+    }
+    let b = p.take_buf()
+    let d = std.bytes.Bytes.new()
+    let plain = s.set
+    plain.set(row, q.start)
+    if s.set.get(row) != q.start {
+        push_value(p, mut d, plain, row)
+        push_with(mut b, p.pack.string(S_DEFAULT_IS, p.lang), d)
+        y = p.block(b, r.x, y, r.w, T_LABEL, PIETRA, LEFT, 2)
+    }
+    p.buf = move b
+    let side = std.f32.min(std.f32.min(r.w, 300.0), r.bottom() - y - 16.0)
+    if side > 150.0 && (row == SET_LINEAR || row == SET_DEAD_IN || row == SET_DEAD_OUT) { steering_curve(mut p, s, Rect { x: r.x, y: y + 6.0, w: side, h: side }, stick) }
+    if row == SET_SUBS || row == SET_SUBS_BG || row == SET_TEXT { subtitle(mut p, s.set, 0, S_FIRST_SUBS_SAMPLE, r.x + r.w * 0.5, r.bottom() - 26.0, r.w) }
+}
+
+/// The response of the stick with a dot at its present place.
+priv fn steering_curve(mut p: Pen, s: UiState, r: Rect, stick: math.Vec2) {
+    p.rect(r.x, r.y, r.w, r.h, fade(CALCE, 0.05))
+    p.rect(r.x + r.w * 0.5, r.y, 1.0, r.h, fade(PIETRA, 0.3))
+    p.rect(r.x, r.y + r.h * 0.5, r.w, 1.0, fade(PIETRA, 0.3))
+    p.start()
+    for i in 0..=48u32 {
+        let x = i.to_f32() / 24.0 - 1.0
+        let lo = s.set.share(SET_DEAD_IN)
+        let hi = s.set.share(SET_DEAD_OUT)
+        let l = ((x.abs() - lo) / (hi - lo)).clamp(0.0, 1.0)
+        let k = steer_curve(if x < 0.0 { -l } else { l }, s.set)
+        p.point(r.x + r.w * (x * 0.5 + 0.5), r.y + r.h * (0.5 - k * 0.5))
+    }
+    p.stroke(CALCE, 2.5, false)
+    p.disc(r.x + r.w * (stick.x * 0.5 + 0.5), r.y + r.h * (0.5 - steer_curve(stick.x, s.set) * 0.5), 7.0, p.pal.accent)
+}
+
+/// The arch of a mission on the map; the number stands inside.
+priv fn mission_mark(mut p: Pen, x: f32, y: f32, n: u8, state: u8, big: bool) {
+    let w: f32 = if big { 40.0 } else { 30.0 }
+    let h = w * 1.4
+    let r = Rect { x: x - w * 0.5, y: y - h, w, h }
+    p.bay_path(Rect { x: r.x - 2.0, y: r.y - 2.0, w: r.w + 4.0, h: r.h + 4.0 })
+    p.fill(NOTTE)
+    p.bay_path(r)
+    p.fill(if big { p.pal.accent } else { if state == 2 { PIETRA } else { CALCE } })
+    let f = Face { font: FONT_CARD, size: w * 0.62 / p.ts }
+    let b = p.take_buf()
+    b.push_u64(n.to_u64())
+    let _ = p.raw(b, x, y - h * 0.2, f, NOTTE, CENTRE)
+    p.buf = move b
+}
+
+priv fn place_mark(mut p: Pen, x: f32, y: f32, known: bool, big: bool) {
+    let r: f32 = if big { 13.0 } else { 9.0 }
+    for i in 0..2u8 {
+        let q = if i == 0 { r + 3.0 } else { r }
+        p.start()
+        p.point(x, y - q)
+        p.point(x + q, y)
+        p.point(x, y + q)
+        p.point(x - q, y)
+        p.fill(if i == 0 { NOTTE } else { if big { p.pal.accent } else { if known { CALCE } else { fade(PIETRA, 0.45) } } })
+    }
+}
+
+/// The player's car: an arrow head pointing where it goes.
+priv fn car_mark(mut p: Pen, x: f32, y: f32, angle: f32, size: f32) {
+    let (sn, cs) = std.f32.sin_cos(angle)
+    for i in 0..2u8 {
+        let k = if i == 0 { size * 1.32 } else { size }
+        let c = if i == 0 { NOTTE } else { p.pal.accent }
+        // Two halves, as the shape has a notch.
+        for side in 0..2u8 {
+            let q: [(f32, f32); 3] = if side == 0 { [(0.0, -1.0), (0.0, 0.42), (-0.72, 0.8)] } else { [(0.0, -1.0), (0.72, 0.8), (0.0, 0.42)] }
+            p.start()
+            for a in 0..3u64 {
+                let v = q[if side == 0 { a } else { a }]
+                p.point(x + (v.0 * cs - v.1 * sn) * k, y + (v.0 * sn + v.1 * cs) * k)
+            }
+            p.fill(c)
+        }
+    }
+}
+
+/// The data ends at a ragged line; the city sinks into the ink before it.
+priv fn edge_fade(mut p: Pen, l: Lie) {
+    let a = l.place(math.Vec2.new(-1700.0, -815.0))
+    let b = l.place(math.Vec2.new(1750.0, 2283.0))
+    let d = 260.0 * l.scale
+    let none = fade(NOTTE, 0.0)
+    p.shade(a.x - 80.0, a.y - 80.0, d + 80.0, b.y - a.y + 160.0, NOTTE, none, none, NOTTE)
+    p.shade(b.x - d, a.y - 80.0, d, b.y - a.y + 160.0, none, NOTTE, NOTTE, none)
+    p.shade(a.x - 80.0, a.y - 80.0, b.x - a.x + 160.0, d + 80.0, NOTTE, NOTTE, none, none)
+    p.shade(a.x - 80.0, b.y - d, b.x - a.x + 160.0, d, none, none, NOTTE, NOTTE)
+    p.rect(b.x, a.y - 80.0, 200.0, b.y - a.y + 160.0, NOTTE)
+    p.rect(a.x - 80.0, b.y, b.x - a.x + 280.0, 200.0, NOTTE)
+}
+
+const MAP_TABS: [u16; 4] = [S_MENU_MISSIONS, S_MAP_JOBS, S_MAP_FILTER_PLACES, S_MAP_LEGEND]
+const FILTER_NAMES: [u16; 4] = [S_MAP_FILTER_MISSIONS, S_MAP_FILTER_PLACES, S_MAP_FILTER_GARAGE, S_MAP_FILTER_CAMERAS]
+
+priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, dev: u8) {
+    let k = v.know
+    let pw = std.f32.min(440.0 + 160.0 * p.ts, p.w * 0.46)
+    let area = Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }
+    // The middle of the free part of the screen shows `map_at`.
+    let l = Lie.flat(area, s.map_at, s.map_span)
+    l.px = (p.w + pw) * 0.5
+    // The list hides the left part.
+    let free = Rect { x: pw, y: 0.0, w: p.w - pw, h: p.h }
+    let view = p.clip_to(free)
+    p.city(city, Lie { area: free, ..l })
+    p.unclip(view)
+    if v.route.len() > 1 {
+        p.start()
+        for q in v.route {
+            let a = l.place(q)
+            p.point(a.x, a.y)
+        }
+        p.stroke(NOTTE, 11.0, false)
+        p.start()
+        for q in v.route {
+            let a = l.place(q)
+            p.point(a.x, a.y)
+        }
+        p.stroke(p.pal.accent, 6.0, false)
+    }
+    edge_fade(mut p, l)
+    p.street_names(city, l, v.route)
+    if s.filters & 2 != 0 || s.map_tab == MAP_PLACES {
+        for i in 0..PLACES {
+            let a = l.place(k.place_at[i.to_u64()])
+            place_mark(mut p, a.x, a.y, (k.places >> i) & 1 == 1, s.map_tab == MAP_PLACES && s.item() == i)
+        }
+    }
+    if s.filters & 1 != 0 || s.map_tab <= MAP_JOBS {
+        // The page that is open shows its own marks; the others show the missions.
+        let (from, to) = if s.map_tab == MAP_JOBS { (MISSIONS, TASKS) } else { (0u8, MISSIONS) }
+        for pass in 0..2u8 {
+            for i in from..to {
+                let big = s.task() == i
+                if anywhere(i) { continue }
+                if k.mission[i.to_u64()] == 0 || big != (pass == 1) { continue }
+                let a = l.place(k.mission_at[i.to_u64()])
+                mission_mark(mut p, a.x, a.y, i + 1 - from, k.mission[i.to_u64()], big)
+            }
+        }
+    }
+    if s.flow.world {
+        let a = l.place(k.car_at)
+        car_mark(mut p, a.x, a.y, v.hud.heading, 17.0)
+    }
+    // The list, on a plate that ends in a soft edge.
+    p.rect(0.0, 0.0, pw, p.h, NOTTE)
+    p.shade(pw, 0.0, 150.0, p.h, NOTTE, fade(NOTTE, 0.0), fade(NOTTE, 0.0), NOTTE)
+    let deep = bar_height(mut p, dev, HELP_MAP) * 2.1
+    p.shade(0.0, p.h - deep, p.w, deep, fade(NOTTE, 0.0), fade(NOTTE, 0.0), fade(NOTTE, 0.97), fade(NOTTE, 0.97))
+    p.shade(0.0, p.h - deep * 0.55, p.w, deep * 0.55, fade(NOTTE, 0.0), fade(NOTTE, 0.0), fade(NOTTE, 0.9), fade(NOTTE, 0.9))
+    let base = title_at(mut p, S_MAP_TITLE)
+    let ty = base + 24.0
+    let th = 20.0 + 32.0 * p.ts
+    tabs(mut p, mut m, MAP_TABS, s.map_tab, Rect { x: MARGIN, y: ty, w: pw - MARGIN - 6.0, h: th })
+    let help = if s.map_tab == MAP_PLACES { HELP_PLACES[0..5] } else if s.map_tab == MAP_LEGEND { HELP_LEGEND[0..3] } else if s.map_tab == MAP_JOBS && anywhere(s.task()) { HELP_JOBS[0..3] } else { HELP_MAP[0..5] }
+    let foot = p.h - bar_height(mut p, dev, help)
+    // The chosen mission's or place's own card stands below the list.
+    let card = if s.map_tab == MAP_LEGEND { 0.0 } else { p.lead(T_LABEL) * 3.0 + p.lead(T_CARD) + 28.0 }
+    let top = ty + th + 16.0
+    let room = std.f32.max(foot - top - card - 12.0, 120.0)
+    let step = 18.0 + 32.0 * p.ts
+    let n = item_count(s)
+    let shift = scroll_to(mut m, s.item().to_f32(), n.to_f32(), step, room)
+    let old = p.clip_to(Rect { x: 0.0, y: top, w: pw, h: room })
+    m.pull(mut m.focus, top + s.item().to_f32() * step)
+    let fy = (if m.leaving { top + s.item().to_f32() * step } else { m.focus.x }) - shift
+    p.rect(MARGIN, fy, pw - MARGIN - 6.0, step, fade(CALCE, 0.07))
+    p.double_rule(MARGIN, fy + 6.0, step - 12.0, p.pal.accent)
+    let drop = p.cap(T_BODY) * 0.5
+    for i in 0..n {
+        let y = top + i.to_f32() * step - shift
+        if y + step < top || y > top + room { continue }
+        let mid = y + step * 0.5
+        let mine = i == s.item()
+        let on = is_enabled(s, k, i)
+        let c = if !on { fade(PIETRA, 0.4) } else { if mine { CALCE } else { PIETRA } }
+        let x = MARGIN + 34.0
+        let end = pw - 34.0
+        match s.map_tab {
+            MAP_MISSIONS | MAP_JOBS => {
+                let task = if s.map_tab == MAP_JOBS { MISSIONS + i } else { i }
+                let b = p.take_buf()
+                b.push_u64(i.to_u64() + 1)
+                let _ = p.raw(b, x + 14.0 * p.ts, mid + p.cap(T_LABEL) * 0.5, T_LABEL, c, CENTRE)
+                p.buf = move b
+                let tx = x + 46.0 * p.ts
+                let _ = p.fit(mission_text(task, 0), tx, mid + drop, end - tx - 74.0, T_BODY, c, LEFT)
+                if k.mission[task.to_u64()] == 2 {
+                    for j in 0..3u8 {
+                        p.bay_path(Rect { x: end - 48.0 + 17.0 * j.to_f32(), y: mid - 11.0, w: 12.0, h: 21.0 })
+                        if j < v.missions[task.to_u64()].medal { p.fill(CALCE) } else { p.stroke(fade(PIETRA, 0.5), 1.5, true) }
+                    }
+                }
+            }
+            MAP_PLACES => {
+                let known = (k.places >> i) & 1 == 1
+                place_mark(mut p, x + 14.0, mid, known, false)
+                let _ = p.fit(S_PLACE_SANCARLO + i.to_u16(), x + 46.0, mid + drop, end - x - 46.0, T_BODY, if known || mine { c } else { fade(PIETRA, 0.6) }, LEFT)
+            }
+            _ => {
+                let lit = (s.filters >> i) & 1 == 1
+                match i {
+                    0 => mission_mark(mut p, x + 14.0, mid + 17.0, 1, 1, false)
+                    1 => place_mark(mut p, x + 14.0, mid, true, false)
+                    2 => p.round_rect(Rect { x: x + 4.0, y: mid - 10.0, w: 20.0, h: 20.0 }, 2.0, CALCE)
+                    _ => p.ring(x + 14.0, mid, 10.0, CALCE, 4.0)
+                }
+                let ow = p.text(if lit { S_ON } else { S_OFF }, end, mid + drop, T_BODY, if lit { CALCE } else { PIETRA }, RIGHT)
+                let _ = p.fit(FILTER_NAMES[i.to_u64()], x + 46.0, mid + drop, end - x - 66.0 - ow, T_BODY, c, LEFT)
+            }
+        }
+        p.hit(Rect { x: MARGIN, y: std.f32.max(y, top), w: pw - MARGIN, h: std.f32.min(y + step, top + room) - std.f32.max(y, top) }, i, PART_BODY)
+    }
+    p.unclip(old)
+    scroll_mark(mut p, pw - 4.0, top, room, n.to_f32() * step, shift)
+    if s.map_tab != MAP_LEGEND {
+        let task = s.task()
+        let at = if task < TASKS { k.mission_at[task.to_u64()] } else { k.place_at[s.item().to_u64()] }
+        let cy = foot - card + p.lead(T_CARD) * 0.5
+        p.rect(MARGIN, foot - card - 2.0, pw - MARGIN - 6.0, 1.0, fade(PIETRA, 0.3))
+        let b = p.take_buf()
+        if task < TASKS && anywhere(task) { let _ = p.text(S_MAP_HERE_NOW, pw - 34.0, cy + 14.0, T_LABEL, PIETRA, RIGHT) } else if s.flow.world {
+            push_distance(mut b, k.car_at.distance(at), s.set.get(SET_UNITS) == 1, p.lang)
+            let w = p.raw(b, pw - 34.0, cy + 14.0, T_LABEL, CALCE, RIGHT)
+            let _ = p.text(S_MAP_DISTANCE, pw - 34.0 - w - 12.0, cy + 14.0, T_LABEL, PIETRA, RIGHT)
+        }
+        p.buf = move b
+        if task < TASKS {
+            if is_enabled(s, k, s.item()) { let _ = p.block_of(mission_text(task, 1), MARGIN, cy + 14.0 + p.lead(T_LABEL) * 1.1, pw - MARGIN - 34.0, T_LABEL, PIETRA, LEFT, 3) }
+            else { let _ = p.block_of(if s.map_tab == MAP_JOBS { S_MAP_LOCK_JOB } else { S_MAP_LOCK_MISSION }, MARGIN, cy + 14.0 + p.lead(T_LABEL) * 1.1, pw - MARGIN - 34.0, T_LABEL, PIETRA, LEFT, 3) }
+        } else {
+            if (k.places >> s.item()) & 1 == 0 { let _ = p.text(S_MAP_UNKNOWN, MARGIN, cy + 14.0 + p.lead(T_LABEL) * 1.1, T_LABEL, PIETRA, LEFT) }
+        }
+    }
+    bottom_bar(mut p, dev, help)
+}
+
+priv fn draw_brief(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, dev: u8) {
+    let i = s.mission.to_u64()
+    let q = v.missions[i]
+    let ah = std.f32.min(p.h - MARGIN * 2.0 - 40.0, 860.0 - 340.0 * std.f32.max(p.ts - 1.0, 0.0))
+    let aw = ah / 1.75
+    let bay = Rect { x: p.w - MARGIN - aw - (p.w - 1440.0) * 0.12, y: MARGIN + 6.0, w: aw, h: ah }
+    p.bay_path(bay)
+    p.fill(NOTTE)
+    let l = Lie.flat(bay, v.know.mission_at[i], 900.0)
+    p.bay_streets(city, l, v.route)
+    if anywhere(s.mission) { car_mark(mut p, l.px, l.py, v.hud.heading, 17.0) } else { mission_mark(mut p, l.px, l.py, if s.mission < MISSIONS { s.mission + 1 } else { s.mission - MISSIONS + 1 }, 1, true) }
+    p.bay_path(Rect { x: bay.x + 1.0, y: bay.y + 1.0, w: bay.w - 2.0, h: bay.h - 2.0 })
+    p.stroke(fade(PIETRA, 0.4), 2.0, true)
+    let w = std.f32.min(bay.x - MARGIN - 80.0, 860.0 * p.ts)
+    let b = p.take_buf()
+    if s.mission < MISSIONS {
+        b.push_u64(s.mission.to_u64() + 1)
+        b.push_str(" / 12")
+    } else { p.say(mut b, S_MAP_JOBS) }
+    let y = MARGIN + p.cap(T_LABEL)
+    let _ = p.raw(b, MARGIN, y, T_LABEL, PIETRA, LEFT)
+    p.buf = move b
+    y = p.block_of(mission_text(s.mission, 0), MARGIN, y + 26.0 + p.cap(T_TITLE), w, T_TITLE, CALCE, LEFT, 2)
+    y = p.block_of(mission_text(s.mission, 1), MARGIN, y - 6.0, w, T_BODY, PIETRA, LEFT, 4) + 14.0
+    for j in 0..q.objectives {
+        p.rect(MARGIN, y - p.cap(T_BODY), 3.0, p.cap(T_BODY), p.pal.accent)
+        y = p.block_of(mission_text(s.mission, 2 + j), MARGIN + 24.0, y, w - 24.0, T_BODY, CALCE, LEFT, 2) + 2.0
+    }
+    let bh = 30.0 + 34.0 * p.ts
+    let foot = p.h - bar_height(mut p, dev, HELP_MENU)
+    // Facts in columns that fill what is left above the buttons.
+    y += 18.0
+    p.rect(MARGIN, y - p.lead(T_LABEL) * 0.6, w, 1.0, fade(PIETRA, 0.3))
+    y += p.lead(T_LABEL) * 0.65
+    let col = w / 3.0
+    let c = p.take_buf()
+    push_clock(mut c, q.minute)
+    let _ = fact(mut p, S_BRIEF_TIME, c, MARGIN, y, T_CARD)
+    c.clear()
+    p.say(mut c, S_WEATHER_0 + q.weather.to_u16())
+    let _ = fact(mut p, S_BRIEF_WEATHER, c, MARGIN + col, y, fitting(p, c, T_CARD, col - 16.0))
+    c.clear()
+    if q.reward > 0 { push_money(mut c, q.reward, p.lang) } else { p.say(mut c, S_BRIEF_BY_WAY) }
+    let fy = fact(mut p, S_BRIEF_REWARD, c, MARGIN + col * 2.0, y, fitting(p, c, T_CARD, col - 16.0))
+    y = fy + p.lead(T_LABEL) * 1.75
+    if anywhere(s.mission) { let _ = q.best_ms } else if y + p.lead(T_LABEL) + 60.0 < foot - bh - 16.0 {
+        let _ = p.text(S_BRIEF_MEDALS, MARGIN, y, T_LABEL, PIETRA, LEFT)
+        medal_bays(mut p, MARGIN, y + 16.0, 28.0, q.medal.to_f32())
+        c.clear()
+        if q.best_ms > 0 { push_time(mut c, q.best_ms, true) } else { p.say(mut c, S_BRIEF_NO_BEST) }
+        let f = if q.best_ms > 0 { T_CARD } else { T_BODY }
+        let _ = fact(mut p, S_BRIEF_BEST, c, MARGIN + col, y, fitting(p, c, f, col * 2.0 - 16.0))
+        if q.goals[2] > 0 {
+            c.clear()
+            push_time(mut c, q.goals[2], false)
+            let _ = fact(mut p, S_MEDAL_3, c, MARGIN + col * 2.0, y, T_CARD)
+        }
+    } else {
+        // Large text: under the arch, which is smaller then.
+        let x = bay.x
+        let by = bay.bottom() + p.lead(T_LABEL) * 1.1
+        c.clear()
+        if q.best_ms > 0 { push_time(mut c, q.best_ms, true) } else { p.say(mut c, S_BRIEF_NO_BEST) }
+        let f = fitting(p, c, if q.best_ms > 0 { T_CARD } else { T_BODY }, bay.w)
+        let end = fact(mut p, S_BRIEF_BEST, c, x, by, f)
+        medal_bays(mut p, x, end + 26.0, 40.0, q.medal.to_f32())
+        if q.goals[2] > 0 {
+            c.clear()
+            push_time(mut c, q.goals[2], false)
+            let _ = p.raw(c, x + 40.0 * 3.44 + 22.0, end + 26.0 + 68.0, fitting(p, c, T_CARD, bay.w - 160.0), PIETRA, LEFT)
+        }
+    }
+    p.buf = move c
+    m.pull(mut m.focus, 0.0)
+    let _ = buttons(mut p, MARGIN, foot - bh - 10.0, w, [S_BRIEF_START, S_BACK], s.item())
+    bottom_bar(mut p, dev, HELP_MENU)
+}
+
+/// `f`, made small enough for `s` to fit in `max`.
+priv fn fitting(p: Pen, s: [u8], f: Face, max: f32) -> Face {
+    let w = p.wide_raw(f, s)
+    if w <= max { f } else { Face { size: f.size * max / w, ..f } }
+}
+
+priv fn draw_results(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let r = v.result
+    let t = if m.still { REVEAL } else { s.shown }
+    // Each part has its moment within the reveal.
+    let y = MARGIN + p.cap(T_LABEL)
+    let _ = p.text(mission_text(s.mission, 0), MARGIN, y, T_LABEL, PIETRA, LEFT)
+    y += 26.0 + p.cap(T_TITLE)
+    let _ = p.text(if r.failed { S_RES_FAIL } else { S_RES_DONE }, MARGIN, y, T_TITLE, CALCE, LEFT)
+    let keep = p.alpha
+    let b = p.take_buf()
+    let big = Face { size: 150.0 / grow(p, T_NUMERAL), ..T_NUMERAL }
+    y += 60.0 + p.cap(big)
+    p.alpha = keep * ease((t - 0.1) / 0.32)
+    // The clock runs up to the time and stops.
+    push_time(mut b, (r.time_ms.to_f32() * ease((t - 0.1) / 0.9)).to_u32(), true)
+    let tw = p.raw(b, MARGIN - 4.0, y, big, CALCE, LEFT)
+    if r.record && !r.failed {
+        p.alpha = keep * ease((t - 1.1) / 0.32)
+        let _ = p.text(S_RES_BEST, MARGIN + tw + 34.0, y, T_BODY, p.pal.accent, LEFT)
+    } else {
+        if r.delta_ms != 0 {
+            p.alpha = keep * ease((t - 1.1) / 0.32)
+            b.clear()
+            b.push_str(if r.delta_ms < 0 { "−" } else { "+" })
+            push_time(mut b, r.delta_ms.abs().to_u32(), true)
+            let _ = p.raw(b, MARGIN + tw + 34.0, y - p.lead(T_LABEL) * 1.1, T_CARD, if r.delta_ms < 0 { p.pal.good } else { p.pal.bad }, LEFT)
+            let _ = p.text(S_RES_DELTA, MARGIN + tw + 34.0, y, T_LABEL, PIETRA, LEFT)
+        }
+    }
+    p.alpha = keep
+    y += 56.0
+    if !r.failed {
+        medal_bays(mut p, MARGIN, y, 64.0, std.f32.min((t - 1.1) / 0.25, r.medal.to_f32()))
+        p.alpha = keep * ease((t - 1.8) / 0.32)
+        let _ = p.text(S_MEDAL_0 + r.medal.to_u16(), MARGIN + 64.0 * 3.44 + 40.0, y + 112.0, T_CARD, CALCE, LEFT)
+        y += 112.0 + 40.0
+    } else {
+        // Why it went wrong, where the medals would be.
+        p.alpha = keep * ease((t - 0.6) / 0.32)
+        if r.why >= 1 && r.why <= 9 { y = p.block_of(S_WHY_1 + (r.why - 1).to_u16(), MARGIN, y + p.cap(T_CARD), std.f32.min(p.w - MARGIN * 2.0, 1180.0), T_CARD, p.pal.bad, LEFT, 2) + 24.0 }
+    }
+    p.alpha = keep * ease((t - 1.5) / 0.32)
+    let w = std.f32.min(p.w - MARGIN * 2.0, 1180.0)
+    p.rect(MARGIN, y, w, 1.0, fade(PIETRA, 0.3))
+    y += p.lead(T_LABEL) * 1.25
+    let col = w / 4.0
+    let miles = s.set.get(SET_UNITS) == 1
+    let labels = [S_RES_DISTANCE, S_RES_TOP, S_RES_DAMAGE, S_RES_REWARD]
+    for i in 0..4u64 {
+        p.alpha = keep * ease((t - 1.5 - 0.12 * i.to_f32()) / 0.32)
+        b.clear()
+        match i {
+            0 => push_distance(mut b, r.metres, miles, p.lang)
+            1 => {
+                b.push_u64((r.top * (if miles { 2.236_936f32 } else { 3.6f32 })).round().to_u64())
+                b.push_byte(' ')
+                p.say(mut b, if miles { S_MPH } else { S_KMH })
+            }
+            2 => {
+                b.push_u64((r.damage * 100.0).round().to_u64())
+                push_percent(mut b, p.lang)
+            }
+            _ => push_money(mut b, (r.reward.to_f32() * ease((t - 1.8) / 0.6)).to_u32(), p.lang)
+        }
+        let x = MARGIN + col * i.to_f32()
+        let _ = p.fit(labels[i], x, y, col - 36.0, T_LABEL, PIETRA, LEFT)
+        let _ = p.raw(b, x, y + p.lead(T_LABEL) * 0.35 + p.lead(T_CARD) * 0.85, T_CARD, CALCE, LEFT)
+    }
+    p.buf = move b
+    p.alpha = keep
+    m.pull(mut m.focus, 0.0)
+    let foot = p.h - bar_height(mut p, dev, HELP_MENU)
+    let _ = buttons(mut p, MARGIN, foot - 40.0 - 34.0 * p.ts, w, [S_RES_CONTINUE, S_RES_RETRY], s.item())
+    bottom_bar(mut p, dev, [HELP_MENU[0]])
+}
+
+/// sRGB of the paints, for the swatches. In the order of S_PAINT_*.
+const PAINT_RGB: [u32; 8] = [hex(0xE6DFCB), hex(0x232B33), hex(0x1F6B4F), hex(0xD69A35), hex(0xA23B2A), hex(0x7D8286), hex(0x7FB2C9), hex(0xF0EEE9)]
+
+priv fn draw_garage(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let g = s.garage
+    let c = g.car.to_u64()
+    let base = title_at(mut p, S_CAR_0 + g.car.to_u16())
+    let pw = 420.0 + 180.0 * p.ts
+    let y = p.block_of(S_CAR_HINT_0 + g.car.to_u16(), MARGIN, base + 14.0 + p.lead(T_BODY), pw, T_BODY, PIETRA, LEFT, 4)
+    let step = 24.0 + 34.0 * p.ts
+    let top = y + 14.0
+    m.pull(mut m.focus, top + step * s.item().to_f32())
+    let fy = if m.leaving { top + step * s.item().to_f32() } else { m.focus.x }
+    if s.item() < GAR_BUTTON {
+        p.rect(MARGIN, fy, pw, step, fade(CALCE, 0.07))
+        p.double_rule(MARGIN, fy + 6.0, step - 12.0, p.pal.accent)
+    }
+    let names = [S_GAR_CAR, S_GAR_COLOUR, S_GAR_REPAIR]
+    let drop = p.cap(T_BODY) * 0.5
+    let b = p.take_buf()
+    let cash = std.bytes.Bytes.new()
+    let driven = g.car == v.know.drives
+    for i in 0..3u8 {
+        let ry = top + step * i.to_f32()
+        let mid = ry + step * 0.5
+        let mine = i == s.item()
+        let on = is_enabled(s, v.know, i)
+        p.rect(MARGIN, ry + step - 1.0, pw, 1.0, fade(PIETRA, 0.12))
+        let end = MARGIN + pw - 24.0
+        let nw = p.text(names[i.to_u64()], MARGIN + 34.0, mid + drop, T_BODY, if mine { CALCE } else if on { PIETRA } else { fade(PIETRA, 0.4) }, LEFT)
+        b.clear()
+        match i {
+            GAR_CAR => p.say(mut b, S_CAR_0 + g.car.to_u16())
+            GAR_COLOUR => p.say(mut b, S_PAINT_0 + g.paint[c].to_u16())
+            _ => if driven && v.know.damage > 0 {
+                b.push_u64(v.know.damage.to_u64())
+                push_percent(mut b, p.lang)
+                b.push_str("   ")
+                push_money(mut b, v.know.repair_price, p.lang)
+            } else { p.say(mut b, if driven { S_GAR_INTACT } else { S_NONE_SET }) }
+        }
+        let room = pw - nw - 160.0
+        let f = fitting(p, b, T_BODY, room)
+        let vw = p.raw(b, end - 34.0, mid + drop, f, if on { CALCE } else { fade(PIETRA, 0.4) }, RIGHT)
+        if i == GAR_COLOUR { p.disc(end - 34.0 - vw - 24.0, mid, 11.0, PAINT_RGB[g.paint[c].to_u64()]) }
+        if mine && i != GAR_REPAIR {
+            chevron(mut p, end - 6.0, mid, 16.0, true, CALCE)
+            chevron(mut p, end - 34.0 - vw - (if i == GAR_COLOUR { 56.0f32 } else { 22.0f32 }), mid, 16.0, false, CALCE)
+        }
+        p.hit(Rect { x: MARGIN, y: ry, w: pw, h: step }, i, PART_BODY)
+    }
+    let by = top + step * 3.0 + 26.0
+    let bh = 30.0 + 34.0 * p.ts
+    let r = Rect { x: MARGIN, y: by, w: pw, h: bh }
+    let on = s.item() == GAR_BUTTON
+    let (cost, name) = match s.deal(v.know) { .Buy(n) => (n, S_GAR_BUY), .Paint(n) => (n, if n > 0 { S_GAR_PAINT_FOR } else { S_GAR_PAINT }), .Drive => (0u32, S_GAR_DRIVE) }
+    let ok = v.know.money >= cost
+    b.clear()
+    push_money(mut cash, if ok { cost } else { cost - v.know.money }, p.lang)
+    if cost == 0 { p.say(mut b, name) } else { push_with(mut b, p.pack.string(if ok { name } else { S_GAR_SHORT }, p.lang), cash) }
+    if on && ok { p.round_rect(r, 2.0, p.pal.accent) } else {
+        p.round_rect(r, 2.0, fade(NOTTE, 0.72))
+        p.round_path(Rect { x: r.x + 0.5, y: r.y + 0.5, w: r.w - 1.0, h: r.h - 1.0 }, 2.0)
+        p.stroke(if on { CALCE } else { fade(PIETRA, 0.55) }, 1.5, true)
+    }
+    let _ = p.raw(b, r.x + r.w * 0.5, r.y + r.h * 0.5 + drop, fitting(p, b, T_BODY, pw - 40.0), if on && ok { NOTTE } else { if ok { CALCE } else { PIETRA } }, CENTRE)
+    p.hit(r, GAR_BUTTON, PART_BODY)
+    b.clear()
+    push_money(mut b, v.know.money, p.lang)
+    let hw = p.wide_raw(T_CARD, b) + p.wide(T_LABEL, S_GAR_MONEY) + 16.0
+    p.halo(Rect { x: p.w - MARGIN - hw, y: MARGIN, w: hw, h: 24.0 }, 70.0, fade(NOTTE, if p.solid { 1.0 } else { 0.8 }))
+    let mw = p.raw(b, p.w - MARGIN, MARGIN + p.cap(T_CARD), T_CARD, CALCE, RIGHT)
+    let _ = p.text(S_GAR_MONEY, p.w - MARGIN - mw - 16.0, MARGIN + p.cap(T_CARD), T_LABEL, PIETRA, RIGHT)
+    // Six figures along the bottom, over the picture.
+    let q = v.cars[c]
+    let foot = p.h - bar_height(mut p, dev, HELP_GARAGE)
+    let sx = MARGIN + pw + 90.0
+    let sw = p.w - MARGIN - sx
+    let rows: u64 = if sw / 6.0 < 172.0 * p.ts { 2 } else { 1 }
+    let per = 6 / rows
+    let sh = p.lead(T_LABEL) * 0.6 + p.lead(T_CARD) + 30.0
+    p.halo(Rect { x: sx, y: foot - sh * rows.to_f32(), w: sw, h: sh * rows.to_f32() - 20.0 }, 60.0, fade(NOTTE, if p.solid { 1.0 } else { 0.8 }))
+    let labels = [S_STAT_POWER, S_STAT_WEIGHT, S_STAT_TOP, S_STAT_ACCEL, S_STAT_GRIP, S_STAT_DRIVE]
+    let col = sw / per.to_f32()
+    for i in 0..6u64 {
+        b.clear()
+        match i {
+            0 => {
+                b.push_u64(q.power_kw.to_u64())
+                b.push_str(" kW")
+            }
+            1 => {
+                push_grouped(mut b, q.mass_kg.to_u32(), p.lang)
+                b.push_str(" kg")
+            }
+            2 => {
+                b.push_u64(q.top_kmh.to_u64())
+                b.push_str(" km/h")
+            }
+            3 => {
+                push_decimal(mut b, q.to_100, 1, p.lang)
+                b.push_str(" s")
+            }
+            4 => {
+                push_decimal(mut b, q.grip, 2, p.lang)
+                b.push_str(" g")
+            }
+            _ => p.say(mut b, S_DRIVE_FWD + q.drive.to_u16())
+        }
+        let x = sx + col * (i % per).to_f32()
+        let sy = foot - sh * (rows - i / per).to_f32() + p.cap(T_LABEL)
+        let _ = p.fit(labels[i], x, sy, col - 16.0, T_LABEL, PIETRA, LEFT)
+        let f = fitting(p, b, T_CARD, col - 16.0)
+        let _ = p.raw(b, x, sy + p.lead(T_LABEL) * 0.35 + p.lead(T_CARD) * 0.8, f, CALCE, LEFT)
+    }
+    p.buf = move b
+    bottom_bar(mut p, dev, HELP_GARAGE)
+}
+
+/// Write the value of a photo row in the units photographers use.
+priv fn push_photo(p: Pen, mut b: std.bytes.Bytes, s: UiState, row: u8) {
+    let v = s.photo[row.to_u64()]
+    let q = s.shot()
+    match row {
+        PH_FOCAL => {
+            b.push_u64(q.focal_mm.to_u64())
+            b.push_str(" mm")
+        }
+        PH_APERTURE => {
+            b.push_str("f/")
+            if q.aperture >= 8.0 || q.aperture == 2.0 || q.aperture == 4.0 { b.push_u64(q.aperture.to_u64()) } else { push_decimal(mut b, q.aperture, 1, p.lang) }
+        }
+        PH_FOCUS => {
+            push_decimal(mut b, q.focus_m, if q.focus_m < 10.0 { 1 } else { 0 }, p.lang)
+            b.push_str(" m")
+        }
+        PH_EXPOSURE => {
+            b.push_str(if v > 0 { "+" } else { if v < 0 { "−" } else { "" } })
+            push_decimal(mut b, q.ev.abs(), 1, p.lang)
+            b.push_str(" EV")
+        }
+        PH_ROLL | PH_STEER => {
+            if v < 0 { b.push_str("−") }
+            b.push_u64(v.abs().to_u64())
+            b.push_str("°")
+        }
+        PH_TIME => push_clock(mut b, q.minute)
+        PH_WEATHER => p.say(mut b, S_WEATHER_0 + v.to_u16())
+        PH_GRADE => p.say(mut b, S_GRADE_0 + v.to_u16())
+        PH_STRENGTH => {
+            b.push_u64(v.to_u64())
+            push_percent(mut b, p.lang)
+        }
+        PH_FRAME => p.say(mut b, S_FRAME_0 + v.to_u16())
+        _ => p.say(mut b, if v != 0 { S_ON } else { S_OFF })
+    }
+}
+
+priv fn draw_photo(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    // The frame: everything outside it is dimmed.
+    let f = s.crop(p.w, p.h)
+    if f.w < p.w || f.h < p.h {
+        let c = fade(NOTTE, 0.72)
+        p.rect(0.0, 0.0, f.x, p.h, c)
+        p.rect(f.right(), 0.0, p.w - f.right(), p.h, c)
+        p.rect(f.x, 0.0, f.w, f.y, c)
+        p.rect(f.x, f.bottom(), f.w, p.h - f.bottom(), c)
+    }
+    if s.photo_hidden { return }
+    for i in 1..3u8 {
+        p.rect(f.x + f.w * i.to_f32() / 3.0, f.y, 1.0, f.h, fade(CALCE, 0.22))
+        p.rect(f.x, f.y + f.h * i.to_f32() / 3.0, f.w, 1.0, fade(CALCE, 0.22))
+    }
+    let pw = 300.0 + 200.0 * p.ts
+    let foot = p.h - bar_height(mut p, dev, HELP_PHOTO)
+    let x = p.w - MARGIN - pw
+    let top: f32 = MARGIN
+    let step = 14.0 + 32.0 * p.ts
+    let head = p.lead(T_CARD) + 10.0
+    let room = std.f32.min(foot - top - head - 20.0, step * PHOTO_ROWS.to_f32())
+    let plate = Rect { x: x - 24.0, y: top - 24.0, w: pw + 48.0, h: head + room + 44.0 }
+    p.round_rect(plate, 2.0, if p.solid { NOTTE } else { fade(NOTTE, 0.93) })
+    let _ = p.text(S_PHOTO_TITLE, x, top + p.cap(T_CARD) + 2.0, T_CARD, CALCE, LEFT)
+    let done = v.settled >= 1.0
+    let rw = p.text(if done { S_PH_READY } else { S_PH_SETTLING }, x + pw, top + p.cap(T_CARD) + 2.0, T_LABEL, if done { p.pal.good } else { PIETRA }, RIGHT)
+    if !done { p.rect(x + pw - rw, top + p.cap(T_CARD) + 12.0, rw * v.settled.clamp(0.0, 1.0), 2.0, PIETRA) }
+    let y0 = top + head
+    let shift = scroll_to(mut m, s.item().to_f32(), PHOTO_ROWS.to_f32(), step, room)
+    let old = p.clip_to(Rect { x: plate.x, y: y0, w: plate.w, h: room })
+    m.pull(mut m.focus, y0 + step * s.item().to_f32())
+    let fy = (if m.leaving { y0 + step * s.item().to_f32() } else { m.focus.x }) - shift
+    p.rect(x - 24.0, fy, pw + 48.0, step, fade(CALCE, 0.08))
+    p.double_rule(x - 24.0, fy + 5.0, step - 10.0, p.pal.accent)
+    let g = Face { size: 24.0, ..T_BODY }
+    let drop = p.cap(g) * 0.5
+    let b = p.take_buf()
+    for i in 0..PHOTO_ROWS {
+        let y = y0 + step * i.to_f32() - shift
+        if y + step < y0 || y > y0 + room { continue }
+        let mine = i == s.item()
+        b.clear()
+        push_photo(p, mut b, s, i)
+        let vw = p.raw(b, x + pw - 22.0, y + step * 0.5 + drop, fitting(p, b, g, pw * 0.52), CALCE, RIGHT)
+        let _ = p.fit(PHOTO[i.to_u64()].name, x + 4.0, y + step * 0.5 + drop, pw - std.f32.min(vw, pw * 0.52) - 74.0, g, if mine { CALCE } else { PIETRA }, LEFT)
+        if mine {
+            chevron(mut p, x + pw - 4.0, y + step * 0.5, 14.0, true, CALCE)
+            chevron(mut p, x + pw - 22.0 - std.f32.min(vw, pw * 0.52) - 18.0, y + step * 0.5, 14.0, false, CALCE)
+        }
+        p.hit(Rect { x: plate.x, y: std.f32.max(y, y0), w: plate.w * 0.5, h: std.f32.min(y + step, y0 + room) - std.f32.max(y, y0) }, i, PART_LESS)
+        p.hit(Rect { x: plate.x + plate.w * 0.5, y: std.f32.max(y, y0), w: plate.w * 0.5, h: std.f32.min(y + step, y0 + room) - std.f32.max(y, y0) }, i, PART_MORE)
+    }
+    p.buf = move b
+    p.unclip(old)
+    scroll_mark(mut p, x + pw + 18.0, y0, room, step * PHOTO_ROWS.to_f32(), shift)
+    let low = fade(NOTTE, 0.0)
+    let deep = p.h - foot + 60.0
+    p.shade(0.0, p.h - deep, p.w, deep, low, low, fade(NOTTE, 0.7), fade(NOTTE, 0.7))
+    bottom_bar(mut p, dev, HELP_PHOTO)
+}
+
+priv fn draw_credits(mut p: Pen, s: UiState, dev: u8, scroll: f32) {
+    let text = p.pack.credit_text().to_vec()
+    let w = std.f32.min(p.w - MARGIN * 2.0, 900.0)
+    let y = p.h * 0.62 - scroll
+    let from: u64 = 0
+    let end = p.h - bar_height(mut p, dev, HELP_CREDITS) - 10.0
+    let old = p.clip_to(Rect { x: 0.0, y: 0.0, w: p.w, h: end })
+    let _ = wordmark(mut p, (p.w - wordmark_width(p, 1.0)) * 0.5, y - 40.0, 1.0)
+    y += 120.0
+    let keep = p.alpha
+    for i in 0..=text.len() {
+        if i < text.len() && text[i] != '\n' { continue }
+        let l = text[from..i]
+        from = i + 1
+        if l.len() == 0 {
+            y += 26.0 * p.ts
+            continue
+        }
+        if y > p.h + 200.0 { break }
+        let head = l[0] == '#'
+        let f = if head { T_LABEL } else { T_BODY }
+        if head { y += 34.0 }
+        let part = if head { l[1..l.len()] } else { l }
+        let n = p.block_height(part, w, f)
+        // Lines rise out of the ground and sink away at the top.
+        p.alpha = keep * ((end - y - n * 0.5) / 160.0).clamp(0.0, 1.0) * ((y + n * 0.5) / 140.0).clamp(0.0, 1.0)
+        if y + n > -60.0 { let _ = p.block(part, p.w * 0.5, y, w, f, if head { PIETRA } else { CALCE }, CENTRE, 40) }
+        y += n
+    }
+    p.alpha = keep
+    p.unclip(old)
+    bottom_bar(mut p, dev, HELP_CREDITS)
+}
+
+priv fn draw_quit(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let w = std.f32.min(820.0 + 200.0 * (p.ts - 1.0), p.w - MARGIN * 2.0)
+    let x = (p.w - w) * 0.5
+    let y = p.h * 0.36
+    let title = if s.flow.world { S_QUIT_TITLE_MENU } else { S_QUIT_TITLE }
+    y = p.block_of(title, x, y, w, T_TITLE, CALCE, LEFT, 2)
+    let b = p.take_buf()
+    if v.saved < 0 { p.say(mut b, S_QUIT_NEVER) } else {
+        let ago = std.bytes.Bytes.new()
+        if v.saved == 0 { p.say(mut ago, S_AGO_NOW) } else {
+            let n = std.bytes.Bytes.new()
+            n.push_u64((if v.saved >= 60 { v.saved / 60 } else { v.saved }).to_u64())
+            push_with(mut ago, p.pack.string(if v.saved >= 60 { S_AGO_HOUR } else { S_AGO_MIN }, p.lang), n)
+        }
+        push_with(mut b, p.pack.string(S_QUIT_LAST, p.lang), ago)
+    }
+    y = p.block(b, x, y, w, T_BODY, PIETRA, LEFT, 3)
+    p.buf = move b
+    m.pull(mut m.focus, 0.0)
+    let _ = buttons(mut p, x, y + 16.0, w, [S_QUIT_SAVE, S_CANCEL], s.item())
+    bottom_bar(mut p, dev, HELP_MENU)
+}
+
+priv fn draw_first(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
+    let _ = v
+    let w = std.f32.min(p.w - MARGIN * 2.0, 1040.0)
+    let x = (p.w - w) * 0.5
+    let b = p.take_buf()
+    let n = std.bytes.Bytes.new()
+    n.push_u64(s.page.to_u64() + 1)
+    push_with(mut b, p.pack.string(S_FIRST_STEP, p.lang), n)
+    let y = 210.0 - 70.0 * (p.ts - 1.0)
+    let _ = p.raw(b, x, y, T_LABEL, PIETRA, LEFT)
+    for i in 0..PAGES { p.rect(x + w - 34.0 * (PAGES - i).to_f32(), y - 9.0, 26.0, 3.0, if i <= s.page { CALCE } else { fade(PIETRA, 0.3) }) }
+    let title = S_FIRST_LANG + s.page.to_u16()
+    y = p.block_of(title, x, y + 36.0 + p.cap(T_TITLE), w, T_TITLE, CALCE, LEFT, 2)
+    y = p.block_of(S_FIRST_LANG_BODY + s.page.to_u16(), x, y - 4.0, w, T_BODY, PIETRA, LEFT, 4) + 26.0
+    let row = page_row(s.page)
+    m.pull(mut m.focus, 0.0)
+    if row != 255 {
+        let h = 36.0 + 40.0 * p.ts
+        p.rect(x, y, w, h, fade(CALCE, 0.07))
+        p.double_rule(x, y + 6.0, h - 12.0, p.pal.accent)
+        b.clear()
+        push_value(p, mut b, s.set, row)
+        let f = T_CARD
+        let _ = p.raw(b, x + w * 0.5, y + h * 0.5 + p.cap(f) * 0.5, f, CALCE, CENTRE)
+        chevron(mut p, x + 60.0, y + h * 0.5, 20.0, false, CALCE)
+        chevron(mut p, x + w - 40.0, y + h * 0.5, 20.0, true, CALCE)
+        p.hit(Rect { x, y, w: w * 0.5, h }, 0, PART_LESS)
+        p.hit(Rect { x: x + w * 0.5, y, w: w * 0.5, h }, 0, PART_MORE)
+        y += h + 40.0
+    }
+    p.buf = move b
+    match s.page {
+        2 => if s.set.on(SET_SUBS) { subtitle(mut p, s.set, 0, S_FIRST_SUBS_SAMPLE, x + w * 0.5, y + 90.0 * p.ts, w) }
+        3 => {
+            // Three bays at the edge of black, dark and clear, corrected by the setting under test.
+            let g = 1.0 - s.set.get(SET_BRIGHT).to_f32() * 0.03
+            p.rect(x, y, w, 270.0, BLACK)
+            for i in 0..3u64 {
+                let k = [0.025f32, 0.11, 0.55][i].pow(g)
+                p.bay_path(Rect { x: x + w * 0.5 - 250.0 + 190.0 * i.to_f32(), y: y + 30.0, w: 120.0, h: 210.0 })
+                p.fill(blend(BLACK, CALCE, k))
+            }
+        }
+        5 => {
+            let size: f32 = 84.0
+            let mid = y + 60.0
+            for d in 0..2u8 {
+                let on = d == dev
+                let cx = x + w * (0.25 + 0.5 * (1 - d).to_f32())
+                let c = if on { CALCE } else { fade(PIETRA, 0.4) }
+                let code: u16 = if d == DEV_PAD { PAD_SOUTH } else { 26 }
+                let _ = p.symbol(d, code, cx - size * 0.5, mid, size, c)
+                let _ = p.text(if d == DEV_PAD { S_DEVICE_PAD } else { S_DEVICE_KEYS }, cx, mid + size * 0.5 + 24.0 + p.lead(T_BODY) * 0.6, T_BODY, c, CENTRE)
+            }
+        }
+        _ => ()
+    }
+    bottom_bar(mut p, dev, HELP_FIRST)
+}
+
+/// The dialog over whatever is open. `t` is 0 closed to 1 open.
+priv fn draw_modal(mut p: Pen, mut m: Motion, s: UiState, t: f32) {
+    p.rect(0.0, 0.0, p.w, p.h, fade(NOTTE, 0.62 * t))
+    let _ = m
+    let e = ease(t)
+    p.alpha = e
+    p.dy = (1.0 - e) * 14.0
+    let b = p.take_buf()
+    let n = std.bytes.Bytes.new()
+    // Title, body and button texts.
+    let (title, body, yes, no) = match s.flow.modal {
+        .PadLost => (S_MODAL_PAD, S_MODAL_PAD_BODY, S_MODAL_PAD_GO, 0u16)
+        .FocusLost => (S_MODAL_FOCUS, S_MODAL_FOCUS_BODY, S_MODAL_FOCUS_GO, 0u16)
+        .SaveFailed => (S_MODAL_SAVE, S_MODAL_SAVE_BODY, S_MODAL_SAVE_RETRY, S_MODAL_SAVE_SKIP)
+        .LoadFailed => (S_MODAL_LOAD, S_MODAL_LOAD_BODY, S_BACK, 0u16)
+        .Overwrite => (S_MODAL_OVER, S_MODAL_OVER_BODY, S_MODAL_OVER_GO, S_CANCEL)
+        .KeepVideo => (S_MODAL_KEEP, S_MODAL_KEEP_BODY, S_MODAL_KEEP_GO, S_MODAL_KEEP_NO)
+        .Bind => (S_MODAL_BIND, if s.bind_dev == DEV_PAD { S_MODAL_BIND_PAD_BODY } else { S_MODAL_BIND_BODY }, 0u16, 0u16)
+        .Swap => (S_MODAL_SWAP, S_MODAL_SWAP_BODY, S_MODAL_SWAP_GO, S_CANCEL)
+        .None => return
+    }
+    let w = std.f32.min(760.0 + 260.0 * (p.ts - 1.0), p.w - MARGIN * 2.0)
+    let iw = w - 96.0
+    match s.flow.modal {
+        .Bind => p.say(mut n, S_ACT_GAS + s.bind_act.to_u16())
+        .Swap => if s.bind_dev == DEV_KEYS { push_key(p.pack, p.lang, mut n, s.bind_code) } else { pad_name(mut n, s.bind_code) }
+        _ => ()
+    }
+    push_with(mut b, p.pack.string(title, p.lang), n)
+    let c = std.bytes.Bytes.new()
+    n.clear()
+    match s.flow.modal {
+        .KeepVideo => n.push_u64(std.f32.max(s.video_left, 0.0).ceil().to_u64())
+        .Swap => p.say(mut n, S_ACT_GAS + s.bind_to.to_u16())
+        _ => ()
+    }
+    push_with(mut c, p.pack.string(body, p.lang), n)
+    let th = p.block_height(b, iw, T_CARD)
+    let bh = p.block_height(c, iw, T_BODY)
+    let btn = 30.0 + 34.0 * p.ts
+    let names: [u16; 2] = [yes, no]
+    let count: u64 = if yes == 0 { 0 } else { if no == 0 { 1 } else { 2 } }
+    let stacked = count == 2 && button_width(p, yes) + button_width(p, no) + 20.0 > iw
+    let h = 48.0 + th + 10.0 + bh + (if count > 0 { 26.0 + btn + (if stacked { btn + 14.0 } else { 0.0 }) } else { 0.0 }) + 44.0
+    let x = (p.w - w) * 0.5
+    let y = (p.h - h) * 0.5
+    p.round_rect(Rect { x, y, w, h }, 2.0, GHISA)
+    p.round_path(Rect { x: x + 0.5, y: y + 0.5, w: w - 1.0, h: h - 1.0 }, 2.0)
+    p.stroke(fade(PIETRA, 0.3), 1.0, true)
+    let at = p.block(b, x + 48.0, y + 48.0 + p.cap(T_CARD), iw, T_CARD, CALCE, LEFT, 6)
+    at = p.block(c, x + 48.0, at + 10.0 - p.lead(T_CARD) + p.cap(T_BODY) + p.lead(T_CARD) * 0.75, iw, T_BODY, PIETRA, LEFT, 8)
+    let _ = at
+    if count > 0 { let _ = buttons(mut p, x + 48.0, y + h - 44.0 - btn - (if stacked { btn + 14.0 } else { 0.0 }), iw, names[0..count], s.modal_focus) }
+    p.buf = move b
+    p.dy = 0.0
+    p.alpha = 1.0
+}
+
+priv fn pad_name(mut b: std.bytes.Bytes, code: u16) {
+    b.push_str(match code {
+        PAD_SOUTH => "A", PAD_EAST => "B", PAD_WEST => "X", PAD_NORTH => "Y", PAD_VIEW => "View", PAD_MENU => "Menu", PAD_LS => "LS", PAD_RS => "RS", PAD_LB => "LB", PAD_RB => "RB"
+        PAD_UP => "D-pad ↑", PAD_DOWN => "D-pad ↓", PAD_LEFT => "D-pad ←", PAD_RIGHT => "D-pad →", PAD_LT => "LT", PAD_RT => "RT", _ => "–"
+    })
+}

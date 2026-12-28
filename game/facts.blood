@@ -1,0 +1,91 @@
+/// What scripts may ask about: every value of the game with a name, for `assert`, `wait` and `dump`.
+namespace game
+
+/// One named value, as JSON text.
+pub struct Fact { pub name: str, pub value: str }
+
+fn real(x: f32) -> str { if x.is_finite() { std.text.fmt_f32_fixed(x, 4) } else { "null" } }
+
+/// The name of an enum's variant without the enum's.
+fn bare(s: str) -> str {
+    let i = s.find(".") ?? return s.clone()
+    s[i + 1..].clone()
+}
+
+pub fn Game.facts(g: Game, frame: u32, pilot: Autopilot) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    let s = g.town.sim
+    let v = g.town.now
+    let p = s.player()
+    let c = s.cars[0]
+    let q = s.params[c.model.to_u64()]
+    let flow = g.f.ui.flow
+    for (n, x) in [
+        ("frame", frame.to_f32()), ("tick", s.tick.to_f32()), ("world.minute", s.minute.to_f32()), ("world.day", s.day.to_f32()), ("world.wet", v.weather.wet), ("world.rain", v.weather.rain), ("world.density", s.density)
+        ("player.x", p.pose.pos.x), ("player.y", p.pose.pos.y), ("player.z", p.pose.pos.z), ("player.heading", front.heading_of(p.pose.rot) * 57.29578), ("player.speed_kmh", c.speed() * 3.6), ("player.gear", p.gear.to_f32())
+        ("player.rpm", p.rpm), ("player.throttle", p.throttle), ("player.damage", s.hurt()), ("player.model", p.model.to_f32()), ("player.paint", p.paint.to_f32()), ("player.up", c.up.z), ("player.drift", c.drift() * 57.29578)
+        ("player.above_ground", p.pose.pos.y - world.ground(g.town.probe.city, p.pose.pos.x, p.pose.pos.z, p.pose.pos.y + 0.6).y)
+        ("player.g_long", c.accel.x / 9.81), ("player.g_side", c.accel.y / 9.81), ("player.metres", s.metres), ("player.top_kmh", s.top * 3.6)
+        ("traffic.cars", s.traffic.live_cars().to_f32()), ("traffic.drawn", v.vehicles.len().to_f32()), ("traffic.loose", (s.cars.len() - 1).to_f32()), ("traffic.trams", v.trams.len().to_f32()), ("traffic.people", v.people.len().to_f32()), ("traffic.parked", s.parked.len().to_f32())
+        ("rules.heat", v.rules.heat.to_f32()), ("rules.money", v.rules.money.to_f32()), ("rules.mission", v.rules.mission.to_f32()), ("rules.phase", v.rules.phase.to_f32()), ("rules.objective", v.rules.objective.to_f32()), ("rules.done", s.rules.save.done.to_f32())
+        ("rules.timer_ms", v.rules.timer_ms.to_f32()), ("rules.busts", s.rules.save.busts.to_f32()), ("rules.places", s.rules.save.places.to_f32()), ("ui.item", g.f.ui.item().to_f32()), ("ui.slot", g.shelf.slot.to_f32()), ("ui.fps_cap", g.cap.to_f32())
+        ("camera.x", g.cam.pose.pos.x), ("camera.y", g.cam.pose.pos.y), ("camera.z", g.cam.pose.pos.z), ("camera.vfov", g.cam.vfov), ("camera.kind", g.rig.kind.to_f32())
+        ("autopilot.off", pilot.off), ("autopilot.stuck", pilot.stuck), ("autopilot.worst", pilot.worst), ("autopilot.why", pilot.why.to_f32()), ("autopilot.left", if pilot.on { pilot.way.length() - pilot.way.steps[pilot.at].s } else { -1.0 })
+        ("route.metres", if g.guide.on { g.guide.way.length() - g.guide.way.steps[g.guide.at].s } else { -1.0 }), ("sound.station", g.station.to_f32()), ("photos", g.photos.to_f32())
+        ("render.width", g.r.out.0.to_f32()), ("render.height", g.r.out.1.to_f32()), ("render.scale", g.r.scale)
+        ("car.wheelbase", q.wheelbase), ("car.radius", q.radius), ("saves", g.seen_saves[0].to_f32())
+    ] { out.push(Fact { name: n.clone(), value: real(x) }) }
+    out.push(Fact { name: "ui.screen", value: quoted(bare("${flow.screen}")) })
+    out.push(Fact { name: "ui.modal", value: quoted(bare("${flow.modal}")) })
+    out.push(Fact { name: "ui.world", value: "${flow.world}" })
+    out.push(Fact { name: "ui.mission", value: "${flow.mission}" })
+    out.push(Fact { name: "ui.device", value: if g.f.input.device == front.DEV_PAD { "\"pad\"" } else { "\"keys\"" } })
+    out.push(Fact { name: "autopilot.done", value: "${pilot.done}" })
+    out.push(Fact { name: "world.hash", value: quoted("${s.fingerprint()}") })
+    out
+}
+
+/// All facts as one JSON object.
+pub fn facts_json(list: Vec<Fact>) -> str {
+    let out = "{"
+    for i in 0..list.len() { out.push("${if i == 0 { "" } else { "," }}\n\"${list[i].name}\":${list[i].value}") }
+    out.push("\n}\n")
+    out
+}
+
+/// A test on one fact: `path op value`.
+pub struct Claim { pub path: str = "", pub op: str = "", pub value: str = "" }
+
+/// "player.speed_kmh > 80". Text values may have quotes or not.
+pub fn claim(text: str) -> Option<Claim> {
+    let words = [w.clone() for w in text.split(" ") if w != ""]
+    if words.len() != 3 { return .None }
+    let c = Claim { path: words[0].clone(), op: words[1].clone(), value: words[2].replace("\"", "") }
+    if c.op != ">" && c.op != "<" && c.op != ">=" && c.op != "<=" && c.op != "==" && c.op != "!=" { return .None }
+    .Some(c)
+}
+
+/// Whether the claim holds, or why it cannot be judged. `got` gets the value that was found.
+pub fn Claim.holds(c: Claim, list: Vec<Fact>, mut got: str) -> bool fails { Bad } {
+    for f in list {
+        if f.name != c.path { continue }
+        got = f.value.clone()
+        let bare = f.value.replace("\"", "")
+        let (a, b) = (std.num.parse_f32(bare) ?? std.f32.NAN, std.num.parse_f32(c.value) ?? std.f32.NAN)
+        if a.is_finite() && b.is_finite() { return match c.op { ">" => a > b, "<" => a < b, ">=" => a >= b, "<=" => a <= b, "!=" => (a - b).abs() > 1.0e-4, _ => (a - b).abs() <= 1.0e-4 } }
+        return match c.op { "==" => bare == c.value, "!=" => bare != c.value, _ => fail Bad { why: "${c.path} is ${f.value}, not a number" } }
+    }
+    fail Bad { why: "nothing is called ${c.path}" }
+}
+
+test "claims" {
+    let list: Vec<Fact> = [Fact { name: "player.speed_kmh", value: "81.5000" }, Fact { name: "ui.screen", value: "\"Drive\"" }]
+    let got = ""
+    for (t, want) in [("player.speed_kmh > 80", true), ("player.speed_kmh <= 80", false), ("ui.screen == Drive", true), ("ui.screen != \"Drive\"", false)] {
+        let .Some(c) = claim(t) else { assert false; return }
+        assert c.holds(list, mut got)? == want
+    }
+    assert claim("x ~ 3").is_none() && claim("x > ").is_none()
+    let .Some(c) = claim("nothing > 1") else { return }
+    assert (try { c.holds(list, mut got)?; true } catch { _ => false }) == false
+}

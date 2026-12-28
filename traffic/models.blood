@@ -1,0 +1,119 @@
+/// What drives about: shapes, sizes, colours, and how each kind of driver behaves.
+namespace traffic
+
+/// Size and temper of one vehicle type. `width` is the body without mirrors, `overhang` lies before the front axle.
+@derive(Copy)
+pub struct Body {
+    pub len: f32
+    pub width: f32
+    pub wheelbase: f32
+    pub overhang: f32
+    pub headway: f32
+    pub accel: f32
+    pub brake: f32
+    pub hard: f32
+    /// Between the wheel hubs of one axle, and the wheel's radius.
+    pub track: f32 = 1.46
+    pub radius: f32 = 0.30
+}
+
+// `VehicleView.model` of everything that `traffic` and `rules` drive. `shape_of` names the shape to draw.
+pub const MODEL_HATCH: u16 = 0
+pub const MODEL_SEDAN: u16 = 1
+pub const MODEL_WAGON: u16 = 2
+pub const MODEL_VAN: u16 = 3
+pub const MODEL_MOPED: u16 = 4
+pub const MODEL_COMPACT: u16 = 5
+pub const MODEL_COUPE: u16 = 6
+pub const MODEL_SALOON: u16 = 7
+pub const MODEL_BERLINA: u16 = 8
+/// A white sedan with a roof sign.
+pub const MODEL_TAXI: u16 = 9
+pub const MODEL_BUS: u16 = 10
+pub const CAR_MODELS: u16 = 11
+/// Three sections: a modern low-floor car, the orange 1960s car and the 1930s car.
+pub const MODEL_TRAM: u16 = 16
+pub const TRAM_MODELS: u16 = 3
+pub const TRAM_SECTIONS: u32 = 3
+
+/// The vehicle of `data/cooked/cars.tsv` to draw for a model: 0 to 10 are traffic, 32 is the police and
+/// 64 to 67 are the four cars the player can own.
+pub fn shape_of(model: u16) -> str {
+    match model {
+        MODEL_HATCH => "hatch", MODEL_SEDAN | MODEL_TAXI => "sedan", MODEL_WAGON => "suv", MODEL_VAN => "van", MODEL_MOPED => "scooter", MODEL_COMPACT => "compact"
+        MODEL_COUPE => "coupe", MODEL_SALOON => "saloon", MODEL_BERLINA => "berlina", MODEL_BUS => "bus", 32 => "police"
+        64 => "pulce", 65 => "monviso", 66 => "sangone", 67 => "stura", _ => "hatch"
+    }
+}
+
+/// Paint `VehicleView.paint` stands for, sRGB. Greys and white lead, as on Italian streets. Taxis are 0.
+pub const PAINTS: [u32; 12] = [0xe9e8e2, 0x9aa0a5, 0x2a2d31, 0x5f666c, 0xc3c6c8, 0x23385c, 0x8c1f1b, 0x47617a, 0xb9ad96, 0x31463a, 0xc79a2e, 0x6e1f2c]
+/// How many cars in a hundred wear each paint.
+const PAINT_SHARE: [u8; 12] = [24, 18, 14, 14, 8, 7, 6, 3, 2, 1, 2, 1]
+
+pub fn body_of(model: u16) -> Body {
+    match model {
+        MODEL_HATCH => Body { len: 3.99, width: 1.68, wheelbase: 2.51, overhang: 0.86, headway: 1.2, accel: 1.6, brake: 2.2, hard: 8.5 }
+        MODEL_SEDAN | MODEL_TAXI => Body { len: 4.62, width: 1.72, wheelbase: 2.87, overhang: 0.80, headway: 1.3, accel: 1.7, brake: 2.2, hard: 8.5, track: 1.49, radius: 0.317 }
+        MODEL_WAGON => Body { len: 4.40, width: 1.80, wheelbase: 2.73, overhang: 0.79, headway: 1.4, accel: 1.5, brake: 2.0, hard: 8.5, track: 1.51, radius: 0.34 }
+        MODEL_VAN => Body { len: 6.20, width: 2.06, wheelbase: 3.57, overhang: 1.05, headway: 1.6, accel: 1.2, brake: 1.8, hard: 7.5, track: 1.80, radius: 0.36 }
+        MODEL_MOPED => Body { len: 1.80, width: 0.65, wheelbase: 1.25, overhang: 0.28, headway: 0.9, accel: 2.2, brake: 2.4, hard: 7.5, track: 0.0, radius: 0.24 }
+        MODEL_COMPACT => Body { len: 3.86, width: 1.68, wheelbase: 2.43, overhang: 0.79, headway: 1.2, accel: 1.6, brake: 2.2, hard: 8.5, track: 1.44, radius: 0.277 }
+        MODEL_COUPE => Body { len: 4.28, width: 1.74, wheelbase: 2.57, overhang: 0.84, headway: 1.1, accel: 2.0, brake: 2.4, hard: 8.5, track: 1.58, radius: 0.294 }
+        MODEL_SALOON => Body { len: 4.32, width: 1.66, wheelbase: 2.48, overhang: 0.83, headway: 1.4, accel: 1.4, brake: 2.0, hard: 8.0, track: 1.41, radius: 0.277 }
+        MODEL_BERLINA => Body { len: 4.75, width: 1.68, wheelbase: 2.53, overhang: 1.00, headway: 1.4, accel: 1.4, brake: 2.0, hard: 8.0, track: 1.40, radius: 0.279 }
+        MODEL_BUS => Body { len: 12.0, width: 2.50, wheelbase: 5.56, overhang: 2.79, headway: 1.6, accel: 1.0, brake: 1.6, hard: 5.5, track: 2.0, radius: 0.532 }
+        _ => Body { len: 28.0, width: 2.4, wheelbase: 24.0, overhang: 2.0, headway: 2.2, accel: 1.0, brake: 1.1, hard: 2.8 }
+    }
+}
+
+/// One driver's habits, drawn once per car.
+@derive(Copy)
+pub struct Temper {
+    /// Wanted speed as a share of the limit.
+    pub zeal: f32 = 1.0
+    /// Following distance and pull away, as shares of the usual.
+    pub space: f32 = 1.0
+    pub pep: f32 = 1.0
+    /// Seconds before moving off when the way opens.
+    pub react: f32 = 0.4
+    /// Metres right of the middle of the lane.
+    pub keep: f32 = 0.0
+    /// Forgets to indicate; lets go of the brake pedal in a long wait; quick to the horn.
+    pub vague: bool = false
+    pub rests: bool = false
+    pub loud: bool = false
+}
+
+priv fn random_temper(mut r: std.rand.Rng, model: u16) -> Temper {
+    // The sum of two makes extremes rare.
+    let x = r.unit_f32() + r.unit_f32() - 1.0
+    let calm = model == MODEL_BUS || model == MODEL_TRAM
+    Temper {
+        zeal: if calm { 0.92 } else { 0.98 + 0.13 * x }, space: 1.0 - 0.28 * x + 0.1 * r.unit_f32(), pep: 1.0 + 0.22 * x
+        react: 0.15 + 0.7 * r.unit_f32() * r.unit_f32() + 0.1 * (1.0 - x), keep: if calm { 0.0 } else { 0.16 * (r.unit_f32() + r.unit_f32() - 1.0) }
+        vague: !calm && r.below(9) == 0, rests: r.below(3) == 0, loud: !calm && (x > 0.45 || model == MODEL_TAXI)
+    }
+}
+
+priv fn random_model(mut r: std.rand.Rng) -> u16 {
+    let k = r.below(100)
+    if k < 24 { MODEL_HATCH } else if k < 42 { MODEL_COMPACT } else if k < 58 { MODEL_WAGON } else if k < 69 { MODEL_SEDAN } else if k < 76 { MODEL_SALOON } else if k < 81 { MODEL_BERLINA } else if k < 85 { MODEL_COUPE } else if k < 91 { MODEL_MOPED } else { MODEL_VAN }
+}
+
+/// Who may be on a restricted street at any hour: residents, taxis and deliveries.
+priv fn random_permit(mut r: std.rand.Rng) -> u16 {
+    let k = r.below(100)
+    if k < 24 { MODEL_TAXI } else if k < 46 { MODEL_VAN } else if k < 52 { MODEL_MOPED } else { random_model(mut r) }
+}
+
+priv fn random_paint(mut r: std.rand.Rng, model: u16) -> u16 {
+    if model == MODEL_TAXI || model == MODEL_BUS { return 0 }
+    if model == MODEL_VAN && r.below(10) < 7 { return 0 }
+    let k = r.below(100).to_u32()
+    for i in 0..PAINT_SHARE.len() {
+        if k < PAINT_SHARE[i].to_u32() { return i.to_u16() }
+        k -= PAINT_SHARE[i].to_u32()
+    }
+    0
+}

@@ -1,0 +1,131 @@
+# One schema for every struct that crosses Blood, C and Slang.
+# struct NAME SIZE, then "type[count] field ...". Types: u32 i32 f32 u64. No implicit padding.
+# enum PREFIX, then one name per word, numbered from 0.
+
+enum OP
+  NOP BATCH BARRIERS RASTER_BEGIN RASTER_END VIEWPORT DISPATCH DISPATCH_INDIRECT DRAW
+  DRAW_MESH_INDIRECT_COUNT COPY_BUFFER COPY_TO_IMAGE COPY_FROM_IMAGE FILL ACCEL_BUILD
+  SCOPE_BEGIN SCOPE_END PRESENT
+
+enum STATE
+  NONE XFER_SRC XFER_DST SAMPLED_CS SAMPLED_GFX STORAGE_R STORAGE_W STORAGE_RW COLOR DEPTH_RW
+  DEPTH_R INDIRECT ACCEL_BUILD ACCEL_READ HOST_READ PRESENT
+
+enum KIND
+  NONE BUFFER IMAGE ACCEL PIPELINE
+
+enum QUEUE
+  GRAPHICS ASYNC
+
+enum LOAD
+  LOAD CLEAR DISCARD
+
+enum FMT
+  NONE RGBA8 RGBA8_SRGB RGB10A2 RGBA16F RG16F R16F R32F R32U RG32U D32F D16 BC7 BC7_SRGB BC5 BC4 BC6H R8 RG8 RGBA32F
+
+enum PIPE
+  COMPUTE GRAPHICS MESH
+
+enum EV
+  NONE QUIT RESIZE FOCUS KEY MOUSE_MOVE MOUSE_BUTTON WHEEL PAD_ADD PAD_REMOVE PAD_BUTTON PAD_AXIS TEXT
+
+struct GpuCmd 64
+  u32 op pipeline push_at push_len
+  u64 a b c d
+  u32 x y z w
+
+struct InputEvent 32
+  u32 kind device
+  i32 code
+  f32 value
+  u64 t_ns id
+
+struct FrameInfo 64
+  u64 frame completed_frame target_present_ns refresh_ns
+  u32 width height slot flags
+  u64 last_present_ns last_input_id
+
+struct GpuTiming 24
+  u32 scope queue
+  u64 begin_ns end_ns
+
+struct GpuBarrier 32
+  u32 kind slot before after base_mip mips base_layer layers
+
+# color holds four of {slot, load, clear_rgba8, mip}; slot 0 means unused.
+struct PassTargets 96
+  u32[16] color
+  u32 depth_slot depth_load depth_layer width height flags
+  u32[2] pad
+
+struct AccelBuild 64
+  u32 kind slot count flags
+  u64 vertices indices instances scratch
+  u32 stride max_vertex
+  u32[2] pad
+
+struct OpenDesc 32
+  u32 width height flags ring_mb
+  u32[4] pad
+
+struct DeviceCaps 64
+  u32 api vendor device driver mesh ray_query async_queue present_wait
+  u64 vram_bytes
+  f32 timestamp_ns
+  u32 subgroup max_mesh_groups
+  u32[3] pad
+
+struct BufferDesc 16
+  u64 bytes
+  u32 usage flags
+
+struct ImageDesc 48
+  u32 format width height depth layers mips usage flags sampled_index storage_index
+  u32[2] pad
+
+struct AccelDesc 32
+  u32 kind count max_vertex stride
+  u64 vertices indices
+
+struct AccelInfo 32
+  u64 address scratch_bytes build_bytes compact_bytes
+
+struct PipelineDesc 64
+  u32 kind color_count depth_format cull
+  u32[4] color_format
+  u32 blend depth_test depth_write topology push_bytes subgroup
+  u32[2] pad
+
+struct MemoryInfo 32
+  u64 used budget blocks dedicated
+
+# Geometry records in *.geo files. 16-bit pairs are packed low half first.
+struct GpuVertex 16
+  u32 pos_xy pos_z_tangent normal uv
+
+struct GpuMesh 48
+  f32[3] origin
+  f32 scale
+  u32[4] first_meshlet
+  u32[2] meshlet_count
+  f32[2] lod_error
+
+# counts: verts u8, tris u8, material u16
+struct GpuMeshlet 32
+  u32 vertex_off tri_off counts centre_xy centre_z_radius cone mesh pad
+
+struct GpuInstance 64
+  f32[12] transform
+  u32 mesh tint seed flags
+
+struct GpuCell 32
+  f32[3] centre
+  f32 radius
+  u32 first_instance count flags pad
+
+struct GpuMaterial 64
+  u32 albedo normal arm height
+  f32[4] tint
+  f32 uv_scale porosity puddle
+  u32 model
+  f32[4] params

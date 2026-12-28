@@ -1,0 +1,195 @@
+/// From sticks, triggers and keys to `Controls`: response curves, rate limits and the three presets.
+/// Assists act on what the driver asks for; none of them adds a force.
+namespace vehicle
+
+/// Set in `TickInput.buttons` when steering and pedals come from keys.
+pub const BTN_KEYS: u32 = 0x80000000
+
+/// Turista, Sportivo (default), Pilota.
+pub const CASUAL: u8 = 0
+pub const SPORT: u8 = 1
+pub const SIMULATION: u8 = 2
+
+/// A preset expands to these; the settings screen may change each one.
+@derive(Copy)
+pub struct Assist {
+    pub abs: bool = true
+    pub tcs: bool = true
+    pub esc: bool = true
+    pub tcs_slip: f32 = 1.3
+    pub esc_dead: f32 = 0.12
+    pub auto: bool = true
+    /// Share of the drift angle steered back by itself.
+    pub counter: f32 = 0.35
+    /// Steering limit as a share of what the front tyres can use; 0 turns it off.
+    pub limit: f32 = 1.25
+    /// Take most of the spin out of a glancing wall hit.
+    pub glance: bool = true
+    /// How much of each blow counts as damage.
+    pub damage: f32 = 0.6
+    pub deadzone: f32 = 0.08
+    /// 0 is a linear stick, 1 a cubic one.
+    pub curve: f32 = 0.55
+}
+
+pub fn preset(which: u8) -> Assist {
+    if which == CASUAL { return Assist { tcs_slip: 1.0, esc_dead: 0.06, counter: 0.6, limit: 1.0, damage: 0.3 } }
+    if which == SIMULATION {
+        return Assist { abs: false, tcs: false, esc: false, auto: false, counter: 0.0, limit: 0.0, glance: false, damage: 1.0 }
+    }
+    Assist {}
+}
+
+/// The driver's hands and feet between ticks.
+@derive(Copy)
+pub struct Pilot {
+    /// Road-wheel angle asked for, rad, positive left, before the counter-steer assist.
+    pub steer: f32 = 0.0
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub handbrake: f32 = 0.0
+    pub buttons: u32 = 0
+    /// Gear asked for by hand, and the ticks the request still lives.
+    pub gear: i8 = 1
+    pub patience: u32 = 0
+    /// Ticks at rest with the other pedal down.
+    pub turning: u32 = 0
+    pub backward: bool = false
+}
+
+/// Stick position to share of lock: deadzone, outer edge, then a blend of linear and cubic.
+pub fn stick_curve(x: f32, deadzone: f32, curve: f32) -> f32 {
+    let m = lim((mag(x) - deadzone) / (0.97 - deadzone), 0.0, 1.0)
+    let y = (1.0 - curve) * m + curve * m * m * m
+    if x < 0.0 { -y } else { y }
+}
+
+/// The largest useful road-wheel angle at speed `v`: the turn the tyres can hold, plus a little more than the slip
+/// angle at their peak. The front end neither goes dead nor ploughs.
+pub fn steer_limit(p: CarParams, v: f32, mu: f32, share: f32) -> f32 {
+    if share <= 0.0 { return p.steer }
+    let hold = std.f32.atan(p.wheelbase * p.muy * mu * GRAVITY / hi(v * v, 0.01))
+    lo(p.steer, (hold + 1.15 * p.ap) * share)
+}
+
+/// How far the rear axle slides past the angle its tyres need for grip, rad, positive to the left.
+priv fn rear_slide(c: Car, p: CarParams) -> f32 {
+    let v = c.speed()
+    if v < 5.0 { return 0.0 }
+    let side = dot(c.vel, c.left) - p.wheelbase * p.front * dot(c.rate, c.up)
+    let angle = std.f32.atan2(side, v)
+    let past = lim(mag(angle) - 0.8 * p.ap, 0.0, 0.5)
+    if angle < 0.0 { -past } else { past }
+}
+
+/// Turn one tick of input into controls. Call before `step`, once per tick.
+pub fn assist(i: contract.TickInput, mut c: Car, p: CarParams, a: Assist, road: Road) -> Controls {
+    let keys = (i.buttons & BTN_KEYS) != 0
+    let v = c.speed()
+    let fast = mag(v)
+    let pilot = c.pilot
+    c.damage.scale = a.damage
+
+    // Steering. The input is positive to the right; the solver steers left.
+    let raw = -i.steer.to_f32() / 32767.0
+    let x = if keys { lim(raw, -1.0, 1.0) } else { stick_curve(raw, a.deadzone, a.curve) }
+    let mu = road.grip * surface_grip(c.wheels[0].surface, road.wet)
+    let beta = rear_slide(c, p)
+    let catching = x * beta > 0.0
+    let most = steer_limit(p, fast, mu, a.limit)
+    if catching { most = lo(p.steer, most * 1.6) }
+    let goal = x * most
+    let away = mag(goal) > mag(pilot.steer) && goal * pilot.steer >= 0.0
+    let quick = lim(fast / 40.0, 0.0, 1.0)
+    let rate = if keys {
+        // Full lock in 0.28 s when slow and 0.55 s at 40 m/s, back to the middle in 0.18 s.
+        if away { most / (0.28 + 0.27 * quick) } else { most / 0.18 }
+    } else {
+        (3.84 - 2.27 * quick) * (if away { 1.0 } else { 1.6 })
+    }
+    if catching { rate *= 2.0 }
+    if !away && goal * pilot.steer < 0.0 && mag(pilot.steer) > rate * TICK {
+        pilot.steer = toward(pilot.steer, 0.0, rate * TICK)
+    } else {
+        pilot.steer = toward(pilot.steer, goal, rate * TICK)
+    }
+    let fade = lim((v - 5.0) / 5.0, 0.0, 1.0)
+    let help = a.counter * beta * fade * (if x * beta < 0.0 { 0.3 } else { 1.0 })
+    let steer = lim(pilot.steer + help, -p.steer, p.steer)
+    if a.limit > 0.0 && v > 6.0 {
+        // Past its peak a front tyre only gives less, so the wheels never point further than that from where they go.
+        // In a slide this turns them into it.
+        let path = std.f32.atan2(dot(c.vel, c.left) + p.wheelbase * (1.0 - p.front) * dot(c.rate, c.up), v)
+        let spare = 1.15 * p.ap * a.limit
+        let held = lim(lim(steer, path - spare, path + spare), -p.steer, p.steer)
+        steer += (held - steer) * lim((v - 6.0) / 6.0, 0.0, 1.0)
+    }
+
+    // Pedals.
+    let throttle = i.throttle.to_f32() / 65535.0
+    let brake = i.brake.to_f32() / 65535.0
+    if keys {
+        pilot.throttle = toward(pilot.throttle, throttle, TICK / (if throttle > pilot.throttle { 0.15 } else { 0.1 }))
+        pilot.brake = toward(pilot.brake, brake, TICK / (if brake > pilot.brake { 0.12 } else { 0.1 }))
+    } else {
+        pilot.throttle = lim((throttle - 0.04) / 0.94, 0.0, 1.0)
+        pilot.brake = std.f32.pow(lim((brake - 0.04) / 0.94, 0.0, 1.0), 1.35)
+    }
+    let pull = (i.buttons & contract.BTN_HANDBRAKE) != 0
+    pilot.handbrake = toward(pilot.handbrake, if pull { 1.0 } else { 0.0 }, TICK / (if pull { 0.06 } else { 0.1 }))
+
+    // Gears.
+    let pressed = i.buttons & ~pilot.buttons
+    pilot.buttons = i.buttons
+    let gas = pilot.throttle
+    let stop = pilot.brake
+    let gear: i8 = 1
+    if a.auto {
+        // At rest, the brake pedal held on becomes reverse, and in reverse the pedals swap.
+        let other = if pilot.backward { pilot.throttle } else { pilot.brake }
+        let same = if pilot.backward { pilot.brake } else { pilot.throttle }
+        pilot.turning = if fast < 0.6 && other > 0.1 && same < 0.05 { pilot.turning + 1 } else { 0 }
+        if pilot.turning > 24 {
+            pilot.backward = !pilot.backward
+            pilot.turning = 0
+        }
+        if pilot.backward {
+            gas = pilot.brake
+            stop = pilot.throttle
+            gear = REVERSE
+        }
+        pilot.gear = c.box.target
+    } else {
+        pilot.backward = false
+        if c.box.phase is .Engaged && pilot.gear == c.box.gear { pilot.patience = 0 }
+        if (pressed & contract.BTN_SHIFT_UP) != 0 && c.box.target < p.gears {
+            pilot.gear = c.box.target + 1
+            pilot.patience = 14
+        }
+        if (pressed & contract.BTN_SHIFT_DOWN) != 0 && c.box.target > REVERSE {
+            pilot.gear = c.box.target - 1
+            pilot.patience = 14
+        }
+        // A request the box refuses lives for 120 ms, then is forgotten.
+        if pilot.patience > 0 { pilot.patience -= 1 } else { pilot.gear = c.box.target }
+        gear = pilot.gear
+    }
+    c.pilot = pilot
+    Controls {
+        steer, throttle: gas, brake: stop, clutch: i.clutch.to_f32() / 65535.0, handbrake: pilot.handbrake
+        gear, auto: a.auto, abs: a.abs, tcs: a.tcs, esc: a.esc, tcs_slip: a.tcs_slip, esc_dead: a.esc_dead, glance: a.glance
+    }
+}
+
+/// Rumble for a pad, 0 to 1: low motor from front slip past the peak, high motor from rough stone, rails and ABS.
+pub fn rumble(c: Car) -> (f32, f32) {
+    let low = lim(hi(c.wheels[0].slip, c.wheels[1].slip) - 0.8, 0.0, 1.0)
+    let high: f32 = 0.0
+    for w in c.wheels {
+        let rough: f32 = if w.surface == contract.SURF_SETT { 0.35 } else if w.surface == contract.SURF_RAIL { 0.5 }
+            else if w.surface == contract.SURF_GRAVEL { 0.4 } else { 0.0 }
+        high = hi(high, rough * lim(mag(w.spin) / 30.0, 0.0, 1.0))
+        if w.abs { high = hi(high, 0.6) }
+    }
+    (low * lim(mag(c.speed()) / 5.0, 0.0, 1.0), high)
+}

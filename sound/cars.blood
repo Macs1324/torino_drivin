@@ -1,0 +1,244 @@
+/// Other cars: a small engine, tyres, horn and siren for each of the nearest twelve.
+namespace sound
+
+priv const CARS: u64 = 12
+priv const CAR_PIPE: u64 = 1024
+
+/// Two reeds a third apart through a trumpet resonance; also the two-tone siren.
+@derive(Copy)
+pub struct Horn {
+    a: f32 = 0.0
+    b: f32 = 0.0
+    hold: f32 = 0.0
+    level: f32 = 0.0
+    hz: f32 = 415.0
+    ratio: f32 = 1.2
+    f1: Svf = Svf {}
+    f2: Svf = Svf {}
+}
+
+/// Keeps the horn sounding for at least `seconds` more.
+pub fn Horn.press(mut h: Horn, seconds: f32) { h.hold = std.f32.max(h.hold, seconds) }
+
+pub fn Horn.tune(mut h: Horn, seed: u32) {
+    let r = seeded(seed)
+    h.hz = 400.0 + 70.0 * r.next()
+    h.ratio = 1.22 + 0.04 * r.next()
+    h.f1.tune(1150.0 + 200.0 * r.next(), 1.6, RATE)
+    h.f2.tune(2700.0 + 400.0 * r.next(), 2.0, RATE)
+}
+
+pub fn Horn.block(mut h: Horn, mut buf: Vec<f32>, pitch: f32) {
+    let on: f32 = if h.hold > 0.0 { 1.0 } else { 0.0 }
+    h.hold = std.f32.max(0.0, h.hold - BLOCK_S)
+    if on == 0.0 && h.level < 0.0005 {
+        h.level = 0.0
+        return
+    }
+    for i in 0..BLOCK {
+        h.level += (on - h.level) * 0.004
+        // Reeds start flat and settle, which gives the honk its attack.
+        let ia = h.hz * pitch * (0.965 + 0.035 * h.level) / RATE
+        let ib = ia * h.ratio
+        h.a = wrap(h.a + ia)
+        h.b = wrap(h.b + ib)
+        let x = 2.0 * h.a + 2.0 * h.b - 2.0 - audio.poly_blep(h.a, ia) - audio.poly_blep(h.b, ib)
+        let y = h.f1.band(x) + 0.7 * h.f2.band(x) + 0.12 * x
+        buf[i] += 0.55 * soft(1.6 * y) * h.level
+    }
+}
+
+/// Alternating two-tone siren; the tones are design values.
+@derive(Copy)
+pub struct Siren { t: f32 = 0.0, p: f32 = 0.0, level: f32 = 0.0, hz: f32 = 466.0, f1: Svf = Svf {}, f2: Svf = Svf {} }
+
+pub fn Siren.block(mut s: Siren, mut buf: Vec<f32>, on: bool, pitch: f32) {
+    if !on && s.level < 0.0005 {
+        s.level = 0.0
+        return
+    }
+    s.f1.tune(1300.0, 1.5, RATE)
+    s.f2.tune(2900.0, 1.8, RATE)
+    s.t = wrap(s.t + BLOCK_S / 1.3)
+    let want: f32 = if s.t < 0.5 { 466.2 } else { 622.3 }
+    for i in 0..BLOCK {
+        s.level += ((if on { 1.0 } else { 0.0 }) - s.level) * 0.0008
+        s.hz += (want - s.hz) * 0.004
+        let inc = s.hz * pitch / RATE
+        s.p = wrap(s.p + inc)
+        let q = wrap(s.p + 0.5)
+        // Square wave from two saws half a turn apart.
+        let x = 2.0 * (s.p - q) - audio.poly_blep(s.p, inc) + audio.poly_blep(q, inc)
+        buf[i] += 0.5 * soft(1.2 * (s.f1.band(x) + 0.6 * s.f2.band(x) + 0.2 * x)) * s.level
+    }
+}
+
+@derive(Copy)
+priv struct CarVoice {
+    id: u32 = 0
+    used: bool = false
+    wanted: bool = false
+    electric: bool = false
+    view: contract.VehicleView = contract.VehicleView {}
+    rng: Rng = Rng {}
+    phase: f32 = 0.0
+    beat: f32 = 1.0
+    rpm: f32 = 900.0
+    ratio: f32 = 0.0
+    load: f32 = 0.1
+    pitch: f32 = 1.0
+    size: f32 = 1.0
+    roll: Svf = Svf {}
+    tone: Svf = Svf {}
+    spray: Svf = Svf {}
+    back: Lp = Lp { a: 0.35 }
+    pipe: [f32; 1024] = [0.0; 1024]
+    engine: Ramp = Ramp {}
+    tyres: Ramp = Ramp {}
+    wet: Ramp = Ramp {}
+    dull: Lp = Lp {}
+    place: Place3 = Place3 {}
+    horn: Horn = Horn {}
+    siren: Siren = Siren {}
+}
+
+pub struct Cars { voices: Vec<CarVoice>, table: Vec<f32>, buf: Vec<f32>, head: u64 }
+
+pub fn Cars.new() -> Cars {
+    let c = Cars { voices: Vec.filled(CARS, CarVoice {}), table: zeros(TABLE + 2), buf: zeros(BLOCK), head: 0 }
+    let parts: [f32; 4] = [1.0, 0.5, 0.3, 0.15]
+    for i in 0..TABLE + 1 {
+        let p = i.to_f32() / TABLE.to_f32()
+        c.table[i] = 1.4 * pulse_shape(p, 60.0, 4.5, parts, 0.6) * (1.0 - ramp01(p, 0.8, 1.0))
+    }
+    c
+}
+
+priv fn Cars.slot(c: Cars, id: u32) -> Option<u64> {
+    for i in 0..CARS { if c.voices[i].used && c.voices[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Gives the nearest cars a voice. A car that drops out fades away before its voice is reused.
+pub fn Cars.control(mut c: Cars, near: [contract.VehicleView], e: Ear, w: contract.Weather) {
+    for v in mut c.voices { v.wanted = false }
+    let kept: u64 = 0
+    let floor: f32 = -1.0
+    while kept < CARS {
+        // The next nearest car beyond the last one taken; ties past the first are skipped.
+        let best: Option<u64> = .None
+        let best_d: f32 = 1.0e9
+        for i in 0..near.len() {
+            let d = finite3(near[i].pose.pos).sub(e.pos).length()
+            if d > floor && d < best_d && d < 140.0 {
+                best_d = d
+                best = .Some(i)
+            }
+        }
+        let .Some(i) = best else { break }
+        floor = best_d
+        kept += 1
+        let view = near[i]
+        view.vel = finite3(view.vel)
+        if c.slot(view.id) is .Some(k) {
+            c.voices[k].wanted = true
+            c.voices[k].view = view
+            continue
+        }
+        for k in 0..CARS {
+            if !c.voices[k].used {
+                let r = seeded(view.id + 400)
+                let v = CarVoice { id: view.id, used: true, wanted: true, view, rng: r }
+                v.electric = view.model == 3 || view.model == 4 || (view.model > 4 && view.id % 7 == 0)
+                v.size = 1.0 + 0.22 * v.rng.next()
+                v.phase = v.rng.unit()
+                v.horn.tune(view.id)
+                v.pitch = e.aim(view.pose.pos, view.vel, 5.0).pitch
+                c.voices[k] = v
+                break
+            }
+        }
+    }
+    let wet = unit(w.wet)
+    for v in mut c.voices {
+        if !v.used { continue }
+        let a = e.aim(v.view.pose.pos, v.view.vel, 5.0)
+        let on: f32 = if v.wanted { L_CARS } else { 0.0 }
+        v.place.to(a.l * on, a.r * on, a.send * on)
+        v.dull.a = a.dull
+        v.pitch += (a.pitch - v.pitch) * follow(0.03, BLOCK_S)
+        let speed = clamp(finite3(v.view.vel).length(), 0.0, 60.0)
+        // Traffic may come without engine speed; then a gearbox is imagined from road speed.
+        let rpm = if v.view.rpm > 300.0 { v.view.rpm } else {
+            let top: f32 = if speed < 4.5 { 5.5 } else if speed < 8.5 { 10.0 } else if speed < 13.0 { 15.5 } else if speed < 19.0 { 23.0 } else { 34.0 }
+            std.f32.max(860.0, 2700.0 * speed / top)
+        }
+        v.rpm += (rpm - v.rpm) * 0.05
+        v.load += (std.f32.max(unit(v.view.throttle), 0.12 + 0.012 * speed) - v.load) * 0.08
+        let g = ground(v.view.wheels[0].surface)
+        v.engine.to(if v.electric { 0.03 * ramp01(speed, 0.3, 3.0) } else { (0.10 + 0.34 * v.load) * (0.5 + 0.5 * v.rpm / 3000.0) })
+        v.tyres.to(0.85 * g.level * std.f32.pow(speed / 14.0, 1.5))
+        v.wet.to(0.8 * wet * std.f32.pow(speed / 14.0, 1.3))
+        v.roll.tune(g.hz * 0.95 * v.pitch, 0.55, RATE)
+        v.tone.tune((500.0 + 1300.0 * v.load) * v.pitch, 0.8, RATE)
+        v.spray.tune(3300.0, 0.5, RATE)
+        v.roll.rest()
+        v.spray.rest()
+        if !v.wanted && v.place.silent() { v.used = false }
+    }
+}
+
+/// Sounds the horn of `id` if it has a voice.
+pub fn Cars.honk(mut c: Cars, id: u32, seconds: f32) -> bool {
+    let .Some(k) = c.slot(id) else { return false }
+    c.voices[k].horn.press(seconds)
+    true
+}
+
+pub fn Cars.block(mut c: Cars, mut dry: Bus, mut send: Vec<f32>) {
+    for k in 0..CARS {
+        if !c.voices[k].used { continue }
+        let siren = c.voices[k].wanted && c.voices[k].view.lights & contract.LAMP_SIREN != 0
+        c.voices[k].hum(c.table.view_of(), c.head, mut c.buf)
+        c.voices[k].horn.block(mut c.buf, c.voices[k].pitch)
+        c.voices[k].siren.block(mut c.buf, siren, c.voices[k].pitch)
+        for i in 0..BLOCK { c.buf[i] = c.voices[k].dull.step(c.buf[i]) }
+        place(c.buf, mut c.voices[k].place, mut dry, mut send)
+    }
+    c.head += BLOCK
+}
+
+pub fn CarVoice.hum(mut v: CarVoice, table: [f32], head: u64, mut buf: Vec<f32>) {
+    // Two firings per turn; an electric car whines at its eighth order instead.
+    let inc = v.rpm * v.pitch / (30.0 * RATE)
+    let whine = (300.0 + v.view.vel.length() * 42.0) * v.pitch / RATE
+    let squeeze = std.f32.sqrt(clamp(2400.0 / v.rpm, 0.6, 2.4)) * TABLE.to_f32()
+    let len = 640.0 * v.size
+    for i in 0..BLOCK {
+        let n = v.rng.next()
+        let x: f32 = 0.0
+        let g = v.engine.next()
+        if v.electric {
+            v.phase = wrap(v.phase + whine)
+            x = sin1(v.phase) * g
+        } else {
+            v.phase += inc
+            if v.phase >= 1.0 {
+                v.phase -= 1.0
+                v.beat = 1.0 + 0.09 * v.rng.next()
+            }
+            let at = v.phase * squeeze
+            if at < 2047.0 {
+                let j = at.to_u64()
+                let a = table[j]
+                x = (a + (table[j + 1] - a) * (at - j.to_f32())) * v.beat
+                x += 0.22 * n * (1.0 - at / 2048.0) * (1.0 - at / 2048.0)
+            }
+            let back = v.back.step(tap(v.pipe, head + i, len))
+            x -= 0.55 * back
+            v.pipe[(head + i) & (CAR_PIPE - 1)] = x
+            x = v.tone.low(x) * g
+        }
+        buf[i] = x + v.roll.band(n) * v.tyres.next() + v.spray.band(n) * v.wet.next()
+    }
+}

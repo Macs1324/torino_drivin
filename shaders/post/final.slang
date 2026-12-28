@@ -1,0 +1,254 @@
+// The last passes: tone map through a table, dither, the debug views and the UI.
+#include "gt7.slang"
+#include "../light/rays.slang"
+//# pipe tone_table compute=tone_table
+//# pipe final compute=final
+//# pipe debug compute=debug
+//# pipe ui vert=ui_vert frag=ui_frag color=RGBA8 blend=PREMULTIPLIED
+
+static const float3x3 TO_2020 = { 0.6274039, 0.3292830, 0.0433131, 0.0690973, 0.9195404, 0.0113623, 0.0163914, 0.0880133, 0.8955953 };
+static const float3x3 TO_709 = { 1.6604910, -0.5876411, -0.0728499, -0.1245505, 1.1328999, -0.0083494, -0.0181508, -0.1005789, 1.1187297 };
+static const float TONE_SIZE = 48, TONE_LOW = -9, TONE_SPAN = 16;
+
+float3 srgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0), 1 / 2.4) - 0.055); }
+
+[shader("compute")] [numthreads(4, 4, 4)]
+void tone_table(uint3 id: SV_DispatchThreadID) {
+    float3 c = exp2(id / (TONE_SIZE - 1) * TONE_SPAN + TONE_LOW) - exp2(TONE_LOW);
+    c = saturate(mul(TO_709, gt7(mul(TO_2020, c))));
+    // The look: a touch of warmth in the lights and blue in the shadows.
+    float l = luma(c);
+    c = lerp(l, c, 1.06);
+    c *= lerp(float3(0.985, 1.0, 1.025), float3(1.012, 1.0, 0.985), smoothstep(0.05, 0.6, l));
+    rw3d[IMG_TONE][id] = float4(srgb(saturate(c)), 1);
+}
+// The eye and a camera both take some of the orange out of street lamps: daylight white by day, some 3,300 K once they burn.
+// So old lanterns are golden, new ones white and the last of the day is blue.
+float3 white(FrameData* f) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * saturate((-0.02 - f.sun_dir.y) * 9)); }
+float3 tone(float3 c) {
+    float3 t = saturate((log2(max(c, 0) + exp2(TONE_LOW)) - TONE_LOW) / TONE_SPAN);
+    return tex3d[IMG_TONE].SampleLevel(samplers[CLAMP], (t * (TONE_SIZE - 1) + 0.5) / TONE_SIZE, 0).rgb;
+}
+
+// The looks of the photo mode, on display values. Order as `render.Look.grade`.
+struct Grade { float3 gain; float contrast; float3 lights; float sat; float3 darks; float lift; };
+static const Grade GRADES[8] = {
+    { 1, 0, 1, 1, 0, 0 },
+    { float3(0.97, 1.00, 1.07), -0.10, float3(1.03, 1.00, 0.95), 0.92, float3(-0.004, 0.002, 0.012), 0.025 },
+    { float3(1.12, 1.00, 0.80), 0.15, float3(1.03, 1.00, 0.93), 1.08, float3(0.012, 0.002, -0.004), 0 },
+    { float3(0.96, 1.00, 1.04), 0.12, float3(1.00, 1.00, 1.01), 0.74, float3(-0.004, 0.000, 0.006), 0 },
+    { float3(0.98, 1.00, 1.03), -0.28, float3(1.00, 1.00, 1.00), 0.78, float3(0.000, 0.004, 0.008), 0.07 },
+    { float3(0.80, 0.97, 1.26), 0.10, float3(1.07, 1.00, 0.88), 0.96, float3(-0.006, 0.000, 0.016), 0 },
+    { float3(0.93, 1.00, 1.10), 0.30, float3(1.03, 1.00, 0.96), 0.90, float3(-0.008, 0.004, 0.012), 0 },
+    { float3(1.30, 1.00, 0.62), 0.28, float3(1.00, 1.00, 1.00), 0.00, float3(0.000, 0.000, 0.000), 0.01 },
+};
+// From exposed light to the display.
+float3 shown(FrameData* f, float3 c) {
+    c *= white(f);
+    // In the dark the eye loses colour, reds first.
+    float l = luma(c), dim = saturate((-0.02 - f.sun_dir.y) * 9) * smoothstep(0.4, 0.01, l) * 0.5;
+    c = lerp(c, l * float3(0.90, 1.0, 1.18), dim);
+    Fx* q = fx_of(f);
+    if (q.grade == 0) return tone(c);
+    Grade g = GRADES[min(q.grade, 7)];
+    float3 o = tone(c * lerp(1, g.gain, q.grade_share));
+    float3 p = lerp(o, o * o * (3 - 2 * o), g.contrast);
+    l = luma(p);
+    p = lerp(l, p, g.sat);
+    p = p * lerp(1, g.lights, l) + g.darks * (1 - l) * 2;
+    p = g.lift + p * (1 - g.lift);
+    return lerp(o, p, q.grade_share);
+}
+
+// Contrast-limited sharpening after AMD's RCAS (MIT): four neighbours, never past their range.
+float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount) {
+    uint2 e = size - 1;
+    float3 m = t[p].rgb * scale, a = t[uint2(p.x, max(p.y, 1) - 1)].rgb * scale, b = t[uint2(max(p.x, 1) - 1, p.y)].rgb * scale;
+    float3 c = t[uint2(min(p.x + 1, e.x), p.y)].rgb * scale, d = t[uint2(p.x, min(p.y + 1, e.y))].rgb * scale;
+    // In a display-like range, so that a lamp does not ring.
+    m /= 1 + m; a /= 1 + a; b /= 1 + b; c /= 1 + c; d /= 1 + d;
+    float3 lo = min(min(a, b), min(c, d)), hi = max(max(a, b), max(c, d));
+    float3 k = max(-lo / max(4 * hi, 1e-4), (1 - hi) / min(4 * lo - 4, -1e-4));
+    float lobe = clamp(max(k.r, max(k.g, k.b)), -0.1875, 0) * amount;
+    float3 o = saturate((m + lobe * (a + b + c + d)) / (1 + 4 * lobe));
+    return o / max(1 - o, 1e-3);
+}
+
+// Drops on the glass before the eye, a hand's breadth away and so far out of focus: soft discs that hold a blurred, turned picture.
+// Gives the shift of the picture in heights; `clear` is how much of the pixel a drop covers.
+float2 lens_drops(float2 uv, float aspect, float t, float rain, out float clear) {
+    float2 shift = 0;
+    clear = 0;
+    for (uint layer = 0; layer < 2; layer++) {
+        float cells = layer == 0 ? 19 : 34;
+        float2 p = float2(uv.x * aspect, uv.y) * cells;
+        bool runs = layer == 0;
+        // Some run down in stops.
+        if (runs) { p.y *= 0.6; uint col = hash(uint(int(floor(p.x))) + 91); float k = t * (0.05 + 0.10 * (col & 255) / 255.0) + (col >> 8 & 255); p.y -= floor(k) * 0.6 + smoothstep(0.55, 1, frac(k)) * 0.6; }
+        float2 b = floor(p), o = frac(p) - 0.5;
+        uint h = hash(uint(int(b.x)) * 7919 ^ hash(uint(int(b.y)) + layer * 131));
+        if ((h & 255) / 255.0 > rain * (runs ? 0.16 : 0.24)) continue;
+        // Each lives for a while, then another falls elsewhere.
+        float age = frac(t * 0.13 + (h >> 8 & 255) / 255.0), size = (0.14 + 0.20 * (h >> 16 & 255) / 255.0) * smoothstep(0, 0.05, age);
+        o -= (float2(h >> 24 & 15, h >> 28) / 15 - 0.5) * 0.3;
+        if (runs) o.y *= 1.3;
+        float r = length(o) / max(size, 1e-3), k = smoothstep(1, 0.25, r) * smoothstep(1, 0.6, age);
+        if (k > clear) { shift = -o / cells * 2.6; clear = k; }
+    }
+    return shift;
+}
+
+// Stops to add for a place whose neighbourhood has the exposed luminance 2^`base`.
+float local_stops(FrameData* f, float base) {
+    float night = saturate((-0.02 - f.sun_dir.y) * 9);
+    float up = min(max(-1.3 - base, 0) * 0.42, lerp(1.25, 0.9, night)), down = min(max(base - 0.1, 0) * 0.68, 3);
+    return up - down;
+}
+float local_base(FrameData* f, float2 uv, float l) {
+    int2 size = int2((f.out_size + 15) / 16);
+    float2 g = uv * f.out_size / 16 - 0.5, low = floor(g + 0.5), t = g - low;
+    float sum = 0, weight = 0;
+    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
+        float b = tex2d[FX_LOCAL][clamp(int2(low) + int2(x, y), 0, size - 1)].r, d = b - l;
+        float2 k = max(1.5 - abs(float2(x, y) - t), 0);
+        float w = k.x * k.y * (exp(-d * d * 0.18) + 2e-3);
+        sum += b * w;
+        weight += w;
+    }
+    return sum / max(weight, 1e-6);
+}
+
+// a.x: the filtered picture.
+[shader("compute")] [numthreads(8, 8, 1)]
+void final(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    if (any(id.xy >= f.out_size)) return;
+    float2 uv = (id.xy + 0.5) / f.out_size;
+    // Metering of this frame applies at once: the picture was lit with the last exposure.
+    Fx* fx = fx_of(f);
+    float3 c;
+    c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * 1.1);
+    c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, 0.035 * fx.lens);
+    if (fx.wet_lens > 0.02) {
+        float drop;
+        float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
+        if (drop > 0) c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv + shift * float2(float(f.out_size.y) / f.out_size.x, 1), 1).rgb * f.exposure.ratio, drop * 0.8);
+    }
+    float l = luma(c);
+    c *= exp2(local_stops(f, local_base(f, uv, log2(max(l, 1e-4)))));
+    float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
+    c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
+    float3 o = shown(f, c);
+    float g = (hash(id.x + hash(id.y + hash(f.frame))) & 0xffff) / 65535.0 - 0.5;
+    // Triangular noise of one step hides the bands of 8 bits.
+    float n = ((hash(id.x * 3 + hash(id.y * 5 + f.frame)) & 0xffff) + (hash(id.x * 7 + hash(id.y * 11 + f.frame)) & 0xffff)) / 65535.0 - 1;
+    o += (g * f.grain * 0.028 * (1 - luma(o)) * smoothstep(0, 0.08, luma(o)) + n / 255);
+    rw2d[IMG_FINAL][id.xy] = float4(saturate(o), 1);
+}
+
+float3 heat(float x) { return saturate(float3(1.5 - abs(4 * x - 3), 1.5 - abs(4 * x - 2), 1.5 - abs(4 * x - 1))); }
+
+[shader("compute")] [numthreads(8, 8, 1)]
+void debug(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    if (any(id.xy >= f.out_size)) return;
+    float2 uv = (id.xy + 0.5) / f.out_size;
+    uint2 p = uint2(uv * f.size);
+    uint what = f.debug_view, vis = tex_u[IMG_VIS][p];
+    float d = tex2d[IMG_DEPTH][p].r;
+    Surface s = unpack(p);
+    float3 at = rel_at(f, uv, max(d, 1e-7)), c = 0;
+    bool hit = vis != 0xffffffff;
+    if (what == DBG_DEPTH) c = hit ? exp(-dot(at, f.ahead) / 60) : 0;
+    if (what == DBG_NORMAL && hit) c = s.normal * 0.5 + 0.5;
+    if (what == DBG_ALBEDO && hit) c = srgb(s.base);
+    if (what == DBG_ROUGH && hit) c = s.rough;
+    if (what == DBG_METAL && hit) c = float3(s.metal, s.coat, s.model / 4.0);
+    if (what == DBG_AO) c = hit ? tex2d[IMG_AO][p].r : 1;
+    if (what == DBG_MOTION) c = float3(saturate(abs(tex2d[IMG_MOTION][p].rg) * f.out_size / 32), 0);
+    if (hit && what >= DBG_MESHLET && what <= DBG_LATE) {
+        Visible v = f.visible[vis >> 6];
+        uint region = 0;
+        while (region < 3 && (vis >> 6) >= region_base(region + 1)) region++;
+        GpuMesh* m = f.meshes + f.instances[v.instance].mesh;
+        uint level = 0;
+        for (uint l = 1; l < 4; l++) if ((m.meshlet_count[l / 2] >> (l % 2 * 16) & 0xffff) != 0 && (v.meshlet & MESHLET_MASK) >= m.first_meshlet[l]) level = l;
+        float light = 0.4 + 0.6 * saturate(dot(s.normal, normalize(-at)));
+        if (what == DBG_MESHLET) c = hash_colour(v.meshlet & MESHLET_MASK) * (0.8 + 0.2 * hash_colour(vis & 63).r);
+        if (what == DBG_INSTANCE) c = hash_colour(v.instance + 7) * light;
+        if (what == DBG_LOD) c = heat(level / 3.0) * light;
+        // Red: drawn only by phase 2.
+        if (what == DBG_LATE) c = ((vis >> 6) - region_base(region) >= f.cull.first[region] ? float3(1, 0.15, 0.1) : float3(0.4, 0.5, 0.45)) * light;
+    }
+    if (hit && (what == DBG_CASCADE || what == DBG_SHADOW)) {
+        uint k;
+        float lit = sun_shadow(f, at, s.normal, p, k);
+        c = what == DBG_SHADOW ? float3(lit) : heat(k / 5.0) * (0.3 + 0.7 * lit);
+    }
+    if (what == DBG_SKY) c = tone(sky_light(skyview_dir(uv, f.sun_dir), f.sun_dir) * f.exposure.now);
+    if (what == DBG_LIT) c = tone(tex2d[IMG_LIT][p].rgb);
+    if (what == DBG_PYRAMID) { uint k = 4; c = hit ? pow(rw_r[IMG_PYRAMID + k][p >> (k + 1)] / f.near, 0.3) : 0; }
+    if (what == DBG_AERIAL) { float4 a = tex3d[IMG_AERIAL].SampleLevel(samplers[CLAMP], float3(uv, 0.7), 0); c = uv.x < 0.5 ? tone(a.rgb * f.exposure.now) : float3(a.a); }
+    if (what == DBG_EXPOSURE) {
+        // The meter's range in colours: 1 stop a band.
+        float ev = log2(max(luma(tex2d[IMG_LIT][p].rgb) / f.exposure.now, 1e-6) / 0.125);
+        c = heat(saturate(floor(ev) / 18)) * (0.7 + 0.3 * frac(ev));
+    }
+    if (what == DBG_BLOOM) c = tone(tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb);
+    if (what == DBG_EMISSION && hit) c = log2(1 + s.emission) / 20;
+    if (what == DBG_GI && hit) c = srgb(saturate(around_at(f, p, at, s.normal).light * PI / max(f.sky.shade, 1))); // 1 = open ground under the sky
+    if (what == DBG_TRUTH) {
+        // What rays see from the eye; red where they meet the back of a face.
+        float3 ray = ray_at(f, uv);
+        Hit h = shoot(f, f.eye, ray, 1500, MASK_ALL, RAY_FLAG_NONE);
+        Stuff q = stuff_at(f, h, 0.1);
+        c = h.found ? srgb(q.base) * (0.4 + 0.6 * dot(h.normal, -ray)) * (h.back ? float3(3, 0.2, 0.2) : 1) : float3(0.4, 0.6, 0.9);
+    }
+    if (what == DBG_LAMPS && hit) c = around_at(f, p, at, s.normal).lamps;
+    rw2d[IMG_FINAL][id.xy] = float4(saturate(c), 1);
+}
+
+// ---- UI ----
+struct UiVertex { float x, y, u, v; uint rgba; uint image; };
+struct UiOut { float4 pos: SV_Position; float2 uv: UV; float4 colour: COLOR; nointerpolation uint image: IMAGE; };
+
+// pass: the vertices. a.x mode, a.y the blurred picture.
+[shader("vertex")]
+UiOut ui_vert(uint i: SV_VulkanVertexID) {
+    UiVertex v = ((UiVertex*)pc.pass)[i];
+    UiOut o;
+    o.pos = float4(float2(v.x, v.y) / pc.f.out_size * 2 - 1, 0, 1);
+    o.uv = float2(v.u, v.v);
+    o.colour = float4(rgb8(v.rgba), (v.rgba >> 24) / 255.0);
+    o.image = v.image;
+    return o;
+}
+[shader("fragment")]
+float4 ui_frag(UiOut i): SV_Target {
+    float4 c = i.colour;
+    if (pc.a.x == 2) {
+        // Glass panels: the picture behind, blurred, then tinted.
+        float2 uv = i.pos.xy / pc.f.out_size;
+        // 24 pixels at 1440 lines: a spiral of taps in the quarter picture.
+        float3 b = 0;
+        float sum = 0, wide = pc.f.out_size.y / 1440.0;
+        for (uint k = 0; k < 20; k++) {
+            float r = sqrt((k + 0.5) / 20), a = k * 2.399963, w = exp(-1.6 * r * r);
+            b += shown(pc.f, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv + float2(cos(a), sin(a)) * r * 38 * wide / pc.f.out_size, 1.6).rgb * pc.f.exposure.ratio) * w;
+            sum += w;
+        }
+        b /= sum;
+        return float4(lerp(b, c.rgb, c.a), 1) * saturate(i.uv.x);
+    }
+    if (i.image != 0) {
+        Texture2D<float4> t = tex2d[NonUniformResourceIndex(i.image)];
+        if (pc.a.x == 1) {
+            // Distance fields as docs/formats-front.md has them: 8 texels of range.
+            float2 size;
+            t.GetDimensions(size.x, size.y);
+            float range = max(8 / max(length(fwidth(i.uv) * size) * 0.7071, 1e-4), 1);
+            c.a *= saturate((t.SampleLevel(samplers[CLAMP], i.uv, 0).r - 0.502) * range + 0.5);
+        } else c *= t.Sample(samplers[CLAMP], i.uv);
+    }
+    return float4(c.rgb * c.a, c.a);
+}

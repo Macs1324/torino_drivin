@@ -1,0 +1,88 @@
+/// Plays bank clips: decodes QOA a slice at a time, resamples, loops.
+namespace sound
+
+priv const RING: u64 = 64
+
+/// One playing clip. `pos` runs behind the decoder; `rate` 1 is the recorded pitch.
+@derive(Copy)
+pub struct Voice {
+    id: u32 = 0
+    clip: Clip = Clip {}
+    next: u64 = 0
+    made: u64 = 0
+    pos: u64 = 0
+    frac: f32 = 0.0
+    lms: [Lms; 2] = [Lms {}; 2]
+    ring: [f32; 128] = [0.0; 128]
+    gain: Ramp = Ramp {}
+    ending: bool = false
+}
+
+pub fn Voice.playing(v: Voice) -> bool { v.id != 0 }
+
+/// Starts `id` near `at` seconds (rounded down to a QOA frame, about 0.1 s).
+pub fn Voice.start(mut v: Voice, bank: Bank, id: u32, at: f32) {
+    let c = bank.clip(id)
+    v.id = if c.frames > 0 { id } else { 0 }
+    v.clip = c
+    let f = (at * RATE).to_u64() / FRAME * FRAME
+    v.next = if f < c.frames { f } else { 0 }
+    v.made = 0
+    v.pos = 1
+    v.frac = 0.0
+    v.ending = false
+    v.gain = Ramp {}
+    for x in mut v.ring { x = 0.0 }
+}
+
+/// Decodes the next 20 frames into the ring. Past the end of a one-shot it writes silence.
+pub fn Voice.fill(mut v: Voice, data: [u8]) {
+    let ch = v.clip.channels.to_u64()
+    if v.next >= v.clip.frames {
+        if v.clip.looped { v.next = 0 } else { v.ending = true }
+    }
+    let l: [f32; 20] = [0.0; 20]
+    let r: [f32; 20] = [0.0; 20]
+    let n: u64 = SLICE
+    if !v.ending {
+        let frame = v.clip.data + qoa_offset(ch, v.next)
+        let inside = v.next % FRAME
+        if inside == 0 {
+            v.lms[0] = read_lms(data, frame + 8)
+            if ch == 2 { v.lms[1] = read_lms(data, frame + 24) }
+        }
+        let at = frame + 8 + 16 * ch + inside / SLICE * 8 * ch
+        unslice(mut v.lms[0], std.bytes.load_u64_be(data, at), mut l)
+        if ch == 2 { unslice(mut v.lms[1], std.bytes.load_u64_be(data, at + 8), mut r) } else { r = l }
+        let left = v.clip.frames - v.next
+        if left < n { n = left }
+        v.next += n
+    }
+    for i in 0..n {
+        let w = ((v.made + i) % RING) * 2
+        v.ring[w] = l[i]
+        v.ring[w + 1] = r[i]
+    }
+    v.made += n
+}
+
+/// Adds one block to `l` and `r` and stops the voice once it is silent or over.
+pub fn Voice.play(mut v: Voice, bank: Bank, rate: f32, mut l: Vec<f32>, mut r: Vec<f32>) {
+    if v.id == 0 { return }
+    let step = clamp(rate, 0.25, 4.0)
+    for i in 0..BLOCK {
+        while v.made < v.pos + 3 { v.fill(bank.data) }
+        let g = v.gain.next()
+        let a = ((v.pos - 1) % RING) * 2
+        let b = (v.pos % RING) * 2
+        let c = ((v.pos + 1) % RING) * 2
+        let d = ((v.pos + 2) % RING) * 2
+        l[i] += g * audio.hermite4(v.ring[a], v.ring[b], v.ring[c], v.ring[d], v.frac)
+        r[i] += g * audio.hermite4(v.ring[a + 1], v.ring[b + 1], v.ring[c + 1], v.ring[d + 1], v.frac)
+        let f = v.frac + step
+        let whole = f.to_u64()
+        v.frac = f - whole.to_f32()
+        v.pos += whole
+    }
+    if v.ending { v.id = 0 }
+}

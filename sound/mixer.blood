@@ -1,0 +1,382 @@
+/// The whole mix. Create one `Mixer`, then call `mix` for every block of 256 frames; it never allocates.
+///
+/// What the scene means here:
+/// - `VehicleView.throttle` is 0..1, `torque` in Nm, `WheelView.slip` is 1.0 at peak grip, `load` in newtons.
+/// - `SimEvent.power` is 0..1. Events are played once by their `tick`, so a scene may be mixed several times.
+/// - `Acoustics.width_l/r` are the distances to the walls left and right of the listener.
+/// - `MusicCue`: see `radio.blood`. `track` 0 lets the station choose, n picks its n-th track.
+namespace sound
+
+priv const HIT_VOICES: u64 = 24
+priv const SHOTS: u64 = 6
+
+/// Design levels of the layers before levelling, set against -24 LUFS in a brisk city drive.
+priv const L_ENGINE: f32 = 0.38
+priv const L_FRONT: f32 = 0.46
+priv const L_TYRES: f32 = 0.085
+priv const L_HITS: f32 = 0.62
+priv const L_CARS: f32 = 0.26
+priv const L_TRAMS: f32 = 0.32
+priv const L_AMBIENCE: f32 = 1.0
+priv const L_MUSIC: f32 = 0.30
+priv const L_UI: f32 = 0.10
+priv const L_VOICE: f32 = 0.55
+
+/// A recorded one-shot in the world.
+@derive(Copy)
+priv struct Shot { v: Voice = Voice {}, pos: math.Vec3 = math.Vec3 {}, near: f32 = 5.0, level: f32 = 1.0, at: Place3 = Place3 {} }
+
+/// Low-pass over a stereo group, skipped while open.
+@derive(Copy)
+priv struct Veil { l: Svf = Svf {}, r: Svf = Svf {}, hz: f32 = 20000.0, shut: bool = false }
+
+pub struct Mixer {
+    bank: Bank
+    ear: Ear
+    room: Room
+    engine: Engine
+    tyres: Tyres
+    scrape: Scrape
+    hits: Vec<Hit>
+    shots: Vec<Shot>
+    cars: Cars
+    trams: Trams
+    ambience: Ambience
+    radio: Radio
+    master: Master
+    horn: Horn
+    siren: Siren
+    own: Bus
+    world: Bus
+    beds: Bus
+    music: Bus
+    ui: Vec<f32>
+    speech: Vec<f32>
+    send: Vec<f32>
+    a: Vec<f32>
+    b: Vec<f32>
+    tail_at: Place3
+    front_at: Place3
+    left_at: Place3
+    right_at: Place3
+    front_dull: Lp
+    tail_dull: Lp
+    own_veil: Veil
+    world_veil: Veil
+    boom_l: Svf
+    boom_r: Svf
+    cabin: Ramp
+    own_gain: Ramp
+    world_gain: Ramp
+    bed_gain: Ramp
+    music_gain: Ramp
+    ui_gain: Ramp
+    /// The spoken line, the one that follows it, and how far the rest steps back for it, 0 to 1.
+    talk: Voice
+    then_say: u32
+    talking: f32
+    voice_gain: Ramp
+    duck: f32
+    still_s: f32
+    zone: u8
+    minute: f32
+    last_tick: u32
+    fresh: bool
+    seed: u32
+    rng: Rng
+}
+
+/// `Bank.empty()` gives a mixer with synthesis only.
+pub fn Mixer.new(move bank: Bank) -> Mixer {
+    let m = Mixer {
+        bank: move bank, ear: Ear {}, room: Room.new(), engine: Engine.new(), tyres: Tyres.new(), scrape: Scrape.new()
+        hits: Vec.filled(HIT_VOICES, Hit {}), shots: Vec.filled(SHOTS, Shot {}), cars: Cars.new(), trams: Trams.new(), ambience: Ambience.new()
+        radio: Radio.new(), master: Master.new(), horn: Horn {}, siren: Siren {}, own: bus(), world: bus(), beds: bus(), music: bus(), ui: zeros(BLOCK), speech: zeros(BLOCK)
+        send: zeros(BLOCK), a: zeros(BLOCK), b: zeros(BLOCK), tail_at: Place3 {}, front_at: Place3 {}, left_at: Place3 {}, right_at: Place3 {}
+        front_dull: Lp {}, tail_dull: Lp {}, own_veil: Veil {}, world_veil: Veil {}, boom_l: svf(112.0, 1.1), boom_r: svf(118.0, 1.1), cabin: Ramp {}
+        own_gain: Ramp {}, world_gain: Ramp {}, bed_gain: Ramp {}, music_gain: Ramp {}, ui_gain: Ramp {}, talk: Voice {}, then_say: 0, talking: 0.0, voice_gain: Ramp {}, duck: 0.0, still_s: 0.0, zone: ZONE_STREET
+        minute: 1000.0, last_tick: 0, fresh: true, seed: 7, rng: seeded(5)
+    }
+    m.horn.tune(3)
+    m
+}
+
+/// Where the listener is (`ZONE_*`) and the minute of the day. The scene does not carry these.
+pub fn Mixer.place(mut m: Mixer, zone: u8, minute: f32) {
+    m.zone = zone
+    m.minute = clamp(minute, 0.0, 1440.0)
+}
+
+/// Loudness of the last seconds before levelling, for a meter.
+pub fn Mixer.loudness(m: Mixer) -> f32 { m.master.loudness() }
+
+/// Interface sounds: `HIT_MOVE`, `HIT_CONFIRM`, `HIT_BACK`, `HIT_ERROR`.
+pub fn Mixer.press(mut m: Mixer, kind: u64) {
+    if kind >= HIT_MOVE && kind <= HIT_ERROR { m.hit(kind, 1.0, math.Vec3 {}, 0) }
+}
+
+/// Speak clip `id` of the bank. A new line cuts the old one off. The police radio opens with a squelch.
+pub fn Mixer.say(mut m: Mixer, id: u32) {
+    let radio = id >= SAY_POLICE && id < SAY_MISSION
+    m.talk.start(m.bank, if radio { CLIP_SQUELCH } else { id }, 0.0)
+    m.talk.gain = Ramp { v: m.talk.clip.gain }
+    m.then_say = if radio { id } else { 0 }
+}
+
+/// A recorded sound at the player's car, such as `CLIP_DOOR_CLOSE` or `CLIP_BELT`.
+pub fn Mixer.play(mut m: Mixer, clip: u32, pos: math.Vec3, level: f32) { m.shot(clip, pos, unit(level), 5.0) }
+
+@overflow(wrap)
+priv fn Mixer.hit(mut m: Mixer, kind: u64, power: f32, pos: math.Vec3, wait: u64) {
+    let k: u64 = 0
+    for i in 1..HIT_VOICES { if m.hits[i].left < m.hits[k].left { k = i } }
+    m.seed += 1
+    m.hits[k].strike(kind, unit(power), finite3(pos), wait, m.seed)
+    if m.hits[k].ui { return }
+    let a = m.ear.aim(m.hits[k].pos, math.Vec3 {}, 5.0)
+    m.hits[k].at.l.v = a.l
+    m.hits[k].at.r.v = a.r
+    m.hits[k].at.s.v = a.send
+}
+
+priv fn Mixer.shot(mut m: Mixer, clip: u32, pos: math.Vec3, level: f32, near: f32) {
+    for i in 0..SHOTS {
+        if m.shots[i].v.playing() { continue }
+        let s = Shot { pos: finite3(pos), level, near }
+        s.v.start(m.bank, clip, 0.0)
+        let a = m.ear.aim(s.pos, math.Vec3 {}, near)
+        s.at.l.v = a.l
+        s.at.r.v = a.r
+        s.at.s.v = a.send
+        s.v.gain.v = level * s.v.clip.gain
+        m.shots[i] = s
+        return
+    }
+}
+
+priv fn Mixer.hear(mut m: Mixer, e: contract.SimEvent, me: u32) {
+    let p = unit(e.power)
+    match e.kind {
+        contract.EVT_IMPACT => {
+            m.hit(HIT_THUMP, 0.25 + 0.75 * p, e.pos, 0)
+            if p > 0.15 { m.hit(HIT_CRUNCH, p, e.pos, 60) }
+            if p > 0.55 { m.hit(HIT_GLASS, p, e.pos, 1100) }
+            if p > 0.30 {
+                let pick = (m.rng.unit() * 2.99).to_u32()
+                m.shot(CLIP_METAL_A + pick, e.pos, 0.55 * p, 5.0)
+            }
+            if p > 0.60 { m.shot(CLIP_GLASS, e.pos, 0.6 * p, 5.0) }
+            m.duck = std.f32.max(m.duck, p)
+        }
+        contract.EVT_SCRAPE => {
+            m.scrape.want = std.f32.max(m.scrape.want, 0.15 + 0.85 * p)
+            m.scrape.pos = finite3(e.pos)
+        }
+        contract.EVT_KERB => m.hit(HIT_KERB, 0.3 + 0.7 * p, e.pos, 0)
+        contract.EVT_RAIL => m.hit(HIT_RAIL, 0.25 + 0.5 * p, e.pos, 0)
+        contract.EVT_SHIFT => m.hit(HIT_CLUNK, 0.22 + 0.2 * p, e.pos, 0)
+        contract.EVT_HORN => if e.id == me { m.horn.press(0.18) } else { let _ = m.cars.honk(e.id, 0.25 + 0.5 * p) }
+        contract.EVT_TRAM_BELL => {
+            m.hit(HIT_BELL, 1.0, e.pos, 0)
+            m.hit(HIT_BELL, 0.85, e.pos, 11500)
+        }
+        contract.EVT_SPEED_CAMERA => m.hit(HIT_MOVE, 1.0, e.pos, 0)
+        contract.EVT_MISSION => m.hit(HIT_CONFIRM, 1.0, e.pos, 0)
+        _ => {}
+    }
+}
+
+/// Plays events newer than the last ones heard. A tick far behind means the game restarted.
+priv fn Mixer.news(mut m: Mixer, s: contract.SoundScene) {
+    let newest = m.last_tick
+    if m.fresh || (!s.events.is_empty() && s.events[0].tick + 600 < m.last_tick) {
+        m.fresh = false
+        m.last_tick = 0
+        newest = 0
+    }
+    for e in s.events {
+        if e.tick > m.last_tick || (m.last_tick == 0 && e.tick == 0) {
+            m.hear(e, s.player.id)
+            newest = if e.tick > newest { e.tick } else { newest }
+        }
+    }
+    m.last_tick = if newest == 0 && !s.events.is_empty() { 1 } else { newest }
+}
+
+pub fn Veil.to(mut v: Veil, hz: f32) {
+    v.hz *= audio.fast_exp2(clamp(audio_log2(hz / v.hz), -1.0, 1.0) * 0.09)
+    v.shut = v.hz < 17000.0 || hz < 17000.0
+    v.l.tune(v.hz, 0.65, RATE)
+    v.r.tune(v.hz, 0.65, RATE)
+}
+
+priv fn audio_log2(x: f32) -> f32 { std.f32.ln(x) * 1.442695 }
+
+pub fn Veil.block(mut v: Veil, mut b: Bus) {
+    if !v.shut { return }
+    for i in 0..BLOCK {
+        b.l[i] = v.l.low(b.l[i])
+        b.r[i] = v.r.low(b.r[i])
+    }
+}
+
+priv fn Mixer.control(mut m: Mixer, s: contract.SoundScene) {
+    let inside = s.mix.interior
+    m.ear.update(s)
+    m.news(s)
+    m.room.control(m.ear)
+    if m.engine.model != s.player.model { m.engine.pick(s.player.model) }
+    m.engine.control(s.player)
+    m.tyres.control(s.player, s.weather, m.ear.cover)
+    m.cars.control(s.near, m.ear, s.weather)
+    m.trams.control(s.trams, m.ear, m.bank)
+    m.ambience.control(m.bank, m.zone, m.minute, s.weather, m.ear.cover, inside)
+    m.radio.control(m.bank, s.music, m.minute, s.weather)
+    // The car's own sounds: exhaust behind, bonnet ahead, tyres on their sides. No Doppler on one's own car.
+    let q = s.player.pose.rot
+    let at = finite3(s.player.pose.pos)
+    let fore = finite3(q.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }))
+    if inside {
+        m.tail_at.to(0.62, 0.62, 0.35)
+        m.front_at.to(0.85, 0.85, 0.2)
+        m.left_at.to(0.95, 0.35, 0.3)
+        m.right_at.to(0.35, 0.95, 0.3)
+        m.front_dull.a = 1.0
+        m.tail_dull.a = 1.0
+    } else {
+        let tail = m.ear.aim(at.add(fore.scale(-1.9)), math.Vec3 {}, 4.5)
+        let front = m.ear.aim(at.add(fore.scale(1.4)), math.Vec3 {}, 6.0)
+        let mid = m.ear.aim(at, math.Vec3 {}, 5.5)
+        m.tail_at.to(tail.l, tail.r, tail.send)
+        m.front_at.to(front.l, front.r, front.send)
+        m.left_at.to(mid.l * 1.25, mid.r * 0.35, mid.send * 0.9)
+        m.right_at.to(mid.l * 0.35, mid.r * 1.25, mid.send * 0.9)
+        m.front_dull.a = front.dull
+        m.tail_dull.a = tail.dull
+    }
+    for h in mut m.hits {
+        if h.left == 0 || h.ui { continue }
+        let a = m.ear.aim(h.pos, math.Vec3 {}, 5.0)
+        h.at.to(a.l, a.r, a.send)
+        h.dull.a = a.dull
+    }
+    for h in mut m.shots {
+        if !h.v.playing() { continue }
+        let a = m.ear.aim(h.pos, math.Vec3 {}, h.near)
+        h.at.to(a.l, a.r, a.send)
+        h.v.gain.to(h.level * h.v.clip.gain)
+    }
+    let a = m.ear.aim(m.scrape.pos, math.Vec3 {}, 5.0)
+    m.scrape.at.to(a.l, a.r, a.send)
+    // A blow pulls everything else down for half a second.
+    m.duck *= 1.0 - follow(0.16, BLOCK_S)
+    let dip = db(-7.0 * unit(m.duck * 1.2))
+    let mix = s.mix
+    if !m.talk.playing() && m.then_say != 0 {
+        m.talk.start(m.bank, m.then_say, 0.0)
+        m.talk.gain = Ramp { v: m.talk.clip.gain }
+        m.then_say = 0
+    }
+    let speaks = m.talk.playing() && mix.voice > 0.0
+    m.talking += ((if speaks { 1.0 } else { 0.0 }) - m.talking) * (if speaks { 0.06 } else { 0.015 })
+    m.voice_gain.to(clamp(mix.voice, 0.0, 2.0) * L_VOICE)
+    let hush: f32 = if mix.paused { 0.25 } else { 1.0 }
+    let g = clamp(mix.world, 0.0, 2.0) * hush * db(-3.0 * m.talking)
+    let k: f32 = 0.09
+    m.own_gain.to(m.own_gain.v + (clamp(mix.engine, 0.0, 2.0) * hush * (0.5 + 0.5 * dip) - m.own_gain.v) * k * 2.0)
+    m.world_gain.to(m.world_gain.v + (g - m.world_gain.v) * k)
+    m.bed_gain.to(m.bed_gain.v + (g * dip * L_AMBIENCE - m.bed_gain.v) * k)
+    // Music steps back after twenty seconds at a standstill.
+    let still = s.player.vel.length() < 0.4 && m.radio.station <= STATION_SINTESI
+    m.still_s = if still { m.still_s + BLOCK_S } else { 0.0 }
+    let back = if m.still_s > 20.0 { db(-10.0) } else { 1.0 }
+    m.music_gain.to(m.music_gain.v + (clamp(mix.music, 0.0, 2.0) / 0.7 * L_MUSIC * dip * back * db(-7.0 * m.talking) - m.music_gain.v) * 0.02)
+    m.ui_gain.to(clamp(mix.ui, 0.0, 2.0) * L_UI)
+    m.own_veil.to(if mix.paused { 700.0 } else if inside { 1800.0 } else { 20000.0 })
+    m.world_veil.to(if mix.paused { 700.0 } else if inside { 1100.0 } else { 20000.0 })
+    m.cabin.to(m.cabin.v + ((if inside { 0.8 } else { 0.0 }) - m.cabin.v) * 0.05)
+}
+
+/// Adds a mono block, dulled and scaled, to a bus and the send.
+priv fn put(mut src: Vec<f32>, level: f32, mut dull: Lp, mut p: Place3, mut dry: Bus, mut send: Vec<f32>) {
+    for i in 0..BLOCK { src[i] = dull.step(src[i]) * level }
+    place(src, mut p, mut dry, mut send)
+}
+
+priv fn Mixer.sources(mut m: Mixer, s: contract.SoundScene) {
+    let flat = Lp {}
+    m.engine.block(mut m.a, mut m.b)
+    put(mut m.a, L_ENGINE, mut m.tail_dull, mut m.tail_at, mut m.own, mut m.send)
+    m.horn.block(mut m.b, 1.0)
+    m.siren.block(mut m.b, s.player.lights & contract.LAMP_SIREN != 0, 1.0)
+    put(mut m.b, L_FRONT, mut m.front_dull, mut m.front_at, mut m.own, mut m.send)
+    clear(mut m.a)
+    clear(mut m.b)
+    m.tyres.block(mut m.a, mut m.b)
+    put(mut m.a, L_TYRES, mut flat, mut m.left_at, mut m.own, mut m.send)
+    put(mut m.b, L_TYRES, mut flat, mut m.right_at, mut m.own, mut m.send)
+    for i in 0..HIT_VOICES {
+        if !m.hits[i].block(mut m.a) { continue }
+        if m.hits[i].ui {
+            for j in 0..BLOCK { m.ui[j] += m.a[j] }
+            continue
+        }
+        put(mut m.a, L_HITS, mut flat, mut m.hits[i].at, mut m.world, mut m.send)
+    }
+    for i in 0..SHOTS {
+        if !m.shots[i].v.playing() { continue }
+        clear(mut m.a)
+        m.shots[i].v.play(m.bank, 1.0, mut m.a, mut m.b)
+        put(mut m.a, L_HITS, mut flat, mut m.shots[i].at, mut m.world, mut m.send)
+    }
+    if m.scrape.block(mut m.a) { put(mut m.a, 0.30, mut flat, mut m.scrape.at, mut m.world, mut m.send) }
+}
+
+/// Mixes interleaved 48 kHz stereo. `out` holds one or more blocks of 256 frames.
+pub fn mix(mut m: Mixer, scene: contract.SoundScene, mut out: [f32]) {
+    assert out.len() % (BLOCK * 2) == 0
+    for k in 0..out.len() / (BLOCK * 2) { m.block(scene, mut out[k * BLOCK * 2..(k + 1) * BLOCK * 2]) }
+}
+
+priv fn Mixer.block(mut m: Mixer, scene: contract.SoundScene, mut out: [f32]) {
+    m.control(scene)
+    m.own.clear()
+    m.world.clear()
+    m.beds.clear()
+    m.music.clear()
+    clear(mut m.ui)
+    clear(mut m.speech)
+    clear(mut m.b)
+    // A pause holds the line where it is.
+    if !scene.mix.paused { m.talk.play(m.bank, 1.0, mut m.speech, mut m.b) }
+    clear(mut m.send)
+    m.sources(scene)
+    m.cars.block(mut m.world, mut m.send)
+    m.trams.block(m.bank, mut m.world, mut m.send)
+    m.ambience.block(m.bank, mut m.beds)
+    m.radio.block(m.bank, mut m.music)
+    m.room.block(m.send, mut m.own)
+    m.own_veil.block(mut m.own)
+    m.world_veil.block(mut m.world)
+    m.world_veil.block(mut m.beds)
+    for i in 0..BLOCK {
+        let o = m.own_gain.next()
+        let w = m.world_gain.next()
+        let b = m.bed_gain.next()
+        let mu = m.music_gain.next()
+        let u = m.ui_gain.next() * m.ui[i] + m.voice_gain.next() * m.speech[i]
+        let c = m.cabin.next()
+        let ol = m.own.l[i]
+        let or = m.own.r[i]
+        m.a[i] = (ol + c * m.boom_l.band(ol)) * o + m.world.l[i] * w + m.beds.l[i] * b + m.music.l[i] * mu + u
+        m.b[i] = (or + c * m.boom_r.band(or)) * o + m.world.r[i] * w + m.beds.r[i] * b + m.music.r[i] * mu + u
+    }
+    if scene.mix.mono {
+        for i in 0..BLOCK {
+            let x = (m.a[i] + m.b[i]) * 0.5
+            m.a[i] = x
+            m.b[i] = x
+        }
+    }
+    m.master.block(m.a, m.b, scene.mix.dynamic_range, clamp(scene.mix.master, 0.0, 1.0), mut out)
+}

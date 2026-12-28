@@ -1,0 +1,39 @@
+/// A small PNG writer for previews.
+namespace cook.mesh
+
+priv fn crc32(b: [u8]) -> u32 {
+    let c: u32 = 0xffff_ffff
+    for x in b {
+        c = c ^ x.to_u32()
+        for _ in 0..8 { c = if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 } }
+    }
+    c ^ 0xffff_ffff
+}
+
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    let body = std.bytes.Bytes.new()
+    body.push_str(kind)
+    body.push_bytes(data)
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(body)
+    out.push_u32_be(crc32(body))
+}
+
+/// 8-bit RGB, top row first.
+pub fn png(w: u64, h: u64, rgb: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(h.to_u32())
+    head.push_bytes([8, 2, 0, 0, 0])
+    chunk(mut out, "IHDR", head)
+    let raw = std.bytes.Bytes.with_capacity((w * 3 + 1) * h)
+    for y in 0..h {
+        raw.push_byte(0)
+        raw.push_bytes(rgb[y * w * 3..(y + 1) * w * 3])
+    }
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 3))
+    chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,101 @@
+/// Turns `DIR/work/city2d.bin` into the playable map in DIR: torino.world, torino_osm.world and shell.bin.
+/// `cook-city [DIR]`, by default data/cooked.
+namespace cook.city
+
+priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s)? }
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, contract.pak.Bad } {
+    let args = std.os.args()
+    let dir: str = if args.len() > 0 { args[0].clone() } else { "data/cooked" }
+    let bytes = std.sys.Fs.read("$dir/work/city2d.bin")?
+    let raw = read_raw(bytes)?
+    clip_ways(mut raw)
+    say("raw: ${raw.polys.len()} polygons, ${raw.tris.len()} triangles, ${raw.volumes.len()} volumes, ${raw.roads.len()} roads\n")?
+    let t = make_terrain(raw)
+    say("terrain: anchored to ${t.1} buildings, mean change ${std.f32.round(t.2 * 1000.0) / 1000.0} m\n")?
+    let m = world.Map { names: raw.names.clone() }
+    let shell = Shell {}
+    let streets = streets_of(raw)
+    lay_volumes(raw, t.0, streets, mut m)
+    let soffits: Vec<f32> = [v.soffit for v in m.volumes]
+    lay_ground(raw, t.0, soffits, mut m, mut shell)
+    let ground_faces = shell.faces.len()
+    build_houses(raw, t.0, streets, mut m, mut shell)
+    let wall_faces = shell.faces.len()
+    build_roofs(raw, m, mut shell)
+    build_canopies(raw, t.0, mut shell)
+    say("shell: ground $ground_faces, walls ${wall_faces - ground_faces}, roofs ${shell.faces.len() - wall_faces} triangles, ${shell.corners.len()} corners\n")?
+    m.index()
+    // Roads read the finished ground; furniture also needs the roads.
+    let w = world.World.of(m.clone())
+    let g = build_roads(raw, w, mut m)
+    let wr = world.World.of(m.clone())
+    let links: u64 = 0
+    let main_: u32 = 0
+    for l in m.lanes {
+        if l.flags & world.LANE_LINK != 0 { links += 1 }
+        if l.flags & world.LANE_MAIN != 0 { main_ += 1 }
+    }
+    say("roads: ${g.chains.len()} chains, ${m.lanes.len() - links} lanes, $links links, $main_ in the main network, ${m.junctions.len()} junctions\n")?
+    let gone = place_trees(raw, wr, mut m)
+    place_monuments(raw, wr, mut m)
+    name_squares(raw, wr, mut m)
+    place_lamps(raw, wr, g, mut m)
+    fence(mut m)
+    close_gates(mut m)
+    m.index_walls()
+    build_osm(raw, wr, g, mut m)
+    let items = place_items(raw, world.World.of(m.clone()), g, mut m)
+    say("$items\n")?
+    say("furniture: ${m.trees.len()} trees ($gone on lanes dropped), ${m.props.len()} props, ${m.places.len()} places\n")?
+    say("osm: ${m.tracks.len()} tracks, ${m.signals.len()} signalled junctions, ${m.heads.len()} heads, ${m.stops.len()} stops, ${m.crossings.len()} crossings, ${m.tags.len()} tags, ${m.street_props.len()} props, ${m.wires.len()} wires\n")?
+    let laid = paint_streets(world.World.of(m.clone()), g, mut shell)
+    say("$laid\n")?
+    say("map: ${m.verts.len()} vertices, ${m.tris.len()} triangles, ${m.walls.len()} walls, ${m.facades.len()} facades\n")?
+    let city = m.write_city()
+    let osm = m.write_osm()
+    std.sys.Fs.write("$dir/torino.world", city)?
+    std.sys.Fs.write("$dir/torino_osm.world", osm)?
+    let s = shell.write()
+    say("shell.bin: ${s.0.len() / 1048576} MB, largest tile ${s.1} triangles\n")?
+    std.sys.Fs.write("$dir/shell.bin", s.0)?
+    // Judge what was written, not what was meant.
+    let read = world.World.load(city, osm)?
+    let report = inspect(read)
+    for l in report.lines { say("$l\n")? }
+    let names: [str; 6] = ["ground", "walls", "ray 65 m", "sphere_sweep 5 m", "acoustics", "lane_near"]
+    for k in 0..6u32 {
+        let t0 = std.sys.Clock.now()
+        let sum = many(read, k, 20000)
+        let t1 = std.sys.Clock.now()
+        say("query: ${names[k.to_u64()]} ${(t1 - t0) / 20000} ns (sum $sum)\n")?
+    }
+    let r = world.Router.for_world(read)
+    let out: Vec<u32> = Vec.with_capacity(4096)
+    let t0 = std.sys.Clock.now()
+    for i in 0..100u32 { world.route_with(read, mut r, (i * 97) % 3000, (i * 1013 + 5) % 3000, mut out) }
+    say("query: route ${(std.sys.Clock.now() - t0) / 100000} us\n")?
+    if report.faults > 0 { fail contract.pak.Bad { fault: .Range, kind: report.faults } }
+}
+
+pub fn make_terrain(raw: Raw) -> (Terrain, u32, f32) {
+    let o = zones(raw)
+    let centre: Vec<math.Vec2> = Vec.filled(raw.volumes.len(), math.Vec2 {})
+    let count: Vec<f32> = Vec.filled(raw.volumes.len(), 0.0)
+    for p in raw.polys {
+        let v = if p.solid != world.NONE { p.solid } else { p.cover }
+        if v == world.NONE { continue }
+        let g = raw.rings[p.ring.to_u64()]
+        for k in g.first..g.first + g.count {
+            centre[v.to_u64()] = centre[v.to_u64()].add(vec(raw.ring_xz[k.to_u64()]))
+            count[v.to_u64()] += 1.0
+        }
+    }
+    for i in 0..centre.len() { centre[i] = centre[i].scale(1.0 / std.f32.max(count[i], 1.0)) }
+    let city = zone_field(raw, o, Z_CITY)
+    let a = anchor(mut city, raw, centre)
+    let low = zone_field(raw, o, Z_LOW)
+    let wet = zone_field(raw, o, Z_WET)
+    let slopes: Vec<[f32; 2]> = [[city.at(s.top.x, s.top.y), low.at(s.foot.x, s.foot.y)] for s in raw.slopes]
+    (Terrain { city, low, wet, slopes }, a.0, a.1)
+}

@@ -1,0 +1,85 @@
+/// The people of `actors.geo` and what the scene needs to draw them.
+namespace actors
+
+const SEC_PERSON: u32 = 66
+const SEC_PERSON_NAMES: u32 = 67
+const SEC_JOINT: u32 = 68
+
+pub struct Person {
+    pub name: str
+    /// Mesh number within `actors.geo`. In the renderer's own numbering it is `geo.mesh("person_" + name)`.
+    pub mesh: u32
+    pub skeleton: Skeleton
+    /// Weights of the geometry file's vertex v: record `v - first_vertex + first_weight` of section 69.
+    pub first_weight: u32
+    pub first_vertex: u32
+    pub vertices: u32
+    pub height: f32
+}
+
+/// Reads the persons from the bytes of `actors.geo`.
+pub fn read_people(b: [u8]) -> Vec<Person> fails { contract.pak.Bad } {
+    let t = contract.pak.open(b, b"TGEO", 1)?
+    let names = std.text.from_utf8_lossy(t.section(b, SEC_PERSON_NAMES, 1)?).split("\n")
+    let p = t.section(b, SEC_PERSON, 32)?
+    let j = t.section(b, SEC_JOINT, 64)?
+    let out: Vec<Person> = []
+    for i in 0..p.len() / 32 {
+        let first = contract.pak.u32_at(p, i * 32 + 16).to_u64()
+        if (first + JOINTS) * 64 > j.len() || i >= names.len() { fail contract.pak.Bad { fault: .Range, kind: SEC_PERSON } }
+        let s = Skeleton { joints: [Joint {}; 52], pelvis: contract.pak.f32_at(p, i * 32 + 20) }
+        for k in 0..JOINTS {
+            let at = (first + k) * 64
+            let parent = contract.pak.u32_at(j, at + 60).to_i32()
+            if parent >= k.to_i32() || parent < -1 { fail contract.pak.Bad { fault: .Range, kind: SEC_JOINT } }
+            s.joints[k] = Joint { inverse_bind: math.Transform.from_cols(vec_at(j, at), vec_at(j, at + 12), vec_at(j, at + 24), vec_at(j, at + 36)), offset: vec_at(j, at + 48), parent }
+        }
+        out.push(Person { name: names[i].clone(), mesh: contract.pak.u32_at(p, i * 32), skeleton: s, first_weight: contract.pak.u32_at(p, i * 32 + 4), first_vertex: contract.pak.u32_at(p, i * 32 + 8), vertices: contract.pak.u32_at(p, i * 32 + 12), height: contract.pak.f32_at(p, i * 32 + 24) })
+    }
+    out
+}
+
+@derive(Copy)
+struct Walker { id: u32 = 0, seen: u32 = 0, at: math.Transform = math.Transform {}, bones: [math.Transform; 52] = [math.Transform {}; 52] }
+
+/// The most people drawn in one picture; those added later are left out.
+pub const MAX_WALKERS: u64 = 192
+
+/// Remembers how each person was drawn last, so that limbs have motion vectors.
+/// A picture: `begin`, then `add` for every person. Nothing is allocated after `new`.
+pub struct Crowd { priv last: Vec<Walker>, priv picture: u32 = 1, priv added: u64 = 0 }
+
+pub fn Crowd.new() -> Crowd { Crowd { last: Vec.filled(MAX_WALKERS, Walker {}) } }
+
+/// Starts a picture. `scene.bones` is emptied.
+pub fn Crowd.begin(mut c: Crowd, mut scene: contract.RenderScene) {
+    c.picture += 1
+    c.added = 0
+    scene.bones.clear()
+}
+
+/// Adds one person at `phase` of clip `v.clip`. `mesh` is the renderer's mesh number, `fade` 1 is solid.
+/// `v.id` must not be 0 and tells people apart from picture to picture.
+pub fn Crowd.add(mut c: Crowd, p: Person, clips: Clips, v: contract.ActorView, mesh: u32, fade: f32, mut scene: contract.RenderScene) -> bool {
+    if c.added >= MAX_WALKERS || v.id == 0 { return false }
+    let slot = MAX_WALKERS
+    let old = MAX_WALKERS
+    for i in 0..MAX_WALKERS {
+        if c.last[i].id == v.id { slot = i; break }
+        // Free: not drawn in the last picture or this one.
+        if old == MAX_WALKERS && c.last[i].seen + 1 < c.picture { old = i }
+    }
+    let known = slot != MAX_WALKERS && c.last[slot].seen + 1 == c.picture
+    if slot == MAX_WALKERS { slot = old }
+    if slot == MAX_WALKERS { return false }
+    let now = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
+    let first = scene.bones.len().to_u32()
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    let _ = clips.sample(v.clip.to_u32(), v.phase, p.skeleton, mut bones)
+    for b in bones { scene.bones.push(b.to_mat4()) }
+    for j in 0..JOINTS { scene.bones.push((if known { c.last[slot].bones[j] } else { bones[j] }).to_mat4()) }
+    scene.instances.push(contract.DynInstance { mesh, material: first, seed: v.id, flags: FLAG_SKIN, fade, now, prev: if known { c.last[slot].at } else { now } })
+    c.last[slot] = Walker { id: v.id, seen: c.picture, at: now, bones }
+    c.added += 1
+    true
+}

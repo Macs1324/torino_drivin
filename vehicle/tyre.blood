@@ -1,0 +1,106 @@
+/// A tyre as a peak-normalised Magic Formula over a deflection state, with similarity combined slip.
+namespace vehicle
+
+/// Carcass deflection carried between substeps, metres of slip distance.
+@derive(Copy)
+pub struct Tread {
+    pub zx: f32 = 0.0
+    pub zy: f32 = 0.0
+}
+
+/// Force in the contact plane, and slip as a share of the slip at peak grip (1 = peak).
+@derive(Copy)
+pub struct Grip {
+    pub fx: f32 = 0.0
+    pub fy: f32 = 0.0
+    pub slip: f32 = 0.0
+    pub long: f32 = 0.0
+    pub side: f32 = 0.0
+}
+
+@inline
+priv fn magic(s: f32, c: f32, e: f32, b: f32) -> f32 {
+    let x = b * s
+    std.f32.sin(c * std.f32.atan(x - e * (x - std.f32.atan(x))))
+}
+
+/// Dry and wet grip by surface, from the architecture's table 6.4.
+pub fn surface_grip(surface: u8, wet: f32) -> f32 {
+    let (dry, soaked): (f32, f32) = if surface == contract.SURF_ASPHALT { (1.0, 0.70) }
+        else if surface == contract.SURF_SLAB { (0.85, 0.50) }
+        else if surface == contract.SURF_SETT { (0.82, 0.48) }
+        else if surface == contract.SURF_MARBLE { (0.75, 0.35) }
+        else if surface == contract.SURF_RAIL { (0.55, 0.25) }
+        else if surface == contract.SURF_PAINT { (0.90, 0.50) }
+        else if surface == contract.SURF_GRAVEL { (0.60, 0.55) }
+        else if surface == contract.SURF_GRASS { (0.45, 0.35) }
+        else { (1.0, 0.70) }
+    dry + (soaked - dry) * lim(wet, 0.0, 1.0)
+}
+
+/// Advance one tyre by `h`. `vx`, `vy`: contact patch velocity in the wheel plane; `rim`: spin times
+/// radius; `load`: normal force; `mu`: surface grip. The force never exceeds `max(mux, muy) * mu * load`.
+pub fn tyre(mut t: Tread, p: CarParams, vx: f32, vy: f32, rim: f32, load: f32, mu: f32, h: f32) -> Grip {
+    // In the air the carcass springs back.
+    if load <= 0.0 {
+        t = Tread {}
+        return Grip {}
+    }
+    let vsx = rim - vx
+    let vsy = -vy
+    let vt = hi(mag(vx), mag(rim))
+    let n = load / (p.mass * GRAVITY * 0.25)
+    let k = lim(0.5 + 0.5 * n, 0.5, 1.5)
+    let lx = p.lx * k
+    let ly = p.ly * k
+    t.zx = (t.zx + h * vsx) / (1.0 + h * vt / lx)
+    t.zy = (t.zy + h * vsy) / (1.0 + h * vt / ly)
+    let sx = t.zx / (lx * p.kp)
+    let sy = t.zy / (ly * p.ap)
+    let s = std.f32.sqrt(sx * sx + sy * sy) + 1.0e-9
+    // Near standstill the deflection would wind up without limit.
+    if vt < 3.0 && s > 1.0 + 3.0 * vt {
+        let q = (1.0 + 3.0 * vt) / s
+        t.zx *= q
+        t.zy *= q
+        sx *= q
+        sy *= q
+        s *= q
+    }
+    let grip = mu * lim(1.0 - p.qs * (n - 1.0), 0.6, 1.15) * load
+    let fx = p.mux * grip * magic(s, p.cx, p.e, p.bx) * sx / s
+    let fy = p.muy * grip * magic(s, p.cy, p.e, p.by) * sy / s
+    let slow = lim(1.0 - vt / 3.0, 0.0, 1.0)
+    if slow > 0.0 {
+        // Carcass damping, so that a stop does not ring. A free wheel limits what one substep can take.
+        let m = p.mass * 0.25
+        let most = if rim == 0.0 { 1.0e9 } else { 0.9 * p.wheel_inertia / (p.radius * p.radius * h) }
+        fx += slow * lo(1.6 * std.f32.sqrt(300000.0 * m), most) * vsx
+        fy += slow * 1.6 * std.f32.sqrt(150000.0 * m) * vsy
+    }
+    let most = hi(p.mux, p.muy) * grip
+    let f = std.f32.sqrt(fx * fx + fy * fy)
+    if f > most {
+        let q = most / f
+        fx *= q
+        fy *= q
+    }
+    Grip { fx, fy, slip: s, long: sx, side: sy }
+}
+
+/// Energy in the bent carcass, J: the work of the force from no deflection to this one on dry ground.
+fn bent(t: Tread, p: CarParams, load: f32) -> f32 {
+    let n = load / (p.mass * GRAVITY * 0.25)
+    let k = lim(0.5 + 0.5 * n, 0.5, 1.5)
+    let sx = t.zx / (p.lx * k * p.kp)
+    let sy = t.zy / (p.ly * k * p.ap)
+    let s = std.f32.sqrt(sx * sx + sy * sy) + 1.0e-9
+    let grip = lim(1.0 - p.qs * (n - 1.0), 0.6, 1.15) * load
+    let sum: f32 = 0.0
+    for i in 0..16u32 {
+        let q = s * (i.to_f32() + 0.5) / 16.0
+        sum += p.mux * grip * magic(q, p.cx, p.e, p.bx) * mag(sx) / s * mag(t.zx)
+            + p.muy * grip * magic(q, p.cy, p.e, p.by) * mag(sy) / s * mag(t.zy)
+    }
+    sum / 16.0
+}

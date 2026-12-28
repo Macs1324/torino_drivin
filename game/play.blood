@@ -1,0 +1,697 @@
+/// The game between the simulated city and the player: what the front end asks for is done here, and what it shows is
+/// gathered here. The order inside one picture is `App.loop`'s in main.blood.
+namespace game
+
+/// Radio stations as the front end counts them; 3 is off.
+const DIAL: [u8; 4] = [sound.STATION_MURAZZI, sound.STATION_VALENTINO, sound.STATION_OFFICINA, sound.STATION_OFF]
+/// Seconds that the loading screen stays at least, so that its line can be read and the car settles behind it.
+const LOAD_TIME: f32 = 1.6
+/// Seconds between the end of a mission and its result.
+const LAST_LOOK: f32 = 1.4
+
+/// Slots of the profile folder as they were read or written last.
+pub struct Shelf { pub saves: Vec<rules.Save>, pub used: [bool; 3] = [false; 3], pub slot: u8 = 0, pub since: f32 = 0.0, pub written: u32 = 0 }
+
+/// A line to follow on the map: to a mission's goal, or where the player wants to go.
+pub struct Guide { pub way: Way = Way {}, pub to: Option<math.Vec2> = .None, pub on: bool = false, pub at: u64 = 0, pub age: f32 = 100.0, pub wish: Option<math.Vec2> = .None }
+
+pub struct Game {
+    pub o: Options
+    pub r: render.Renderer
+    pub town: Town
+    pub f: front.Front
+    pub v: front.View
+    pub scenery: Scenery
+    pub rig: front.Rig
+    pub photo: front.PhotoRig
+    pub hap: front.Haptics
+    pub cam: contract.Camera = contract.Camera {}
+    pub scene: contract.RenderScene
+    pub ears: contract.SoundScene
+    pub shelf: Shelf
+    pub guide: Guide
+    pub dir: str
+    pub station: u8 = 3
+    pub quit: bool = false
+    /// The window was closed.
+    pub shut: bool = false
+    /// A script holds the camera; then no interface is drawn unless it asks for one.
+    pub held: bool = false
+    /// What a script holds of the picture's finish.
+    pub finish: Finish = Finish {}
+    pub show_ui: bool = false
+    pub empty: contract.UiList = contract.UiList {}
+    /// Take a photo with the next picture.
+    pub shoot: bool = false
+    pub photos: u32 = 0
+    /// Most pictures a second, 0 for no limit.
+    pub cap: u32 = 0
+    /// Ticks to come before now, a fraction of one.
+    pub owed: f64 = 0.0
+    /// Every tick's input goes here while recording.
+    pub tape: Trep = Trep {}
+    pub ran: u64 = 0
+    /// Nanoseconds this picture spent by part: ticks, scene, front end, sound, renderer; then the parts of the ticks.
+    pub spent: [u64; 10] = [0; 10]
+    pub loading: u8 = 0
+    load_s: f32 = 0.0
+    fresh_slot: bool = false
+    last_screen: front.Screen = .Boot
+    cursor: u32 = 9
+    focused: bool = true
+    end_in: f32 = -1.0
+    note_s: f32 = 0.0
+    reset_s: f32 = 0.0
+    stuck_s: f32 = 0.0
+    still_s: f32 = 0.0
+    heat: u8 = 0
+    seconds: f64 = 0.0
+    blows: Vec<contract.SimEvent>
+    zone_s: f32 = 1.0
+    seen_saves: [u32; 2] = [0; 2]
+    window_fixed: bool = false
+    /// The driving camera must look once even while time stands.
+    rig_fresh: bool = true
+    in_garage: bool = false
+    shaking: bool = false
+    pub talk: Talk = Talk {}
+    teacher: Teacher = Teacher {}
+    /// Seconds of the opening shot so far; below 0 when there is none.
+    opening: f32 = -1.0
+    hurry: bool = false
+    /// Results: bays that have rung.
+    rung: u8 = 0
+    sire_s: f32 = 0.0
+    hand: bool = false
+    mapped: bool = false
+}
+
+pub fn Shelf.open(dir: str) -> Shelf needs { std.sys.Fs } {
+    let s = Shelf { saves: [] }
+    let newest: u32 = 0
+    let longest: u32 = 0
+    for i in 0..3u32 {
+        if rules.load_slot(dir, i) is .Some(q) {
+            // Continue means the game that was written last. Games from before that was kept count by their length.
+            if q.written > newest || q.written == newest && q.played_s >= longest {
+                newest = q.written
+                longest = q.played_s
+                s.slot = i.to_u8()
+            }
+            s.written = newest
+            s.used[i.to_u64()] = true
+            s.saves.push(move q)
+        } else { s.saves.push(rules.Save {}) }
+    }
+    s
+}
+
+/// Kilowatts, kilograms, km/h and seconds to 100, worked out from the car's physics.
+fn car_info(p: vehicle.CarParams) -> front.CarInfo {
+    let watts: f32 = 0.0
+    for i in 0..60u32 {
+        let rpm = p.idle + (p.redline - p.idle) * i.to_f32() / 59.0
+        watts = std.f32.max(watts, p.torque(rpm) * rpm * 0.10472)
+    }
+    let v: f32 = 0.0
+    let t: f32 = 0.0
+    let to: f32 = 0.0
+    while t < 120.0 {
+        let push = std.f32.min(watts * 0.88 / std.f32.max(v, 1.0), p.mass * 9.81 * p.mux * 0.55)
+        let a = (push - 0.6 * p.cda * v * v - p.mass * 0.12) / p.mass
+        v += a * 0.05
+        t += 0.05
+        if v < 27.78 { to = t }
+        if a < 0.004 { break }
+    }
+    front.CarInfo { power_kw: (watts * 0.001).round().to_u16(), mass_kg: p.mass.round().to_u16(), top_kmh: (v * 3.6).round().to_u16(), to_100: to, grip: p.muy, drive: if p.front_torque > 0.99 { 0 } else if p.front_torque < 0.01 { 1 } else { 2 } }
+}
+
+pub fn Game.new(move o: Options, move r: render.Renderer, move town: Town, move f: front.Front, move scenery: Scenery, dir: str, move shelf: Shelf) -> Game {
+    let g = Game {
+        o: move o, r: move r, town: move town, f: move f, v: front.View { route: Vec.with_capacity(1024) }, scenery: move scenery, dir: dir.clone(), shelf: move shelf
+        scene: contract.RenderScene { instances: Vec.with_capacity(4096), bones: Vec.with_capacity(16384), lights: Vec.with_capacity(256), emitters: Vec.with_capacity(256), trails: Vec.with_capacity(4096), dents: Vec.with_capacity(256) }
+        guide: Guide {}, rig: front.Rig.new(), photo: front.PhotoRig.from(contract.Camera {}), hap: front.Haptics.new(), ears: sound_scene(), blows: Vec.with_capacity(64)
+    }
+    g.f.ui.slot = g.shelf.slot
+    g.v.know.price = rules.PRICES
+    g.v.know.paint_price = rules.PAINT_PRICE
+    g.v.know.repair_price = rules.REPAIR_PRICE
+    for i in 0..front.TASKS.to_u64() {
+        if rules.find(g.town.sim.rules.story, i.to_u8() + 1) is .Some(k) {
+            let m = g.town.sim.rules.story[k]
+            g.v.know.mission_at[i] = m.start
+            let a = m.author_s.to_u32() * 1000
+            let kinds: u8 = 1
+            for q in m.objectives { kinds = std.num.max(kinds, q.text + 1) }
+            g.v.missions[i] = front.MissionInfo { minute: if m.minute >= 0 { m.minute.to_f32() } else { 600.0 }, weather: std.num.min(m.sky, 3u8), reward: m.pay, goals: [a * 125 / 100, a * 112 / 100, a * 104 / 100], objectives: kinds }
+        }
+    }
+    for i in 0..std.num.min(g.f.city.places.len(), 10u64) { g.v.know.place_at[i] = g.f.city.places[i] }
+    for i in 0..4u64 { g.v.cars[i] = car_info(g.town.sim.params[i]) }
+    g.window_fixed = g.o.headless || g.o.windowed
+    g
+}
+
+fn Game.start_of(g: Game, save: rules.Save, player: bool) -> Start {
+    let crowd = g.f.ui.set.share(front.SET_CROWD)
+    Start { seed: g.o.seed, people: (crowd * 230.0).to_u32(), save: copy_save(save), player, density: g.f.ui.set.share(front.SET_TRAFFIC) }
+}
+
+/// Everything after a jump to another place or another game: no picture before this one counts.
+fn Game.cut(mut g: Game) {
+    g.rig.snap()
+    g.rig_fresh = true
+    g.scenery.fresh = true
+    g.town.jumped = false
+    g.guide.age = 100.0
+}
+
+/// Put the player into the city now, whatever screen is open. For scripts, replays and `--autopilot`.
+pub fn Game.enter(mut g: Game, move start: Start) needs { native.Native } {
+    let k = g.v.know
+    g.town.restart(move start)
+    g.arrive()
+    for e in [front.UiEvent.Flow(.BootDone { first: false }), .Tick { dt: 5.0, pan: front.PanEvent {} }, .Flow(.AnyKey), .Flow(.Start), .Flow(.LoadDone)] { g.f.step(k, e) }
+    g.f.fx.clear()
+    g.loading = 0
+}
+
+pub fn Game.in_world(g: Game) -> bool { g.f.ui.flow.world }
+
+const AUTOSAVE_S: f32 = 120.0
+/// Whether progress is written without being asked: for a person who drives, not for scripts and replays.
+fn Game.keeps(g: Game) -> bool { g.in_world() && g.loading == 0 && g.o.script == "" && g.o.replay == "" && g.o.autopilot == "" && !g.o.drive }
+
+/// The window was closed: what was driven is kept. Leaving through the menu asks the player instead.
+pub fn Game.closed(mut g: Game, clerk: Clerk) needs { native.Native } { if g.shut && g.keeps() { g.flow(front.FX_SAVE, clerk) } }
+
+/// After a restart: the new world gets the player's helps, and old pictures are forgotten.
+fn Game.arrive(mut g: Game) {
+    g.town.order(assist_cmd(assist_from(g.f.ui.set)))
+    g.scenery.dents.repair(PLAYER_ID)
+    g.scenery.trails = actors.Trails.new()
+    g.guide.to = .None
+    g.guide.wish = .None
+    g.guide.on = false
+    g.end_in = -1.0
+    g.heat = 0
+    g.talk = Talk {}
+    g.teacher = Teacher {}
+    g.opening = -1.0
+    g.v.hud.flair_age = 100.0
+    g.tape.begin(g.town.start)
+    g.cut()
+}
+
+/// One tick of the city: `i` gets the next order, is recorded, and what comes of it goes to camera, hands and ears.
+pub fn Game.tick(mut g: Game, i: contract.TickInput) needs { native.Native } {
+    let a = native.Native.now_ns()
+    let q = g.town.sign(i)
+    g.tape.keep(q)
+    g.town.tick(q)
+    g.tape.mark(g.town.sim)
+    for k in 0..5u64 { g.spent[5 + k] += g.town.sim.spent[k] }
+    g.scenery.tick(g.town.now)
+    for e in g.town.now.events {
+        if e.id == PLAYER_ID || e.other == PLAYER_ID {
+            g.rig.feel(e)
+            g.hap.feel(e)
+        }
+        if e.kind == contract.EVT_RED_LIGHT && e.id == PLAYER_ID { g.note(front.S_TOAST_RED, 0, 0) }
+        if g.ears.events.len() < 200 {
+            let s = e
+            s.power = loudness_of(e)
+            g.ears.events.push(s)
+        }
+        if e.kind <= contract.EVT_RAIL && g.blows.len() < 60 { g.blows.push(e) }
+    }
+    for k in 0..g.town.sim.asked.len() { g.heard(g.town.sim.asked[k]) }
+    if g.town.jumped { g.cut() }
+    g.ran += 1
+    g.spent[0] += native.Native.now_ns() - a
+}
+
+fn Game.note(mut g: Game, text: u16, insert: u16, amount: u32) {
+    g.v.note = front.Note { text, insert, amount }
+    g.note_s = 5.0
+}
+
+/// What the rules asked for, as far as the player must hear of it.
+fn Game.heard(mut g: Game, c: rules.RulesCmd) {
+    let k = g.v.know
+    match c {
+        .Repair => {
+            g.scenery.dents.repair(PLAYER_ID)
+            if g.f.ui.flow.screen is .Garage { g.note(front.S_TOAST_REPAIRED, 0, 0) }
+        }
+        .Refused(what) => g.note(if what == rules.DO_BUY || what == rules.DO_PAINT || what == rules.DO_REPAIR { front.S_TOAST_POOR } else { front.S_TOAST_NOT_NOW }, 0, 0)
+        .Towed(euro) => g.note(front.S_TOAST_TOW, 0, euro)
+        .Flair { kind, size, euro } => {
+            g.v.hud.flair = if kind == rules.FLAIR_MISS { front.S_FLAIR_MISS } else { front.S_FLAIR_DRIFT }
+            g.v.hud.flair_n = size
+            g.v.hud.flair_euro = euro
+            g.v.hud.flair_age = 0.0
+            g.ears.press = g.ears.press | 1u32 << sound.HIT_MOVE.to_u32()
+        }
+        .SetCar { .. } => g.scenery.dents.repair(PLAYER_ID)
+        .SaveNow => if g.in_world() { g.f.step(k, .Flow(.SaveAsk)) } else if g.shelf.used[g.shelf.slot.to_u64()] { g.f.fx.push(.Flow(front.FX_SAVE)) }
+        .Fine { euro, camera } => g.note(if camera { front.S_TOAST_CAMERA } else { front.S_TOAST_BUSTED }, 0, euro)
+        .Won { mission, medal, euro, ticks } => {
+            let s = g.town.sim
+            let ms = (ticks.to_u64() * 1000 / 120).to_u32()
+            let best = if mission >= 1 && mission <= front.TASKS { g.v.missions[mission.to_u64() - 1].best_ms } else { 0 }
+            g.v.result = front.ResultInfo { time_ms: ms, medal, metres: s.metres, top: s.top, damage: s.hurt(), reward: euro, delta_ms: if best == 0 { 0 } else { ms.to_i32() - best.to_i32() }, record: best == 0 || ms < best }
+            g.end_in = LAST_LOOK
+        }
+        .Lost { why, .. } => {
+            let s = g.town.sim
+            g.v.result = front.ResultInfo { failed: true, why, time_ms: (s.rules.run.clock.to_u64() * 1000 / 120).to_u32(), metres: s.metres, top: s.top, damage: s.hurt() }
+            g.end_in = LAST_LOOK
+        }
+        _ => ()
+    }
+}
+
+/// The save as it would be written now.
+fn Game.snapshot(g: Game) -> rules.Save {
+    let s = copy_save(g.town.sim.rules.save)
+    if g.in_world() {
+        let p = g.town.now.player
+        s.x = p.pose.pos.x
+        s.z = p.pose.pos.z
+        s.heading = front.heading_of(p.pose.rot) * 57.29578
+        s.day = g.town.sim.day
+        s.minute = g.town.sim.minute.to_f32()
+    }
+    s
+}
+
+/// Carries out everything the front end asked for since the last picture.
+pub fn Game.obey(mut g: Game, clerk: Clerk) needs { native.Native } fails { render.core.Failed } {
+    let i: u64 = 0
+    while i < g.f.fx.len() {
+        let e = g.f.fx[i]
+        i += 1
+        match e {
+            .Flow(bits) => g.flow(bits, clerk)
+            .Slot { slot, fresh } => {
+                g.shelf.slot = slot
+                g.fresh_slot = fresh
+            }
+            .Setting(row) => g.apply(row)?
+            .Keep => { let _ = clerk.list.try_send(.Settings(settings_text(g.f.ui.set, g.f.ui.binds))) }
+            .Buy(car) => g.town.order(mission(rules.DO_BUY, car.to_i32(), g.f.ui.garage.paint[car.to_u64()].to_i32()))
+            .Paint(car) => g.town.order(mission(rules.DO_PAINT, car.to_i32(), g.f.ui.garage.paint[car.to_u64()].to_i32()))
+            .Repair => g.town.order(mission(rules.DO_REPAIR, 0, 0))
+            .Take => if g.f.ui.garage.car != g.v.know.drives { g.town.order(mission(rules.DO_DRIVE, g.f.ui.garage.car.to_i32(), 0)) }
+            .Route(n) => {
+                g.guide.age = 100.0
+                g.guide.wish = if n < front.TASKS { .Some(g.v.know.mission_at[n.to_u64()]) } else if n >= 100 && n < 110 { .Some(g.v.know.place_at[n.to_u64() - 100]) } else { .None }
+            }
+            .Travel(n) => {
+                let p = g.v.know.place_at[std.num.min(n, 9u8).to_u64()]
+                if world.lane_near(g.town.probe.city, math.Vec3.new(p.x, 0.0, p.y), math.Vec3 {}) is .Some(q) { g.town.order(teleport(q.pos.x, q.pos.z, q.dir.x.atan2(-q.dir.z) * 57.29578)) }
+            }
+            .Camera => g.rig.next()
+            .Radio(by) => {
+                g.station = ((g.station.to_i32() + by.to_i32() + 4) % 4).to_u8()
+            }
+            .Shoot => g.shoot = true
+            .Sound(k) => g.ears.press = g.ears.press | press_bit(k)
+            _ => ()
+        }
+    }
+    g.f.fx.clear()
+}
+
+fn Game.flow(mut g: Game, bits: u32, clerk: Clerk) needs { native.Native } {
+    if bits & front.FX_SAVE != 0 {
+        let s = g.snapshot()
+        let slot = g.shelf.slot.to_u64()
+        g.shelf.written += 1
+        s.written = g.shelf.written
+        g.shelf.saves[slot] = copy_save(s)
+        g.shelf.used[slot] = true
+        g.shelf.since = 0.0
+        if clerk.list.try_send(.Save { slot: slot.to_u32(), save: move s }).is_err() { let _ = clerk.broken.fetch_add(1, .Relaxed) }
+    }
+    if bits & front.FX_LOAD != 0 {
+        g.loading = 1
+        g.load_s = 0.0
+        g.v.loading = 0.05
+        g.v.fact = (g.ran % 8).to_u8()
+    }
+    if bits & front.FX_MISSION != 0 {
+        let run = g.town.sim.rules.run
+        let id = g.f.ui.mission + 1
+        g.end_in = -1.0
+        let again = run.mission == id && !(run.phase is .Free)
+        // The voice tells what it is about, the first time.
+        if id <= rules.STORY && !again { g.talk.interrupt(mission_line(id, g.f.ui.set.get(front.SET_LANG) == 1)) }
+        g.v.note = front.Note {}
+        if again { g.town.order(mission(rules.DO_RETRY, 0, 0)) } else {
+            if !(run.phase is .Free) { g.town.order(mission(rules.DO_QUIT, 0, 0)) }
+            g.town.order(mission(rules.DO_START, id.to_i32(), 0))
+        }
+    }
+    if bits & front.FX_ABANDON != 0 { g.town.order(mission(rules.DO_QUIT, 0, 0)) }
+    if bits & front.FX_UNLOAD != 0 {
+        g.town.restart(g.start_of(title_save(), false))
+        g.arrive()
+    }
+    if bits & front.FX_EXIT != 0 { g.quit = true }
+}
+
+/// Puts one setting to work; 255 stands for all of them.
+pub fn Game.apply(mut g: Game, row: u8) needs { native.Native } fails { render.core.Failed } {
+    let s = g.f.ui.set
+    let all = row == 255
+    if all || row <= front.SET_DAMAGE || row == front.SET_DEAD_IN || row == front.SET_LINEAR || row == front.SET_SPEED_SENS { g.town.order(assist_cmd(assist_from(s))) }
+    if all || row == front.SET_TRAFFIC { g.town.order(contract.TickInput { cmd: contract.CMD_TRAFFIC, a: (s.share(front.SET_TRAFFIC) * 1000.0).to_i32() }) }
+    if row == front.SET_CAM || all { g.rig.kind = std.num.min(s.get(front.SET_CAM), 2i16).to_u8(); g.rig.snap() }
+    if all || row == front.SET_PRESET || row == front.SET_SCALE {
+        if g.o.scale == 0.0 { g.r.scale = s.share(front.SET_SCALE) }
+        if g.r.out.0 != 0 { g.r.resize(g.r.out.0, g.r.out.1)? }
+    }
+    if g.o.headless { return }
+    if all || row == front.SET_SYNC {
+        let k = s.get(front.SET_SYNC)
+        g.cap = [0u32, 0, 30, 60, 90, 120, 0][k.to_u64()]
+        native.Native.vsync(if k <= 1 { 1 } else { 0 })
+    }
+    if !g.window_fixed && (all || front.is_video_mode(row)) {
+        let (w, h) = s.resolution()
+        let full = s.get(front.SET_DISPLAY) != 2
+        let _ = native.Native.window(if full { 1 } else { 0 }, if w == 0 { 1600 } else { w }, if h == 0 { 900 } else { h })
+    }
+}
+
+/// What must be done once a picture before the front end takes its events: loading, saves that ended, missions that ended.
+pub fn Game.care(mut g: Game, dt: f32, clerk: Clerk) needs { native.Native } {
+    let k = g.v.know
+    let (good, bad) = (clerk.saved.load(.Relaxed), clerk.broken.load(.Relaxed))
+    if good != g.seen_saves[0] {
+        g.f.step(k, .Flow(.SaveDone))
+        if g.in_world() && g.f.ui.flow.ticks() { g.note(front.S_TOAST_SAVED, 0, 0) }
+    }
+    if bad != g.seen_saves[1] { g.f.step(k, .Flow(.SaveBroken)) }
+    g.seen_saves = [good, bad]
+    g.shelf.since += dt
+    if g.loading != 0 {
+        g.load_s += dt
+        if g.loading == 1 && g.load_s > 0.3 {
+            // The screen is up. The city itself has been in memory since the title.
+            let slot = g.shelf.slot.to_u64()
+            let fresh = g.fresh_slot || !g.shelf.used[slot]
+            let start = if fresh { g.start_of(first_save(), true) } else { g.start_of(g.shelf.saves[slot], true) }
+            g.town.restart(move start)
+            g.arrive()
+            g.fresh_slot = false
+            if fresh && g.f.ui.flow.aim is .Drive {
+                if !g.f.ui.set.on(front.SET_REDUCE) { g.opening = 0.0 }
+                g.guide.wish = .Some(g.v.know.mission_at[0])
+                g.f.ui.route = 0
+            }
+            g.loading = 2
+        }
+        if g.loading == 2 && g.load_s > LOAD_TIME {
+            g.loading = 0
+            g.f.step(k, .Flow(.LoadDone))
+            g.cut()
+        }
+        g.v.loading = std.f32.min(g.load_s / LOAD_TIME, 1.0)
+    }
+    let run = g.town.sim.rules.run
+    let flow = g.f.ui.flow
+    // Free driving keeps itself. The flow lets one writer at a time through.
+    if g.keeps() && flow.ticks() && run.phase is .Free && g.shelf.since > AUTOSAVE_S { g.shelf.since = 0.0; g.f.step(k, .Flow(.SaveAsk)) }
+    if g.end_in >= 0.0 && flow.screen is .Drive {
+        g.end_in -= dt
+        if g.end_in < 0.0 && !g.f.ui.flow.mission { g.end_in = -1.0 }
+        if g.end_in < 0.0 { g.f.step(k, .Flow(.Finished)) }
+    }
+    // Each bay of the medal rings as it fills; three ring once more together.
+    if !(flow.screen is .Results) { g.rung = 0 } else if !g.v.result.failed {
+        let due = ((g.f.ui.shown - 1.1) / 0.25 + 1.0).clamp(0.0, 4.0).to_u8()
+        while g.rung < due {
+            g.rung += 1
+            if g.rung <= g.v.result.medal || g.rung == 4 && g.v.result.medal == 3 { g.ears.press = g.ears.press | 1u32 << sound.HIT_CONFIRM.to_u32() }
+        }
+    }
+    // The result was read, so the rules are free again.
+    if flow.screen is .Drive && !flow.mission && run.phase is .Won | .Failed && g.end_in < 0.0 && g.town.orders.is_empty() { g.town.order(mission(rules.DO_QUIT, 0, 0)) }
+    if g.f.ui.flow.screen != g.last_screen { g.enters() }
+    if g.f.ui.flow.ticks() {
+        let heat = g.town.now.rules.heat
+        if g.heat > 0 && heat == 0 && !(g.town.sim.rules.pursuit.phase is .Busted) { g.note(front.S_TOAST_LOST, 0, 0) }
+        g.heat = heat
+        g.discover()
+        if g.note_s > 0.0 {
+            g.note_s -= dt
+            if g.note_s <= 0.0 { g.v.note = front.Note {} }
+        }
+    }
+}
+
+/// A screen has just opened.
+fn Game.enters(mut g: Game) {
+    let was = g.last_screen
+    g.last_screen = g.f.ui.flow.screen
+    match g.last_screen {
+        .Map => g.mapped = true
+        .Garage => {
+            let s = g.town.sim.rules.save
+            g.f.ui.garage.car = s.car.to_u8()
+            for i in 0..4u64 { if s.cars[i].owned { g.f.ui.garage.paint[i] = std.num.min(s.cars[i].paint, 7u16).to_i16() } }
+            g.v.note = front.Note {}
+            g.scenery.fresh = true
+        }
+        .Photo => {
+            g.photo = front.PhotoRig.from(g.cam)
+            g.f.ui.photo[front.PH_TIME.to_u64()] = std.num.min((g.town.sim.minute / 15.0).to_i32(), 95).to_i16()
+            g.f.ui.photo[front.PH_FOCUS.to_u64()] = front.focus_step(g.cam.pose.pos.distance(g.town.now.player.pose.pos))
+            g.f.ui.photo[front.PH_WEATHER.to_u64()] = std.num.min(g.town.sim.sky, 3u8).to_i16()
+            g.still_s = 0.0
+        }
+        _ => ()
+    }
+    if was is .Garage | .Photo { g.cut() }
+}
+
+/// Places are found by driving past.
+fn Game.discover(mut g: Game) {
+    let p = g.town.now.player.pose.pos
+    for i in 0..g.v.know.place_at.len() {
+        let q = g.v.know.place_at[i]
+        if g.town.sim.rules.save.places >> i.to_u32() & 1 == 0 && (q.x - p.x).hypot(q.y - p.z) < 60.0 {
+            g.town.sim.rules.save.places = g.town.sim.rules.save.places | 1u32 << i.to_u32()
+            g.note(front.S_TOAST_DISCOVERED, front.S_PLACE_SANCARLO + i.to_u16(), 0)
+        }
+    }
+}
+
+fn Game.nearest_place(g: Game, x: f32, z: f32) -> u8 {
+    let best: u64 = 0
+    for i in 0..10u64 {
+        let (a, b) = (g.v.know.place_at[i], g.v.know.place_at[best])
+        if (a.x - x).hypot(a.y - z) < (b.x - x).hypot(b.y - z) { best = i }
+    }
+    best.to_u8()
+}
+
+/// Fills `know` and the slow parts of the view. Before events are pushed.
+pub fn Game.learn(mut g: Game) {
+    let s = g.town.sim.rules
+    let k = g.v.know
+    k.slots = 0
+    for i in 0..3u64 {
+        let q = g.shelf.saves[i]
+        if g.shelf.used[i] {
+            k.slots = k.slots | 1u8 << i.to_u8()
+            g.v.slots[i] = front.SlotInfo { used: true, place: g.nearest_place(q.x, q.z), minutes: q.played_s / 60, done: q.done.popcount().to_u8() }
+        } else { g.v.slots[i] = front.SlotInfo {} }
+    }
+    k.cars = 0
+    for i in 0..4u64 { if s.save.cars[i].owned { k.cars = k.cars | 1u8 << i.to_u8() } }
+    k.places = (s.save.places & 0x3ff).to_u16()
+    k.money = s.save.money
+    k.drives = s.save.car.to_u8()
+    let hurt = (g.town.sim.hurt() * 100.0).ceil().to_u8()
+    k.damage = if g.town.sim.present { hurt } else { 0 }
+    for i in 0..4u64 {
+        k.colour[i] = std.num.min(s.save.cars[i].paint, 7u16).to_u8()
+        k.colours[i] = (s.save.cars[i].paints & 0xff).to_u8()
+    }
+    let here = g.town.sim.cars[0].position()
+    for i in 12..14u64 { k.mission_at[i] = math.Vec2.new(here.x, here.z) }
+    for i in 12..17u64 {
+        // These begin at the hour and in the weather there is.
+        g.v.missions[i].minute = g.town.sim.minute.to_f32()
+        g.v.missions[i].weather = std.num.min(g.town.sim.sky, 3u8)
+    }
+    for i in 0..17u64 {
+        k.mission[i] = if s.save.done >> i.to_u32() & 1 == 1 { 2 } else if s.is_open(i.to_u8() + 1) { 1 } else { 0 }
+        // Taxi and delivery keep no best; the trials' come after the missions'.
+        if i == 12 || i == 13 { continue }
+        let b = s.save.best[if i < 12 { i } else { i - 2 }]
+        g.v.missions[i].best_ms = (b.ticks.to_u64() * 1000 / 120).to_u32()
+        g.v.missions[i].medal = b.medal
+    }
+    let p = g.town.sim.cars[0].position()
+    k.car_at = math.Vec2.new(p.x, p.z)
+    k.near = 255
+    if g.in_world() && s.run.phase is .Free && !s.chased() && g.town.now.player.vel.length() < 4.0 {
+        // Where several begin on one spot: a mission that is still to do, then a trial, then an old one.
+        let rank: u8 = 0
+        for i in 0..17u64 {
+            if front.anywhere(i.to_u8()) || k.mission[i] == 0 || (k.mission_at[i].x - p.x).hypot(k.mission_at[i].y - p.z) > 14.0 { continue }
+            let q: u8 = if i >= 12 { 2 } else if k.mission[i] == 1 { 3 } else { 1 }
+            if q > rank {
+                rank = q
+                k.near = i.to_u8()
+            }
+        }
+    }
+    g.v.know = k
+    g.v.saved = if g.shelf.used[g.shelf.slot.to_u64()] { (g.shelf.since / 60.0).to_i32() } else { -1 }
+    if g.f.ui.flow.screen is .Load { g.v.place = if g.fresh_slot || !g.shelf.used[g.shelf.slot.to_u64()] { g.nearest_place(57.9, 116.7) } else { g.nearest_place(g.shelf.saves[g.shelf.slot.to_u64()].x, g.shelf.saves[g.shelf.slot.to_u64()].z) } }
+}
+
+/// Keeps the line to the goal up to date.
+fn Game.lead(mut g: Game, dt: f32) {
+    let now = g.town.now
+    let p = now.player.pose.pos
+    let to: Option<math.Vec2> = if now.rules.has_target { .Some(math.Vec2.new(now.rules.target.x, now.rules.target.z)) } else { g.guide.wish }
+    g.guide.age += dt
+    let changed = match (to, g.guide.to) { (.Some(a), .Some(b)) => (a.x - b.x).hypot(a.y - b.y) > 5.0, (.None, .None) => false, _ => true }
+    if g.guide.on && !changed {
+        g.guide.at = g.guide.way.nearest(p, g.guide.at, 60.0)
+        // Off the line: find another one, but not at every corner cut.
+        if flat_gap(g.guide.way.steps[g.guide.at].pos, p) < 22.0 { g.guide.age = std.f32.min(g.guide.age, 1.0) }
+    }
+    if changed || g.guide.age > 2.5 && to.is_some() {
+        g.guide.age = 0.0
+        g.guide.to = to
+        g.guide.on = false
+        g.guide.at = 0
+        if to is .Some(q) { g.guide.on = g.guide.way.lead(g.town.probe.city, p, now.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), [q]) }
+    }
+    g.v.route.clear()
+    if !g.guide.on { return }
+    if g.guide.wish.is_some() && !now.rules.has_target && g.guide.way.length() - g.guide.way.steps[g.guide.at].s < 12.0 {
+        g.guide.wish = .None
+        g.f.ui.route = 255
+    }
+    g.v.route.push(math.Vec2.new(p.x, p.z))
+    let i = g.guide.at + 1
+    while i < g.guide.way.steps.len() && g.v.route.len() < 1000 {
+        let q = g.guide.way.steps[i].pos
+        g.v.route.push(math.Vec2.new(q.x, q.z))
+        i += if g.v.route.len() < 200 { 1 } else { 4 }
+    }
+}
+
+/// The driving display.
+pub fn Game.instruments(mut g: Game, dt: f32) {
+    let s = g.town.sim
+    let c = s.cars[0]
+    let q = s.params[c.model.to_u64()]
+    if g.f.ui.flow.world && g.f.ui.flow.ticks() || g.guide.age > 50.0 { g.lead(dt) }
+    let h = front.Hud.of(g.town.now, q.redline)
+    h.speed = c.speed().abs()
+    h.electric = q.electric
+    h.damage = s.hurt()
+    h.indicate = s.indicate
+    h.station = g.station
+    h.gearbox_manual = !s.assist.auto
+    if g.guide.on {
+        if g.guide.way.next_turn(g.guide.at) is .Some(t) {
+            h.turn = if t.1 > 0.0 { front.TURN_RIGHT } else { front.TURN_LEFT }
+            h.turn_m = t.0
+            let after = g.guide.way.steps[std.num.min(t.2 + 8, g.guide.way.steps.len() - 1)].pos
+            if g.f.city.street(math.Vec2.new(after.x, after.z), 14.0) is .Some(n) { h.turn_name = n.0 }
+        } else {
+            let left = g.guide.way.length() - g.guide.way.steps[g.guide.at].s
+            h.turn = if left < 400.0 { front.TURN_ARRIVE } else { front.TURN_AHEAD }
+            h.turn_m = left
+        }
+        if h.target_m < 0.0 && g.guide.to is .Some(t) { h.target = t }
+    }
+    h.hold = std.f32.min(g.reset_s / 0.8, 1.0)
+    let last = g.v.hud
+    h.flair = last.flair
+    h.flair_n = last.flair_n
+    h.flair_euro = last.flair_euro
+    h.flair_age = std.f32.min(last.flair_age + (if g.f.ui.flow.ticks() { dt } else { 0.0 }), 100.0)
+    h.drift = s.rules.flair.drift
+    let free = s.rules.run.phase is .Free
+    if free && s.rules.save.done == 0 && h.objective == 0 && g.in_world() {
+        h.objective = if g.v.know.near == 0 { front.S_GOAL_START } else { front.S_GOAL_FIRST }
+        h.target = g.v.know.mission_at[0]
+        h.target_m = (h.target.x - g.v.know.car_at.x).hypot(h.target.y - g.v.know.car_at.y)
+    }
+    g.caption(mut h, dt)
+    if g.f.ui.flow.screen is .Drive {
+        let stuck = h.speed < 0.6 && (g.town.now.player.throttle > 0.3 || c.up.z < 0.6)
+        g.stuck_s = if stuck { g.stuck_s + dt } else { 0.0 }
+        let hint = if s.rules.save.done == 0 && s.rules.save.played_s < 900 && g.opening < 0.0 {
+            g.teacher.step(Pupil { speed: h.speed, heading: h.heading, brake: if g.town.now.player.lights & contract.LAMP_BRAKE != 0 { 1.0 } else { 0.0 }, hand: g.hand, camera: g.rig.kind, map: g.mapped, turn_m: if h.turn == front.TURN_LEFT || h.turn == front.TURN_RIGHT { h.turn_m } else { 1.0e9 } }, dt)
+        } else { (0u16, 0u8) }
+        if c.damage.wrecked() { h.prompt = front.S_PROMPT_TOW; h.prompt_act = front.ACT_RESET }
+        else if g.stuck_s > 4.0 || g.reset_s > 0.05 { h.prompt = front.S_PROMPT_RESET; h.prompt_act = front.ACT_RESET }
+        else if g.v.know.near != 255 { h.prompt = front.S_PROMPT_MISSION; h.prompt_act = front.ACT_USE }
+        else if g.stuck_s > 1.3 && c.speed() >= -0.3 { h.prompt = front.S_PROMPT_REVERSE; h.prompt_act = front.ACT_BRAKE }
+        else {
+            h.prompt = hint.0
+            h.prompt_act = hint.1
+        }
+    }
+    g.v.hud = h
+}
+
+/// The nearest sound that somebody who cannot hear it should know of.
+fn Game.caption(mut g: Game, mut h: front.Hud, dt: f32) {
+    let last = g.v.hud
+    g.sire_s = std.f32.max(g.sire_s - dt, 0.0)
+    if g.sire_s > 0.0 {
+        h.caption = last.caption
+        h.caption_at = last.caption_at
+    }
+    let p = g.town.now.player.pose.pos
+    let best: f32 = 120.0
+    for v in g.town.now.vehicles {
+        if v.lights & contract.LAMP_SIREN == 0 || v.id == PLAYER_ID || v.pose.pos.distance(p) >= best { continue }
+        best = v.pose.pos.distance(p)
+        h.caption = front.S_CAP_SIREN
+        h.caption_at = (v.pose.pos.x - p.x).atan2(p.z - v.pose.pos.z) - h.heading
+        g.sire_s = 0.5
+    }
+    if best < 120.0 { return }
+    for e in g.town.now.events {
+        if e.kind != contract.EVT_HORN && e.kind != contract.EVT_TRAM_BELL || e.id == PLAYER_ID || e.pos.distance(p) > 45.0 { continue }
+        h.caption = if e.kind == contract.EVT_HORN { front.S_CAP_HORN } else { front.S_CAP_TRAM }
+        h.caption_at = (e.pos.x - p.x).atan2(p.z - e.pos.z) - h.heading
+        g.sire_s = 1.8
+    }
+}
+
+/// The player's hands for one tick. Putting the car back needs the button for 0.8 s.
+pub fn Game.hands(mut g: Game) -> contract.TickInput {
+    let i = g.f.input.ask(g.f.ui.binds, g.f.ui.set)
+    let down = i.buttons & contract.BTN_RESET != 0
+    g.hand = i.buttons & contract.BTN_HANDBRAKE != 0
+    g.hurry = i.throttle > 8000 || i.brake > 8000 || i.steer.to_i32().abs() > 8000
+    g.reset_s = if down { g.reset_s + 1.0 / 120.0 } else { 0.0 }
+    if g.reset_s < 0.8 { i.buttons = i.buttons & ~contract.BTN_RESET }
+    i
+}
+
+/// Orders that came while the city stands still: carried out at once, without time passing.
+pub fn Game.settle_orders(mut g: Game) needs { native.Native } {
+    let n: u32 = 0
+    while !g.town.orders.is_empty() && n < 32 {
+        g.tick(contract.TickInput { buttons: BTN_STILL })
+        n += 1
+    }
+}

@@ -1,0 +1,208 @@
+namespace tmrun
+
+/// `map`: what the cooked city offers traffic.
+priv fn survey(m: world.Map) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let links: u32 = 0
+    let closed: u32 = 0
+    let ztl: u32 = 0
+    let main: u32 = 0
+    let dead: u32 = 0
+    let grouped: u32 = 0
+    let beside: u32 = 0
+    let metres: f32 = 0.0
+    for l in m.lanes {
+        if l.flags & world.LANE_LINK != 0 { links += 1 } else { metres += l.len }
+        if l.flags & world.LANE_CLOSED != 0 { closed += 1 }
+        if l.flags & world.LANE_ZTL != 0 { ztl += 1 }
+        if l.flags & world.LANE_MAIN != 0 { main += 1 }
+        if l.nexts == 0 { dead += 1 }
+        if l.group != 0xffff { grouped += 1 }
+        if l.left != world.NONE { beside += 1 }
+    }
+    let turns: [u32; 4] = [0; 4]
+    for l in m.lanes { turns[l.turn.to_u64() & 3] += 1 }
+    std.sys.Stdio.write_out("lanes ${m.lanes.len()} links $links closed $closed ztl $ztl main $main dead $dead grouped $grouped beside $beside metres $metres turns ${turns[0]} ${turns[1]} ${turns[2]} ${turns[3]}\njunctions ${m.junctions.len()} tracks ${m.tracks.len()} signals ${m.signals.len()} heads ${m.heads.len()} stops ${m.stops.len()} crossings ${m.crossings.len()} tags ${m.tags.len()}\n")?
+    for i in 0..std.num.min(m.signals.len(), 40) { std.sys.Stdio.write_out("${m.signals[i].junction}:${m.signals[i].groups} ")? }
+    std.sys.Stdio.write_out("\n")?
+    let dead_t: u32 = 0
+    let side: u32 = 0
+    let track_m: f32 = 0.0
+    for t in m.tracks {
+        if t.nexts == 0 { dead_t += 1 }
+        if t.flags & 1 != 0 { side += 1 }
+        track_m += t.len
+    }
+    std.sys.Stdio.write_out("tracks dead $dead_t siding $side metres $track_m\n")?
+}
+
+/// `near x z [x z ...]`: the drivable lane nearest to each point. With `toward`, each point is
+/// `x z dx dz` and the lane must run that way.
+priv fn near(w: world.World, args: Vec<str>, toward: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let i: u64 = 1
+    while i + 1 < args.len() {
+        let p = math.Vec3 { x: (std.num.parse_f64(args[i]) ?? 0.0).to_f32(), y: 0.0, z: (std.num.parse_f64(args[i + 1]) ?? 0.0).to_f32() }
+        let dx: f32 = if toward { (std.num.parse_f64(args[i + 2]) ?? 0.0).to_f32() } else { 0.0 }
+        let dz: f32 = if toward { (std.num.parse_f64(args[i + 3]) ?? 0.0).to_f32() } else { 0.0 }
+        let best: f32 = 1.0e9
+        let at = world.LanePos {}
+        for k in 0..w.map.lanes.len().to_u32() {
+            let l = w.map.lanes[k.to_u64()]
+            if l.flags & world.LANE_MAIN == 0 || l.flags & (world.LANE_LINK | world.LANE_CLOSED) != 0 { continue }
+            let s: f32 = 0.0
+            while s <= l.len {
+                let q = world.lane_at(w, k, s)
+                let d = (q.pos.x - p.x) * (q.pos.x - p.x) + (q.pos.z - p.z) * (q.pos.z - p.z)
+                if d < best && (!toward || q.dir.x * dx + q.dir.z * dz > 0.6 * (dx * dx + dz * dz).sqrt()) {
+                    best = d
+                    at = q
+                }
+                s += 2.0
+            }
+        }
+        let l = w.map.lanes[at.lane.to_u64()]
+        std.sys.Stdio.write_out("${p.x} ${p.z} -> ${at.pos.x} ${at.pos.y} ${at.pos.z} dir ${at.dir.x} ${at.dir.z} d ${best.sqrt()} ${w.map.names[l.name.to_u64()]} ztl ${l.flags & world.LANE_ZTL} len ${l.len}\n")?
+        i += if toward { 4 } else { 2 }
+    }
+}
+
+/// `places`: names and where they are.
+priv fn places(w: world.World) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for p in w.map.places { std.sys.Stdio.write_out("${w.map.names[p.name.to_u64()]} ${p.pos.x} ${p.pos.z} r ${p.radius}\n")? }
+}
+
+/// `closed x z`: every lane within 60 m of a point.
+priv fn around(w: world.World, x: f32, z: f32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for k in 0..w.map.lanes.len().to_u32() {
+        let l = w.map.lanes[k.to_u64()]
+        let a = world.lane_at(w, k, 0.0).pos
+        let b = world.lane_at(w, k, l.len).pos
+        let m = world.lane_at(w, k, l.len * 0.5).pos
+        if (m.x - x) * (m.x - x) + (m.z - z) * (m.z - z) > 3600.0 { continue }
+        std.sys.Stdio.write_out("$k ${a.x},${a.z} -> ${b.x},${b.z} flags ${l.flags} nexts ${l.nexts} ${w.map.names[l.name.to_u64()]}\n")?
+    }
+}
+
+/// `walls x z r`: every wall near a point.
+priv fn walls_at(w: world.World, x: f32, z: f32, r: f32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let y = world.ground(w, x, z, 100.0).y
+    let out: Vec<world.Wall> = []
+    world.walls(w, math.Aabb { min: math.Vec3 { x: x - r, y: y - 1.0, z: z - r }, max: math.Vec3 { x: x + r, y: y + 2.0, z: z + r } }, mut out)
+    std.sys.Stdio.write_out("ground $y\n")?
+    for o in out { std.sys.Stdio.write_out("kind ${o.kind} ${o.ax},${o.az} -> ${o.bx},${o.bz} y ${o.y0}..${o.y1} id ${o.id}\n")? }
+}
+
+/// `blocked`: links and lanes whose middle runs through a wall, which no car can follow.
+priv fn blocked(w: world.World, show: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bad: u32 = 0
+    let open: u32 = 0
+    for k in 0..w.map.lanes.len().to_u32() {
+        let l = w.map.lanes[k.to_u64()]
+        let at: f32 = -1.0
+        for i in 1..l.count {
+            let a = w.map.lane_points[(l.first + i - 1).to_u64()]
+            let b = w.map.lane_points[(l.first + i).to_u64()]
+            let p = math.Vec3 { x: a.x, y: a.y + 0.75, z: a.z }
+            let q = math.Vec3 { x: b.x, y: b.y + 0.75, z: b.z }
+            if at < 0.0 && world.ray(w, p, q).is_some() { at = a.w }
+        }
+        if show == k { for i in 0..l.count { let a = w.map.lane_points[(l.first + i).to_u64()]
+            std.sys.Stdio.write_out("${a.w}: ${a.x},${a.y},${a.z}\n")? } }
+        if at < 0.0 { continue }
+        bad += 1
+        if l.flags & world.LANE_CLOSED == 0 {
+            open += 1
+            let p = world.lane_at(w, k, at).pos
+            std.sys.Stdio.write_out("lane $k flags ${l.flags} at $at of ${l.len}: ${p.x},${p.z} ${w.map.names[l.name.to_u64()]}\n")?
+        }
+    }
+    std.sys.Stdio.write_out("blocked $bad, of them open to traffic $open\n")?
+}
+
+/// `tracks x z`: the tracks near a point and the longest way each leads, forwards and back.
+priv fn tracks_at(w: world.World, x: f32, z: f32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m = w.map
+    let prev: Vec<Vec<u32>> = []
+    for _ in m.tracks { prev.push([]) }
+    for i in 0..m.tracks.len() { for k in m.tracks[i].next..m.tracks[i].next + m.tracks[i].nexts { prev[m.track_nexts[k.to_u64()].to_u64()].push(i.to_u32()) } }
+    for i in 0..m.tracks.len() {
+        let t = m.tracks[i]
+        let d: f32 = 1.0e9
+        let dir = math.Vec2 {}
+        for k in t.first..t.first + t.count - 1 {
+            let p = m.track_points[k.to_u64()]
+            let q = m.track_points[(k + 1).to_u64()]
+            let e = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)
+            if e < d {
+                d = e
+                dir = math.Vec2 { x: q.x - p.x, y: q.z - p.z }
+            }
+        }
+        if d > 400.0 { continue }
+        std.sys.Stdio.write_out("track $i len ${t.len} flags ${t.flags} dist ${d.sqrt()} dir ${dir.x},${dir.y}\n")?
+        for back in [false, true] {
+            // Dijkstra by hand: few tracks, so a plain relaxation will do.
+            let far: Vec<f32> = Vec.filled(m.tracks.len(), 1.0e9)
+            far[i] = 0.0
+            let again = true
+            while again {
+                again = false
+                for a in 0..m.tracks.len() {
+                    if far[a] > 1.0e8 { continue }
+                    if back {
+                        for b in prev[a] { if far[a] + m.tracks[b.to_u64()].len < far[b.to_u64()] - 0.01 {
+                            far[b.to_u64()] = far[a] + m.tracks[b.to_u64()].len
+                            again = true
+                        } }
+                    } else {
+                        for k in m.tracks[a].next..m.tracks[a].next + m.tracks[a].nexts {
+                            let b = m.track_nexts[k.to_u64()].to_u64()
+                            if far[a] + m.tracks[b].len < far[b] - 0.01 {
+                                far[b] = far[a] + m.tracks[b].len
+                                again = true
+                            }
+                        }
+                    }
+                }
+            }
+            let reached: u32 = 0
+            for a in 0..m.tracks.len() {
+                if far[a] > 1.0e8 { continue }
+                reached += 1
+                let end = if back { prev[a].is_empty() } else { m.tracks[a].nexts == 0 }
+                let p = m.track_points[(if back { m.tracks[a].first } else { m.tracks[a].first + m.tracks[a].count - 1 }).to_u64()]
+                if end { std.sys.Stdio.write_out("   ${if back { "from" } else { "to" }} ${far[a]} m: track $a at ${p.x},${p.z} siding ${m.tracks[a].flags}\n")? }
+            }
+            std.sys.Stdio.write_out("   ${if back { "from" } else { "to" }} reaches $reached\n")?
+        }
+    }
+}
+
+/// Signal plan and present state of every controller near a point.
+priv fn show_signals(t: traffic.Traffic, net: traffic.Net, group: u32) -> str {
+    for i in 0..net.signals.len() {
+        let s = net.signals[i]
+        if group < s.first || group >= s.first + s.plan.groups { continue }
+        let x = t.signals[i]
+        return "signal $i j ${s.junction} group ${group - s.first} of ${s.plan.groups} roads ${s.plan.time.roads} tram ${s.plan.time.tram} ped ${s.plan.time.ped} stage ${x.stage} ${x.phase} t ${x.t}"
+    }
+    "none"
+}
+
+/// `ground x z size`: half-metre squares of what lies there, one letter each, row by row: r road, f foot,
+/// c covered, w water, s stairs, p private, `.` nothing; upper case beside a wall or post.
+priv fn ground_map(w: world.World, size: u32, cx: f32, cz: f32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let o: str = "${cx - size.to_f32() * 0.5} ${cz - size.to_f32() * 0.5} $size\n"
+    let y0 = world.ground(w, cx, cz, 60.0).y
+    for j in 0..size * 2 {
+        for i in 0..size * 2 {
+            let x = cx + (i.to_f32() - size.to_f32()) * 0.5
+            let z = cz + (j.to_f32() - size.to_f32()) * 0.5
+            let g = world.ground(w, x, z, y0 + 4.0)
+            let near = world.clearance(w, math.Vec3 { x, y: g.y + 1.0, z }, 0.4) < 0.35
+            let k = if !g.found { "." } else if g.flags & world.TRI_WATER != 0 { "w" } else if g.flags & world.TRI_COVERED != 0 { "c" } else if g.flags & world.TRI_VEHICLE != 0 { if g.flags & world.TRI_FOOT != 0 { "b" } else { "r" } } else if g.flags & world.TRI_STAIRS != 0 { "s" } else if g.flags & world.TRI_FOOT != 0 { "f" } else { "p" }
+            if near { o.push("#") } else { o.push(k) }
+        }
+        o.push("\n")
+    }
+    std.sys.Stdio.write_out(o)?
+}

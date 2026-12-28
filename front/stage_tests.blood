@@ -1,0 +1,118 @@
+namespace front
+
+priv fn put_f32(mut b: std.bytes.Bytes, list: [f32]) { for v in list { b.push_u32_le(v.to_bits()) } }
+
+/// One street 200 m long, one block and one name.
+priv fn tiny_map() -> Vec<u8> {
+    let points = std.bytes.Bytes.new()
+    put_f32(mut points, [0.0, -100.0, 0.0, 0.0, 0.0, 100.0])
+    let roads = std.bytes.Bytes.new()
+    for v in [0u32, 3] { roads.push_u32_le(v) }
+    for v in [2u16, 1] { roads.push_u16_le(v) }
+    let tris = std.bytes.Bytes.new()
+    tris.push_u32_le(0)
+    put_f32(mut tris, [10.0, 0.0, 40.0, 0.0, 40.0, 30.0])
+    let labels = std.bytes.Bytes.new()
+    put_f32(mut labels, [0.0, 0.0, 1.2, 200.0])
+    for v in [1u32, 2] { labels.push_u32_le(v) }
+    let spans = std.bytes.Bytes.new()
+    for v in [0u32, 0, 0, 7] { spans.push_u32_le(v) }
+    let places = std.bytes.Bytes.new()
+    for _ in 0..10u32 { put_f32(mut places, [20.0, 20.0]) }
+    let edges = std.bytes.Bytes.new()
+    edges.push_u32_le(0)
+    put_f32(mut edges, [10.0, 0.0, 40.0, 0.0])
+    let w = contract.pak.Writer.new()
+    w.add(1, 8, points)
+    w.add(2, 12, roads)
+    w.add(3, 28, tris)
+    w.add(4, 24, labels)
+    w.add(5, 8, spans)
+    w.add(6, 1, b"Via Uno")
+    w.add(7, 8, places)
+    w.add(8, 20, edges)
+    contract.pak.Writer.finish(move w, MAP_MAGIC, MAP_VERSION, 0)
+}
+
+priv fn stage() -> Front fails { contract.pak.Bad } { Front.new(load(fake_pack_bytes())?, load_map(tiny_map())?, Settings.new(), Binds.new()) }
+
+test "the map knows its streets, and refuses a damaged file" {
+    let m = load_map(tiny_map())?
+    let .Some(s) = m.street(math.Vec2.new(6.0, 20.0), 30.0) else { assert false; return }
+    assert s.0 == 1 && (s.1 - 6.0).abs() < 0.001 && std.bytes.to_str(m.name(1))? == "Via Uno"
+    assert m.street(math.Vec2.new(80.0, 20.0), 30.0) is .None
+    let whole = tiny_map()
+    for cut in [0u64, 3, 63, 200, whole.len() - 300] { assert (try load_map(whole.view_of()[0..cut])).is_err() }
+}
+
+test "the tilted map puts the road ahead at the top and right on the right" {
+    let area = Rect { x: 0.0, y: 0.0, w: 280.0, h: 200.0 }
+    for h in [0.0f32, 1.0, -2.4] {
+        let l = Lie.tilted(area, math.Vec2.new(5.0, 9.0), h, 180.0)
+        let (s, c) = std.f32.sin_cos(h)
+        let far = l.place(math.Vec2.new(5.0 + s * 180.0, 9.0 - c * 180.0))
+        assert (far.x - 140.0).abs() < 0.1 && far.y > -2.0 && far.y < 2.0
+        assert l.place(math.Vec2.new(5.0 + c * 40.0, 9.0 + s * 40.0)).x > 150.0
+    }
+}
+
+/// Every frame of driving after the first ones must reuse what it has.
+@budget(max_heap_allocs: 0)
+priv fn one_frame(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View) {
+    p.begin(2560.0, 1440.0, s.set)
+    draw_hud(mut p, mut m, city, s, v, DEV_PAD, [1.0, 1.0, 1.0, 1.0])
+}
+
+test "the driving display allocates nothing" {
+    let f = stage()?
+    let s = f.ui
+    s.flow = Flow { screen: .Drive, world: true, mission: true }
+    s.set.set(SET_HUD, 0)
+    s.set.set(SET_COMPASS, 1)
+    let v = View { route: [math.Vec2.new(0.0, 0.0), math.Vec2.new(0.0, -80.0)], speaker: 20, line: 30, note: Note { text: 40, amount: 1500 } }
+    v.hud = Hud { speed: 20.0, revs: 0.95, gear: 3, heat: 2, objective: 1002, target_m: 300.0, timed: true, timer_ms: 5000, damage: 0.4, turn: TURN_LEFT, turn_m: 90.0, turn_name: 1, station: 1, prompt: 50, prompt_act: ACT_USE }
+    f.motion.dt = 0.016
+    // The first frames grow the buffers, and the last bay of the fade needs its room.
+    for _ in 0..40u32 {
+        f.pen.begin(2560.0, 1440.0, s.set)
+        draw_hud(mut f.pen, mut f.motion, f.city, s, v, DEV_PAD, [1.0, 1.0, 1.0, 1.0])
+    }
+    assert f.pen.out.vertices.len() > 500
+    for _ in 0..5u32 { one_frame(mut f.pen, mut f.motion, f.city, s, v) }
+}
+
+test "every screen draws at every size and language, inside sane numbers" {
+    let f = stage()?
+    let v = View {}
+    let all = [Screen.Boot, Screen.FirstRun, Screen.Title, Screen.Main, Screen.Slots, Screen.Load, Screen.Drive, Screen.Pause, Screen.Map, Screen.Brief, Screen.Countdown, Screen.Results, Screen.Garage, Screen.Settings, Screen.Photo, Screen.Credits, Screen.Quit]
+    for text in [85i16, 100, 200] {
+        f.ui.set.set(SET_TEXT, text)
+        for c in all {
+            f.ui.flow = Flow { screen: c, world: true }
+            for size in [(1280.0f32, 720.0f32), (3440.0, 1440.0), (800.0, 600.0)] {
+                for _ in 0..3u32 {
+                    f.motion.dt = 0.2
+                    f.draw(v, size.0, size.1)
+                }
+                assert f.pen.out.runs.len() > 0
+                let last = f.pen.out.runs[f.pen.out.runs.len() - 1]
+                assert last.first + last.count == f.pen.out.vertices.len().to_u32() && f.pen.out.vertices.len() % 3 == 0
+                for q in f.pen.out.vertices { assert q.x.is_finite() && q.y.is_finite() && q.x.abs() < 1.0e5 && q.y.abs() < 1.0e5 }
+            }
+        }
+    }
+}
+
+test "a click on a menu line opens it" {
+    let f = stage()?
+    f.ui.flow = Flow { screen: .Main }
+    f.motion.dt = 0.4
+    for _ in 0..3u32 { f.draw(View {}, 1920.0, 1080.0) }
+    let h = f.pen.hits[4]
+    assert h.item == 4
+    f.push(Raw { kind: RAW_MOUSE_MOVE, code: 2, value: (h.area.x + 20.0) * f.pen.s }, Know {})
+    f.push(Raw { kind: RAW_MOUSE_MOVE, code: 3, value: (h.area.y + 10.0) * f.pen.s }, Know {})
+    assert f.ui.item() == 4
+    f.push(Raw { kind: RAW_MOUSE_BUTTON, code: 1, value: 1.0 }, Know {})
+    assert f.ui.flow.screen is .Settings
+}

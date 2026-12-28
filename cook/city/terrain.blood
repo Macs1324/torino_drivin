@@ -1,0 +1,230 @@
+/// Smooth ground heights. The 5 m survey is an average over each cell, so it smears every quay wall; each terrain
+/// zone therefore gets a field of its own, made only from samples that lie well inside that zone and filled in elsewhere.
+namespace cook.city
+
+/// Heights on the 5 m survey grid, read through a cubic B-spline, which is smooth in slope and curvature.
+pub struct Field { x: f32, z: f32, cols: u32, rows: u32, h: Vec<f32> }
+
+const STEP: f32 = 5.0
+
+pub fn Field.at(t: Field, x: f32, z: f32) -> f32 {
+    let fx = std.f32.clamp((x - t.x) / STEP - 0.5, 1.0, t.cols.to_f32() - 3.0)
+    let fz = std.f32.clamp((z - t.z) / STEP - 0.5, 1.0, t.rows.to_f32() - 3.0)
+    let c = std.f32.floor(fx)
+    let r = std.f32.floor(fz)
+    let wx = spline(fx - c)
+    let wz = spline(fz - r)
+    let sum: f32 = 0.0
+    for j in 0..4u32 {
+        let row = (r.to_u32() + j - 1) * t.cols + c.to_u32() - 1
+        let line: f32 = 0.0
+        for i in 0..4u32 { line += wx[i.to_u64()] * t.h[(row + i).to_u64()] }
+        sum += wz[j.to_u64()] * line
+    }
+    sum
+}
+
+priv fn spline(t: f32) -> [f32; 4] {
+    let s = 1.0 - t
+    [s * s * s / 6.0, (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0, (3.0 * s * s * s - 6.0 * s * s + 4.0) / 6.0, t * t * t / 6.0]
+}
+
+/// Zones on a 1 m raster over the survey area: 255 where no triangle is, that is under buildings.
+pub struct Zones { x: f32, z: f32, cols: u32, rows: u32, zone: Vec<u8>, paved: Vec<u8> }
+
+/// Only on the raster: the survey saw the deck here, or what is under it, or a mix.
+const Z_BRIDGE: u8 = 7
+const R_X: f32 = -1610.0
+const R_Z: f32 = -710.0
+const R_COLS: u32 = 3080
+const R_ROWS: u32 = 2540
+
+priv fn zones(raw: Raw) -> Zones {
+    let n = (R_COLS * R_ROWS).to_u64()
+    let o = Zones { x: R_X, z: R_Z, cols: R_COLS, rows: R_ROWS, zone: Vec.filled(n, 255), paved: Vec.filled(n, 0) }
+    for t in raw.tris {
+        let p = raw.polys[t[3].to_u64()]
+        let a = raw.verts[t[0].to_u64()]
+        let b = raw.verts[t[1].to_u64()]
+        let c = raw.verts[t[2].to_u64()]
+        let x0 = std.f32.ceil(min3(a.x, b.x, c.x) - R_X - 0.5).to_i32()
+        let x1 = std.f32.floor(max3(a.x, b.x, c.x) - R_X - 0.5).to_i32()
+        let z0 = std.f32.ceil(min3(a.y, b.y, c.y) - R_Z - 0.5).to_i32()
+        let z1 = std.f32.floor(max3(a.y, b.y, c.y) - R_Z - 0.5).to_i32()
+        let hard: u8 = if p.kind == K_PARK || p.kind == K_RIVER { 0 } else { 1 }
+        for j in std.num.max(z0, 0)..std.num.min(z1 + 1, R_ROWS.to_i32()) {
+            for i in std.num.max(x0, 0)..std.num.min(x1 + 1, R_COLS.to_i32()) {
+                let r = j.to_u32()
+                let q = i.to_u32()
+                if inside(a, b, c, R_X + q.to_f32() + 0.5, R_Z + r.to_f32() + 0.5) {
+                    o.zone[(r * R_COLS + q).to_u64()] = if p.bridge != world.NONE { Z_BRIDGE } else { p.zone }
+                    o.paved[(r * R_COLS + q).to_u64()] = hard
+                }
+            }
+        }
+    }
+    o
+}
+
+priv fn min3(a: f32, b: f32, c: f32) -> f32 { std.f32.min(a, std.f32.min(b, c)) }
+
+priv fn max3(a: f32, b: f32, c: f32) -> f32 { std.f32.max(a, std.f32.max(b, c)) }
+
+priv fn inside(a: math.Vec2, b: math.Vec2, c: math.Vec2, x: f32, z: f32) -> bool {
+    let e0 = (b.x - a.x) * (z - a.y) - (b.y - a.y) * (x - a.x)
+    let e1 = (c.x - b.x) * (z - b.y) - (c.y - b.y) * (x - b.x)
+    let e2 = (a.x - c.x) * (z - c.y) - (a.y - c.y) * (x - c.x)
+    (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0)
+}
+
+/// Which zones occur within `reach` metres of a point, one bit each.
+pub fn Zones.near(o: Zones, x: f32, z: f32, reach: i32) -> u32 {
+    let c = std.f32.floor(x - R_X).to_i32()
+    let r = std.f32.floor(z - R_Z).to_i32()
+    let seen: u32 = 0
+    for j in -reach..reach + 1 {
+        for i in -reach..reach + 1 {
+            if i * i + j * j > reach * reach { continue }
+            let q = c + i
+            let s = r + j
+            if q < 0 || s < 0 || q >= R_COLS.to_i32() || s >= R_ROWS.to_i32() { continue }
+            let v = o.zone[(s.to_u32() * R_COLS + q.to_u32()).to_u64()]
+            if v < 8 { seen = seen | (1u32 << v.to_u32()) }
+        }
+    }
+    seen
+}
+
+pub fn Zones.at(o: Zones, x: f32, z: f32) -> (u8, bool) {
+    if x < R_X || z < R_Z || x >= R_X + R_COLS.to_f32() || z >= R_Z + R_ROWS.to_f32() { return (255, true) }
+    let i = ((z - R_Z).to_u32() * R_COLS + (x - R_X).to_u32()).to_u64()
+    (o.zone[i], o.paved[i] == 1)
+}
+
+/// The field of one zone. Survey cells near another zone are left out, then holes are filled from coarser and
+/// coarser averages.
+priv fn zone_field(raw: Raw, o: Zones, zone: u8) -> Field {
+    let n = (raw.dtm_cols * raw.dtm_rows).to_u64()
+    let w: Vec<f32> = Vec.filled(n, 0.0)
+    let v: Vec<f32> = Vec.filled(n, 0.0)
+    let low: u32 = (1 << Z_LOW.to_u32()) | (1 << Z_SLOPE.to_u32()) | (1 << Z_BRIDGE.to_u32())
+    let wet: u32 = 1 << Z_WET.to_u32()
+    let city: u32 = 1 << Z_CITY.to_u32()
+    for r in 0..raw.dtm_rows {
+        for c in 0..raw.dtm_cols {
+            let x = raw.dtm_x + STEP * (c.to_f32() + 0.5)
+            let z = raw.dtm_z + STEP * (r.to_f32() + 0.5)
+            let i = (r * raw.dtm_cols + c).to_u64()
+            let here = o.at(x, z)
+            let keep = if zone == Z_CITY {
+                let seen = o.near(x, z, 7)
+                (here.0 == Z_CITY || here.0 == 255) && seen & low == 0 && (!here.1 || seen & wet == 0)
+            } else if zone == Z_WET { here.0 == Z_WET && o.near(x, z, 6) & ~wet == 0 }
+            else { here.0 == Z_LOW && o.near(x, z, 3) & city == 0 }
+            if keep {
+                w[i] = 1.0
+                v[i] = raw.dtm[i]
+            }
+        }
+    }
+    let h = fill_holes(v, w, raw.dtm_cols, raw.dtm_rows)
+    let once = soften(h, raw.dtm_cols, raw.dtm_rows)
+    Field { x: raw.dtm_x, z: raw.dtm_z, cols: raw.dtm_cols, rows: raw.dtm_rows, h: move once }
+}
+
+/// Known cells keep their value; the others take the weighted average of the half-size picture, and so on down.
+priv fn fill_holes(v: Vec<f32>, w: Vec<f32>, cols: u32, rows: u32) -> Vec<f32> {
+    if cols <= 2 || rows <= 2 {
+        let sv: f32 = 0.0
+        let sw: f32 = 1.0e-9
+        for i in 0..v.len() {
+            sv += v[i] * w[i]
+            sw += w[i]
+        }
+        return Vec.filled(v.len(), sv / sw)
+    }
+    let c2 = (cols + 1) / 2
+    let r2 = (rows + 1) / 2
+    let v2: Vec<f32> = Vec.filled((c2 * r2).to_u64(), 0.0)
+    let w2: Vec<f32> = Vec.filled((c2 * r2).to_u64(), 0.0)
+    for r in 0..rows {
+        for c in 0..cols {
+            let i = (r * cols + c).to_u64()
+            let j = (r / 2 * c2 + c / 2).to_u64()
+            v2[j] += v[i] * w[i]
+            w2[j] += w[i]
+        }
+    }
+    for j in 0..v2.len() {
+        if w2[j] > 0.0 { v2[j] /= w2[j] }
+        w2[j] = std.f32.min(w2[j], 1.0)
+    }
+    let coarse = fill_holes(v2, w2, c2, r2)
+    let out: Vec<f32> = Vec.with_capacity(v.len())
+    for r in 0..rows {
+        for c in 0..cols {
+            let i = (r * cols + c).to_u64()
+            let fx = std.f32.clamp(c.to_f32() * 0.5 - 0.25, 0.0, (c2 - 1).to_f32())
+            let fz = std.f32.clamp(r.to_f32() * 0.5 - 0.25, 0.0, (r2 - 1).to_f32())
+            let x0 = fx.to_u32()
+            let z0 = fz.to_u32()
+            let x1 = std.num.min(x0 + 1, c2 - 1)
+            let z1 = std.num.min(z0 + 1, r2 - 1)
+            let ux = fx - x0.to_f32()
+            let uz = fz - z0.to_f32()
+            let a = coarse[(z0 * c2 + x0).to_u64()] * (1.0 - ux) + coarse[(z0 * c2 + x1).to_u64()] * ux
+            let b = coarse[(z1 * c2 + x0).to_u64()] * (1.0 - ux) + coarse[(z1 * c2 + x1).to_u64()] * ux
+            out.push(v[i] * w[i] + (a * (1.0 - uz) + b * uz) * (1.0 - w[i]))
+        }
+    }
+    out
+}
+
+/// One pass of a 1-2-1 filter both ways. With the spline this is a Gaussian of about 4.5 m.
+priv fn soften(h: Vec<f32>, cols: u32, rows: u32) -> Vec<f32> {
+    let mid: Vec<f32> = h.clone()
+    for r in 0..rows { for c in 1..cols - 1 {
+        let i = (r * cols + c).to_u64()
+        mid[i] = (h[i - 1] + 2.0 * h[i] + h[i + 1]) * 0.25
+    } }
+    let out: Vec<f32> = mid.clone()
+    let n = cols.to_u64()
+    for r in 1..rows - 1 { for c in 0..cols {
+        let i = (r * cols + c).to_u64()
+        out[i] = (mid[i - n] + 2.0 * mid[i] + mid[i + n]) * 0.25
+    } }
+    out
+}
+
+/// Pull the field towards the surveyed ground height at each building: a Gaussian of 18 m around each, against a
+/// prior of no change. Heights off by more than 1.5 m belong to something else, such as a sunken yard.
+priv fn anchor(mut t: Field, raw: Raw, centre: Vec<math.Vec2>) -> (u32, f32) {
+    let n = t.h.len()
+    let sum: Vec<f32> = Vec.filled(n, 0.0)
+    let weight: Vec<f32> = Vec.filled(n, 0.35)
+    let used: u32 = 0
+    let total: f32 = 0.0
+    for i in 0..raw.volumes.len() {
+        let v = raw.volumes[i]
+        if v.flags & 1 != 0 || v.area > 900.0 || v.area < 4.0 || v.soil < -100.0 { continue }
+        let e = v.soil - t.at(centre[i].x, centre[i].y)
+        if std.f32.abs(e) > 1.5 { continue }
+        used += 1
+        total += std.f32.abs(e)
+        let c = ((centre[i].x - t.x) / STEP).to_i32()
+        let r = ((centre[i].y - t.z) / STEP).to_i32()
+        for q in r - 9..r + 10 {
+            for p in c - 9..c + 10 {
+                if p < 0 || q < 0 || p >= t.cols.to_i32() || q >= t.rows.to_i32() { continue }
+                let dx = t.x + STEP * (p.to_f32() + 0.5) - centre[i].x
+                let dz = t.z + STEP * (q.to_f32() + 0.5) - centre[i].y
+                let g = std.f32.exp((dx * dx + dz * dz) / -648.0)
+                let k = (q.to_u32() * t.cols + p.to_u32()).to_u64()
+                sum[k] += g * e
+                weight[k] += g
+            }
+        }
+    }
+    for k in 0..n { t.h[k] += sum[k] / weight[k] }
+    (used, total / std.f32.max(used.to_f32(), 1.0))
+}

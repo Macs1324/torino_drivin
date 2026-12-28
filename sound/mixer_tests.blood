@@ -1,0 +1,128 @@
+namespace sound
+
+priv fn street() -> contract.SoundScene {
+    let s = contract.SoundScene {}
+    s.listener.pos = math.Vec3 { x: 0.0, y: 1.8, z: 5.2 }
+    s.player.rpm = 3000.0
+    s.player.throttle = 0.6
+    s.player.gear = 3
+    s.player.vel = math.Vec3 { x: 0.0, y: 0.0, z: -14.0 }
+    for i in 0..4u64 { s.player.wheels[i] = contract.WheelView { load: 3000.0, slip: if i < 2 { 1.2 } else { 0.4 }, surface: contract.SURF_SETT } }
+    for i in 0..14u32 {
+        s.near.push(contract.VehicleView { id: 10 + i, model: 5, pose: contract.Pose { pos: math.Vec3 { x: 4.0, y: 0.0, z: -8.0 * i.to_f32() } }, vel: math.Vec3 { x: 0.0, y: 0.0, z: 11.0 } })
+    }
+    s.trams.push(contract.ActorView { id: 90, pose: contract.Pose { pos: math.Vec3 { x: -6.0, y: 0.0, z: -20.0 } }, vel: math.Vec3 { x: 0.0, y: 0.0, z: 8.0 } })
+    s.weather.rain = 0.8
+    s.weather.wet = 0.5
+    s.events.push(contract.SimEvent { kind: contract.EVT_IMPACT, id: 0, tick: 5, power: 0.8 })
+    s.events.push(contract.SimEvent { kind: contract.EVT_SCRAPE, id: 0, tick: 5, power: 0.5 })
+    s.events.push(contract.SimEvent { kind: contract.EVT_HORN, id: 0, tick: 5 })
+    s.events.push(contract.SimEvent { kind: contract.EVT_HORN, id: 11, tick: 5 })
+    s.events.push(contract.SimEvent { kind: contract.EVT_TRAM_BELL, id: 90, tick: 5 })
+    s.music.station = STATION_SINTESI
+    s
+}
+
+/// A tiny bank, so the sampler path runs too.
+priv fn small_bank() -> Bank {
+    let x: Vec<i16> = Vec.filled(11000, 900)
+    let w = BankWriter.new()
+    for id in 1..CLIPS { w.add(id.to_u32(), 1, x[0..6000], 1.0, id < 16) }
+    Bank.load(BankWriter.finish(move w)) catch { contract.pak.Bad { .. } => Bank.empty() }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet_heap(mut m: Mixer, s: contract.SoundScene, mut out: [f32]) { for _ in 0..40 { mix(mut m, s, mut out) } }
+
+test "a full street mixes without touching the heap" {
+    let m = Mixer.new(small_bank())
+    let s = street()
+    let out = zeros(BLOCK * 2)
+    quiet_heap(mut m, s, mut out)
+    s.player.model = 2
+    s.music.station = STATION_MURAZZI
+    s.space.covered = true
+    s.mix.interior = true
+    s.events[0].tick = 9
+    quiet_heap(mut m, s, mut out)
+    let sum: f32 = 0.0
+    for v in out { sum += v.abs() }
+    assert std.f32.is_finite(sum) && sum > 1.0
+}
+
+test "an event is heard once however often its scene is mixed" {
+    let m = Mixer.new(Bank.empty())
+    let s = contract.SoundScene {}
+    s.events.push(contract.SimEvent { kind: contract.EVT_KERB, tick: 7, power: 1.0 })
+    let out = zeros(BLOCK * 2)
+    for _ in 0..5 { mix(mut m, s, mut out) }
+    let n: u64 = 0
+    for h in m.hits { if h.left > 0 { n += 1 } }
+    assert n == 1
+    s.events[0].tick = 8
+    mix(mut m, s, mut out)
+    n = 0
+    for h in m.hits { if h.left > 0 { n += 1 } }
+    assert n == 2
+}
+
+test "bad numbers in a scene never reach the output" {
+    let m = Mixer.new(Bank.empty())
+    let s = street()
+    let nan = std.f32.NAN
+    s.player.rpm = nan
+    s.player.throttle = nan
+    s.player.vel.x = nan
+    s.player.wheels[0].slip = std.f32.INFINITY
+    s.player.wheels[1].load = nan
+    s.near[0].pose.pos.y = nan
+    s.near[1].vel.x = nan
+    s.near[2].rpm = nan
+    s.space.width_l = nan
+    s.weather.wind.x = nan
+    s.events[0].power = nan
+    s.trams[0].vel.z = nan
+    s.mix.master = 1.0
+    let out = zeros(BLOCK * 2)
+    for _ in 0..30 { mix(mut m, s, mut out) }
+    let good = street()
+    let sum: f32 = 0.0
+    for _ in 0..30 { mix(mut m, good, mut out) }
+    for v in out { sum += v.abs() }
+    assert std.f32.is_finite(sum) && sum > 1.0
+}
+
+test "pause and master volume" {
+    let m = Mixer.new(Bank.empty())
+    let s = street()
+    let out = zeros(BLOCK * 2)
+    for _ in 0..200 { mix(mut m, s, mut out) }
+    let loud: f32 = 0.0
+    for v in out { loud += v * v }
+    s.mix.paused = true
+    s.music.station = STATION_OFF
+    for _ in 0..200 { mix(mut m, s, mut out) }
+    let calm: f32 = 0.0
+    for v in out { calm += v * v }
+    assert calm < 0.2 * loud
+    s.mix.master = 0.0
+    for _ in 0..3 { mix(mut m, s, mut out) }
+    for v in out { assert v.abs() < 1.0e-6 }
+}
+
+test "a spoken line is heard, the police behind a squelch, and mono gives both ears the same" {
+    let m = Mixer.new(small_bank())
+    let s = contract.SoundScene {}
+    let out = zeros(BLOCK * 2)
+    m.say(SAY_POLICE)
+    assert m.talk.id == CLIP_SQUELCH && m.then_say == SAY_POLICE
+    let spoke = false
+    let same = true
+    s.mix.mono = true
+    for _ in 0..60 {
+        mix(mut m, s, mut out)
+        spoke = spoke || m.talk.id == SAY_POLICE
+        for i in 0..BLOCK { same = same && (out[i * 2] - out[i * 2 + 1]).abs() < 1.0e-5 }
+    }
+    assert spoke && same && !m.talk.playing()
+}

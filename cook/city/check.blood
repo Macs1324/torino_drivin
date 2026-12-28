@@ -1,0 +1,128 @@
+/// Judges the finished files through the same queries the game uses.
+namespace cook.city
+
+pub struct Report { pub lines: Vec<str> = [], pub faults: u32 = 0 }
+
+priv fn finite(v: f32) -> bool { v - v == 0.0 }
+
+pub fn tenth(x: f32) -> f32 { std.f32.round(x * 10.0) / 10.0 }
+
+/// Everything geodata stage 8 asks for. A fault stops the build; the other lines are for reading.
+pub fn inspect(w: world.World) -> Report {
+    let r = Report {}
+    let wrong: u32 = 0
+    for v in w.map.verts { if !finite(v.x) || !finite(v.y) || !finite(v.z) { wrong += 1 } }
+    for v in w.map.lane_points { if !finite(v.x) || !finite(v.y) || !finite(v.z) || !finite(v.w) { wrong += 1 } }
+    r.lines.push("check: $wrong numbers that are not finite")
+    r.faults += wrong
+    let on: u32 = 0
+    let all: u32 = 0
+    let steep: u32 = 0
+    let blocked: u32 = 0
+    let where_: Vec<str> = []
+    let open: u32 = 0
+    let main_: u32 = 0
+    for i in 0..w.map.lanes.len() {
+        let l = w.map.lanes[i]
+        if l.flags & world.LANE_CLOSED != 0 { continue }
+        if l.flags & world.LANE_LINK == 0 {
+            open += 1
+            if l.flags & world.LANE_MAIN != 0 { main_ += 1 }
+        }
+        let hit = false
+        for k in l.first..l.first + l.count {
+            let p = w.map.lane_points[k.to_u64()]
+            all += 1
+            if drivable(w, math.Vec2 { x: p.x, y: p.z }) { on += 1 }
+            if k == l.first { continue }
+            let q = w.map.lane_points[(k - 1).to_u64()]
+            if std.f32.abs(p.y - q.y) > 0.16 + 0.17 * (p.w - q.w) {
+                steep += 1
+                if where_.len() < 12 { where_.push("  step ${tenth(q.y)} to ${tenth(p.y)} at ${tenth(p.x)}, ${tenth(p.z)} ${w.map.names[l.name.to_u64()]}") }
+            }
+            if world.ray(w, math.Vec3 { x: q.x, y: q.y + 0.7, z: q.z }, math.Vec3 { x: p.x, y: p.y + 0.7, z: p.z }).is_some() && !hit {
+                hit = true
+                blocked += 1
+                if where_.len() < 24 { where_.push("  wall on lane $i at ${tenth(p.x)}, ${tenth(p.z)} ${w.map.names[l.name.to_u64()]}") }
+            }
+        }
+    }
+    r.lines.push("check: ${tenth(on.to_f32() * 100.0 / all.to_f32())} % of $all open lane points on carriageway, $steep height steps, $blocked lanes through a wall or post")
+    for s in where_ { r.lines.push(s.clone()) }
+    r.lines.push("check: $main_ of $open open lanes reach each other")
+    let fed: Vec<bool> = Vec.filled(w.map.lanes.len(), false)
+    let short: u32 = 0
+    for l in w.map.lanes { if l.flags & world.LANE_CLOSED == 0 { for k in l.next..l.next + l.nexts { fed[w.map.nexts[k.to_u64()].to_u64()] = true } } }
+    let ends: Vec<str> = []
+    let loose: u32 = 0
+    for i in 0..w.map.lanes.len() {
+        let l = w.map.lanes[i]
+        if l.flags & (world.LANE_CLOSED | world.LANE_LINK) != 0 { continue }
+        if l.len < 9.0 { short += 1 }
+        let a = w.map.lane_points[l.first.to_u64()]
+        let b = w.map.lane_points[(l.first + l.count - 1).to_u64()]
+        let out = false
+        for k in l.next..l.next + l.nexts { if w.map.lanes[w.map.nexts[k.to_u64()].to_u64()].flags & world.LANE_CLOSED == 0 { out = true } }
+        if !out && !near_edge(math.Vec2 { x: b.x, y: b.z }) || !fed[i] && !near_edge(math.Vec2 { x: a.x, y: a.z }) {
+            loose += 1
+            if ends.len() < 30 { ends.push("  lane $i ${if out { "is never entered" } else { "leads nowhere" }}: ${tenth(a.x)}, ${tenth(a.z)} to ${tenth(b.x)}, ${tenth(b.z)} ${w.map.names[l.name.to_u64()]}") }
+        }
+    }
+    r.lines.push("check: $short open lanes under 9 m, $loose without a way in or out inside the map")
+    for s in ends { r.lines.push(s.clone()) }
+    if main_ * 10 < open * 7 { r.faults += 1 }
+    let hi = world.ground(w, 640.0, 565.0, 0.0).y
+    let lo = world.ground(w, 890.0, 815.0, 0.0).y
+    r.lines.push("check: Piazza Vittorio falls ${tenth(hi - lo)} m, from ${tenth(hi)} to ${tenth(lo)}")
+    if hi - lo < 6.5 || hi - lo > 7.9 { r.faults += 1 }
+    let trips: Vec<(str, math.Vec3, math.Vec3)> = [
+        ("Via Po to Gran Madre", math.Vec3 { x: 300.0, y: 0.0, z: 230.0 }, math.Vec3 { x: 1080.0, y: -14.0, z: 975.0 })
+        ("Gran Madre to Via Po", math.Vec3 { x: 1080.0, y: -14.0, z: 975.0 }, math.Vec3 { x: 300.0, y: 0.0, z: 230.0 })
+        ("Along Via Roma", math.Vec3 { x: -65.0, y: 0.0, z: 60.0 }, math.Vec3 { x: -335.0, y: 0.0, z: 590.0 })
+        ("Porta Nuova to Porta Palazzo", math.Vec3 { x: -480.0, y: 0.0, z: 870.0 }, math.Vec3 { x: 30.0, y: 0.0, z: -450.0 })
+        ("Valentino to Piazza Statuto", math.Vec3 { x: 400.0, y: 0.0, z: 1330.0 }, math.Vec3 { x: -1180.0, y: 0.0, z: -590.0 })
+    ]
+    for t in trips {
+        let out: Vec<u32> = []
+        let .Some(a) = world.lane_near(w, t.1, math.Vec3 {}) else { continue }
+        let .Some(b) = world.lane_near(w, t.2, math.Vec3 {}) else { continue }
+        world.route(w, a.lane, b.lane, mut out)
+        let len: f32 = 0.0
+        let said: str = ""
+        let last: u16 = 0
+        for i in out {
+            let l = w.map.lanes[i.to_u64()]
+            len += l.len
+            if l.name != last && l.name != 0 {
+                last = l.name
+                said = "$said > ${w.map.names[l.name.to_u64()]}"
+            }
+        }
+        r.lines.push("check: ${t.0}: ${out.len()} lanes, ${tenth(len)} m$said")
+        if out.is_empty() { r.faults += 1 }
+    }
+    r
+}
+
+/// Seconds for `n` rounds of one query at places along the lanes, and something that depends on every answer.
+pub fn many(w: world.World, which: u32, n: u32) -> f32 {
+    let sum: f32 = 0.0
+    let near: Vec<world.Wall> = Vec.with_capacity(4096)
+    for i in 0..n {
+        let p = w.map.lane_points[((i.to_u64() * 7919) % w.map.lane_points.len())]
+        let at = math.Vec3 { x: p.x, y: p.y + 1.0, z: p.z }
+        match which {
+            0 => { sum += world.ground(w, p.x + 1.3, p.z, p.y).y }
+            1 => {
+                near.clear()
+                world.walls(w, math.Aabb { min: math.Vec3 { x: p.x - 3.0, y: p.y, z: p.z - 3.0 }, max: math.Vec3 { x: p.x + 3.0, y: p.y + 2.0, z: p.z + 3.0 } }, mut near)
+                sum += near.len().to_f32()
+            }
+            2 => { sum += world.ray(w, at, math.Vec3 { x: p.x + 60.0, y: p.y + 8.0, z: p.z + 25.0 }) ?? 1.0 }
+            3 => { sum += world.sphere_sweep(w, at, math.Vec3 { x: p.x + 5.0, y: p.y + 2.0, z: p.z + 2.0 }, 0.3) }
+            4 => { sum += world.acoustics(w, at).height }
+            _ => { if world.lane_near(w, at, math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }) is .Some(l) { sum += l.s } }
+        }
+    }
+    sum
+}

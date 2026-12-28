@@ -1,0 +1,181 @@
+/// Save slots. `save_step` is the order of file operations that keeps a complete save on disk
+/// through a crash at any moment; `write_slot` carries them out. JSON inside, with a checksum.
+namespace rules
+
+pub const SAVE_VERSION: u32 = 1
+pub const SLOTS: u32 = 3
+/// Autosave this often, in ticks.
+pub const AUTOSAVE: u32 = 120 * 120
+
+@derive(Eq, Copy, Hash, Show)
+pub enum SaveStage { Idle, Write, Flush, FlushName, Backup, Place, FlushPlace, Done, Failed }
+
+/// The next operation after the current one succeeded or failed. Idle and Done start a new save.
+pub fn save_step(s: SaveStage, ok: bool) -> SaveStage {
+    if !ok { return .Failed }
+    match s {
+        .Idle => .Write
+        .Write => .Flush
+        .Flush => .FlushName
+        // The new save is whole and has a name on disk before anything old is touched.
+        .FlushName => .Backup
+        .Backup => .Place
+        .Place => .FlushPlace
+        .FlushPlace => .Done
+        .Done => .Write
+        .Failed => .Write
+    }
+}
+
+@derive(Eq, Copy)
+pub struct CarOwned { pub owned: bool = false, pub paint: u16 = 0, pub paints: u32 = 1 }
+
+/// Best result of a story mission or time trial: ticks (0 is never) and medal.
+@derive(Eq, Copy)
+pub struct Best { pub ticks: u32 = 0, pub medal: u8 = 0 }
+
+/// One player's progress.
+@derive(Eq)
+pub struct Save {
+    pub money: u32 = 0
+    pub car: u16 = 0
+    pub cars: [CarOwned; 4] = [CarOwned { owned: true }, CarOwned {}, CarOwned {}, CarOwned {}]
+    /// Bit `m - 1`: story mission `m` was won.
+    pub done: u32 = 0
+    pub best: [Best; 16] = [Best {}; 16]
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    /// Degrees, 0 faces north, clockwise.
+    pub heading: f32 = 0.0
+    pub day: u16 = 290
+    pub minute: f32 = 1000.0
+    pub metres: f64 = 0.0
+    pub played_s: u32 = 0
+    pub fares: u32 = 0
+    pub deliveries: u32 = 0
+    pub busts: u32 = 0
+    pub escapes: u32 = 0
+    /// Bit `i`: city place `i` was found.
+    pub places: u32 = 0
+    /// Counts up over all slots with every write, so the last one played is known.
+    pub written: u32 = 0
+}
+
+@overflow(wrap)
+priv fn checksum(bytes: [u8]) -> u32 {
+    let h: u32 = 0x811c_9dc5
+    for b in bytes { h = (h ^ b.to_u32()) * 0x0100_0193 }
+    h
+}
+
+pub fn Save.to_json(s: Save) -> str {
+    let o: str = "{\"money\":${s.money},\"car\":${s.car},\"cars\":["
+    for i in 0..4u64 {
+        let c = s.cars[i]
+        if i > 0 { o.push(",") }
+        o.push("{\"owned\":${c.owned},\"paint\":${c.paint},\"paints\":${c.paints}}")
+    }
+    o.push("],\"done\":${s.done},\"best\":[")
+    for i in 0..16u64 {
+        if i > 0 { o.push(",") }
+        o.push("[${s.best[i].ticks},${s.best[i].medal}]")
+    }
+    o.push("],\"x\":${s.x},\"z\":${s.z},\"heading\":${s.heading},\"day\":${s.day},\"minute\":${s.minute},\"metres\":${s.metres},\"played_s\":${s.played_s}")
+    o.push(",\"fares\":${s.fares},\"deliveries\":${s.deliveries},\"busts\":${s.busts},\"escapes\":${s.escapes},\"places\":${s.places},\"written\":${s.written}}")
+    "{\"v\":$SAVE_VERSION,\"sum\":${checksum(std.bytes.of_str(o).view_of())},\"save\":$o}\n"
+}
+
+/// The save in `text`, or `None` when it is torn, altered or from a later version.
+pub fn Save.from_json(text: [u8]) -> Option<Save> { try { read_save(text)? } catch { _ => .None } }
+
+priv fn read_save(text: [u8]) -> Option<Save> fails { std.json.Bad } {
+    let top = std.json.Cursor.new(text)
+    let body = top.field("save")?
+    let sum = top.field("sum")?.as_u64()?
+    if top.field("v")?.as_u64()? != SAVE_VERSION.to_u64() || checksum(body.raw()?).to_u64() != sum { return .None }
+    let s = Save {
+        money: body.field("money")?.as_u64()?.to_u32(), car: body.field("car")?.as_u64()?.to_u16(), done: body.field("done")?.as_u64()?.to_u32()
+        x: body.field("x")?.as_f64()?.to_f32(), z: body.field("z")?.as_f64()?.to_f32(), heading: body.field("heading")?.as_f64()?.to_f32()
+        day: body.field("day")?.as_u64()?.to_u16(), minute: body.field("minute")?.as_f64()?.to_f32(), metres: body.field("metres")?.as_f64()?
+        played_s: body.field("played_s")?.as_u64()?.to_u32(), fares: body.field("fares")?.as_u64()?.to_u32()
+        deliveries: body.field("deliveries")?.as_u64()?.to_u32(), busts: body.field("busts")?.as_u64()?.to_u32(), escapes: body.field("escapes")?.as_u64()?.to_u32()
+        places: body.field("places")?.as_u64()?.to_u32()
+    }
+    // Saves from before this field have none.
+    s.written = (try { body.field("written")?.as_u64()? } catch { _ => 0u64 }).to_u32()
+    let cars = body.field("cars")?
+    let best = body.field("best")?
+    for i in 0..4u64 {
+        let c = cars.index(i)?
+        s.cars[i] = CarOwned { owned: c.field("owned")?.as_bool()?, paint: c.field("paint")?.as_u64()?.to_u16(), paints: c.field("paints")?.as_u64()?.to_u32() }
+    }
+    for i in 0..16u64 {
+        let c = best.index(i)?
+        s.best[i] = Best { ticks: c.index(0)?.as_u64()?.to_u32(), medal: c.index(1)?.as_u64()?.to_u8() }
+    }
+    .Some(s)
+}
+
+test "a save from before `written` still loads" {
+    let s = Save { money: 77, places: 5, written: 9 }
+    let text = s.to_json()
+    let short = text.replace(",\"written\":9", "")
+    let body = short[(short.find("\"save\":") ?? 0) + 7..short.len() - 2].clone()
+    let old = "{\"v\":1,\"sum\":${checksum(std.bytes.of_str(body).view_of())},\"save\":$body}\n"
+    let .Some(q) = Save.from_json(std.bytes.of_str(old).view_of()) else { assert false; return }
+    assert q.money == 77 && q.places == 5 && q.written == 0
+}
+
+/// Where slot `slot` lives, without its ending.
+pub fn slot_path(dir: str, slot: u32) -> str { "$dir/slot${slot + 1}" }
+
+/// Write slot `slot` so that a crash leaves the old save or the new one, never neither. Creates `dir`.
+pub fn write_slot(dir: str, slot: u32, s: Save) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let base = slot_path(dir, slot)
+    let text = s.to_json()
+    let stage = save_step(.Idle, true)
+    while !(stage is .Done) {
+        run_stage(stage, dir, base, text)?
+        stage = save_step(stage, true)
+    }
+}
+
+priv fn run_stage(stage: SaveStage, dir: str, base: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match stage {
+        .Write => put_file("$base.tmp", .Truncate, std.bytes.of_str(text).view_of(), false)?
+        .Flush => put_file("$base.tmp", .ReadWrite, [], true)?
+        .FlushName | .FlushPlace => put_file(dir, .Read, [], true)?
+        .Backup => if std.sys.Fs.exists("$base.json")? { std.sys.Fs.rename("$base.json", "$base.bak")? }
+        .Place => std.sys.Fs.rename("$base.tmp", "$base.json")?
+        _ => {}
+    }
+}
+
+priv fn put_file(path: str, how: std.sys.OpenHow, bytes: [u8], flush: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, how)?
+    let bad: Option<std.sys.IoError> = try {
+        if bytes.len() > 0 { std.sys.Fs.write_all(fd, bytes)? }
+        if flush { std.sys.Fs.sync(fd, .Stable)? }
+        .None
+    } catch { e => .Some(e) }
+    std.sys.Fs.close(move fd)?
+    if bad is .Some(e) { fail e }
+}
+
+/// The newest whole save of a slot. The order matters: `.tmp` is only looked at when a crash hit
+/// between the two renames of a slot whose `.bak` is also gone.
+pub fn load_slot(dir: str, slot: u32) -> Option<Save> needs { std.sys.Fs } {
+    let base = slot_path(dir, slot)
+    for end in ["json", "bak", "tmp"] {
+        let got: Option<Save> = try { Save.from_json(std.sys.Fs.read("$base.$end")?) } catch { _ => .None }
+        if got.is_some() { return got }
+    }
+    .None
+}
+
+/// Forget a slot.
+pub fn erase_slot(dir: str, slot: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = slot_path(dir, slot)
+    for end in ["json", "bak", "tmp"] { if std.sys.Fs.exists("$base.$end")? { std.sys.Fs.remove("$base.$end")? } }
+}

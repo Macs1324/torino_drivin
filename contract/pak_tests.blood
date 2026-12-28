@@ -1,0 +1,54 @@
+namespace contract.pak
+
+const M: [u8; 4] = b"TEST"
+
+priv fn sample() -> Vec<u8> {
+    let w = Writer.new()
+    w.add(7, 4, [1, 2, 3, 4, 5, 6, 7, 8])
+    w.add(9, 1, [42])
+    Writer.finish(move w, M, 3, 5)
+}
+
+test "a written file reads back" {
+    let f = sample()
+    let t = open(f, M, 3)?
+    assert t.flags == 5 && t.sections.len() == 2
+    let a = t.section(f, 7, 4)?
+    assert a.len() == 8 && u32_at(a, 4) == 0x08070605
+    assert t.section(f, 9, 1)?[0] == 42
+    assert t.find(7).is_some() && t.find(8).is_none()
+    for s in t.sections { assert s.offset % 256 == 0 }
+}
+
+test "the wrong magic, version or element size is refused" {
+    let f = sample()
+    assert (try open(f, b"NOPE", 3)).is_err()
+    assert (try open(f, M, 4)).is_err()
+    let t = open(f, M, 3)?
+    assert (try t.section(f, 7, 8)).is_err()
+    assert (try t.section(f, 1, 1)).is_err()
+}
+
+/// Every byte that carries meaning must be covered: header fields, the table and section data.
+priv fn readable(f: [u8]) -> bool {
+    let t = open(f, M, 3) catch { Bad { .. } => return false }
+    let a = t.section(f, 7, 4) catch { Bad { .. } => return false }
+    let b = t.section(f, 9, 1) catch { Bad { .. } => return false }
+    a.len() == 8 && b.len() == 1
+}
+
+test "a flipped bit or a cut file never reads as valid" (_seed: u64, mut t: std.Tape) {
+    let f = sample()
+    assert readable(f)
+    let table = u64_at(f, 16)
+    // Header without flags and padding, first section, second section, table.
+    let spots: Vec<(u64, u64)> = [(0, 8), (12, 20), (256, 8), (512, 1), (table, 64)]
+    let s = spots[t.pick(spots.len())]
+    let at = s.0 + t.pick(s.1)
+    let bit: u8 = 1
+    f[at] = f[at] ^ (bit << t.pick(8).to_u8())
+    assert !readable(f)
+    let g = sample()
+    g.truncate(t.pick(g.len()))
+    assert !readable(g)
+}

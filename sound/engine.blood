@@ -1,0 +1,341 @@
+/// Engine synthesis: one pressure pulse per firing, through header, exhaust and muffler resonances.
+/// The player's engine runs at 96 kHz. All numbers in the presets are design values.
+namespace sound
+
+priv const FAST: f32 = 96000.0
+priv const TABLE: u64 = 2048
+priv const PIPE: u64 = 4096
+
+/// How one engine sounds. Lengths in metres; `fire` in turns of the 720 degree cycle.
+@derive(Copy)
+pub struct EngineSpec {
+    pub electric: bool = false
+    pub cylinders: u64 = 4
+    pub fire: [f32; 8] = [0.0; 8]
+    pub idle: f32 = 850.0
+    pub redline: f32 = 6500.0
+    pub header_a: f32 = 0.7
+    pub header_b: f32 = 0.7
+    pub exhaust: f32 = 3.6
+    pub pipe_gain: f32 = 0.6
+    pub muffler: f32 = 1400.0
+    pub open: f32 = 2600.0
+    pub body: f32 = 120.0
+    pub rasp: f32 = 0.3
+    pub drive: f32 = 1.6
+    pub uneven: f32 = 0.05
+    pub intake: f32 = 0.3
+    pub intake_hz: f32 = 380.0
+    pub spool_s: f32 = 0.0
+    pub crackle: f32 = 0.0
+    pub cut_s: f32 = 0.2
+    pub level: f32 = 1.0
+}
+
+/// Turbo four in a small hatchback: even firing, narrow pipe, clear turbo.
+priv const PULCE: EngineSpec = EngineSpec {
+    cylinders: 4, fire: [0.0, 0.25, 0.5, 0.75, 0.0, 0.0, 0.0, 0.0], idle: 850.0, redline: 6500.0, header_a: 0.62, header_b: 0.71
+    exhaust: 3.9, pipe_gain: 0.62, muffler: 900.0, open: 3200.0, body: 150.0, rasp: 0.22, drive: 1.5, uneven: 0.05, intake: 0.42
+    intake_hz: 420.0, spool_s: 0.8, crackle: 0.25, cut_s: 0.22, level: 1.0
+}
+
+/// Twin-turbo V6: three beats per turn from two banks with unequal pipes, deep and smooth.
+priv const MONVISO: EngineSpec = EngineSpec {
+    cylinders: 6, fire: [0.0, 0.16666667, 0.33333333, 0.5, 0.66666667, 0.83333333, 0.0, 0.0], idle: 800.0, redline: 7200.0, header_a: 0.80
+    header_b: 1.05, exhaust: 3.3, pipe_gain: 0.66, muffler: 1000.0, open: 4000.0, body: 95.0, rasp: 0.35, drive: 1.9, uneven: 0.09
+    intake: 0.30, intake_hz: 310.0, spool_s: 0.6, crackle: 0.7, cut_s: 0.12, level: 1.08
+}
+
+/// Flat-plane V8: two even fours half a beat apart, short pipes, bright and hard.
+priv const SANGONE: EngineSpec = EngineSpec {
+    cylinders: 8, fire: [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875], idle: 950.0, redline: 8500.0, header_a: 0.52, header_b: 0.60
+    exhaust: 2.1, pipe_gain: 0.55, muffler: 1700.0, open: 7600.0, body: 180.0, rasp: 0.55, drive: 2.4, uneven: 0.12, intake: 0.55
+    intake_hz: 560.0, spool_s: 0.0, crackle: 1.0, cut_s: 0.07, level: 1.1
+}
+
+priv const STURA: EngineSpec = EngineSpec { electric: true, cylinders: 0, idle: 0.0, redline: 16500.0, level: 1.0 }
+
+/// Models follow the vehicle table: 0 Pulce S, 1 Monviso GT, 2 Sangone 8, 3 Stura e-Quadro, 4 police e-Quadro.
+pub fn engine_spec(model: u16) -> EngineSpec {
+    match model {
+        0 => PULCE
+        1 => MONVISO
+        2 => SANGONE
+        3 => STURA
+        4 => STURA
+        _ => PULCE
+    }
+}
+
+/// Exhaust pressure over one cycle of one cylinder: a fast rise, then a decaying ripple.
+priv fn pulse_shape(p: f32, rise: f32, fall: f32, a: [f32; 4], warp: f32) -> f32 {
+    let q = std.f32.pow(p, warp)
+    let s: f32 = 0.0
+    for k in 0..4u64 { s += a[k] * std.f32.sin(6.2831853 * (k + 1).to_f32() * q) }
+    (1.0 - std.f32.exp(-rise * p)) * std.f32.exp(-fall * p) * s
+}
+
+/// The player's engine and gearbox. `block` fills `out` (exhaust) and `front` (intake, turbo, mechanics).
+pub struct Engine {
+    spec: EngineSpec
+    model: u16
+    rng: Rng
+    phase: f32
+    rpm1: f32
+    rpm: f32
+    load1: f32
+    load: f32
+    want_rpm: f32
+    want_load: f32
+    throttle: f32
+    prev_throttle: f32
+    gear: i8
+    cut: f32
+    bark: f32
+    heat: f32
+    last: [f32; 8]
+    amp: [f32; 8]
+    fixed: [f32; 8]
+    pop: [f32; 8]
+    pop_lp: Lp
+    wander: Lp
+    table: Vec<f32>
+    pipe_a: Vec<f32>
+    pipe_b: Vec<f32>
+    pipe: Vec<f32>
+    head: u64
+    loop_a: Lp
+    loop_b: Lp
+    loop_p: Lp
+    box1: Svf
+    box2: Svf
+    tone: Svf
+    tone2: Svf
+    down1: Svf
+    rumble_cut: Svf
+    down2: Svf
+    dc: f32
+    dc_x: f32
+    air: Svf
+    air2: Svf
+    tick_bp: Svf
+    boost: f32
+    whistle: f32
+    dump: f32
+    dump_bp: Svf
+    whine: [f32; 4]
+    ev_bp: Svf
+    fade: Ramp
+}
+
+pub fn Engine.new() -> Engine {
+    let e = Engine {
+        spec: PULCE, model: 65535, rng: seeded(11), phase: 0.0, rpm1: 850.0, rpm: 850.0, load1: 0.1, load: 0.1, want_rpm: 850.0, want_load: 0.1
+        throttle: 0.0, prev_throttle: 0.0, gear: 0, cut: 0.0, bark: 0.0, heat: 0.0, last: [0.0; 8], amp: [1.0; 8], fixed: [1.0; 8], pop: [0.0; 8]
+        pop_lp: Lp { a: 0.35 }, wander: Lp { a: 0.045 }, table: zeros(TABLE + 2), pipe_a: zeros(PIPE), pipe_b: zeros(PIPE), pipe: zeros(PIPE), head: 0
+        loop_a: Lp { a: 0.45 }, loop_b: Lp { a: 0.45 }, loop_p: Lp { a: 0.25 }, box1: Svf {}, box2: Svf {}, tone: Svf {}, tone2: Svf {}
+        rumble_cut: svf(46.0, 0.7), down1: Svf {}, down2: Svf {}, dc: 0.0, dc_x: 0.0, air: Svf {}, air2: Svf {}, tick_bp: svf(3200.0, 0.8), boost: 0.0, whistle: 0.0, dump: 0.0
+        dump_bp: svf(2600.0, 0.8), whine: [0.0; 4], ev_bp: svf(7200.0, 3.0), fade: Ramp {}
+    }
+    e.down1.tune(17000.0, 0.54, FAST)
+    e.down2.tune(17000.0, 1.31, FAST)
+    e.pick(0)
+    e
+}
+
+/// Switches to another car. The pulse table is rebuilt in place.
+pub fn Engine.pick(mut e: Engine, model: u16) {
+    if e.model == model { return }
+    e.model = model
+    e.spec = engine_spec(model)
+    let s = e.spec
+    let parts: [f32; 4] = [1.0, 0.45 + 0.3 * s.rasp, 0.15 + 0.6 * s.rasp, 0.05 + 0.7 * s.rasp]
+    let top: f32 = 0.001
+    for i in 0..TABLE + 1 {
+        let p = i.to_f32() / TABLE.to_f32()
+        let edge = 1.0 - ramp01(p, 0.85, 1.0)
+        let v = pulse_shape(p, 160.0 + 260.0 * s.rasp, 9.0, parts, 0.62) * edge
+        e.table[i] = v
+        top = std.f32.max(top, v.abs())
+    }
+    for v in mut e.table { v = v / top }
+    let r = seeded(model.to_u32() + 5)
+    for i in 0..8u64 { e.fixed[i] = 1.0 + s.uneven * r.next() }
+    e.rpm1 = s.idle
+    e.rpm = s.idle
+    e.want_rpm = s.idle
+    e.boost = 0.0
+    e.dump = 0.0
+    e.box1.tune(s.body, 1.6, FAST)
+    e.box2.tune(s.body * 2.7, 1.4, FAST)
+    e.air.tune(s.intake_hz, 1.8, FAST)
+    e.air2.tune(s.intake_hz * 2.35, 2.2, FAST)
+}
+
+/// Takes the car's state once per block.
+pub fn Engine.control(mut e: Engine, v: contract.VehicleView) {
+    let s = e.spec
+    let shifted = v.gear != e.gear
+    if shifted && !s.electric {
+        // The ignition cut on the way up; a blip of the throttle on the way down.
+        if v.gear > e.gear && e.gear > 0 {
+            e.cut = s.cut_s
+            if e.throttle > 0.5 { e.bark = s.crackle }
+        } else if v.gear > 0 && v.gear < e.gear { e.bark = 0.4 * s.crackle }
+    }
+    e.gear = v.gear
+    e.cut = std.f32.max(0.0, e.cut - BLOCK_S)
+    e.bark *= 0.955
+    e.throttle += (unit(v.throttle) - e.throttle) * 0.35
+    let rpm = if std.f32.is_finite(v.rpm) { clamp(v.rpm.abs(), 0.0, s.redline * 1.1) } else { s.idle }
+    if s.electric {
+        e.want_rpm = rpm
+        e.want_load = clamp(std.f32.max(v.torque.abs() / 640.0, unit(v.throttle)), 0.0, 1.0)
+        return
+    }
+    let near_idle = 1.0 - ramp01(rpm, s.idle * 1.1, s.idle * 1.8)
+    let sway = e.wander.step(e.rng.next()) * 90.0 * near_idle
+    e.want_rpm = std.f32.max(rpm, s.idle * 0.7) + sway
+    // Even with the throttle shut the engine pumps air, more so at speed.
+    let pull = std.f32.max(unit(v.throttle), 0.08 + 0.12 * near_idle + 0.06 * rpm / s.redline)
+    e.want_load = if e.cut > 0.0 { 0.06 } else { std.f32.pow(pull, 0.7) }
+    // Fuel left in a hot pipe is what pops after a lift.
+    e.heat += (e.throttle * ramp01(rpm, s.redline * 0.35, s.redline * 0.7) - e.heat) * 0.012
+    if s.spool_s > 0.0 {
+        let want = e.throttle * ramp01(rpm, s.idle * 1.5, s.redline * 0.55)
+        let tau = if want > e.boost { s.spool_s } else { 0.35 }
+        if e.prev_throttle - e.throttle > 0.05 && e.boost > 0.45 && e.dump < 0.1 { e.dump = e.boost }
+        e.boost += (want - e.boost) * BLOCK_S / tau
+    }
+    e.prev_throttle += (e.throttle - e.prev_throttle) * 0.12
+    e.dump *= 0.976
+    let open = std.f32.max(e.load, e.bark)
+    let hz = mix2(s.muffler, s.open, open * (0.45 + 0.55 * rpm / s.redline))
+    e.tone.tune(hz, 0.8, FAST)
+    e.tone2.tune(hz * 1.9, 0.6, FAST)
+}
+
+/// Renders one block: `tail` leaves the exhaust, `front` the bonnet.
+pub fn Engine.block(mut e: Engine, mut tail: Vec<f32>, mut front: Vec<f32>) {
+    if e.spec.electric { e.motor(mut tail, mut front) } else { e.burn(mut tail, mut front) }
+    if e.head > 1000000000 { e.head = e.head % PIPE + PIPE }
+}
+
+priv fn Engine.burn(mut e: Engine, mut tail: Vec<f32>, mut front: Vec<f32>) {
+    let s = e.spec
+    let n = s.cylinders
+    let sound_speed: f32 = 500.0
+    let len_a = 2.0 * s.header_a / sound_speed * FAST
+    let len_b = 2.0 * s.header_b / sound_speed * FAST
+    let len_p = 2.0 * s.exhaust / sound_speed * FAST
+    let g = 1.0 - audio.fast_exp2(-1.0 / (0.007 * FAST))
+    let lift = (1.0 - ramp01(e.throttle, 0.02, 0.12)) * ramp01(e.rpm, s.redline * 0.32, s.redline * 0.5)
+    let pop_odds = s.crackle * lift * e.heat * 0.16
+    let speed_gain = 0.35 + 0.65 * std.f32.sqrt(unit(e.rpm / s.redline))
+    // Pulses get shorter against the cycle as the engine slows, as gas flow takes its own time.
+    let squeeze = std.f32.sqrt(clamp(3200.0 / std.f32.max(e.rpm, 300.0), 0.5, 5.0)) * TABLE.to_f32()
+    let tick_gain = 0.02 + 0.03 * unit(e.rpm / s.redline)
+    let whistle_hz = 1900.0 + 7600.0 * std.f32.sqrt(unit(e.boost))
+    for i in 0..BLOCK {
+        let sum: f32 = 0.0
+        let intake: f32 = 0.0
+        let ticks: f32 = 0.0
+        for _ in 0..2 {
+            e.rpm1 += (e.want_rpm - e.rpm1) * g
+            e.rpm += (e.rpm1 - e.rpm) * g
+            e.load1 += (e.want_load - e.load1) * g
+            e.load += (e.load1 - e.load) * g
+            e.phase = wrap(e.phase + e.rpm / (120.0 * FAST))
+            let bank_a: f32 = 0.0
+            let bank_b: f32 = 0.0
+            let hiss: f32 = 0.0
+            let suck: f32 = 0.0
+            let noise = e.rng.next()
+            for c in 0..n {
+                let d = e.phase - s.fire[c]
+                let p = if d < 0.0 { d + 1.0 } else { d }
+                if p < e.last[c] {
+                    // A new firing: its strength varies, and on a lift some charges burn in the pipe.
+                    e.amp[c] = e.fixed[c] * (1.0 + 0.05 * e.rng.next())
+                    if e.rng.unit() < pop_odds { e.pop[c] = 1.0 + 2.2 * e.rng.unit() }
+                }
+                e.last[c] = p
+                let at = p * squeeze
+                if at < 2047.0 {
+                    let k = at.to_u64()
+                    let v0 = e.table[k]
+                    let v = (v0 + (e.table[k + 1] - v0) * (at - k.to_f32())) * e.amp[c]
+                    let w = 1.0 - at / 2048.0
+                    let w2 = w * w
+                    let x = v * (e.load + e.bark) + w2 * w2 * noise * (0.05 + 0.32 * e.load * s.rasp + e.pop[c])
+                    if c & 1 == 0 { bank_a += x } else { bank_b += x }
+                    e.pop[c] *= 0.9985
+                    hiss += w2 * w2
+                }
+                // The inlet valve of this cylinder opens half a cycle before the exhaust pulse.
+                let q = if p < 0.5 { p + 0.5 } else { p - 0.5 }
+                if q < 0.25 { suck += sin1(q * 2.0) }
+            }
+            let ia = e.head
+            let ra = tap(e.pipe_a.view_of(), ia, len_a)
+            let rb = tap(e.pipe_b.view_of(), ia, len_b)
+            let xa = bank_a - 0.55 * e.loop_a.step(ra)
+            let xb = bank_b - 0.55 * e.loop_b.step(rb)
+            let slot = ia & (PIPE - 1)
+            e.pipe_a[slot] = xa
+            e.pipe_b[slot] = xb
+            let joined = xa + 0.92 * xb
+            let rp = tap(e.pipe.view_of(), ia, len_p)
+            let y = joined * 0.5 - s.pipe_gain * e.loop_p.step(rp)
+            e.pipe[slot] = y
+            e.head = ia + 1
+            let boxed = y + 0.9 * e.box1.band(y) + 0.5 * e.box2.band(y)
+            let out = soft(e.tone2.low(e.tone.low(boxed)) * s.drive)
+            // The open end radiates change of flow: a slope of 6 dB per octave below about 60 Hz.
+            e.dc = 0.9962 * (e.dc + out - e.dc_x)
+            e.dc_x = out
+            e.down1.step(e.dc)
+            e.down2.step(e.down1.lp)
+            sum = e.down2.lp
+            let air = suck * (0.6 + 0.5 * noise)
+            intake = e.air.band(air) + 0.5 * e.air2.band(air)
+            ticks = hiss
+        }
+        let mech = e.tick_bp.band(e.rng.next()) * (0.35 + ticks) * tick_gain
+        e.whistle = wrap(e.whistle + whistle_hz / RATE)
+        let turbo = e.boost * e.boost * (0.030 * sin1(e.whistle) + 0.05 * e.dump_bp.high(e.rng.next()) * 0.35)
+        let dump = e.dump * e.dump_bp.band(e.rng.next()) * 0.5
+        tail[i] = e.rumble_cut.high(sum) * speed_gain * s.level
+        front[i] = (intake * s.intake * e.load * std.f32.sqrt(e.load) + mech + turbo + dump) * s.level
+    }
+}
+
+/// Electric drive: motor orders, inverter band and a low hum at walking pace.
+priv fn Engine.motor(mut e: Engine, mut tail: Vec<f32>, mut front: Vec<f32>) {
+    let g = 1.0 - audio.fast_exp2(-1.0 / (0.007 * RATE))
+    let orders: [f32; 4] = [4.0, 8.0, 24.0, 9.7]
+    let speed = e.rpm / e.spec.redline
+    let slow = 1.0 - ramp01(e.rpm, 1500.0, 3600.0)
+    let moving = ramp01(e.rpm, 20.0, 400.0)
+    let levels: [f32; 4] = [0.055, 0.07 * (1.0 - 0.6 * speed), 0.035, 0.03]
+    let hum_hz = 110.0 + 160.0 * speed
+    for i in 0..BLOCK {
+        e.rpm1 += (e.want_rpm - e.rpm1) * g
+        e.rpm += (e.rpm1 - e.rpm) * g
+        e.load1 += (e.want_load - e.load1) * g
+        e.load += (e.load1 - e.load) * g
+        let turn = e.rpm / (60.0 * RATE)
+        let y: f32 = 0.0
+        for k in 0..4u64 {
+            let inc = turn * orders[k]
+            e.whine[k] = wrap(e.whine[k] + inc)
+            // Fade each order out before it folds over.
+            y += sin1(e.whine[k]) * levels[k] * (1.0 - ramp01(inc, 0.2, 0.34))
+        }
+        let band = e.ev_bp.band(e.rng.next()) * 0.07
+        e.phase = wrap(e.phase + hum_hz / RATE)
+        let hum = (sin1(e.phase) + 0.5 * sin1(audio.wrap01(e.phase * 2.0)) + 0.3 * sin1(audio.wrap01(e.phase * 3.0))) * 0.07 * slow
+        front[i] = ((y + band) * (0.12 + 0.88 * e.load) + hum) * moving
+        tail[i] = 0.35 * front[i]
+    }
+}

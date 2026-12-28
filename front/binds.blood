@@ -1,0 +1,190 @@
+/// Actions and the keys and pad buttons that trigger them.
+namespace front
+
+pub const ACT_GAS: u8 = 0
+pub const ACT_BRAKE: u8 = 1
+pub const ACT_LEFT: u8 = 2
+pub const ACT_RIGHT: u8 = 3
+pub const ACT_HANDBRAKE: u8 = 4
+pub const ACT_UP: u8 = 5
+pub const ACT_DOWN: u8 = 6
+pub const ACT_BACKLOOK: u8 = 7
+pub const ACT_CAMERA: u8 = 8
+pub const ACT_HORN: u8 = 9
+pub const ACT_LIGHTS: u8 = 10
+pub const ACT_IND_L: u8 = 11
+pub const ACT_IND_R: u8 = 12
+pub const ACT_USE: u8 = 13
+pub const ACT_MAP: u8 = 14
+pub const ACT_PAUSE: u8 = 15
+pub const ACT_RADIO_PREV: u8 = 16
+pub const ACT_RADIO_NEXT: u8 = 17
+pub const ACT_PHOTO: u8 = 18
+pub const ACT_RESET: u8 = 19
+/// The names S_ACT_GAS.. are in this order.
+pub const ACTS: u8 = 20
+
+pub const DEV_KEYS: u8 = 0
+pub const DEV_PAD: u8 = 1
+
+/// Pad inputs: SDL gamepad buttons 0 to 14, then the triggers and the four ways of the left stick.
+pub const PAD_SOUTH: u16 = 0
+pub const PAD_EAST: u16 = 1
+pub const PAD_WEST: u16 = 2
+pub const PAD_NORTH: u16 = 3
+pub const PAD_VIEW: u16 = 4
+pub const PAD_MENU: u16 = 6
+pub const PAD_LS: u16 = 7
+pub const PAD_RS: u16 = 8
+pub const PAD_LB: u16 = 9
+pub const PAD_RB: u16 = 10
+pub const PAD_UP: u16 = 11
+pub const PAD_DOWN: u16 = 12
+pub const PAD_LEFT: u16 = 13
+pub const PAD_RIGHT: u16 = 14
+pub const PAD_LT: u16 = 32
+pub const PAD_RT: u16 = 33
+pub const STICK_LEFT: u16 = 34
+pub const STICK_RIGHT: u16 = 35
+pub const STICK_UP: u16 = 36
+pub const STICK_DOWN: u16 = 37
+pub const UNBOUND: u16 = 0xFFFF
+
+// Keys are SDL scancodes, which name a place on the keyboard. Mouse buttons start at 600.
+const KEY_MOUSE_LEFT: u16 = 601
+const KEY_ESC: u16 = 41
+const KEY_DELETE: u16 = 76
+
+const KEYS: [u16; 20] = [26, 22, 4, 7, 44, 8, 20, 6, 25, 11, 15, 29, 27, 9, 16, 41, 54, 55, 19, 21]
+const PADS: [u16; 20] = [
+    PAD_RT, PAD_LT, STICK_LEFT, STICK_RIGHT, PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_RS, PAD_RB, PAD_LS, PAD_UP, UNBOUND, UNBOUND, PAD_NORTH, PAD_VIEW, PAD_MENU
+    PAD_LEFT, PAD_RIGHT, PAD_DOWN, PAD_LB
+]
+
+@derive(Copy)
+pub struct Binds { priv keys: [u16; 20] = KEYS, priv pads: [u16; 20] = PADS }
+
+pub fn Binds.get(b: Binds, act: u8, dev: u8) -> u16 { if dev == DEV_PAD { b.pads[act.to_u64()] } else { b.keys[act.to_u64()] } }
+
+pub fn Binds.new() -> Binds { Binds {} }
+
+/// The other action that uses `code`, if any.
+pub fn Binds.clash(b: Binds, act: u8, dev: u8, code: u16) -> Option<u8> {
+    if code == UNBOUND { return .None }
+    for i in 0..ACTS { if i != act && b.get(i, dev) == code { return .Some(i) } }
+    .None
+}
+
+/// Bind `act` to `code`. An action that used it gets the old input of `act`, so no two ever share one.
+pub fn Binds.set(mut b: Binds, act: u8, dev: u8, code: u16) {
+    let old = b.get(act, dev)
+    if b.clash(act, dev, code) is .Some(other) { put_bind(mut b, other, dev, old) }
+    put_bind(mut b, act, dev, code)
+}
+
+priv fn put_bind(mut b: Binds, act: u8, dev: u8, code: u16) { if dev == DEV_PAD { b.pads[act.to_u64()] = code } else { b.keys[act.to_u64()] = code } }
+
+pub fn Binds.reset(mut b: Binds) { b = Binds {} }
+
+/// Pause must stay reachable, and the stick is always steering.
+pub fn may_bind(act: u8, dev: u8, code: u16) -> bool {
+    if code == UNBOUND { return act != ACT_PAUSE }
+    if dev == DEV_KEYS { return code != KEY_ESC || act == ACT_PAUSE }
+    code < 15 || code == PAD_LT || code == PAD_RT
+}
+
+/// Steering on the pad is the stick itself.
+pub fn is_fixed(act: u8, dev: u8) -> bool { dev == DEV_PAD && (act == ACT_LEFT || act == ACT_RIGHT) }
+
+pub fn Binds.save(b: Binds, mut out: std.bytes.Bytes) {
+    for i in 0..ACTS.to_u64() {
+        out.push_str("bind ")
+        out.push_u64(i)
+        out.push_byte(' ')
+        out.push_u64(b.keys[i].to_u64())
+        out.push_byte(' ')
+        out.push_u64(b.pads[i].to_u64())
+        out.push_byte('\n')
+    }
+}
+
+/// Defaults overlaid with the "bind" lines of a settings file. Lines that would break a rule are skipped.
+pub fn Binds.read(text: str) -> Binds {
+    let b = Binds {}
+    for line in text.lines() {
+        let part = line.split(" ")
+        if part.len() != 4 || part[0] != "bind" { continue }
+        let act = std.num.parse_u64(part[1]) ?? 99
+        if act >= ACTS.to_u64() { continue }
+        for dev in 0..2u8 {
+            let code = (std.num.parse_u64(part[2 + dev.to_u64()]) ?? 99999)
+            if code <= 0xFFFF && !is_fixed(act.to_u8(), dev) && may_bind(act.to_u8(), dev, code.to_u16()) { put_bind(mut b, act.to_u8(), dev, code.to_u16()) }
+        }
+    }
+    b
+}
+
+/// Write the face of a key: a letter, a digit, a mark or a word from the string table.
+pub fn push_key(p: Pack, lang: u8, mut out: std.bytes.Bytes, code: u16) {
+    let a: u8 = 'A'
+    let one: u8 = '1'
+    if code >= 4 && code <= 29 {
+        out.push_byte(a + (code - 4).to_u8())
+        return
+    }
+    if code >= 30 && code <= 38 {
+        out.push_byte(one + (code - 30).to_u8())
+        return
+    }
+    if code >= 58 && code <= 69 {
+        out.push_byte('F')
+        out.push_u64((code - 57).to_u64())
+        return
+    }
+    if code > 600 && code < 616 {
+        out.push_bytes(p.string(S_KEY_MOUSE, lang))
+        out.push_byte(' ')
+        out.push_u64((code - 600).to_u64())
+        return
+    }
+    let word: u16 = match code {
+        40 | 88 => S_KEY_ENTER
+        42 => S_KEY_BACKSP
+        43 => S_KEY_TAB
+        44 => S_KEY_SPACE
+        76 => S_KEY_DEL
+        224 | 228 => S_KEY_CTRL
+        225 | 229 => S_KEY_SHIFT
+        226 | 230 => S_KEY_ALT
+        _ => 0
+    }
+    if word != 0 {
+        out.push_bytes(p.string(word, lang))
+        return
+    }
+    let mark = match code {
+        39 => "0"
+        41 => "Esc"
+        45 => "-"
+        46 => "="
+        47 => "["
+        48 => "]"
+        49 => "\\"
+        51 => ";"
+        52 => "'"
+        53 => "`"
+        54 => ","
+        55 => "."
+        56 => "/"
+        79 => "→"
+        80 => "←"
+        81 => "↓"
+        82 => "↑"
+        UNBOUND => "–"
+        _ => ""
+    }
+    if mark.len() > 0 { out.push_str(mark) } else {
+        out.push_byte('#')
+        out.push_u64(code.to_u64())
+    }
+}

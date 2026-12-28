@@ -1,0 +1,29 @@
+namespace cook.city
+
+test "a plane passes through filling, softening and the spline unchanged" {
+    let cols: u32 = 24
+    let rows: u32 = 20
+    let v: Vec<f32> = []
+    let w: Vec<f32> = []
+    for r in 0..rows { for c in 0..cols {
+        v.push(c.to_f32() * 0.1 + r.to_f32() * 0.2)
+        w.push(1.0)
+    } }
+    let t = Field { x: 0.0, z: 0.0, cols, rows, h: soften(fill_holes(v, w, cols, rows), cols, rows) }
+    // Cell centres are at half steps: value there is c * 0.1 + r * 0.2.
+    assert std.f32.abs(t.at(52.5, 42.5) - 2.6) < 1.0e-4
+    assert std.f32.abs(t.at(55.0, 42.5) - 2.65) < 1.0e-4
+}
+
+test "holes are filled from their surroundings, known cells stay" {
+    let v: Vec<f32> = Vec.filled(256, 0.0)
+    let w: Vec<f32> = Vec.filled(256, 0.0)
+    for r in 0..16u64 { for c in 0..16u64 { if c < 5 || c > 10 {
+        v[r * 16 + c] = if c < 5 { 1.0 } else { 3.0 }
+        w[r * 16 + c] = 1.0
+    } } }
+    let out = fill_holes(v, w, 16, 16)
+    assert out[8 * 16 + 2] == 1.0 && out[8 * 16 + 13] == 3.0
+    for x in out { assert x >= 1.0 && x <= 3.0 }
+    assert out[8 * 16 + 5] < 2.0 && out[8 * 16 + 10] > 2.0
+}

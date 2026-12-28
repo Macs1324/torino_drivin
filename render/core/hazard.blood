@@ -1,0 +1,256 @@
+/// An oracle for command streams, written from the Vulkan rules and not from the builder. It replays a stream against the
+/// accesses the passes declared and reports everything that is not ordered or is in the wrong layout.
+namespace render.core
+
+@derive(Eq, Copy, Show)
+pub enum Fault {
+    /// The image is in another layout than the access or the barrier says.
+    Layout
+    /// An earlier write is not made visible to this access.
+    ReadAfterWrite
+    WriteAfterWrite
+    WriteAfterRead
+    /// Work of the other queue that no wait orders.
+    NoWait
+    /// Two copies of one scope write the same bytes.
+    Overlap
+    /// This checker only knows barriers for whole resources.
+    Partial
+}
+
+@derive(Eq, Copy, Show)
+pub struct Hazard { pub cmd: u32, pub kind: u32, pub slot: u32, pub fault: Fault, pub state: u32, pub earlier: u32 }
+
+/// `seen` holds one bit a state: who is ordered after this access by barriers.
+@derive(Copy)
+struct Access { state: u32, queue: u32, batch: u32, seen: u32 }
+
+struct Track { kind: u32, slot: u32, layout: u32, write: Option<Access>, reads: Vec<Access> }
+
+@derive(Copy)
+struct Span { slot: u64, from: u64, to: u64 }
+
+pub struct Oracle {
+    priv tracks: Vec<Track>
+    priv index: Map<u32, u64>
+    priv batch_queue: Vec<u32>
+    /// Bit b of element a: batch a waits, directly or not, for batch b.
+    priv waits: Vec<u64>
+    priv spans: Vec<Span>
+    pub found: Vec<Hazard>
+}
+
+pub fn Oracle.new() -> Oracle { Oracle { tracks: [], index: Map.new(), batch_queue: [], waits: [], spans: [], found: [] } }
+
+priv fn bit(s: u32) -> u32 { 1u32 << s }
+
+/// The states whose stages and accesses are all inside those of `s`.
+priv fn covers(s: u32) -> u32 {
+    let sampled = bit(gpuabi.STATE_SAMPLED_CS) | bit(gpuabi.STATE_SAMPLED_GFX)
+    if s == gpuabi.STATE_NONE { return 0xffff_ffff }
+    if s == gpuabi.STATE_STORAGE_RW { return bit(gpuabi.STATE_STORAGE_R) | bit(gpuabi.STATE_STORAGE_W) | bit(s) }
+    if s == gpuabi.STATE_DEPTH_R { return sampled | bit(s) }
+    if s == gpuabi.STATE_XFER_SRC || s == gpuabi.STATE_PRESENT { return bit(gpuabi.STATE_XFER_SRC) | bit(gpuabi.STATE_PRESENT) }
+    bit(s)
+}
+
+priv fn layout_of(s: u32) -> u32 {
+    if s == gpuabi.STATE_PRESENT { return gpuabi.STATE_XFER_SRC }
+    if s == gpuabi.STATE_SAMPLED_GFX || s == gpuabi.STATE_DEPTH_R { return gpuabi.STATE_SAMPLED_CS }
+    if s == gpuabi.STATE_STORAGE_R || s == gpuabi.STATE_STORAGE_W { return gpuabi.STATE_STORAGE_RW }
+    s
+}
+
+priv fn writes(s: u32) -> bool {
+    let all = bit(gpuabi.STATE_XFER_DST) | bit(gpuabi.STATE_STORAGE_W) | bit(gpuabi.STATE_STORAGE_RW) | bit(gpuabi.STATE_COLOR) | bit(gpuabi.STATE_DEPTH_RW) | bit(gpuabi.STATE_ACCEL_BUILD)
+    all & bit(s) != 0
+}
+
+priv fn track(mut o: Oracle, kind: u32, slot: u32) -> u64 {
+    let key = kind << 24 | slot
+    if o.index.lookup(key) is .Some(i) { return i }
+    let i = o.tracks.len()
+    o.tracks.push(Track { kind, slot, layout: gpuabi.STATE_NONE, write: .None, reads: [] })
+    o.index.insert(key, i)
+    i
+}
+
+/// Whether `a` is finished and visible for batch `now` using `state`. Batch 0 is the frame before.
+priv fn ordered(o: Oracle, a: Access, now: u32, state: u32) -> bool {
+    if a.queue == o.batch_queue[now.to_u64()] { return a.seen & bit(state) != 0 }
+    a.batch == 0 || o.waits[now.to_u64()] >> a.batch.to_u64() & 1 == 1
+}
+
+priv fn fault_of(o: Oracle, a: Access, now: u32, same: Fault) -> Fault { if a.queue == o.batch_queue[now.to_u64()] { same } else { .NoWait } }
+
+priv fn access(mut o: Oracle, cmd: u32, now: u32, kind: u32, slot: u32, state: u32) {
+    let i = track(mut o, kind, slot)
+    let queue = o.batch_queue[now.to_u64()]
+    let bad: Vec<Hazard> = []
+    let t = o.tracks[i].clone()
+    let is_write = writes(state)
+    if kind == gpuabi.KIND_IMAGE && layout_of(t.layout) != layout_of(state) { bad.push(Hazard { cmd, kind, slot, fault: .Layout, state, earlier: t.layout }) }
+    if t.write is .Some(w) && !ordered(o, w, now, state) {
+        bad.push(Hazard { cmd, kind, slot, fault: fault_of(o, w, now, if is_write { .WriteAfterWrite } else { .ReadAfterWrite }), state, earlier: w.state })
+    }
+    if is_write {
+        for r in t.reads { if !ordered(o, r, now, state) { bad.push(Hazard { cmd, kind, slot, fault: fault_of(o, r, now, .WriteAfterRead), state, earlier: r.state }) } }
+        o.tracks[i].write = .Some(Access { state, queue, batch: now, seen: 0 })
+        o.tracks[i].reads = []
+    } else {
+        o.tracks[i].reads.push(Access { state, queue, batch: now, seen: 0 })
+    }
+    o.found.append_move(move bad)
+}
+
+/// What a barrier does to one earlier access: later users in `after` are ordered behind it, if `before` reaches it.
+priv fn extend(o: Oracle, a: Access, now: u32, before: u32, after: u32) -> Option<Access> {
+    let queue = o.batch_queue[now.to_u64()]
+    if a.queue != queue {
+        if a.batch != 0 && o.waits[now.to_u64()] >> a.batch.to_u64() & 1 == 0 { return .None }
+        // A semaphore makes everything visible; from here on this queue orders it.
+        return .Some(Access { queue, seen: covers(after), ..a })
+    }
+    // Direct, or chained through a state that already waits for the access.
+    if covers(before) & (bit(a.state) | a.seen) == 0 { return .None }
+    .Some(Access { seen: a.seen | covers(after), ..a })
+}
+
+priv fn barrier(mut o: Oracle, cmd: u32, now: u32, b: gpuabi.GpuBarrier) {
+    if b.base_mip != 0 || b.mips != 0 || b.base_layer != 0 || b.layers != 0 {
+        o.found.push(Hazard { cmd, kind: b.kind, slot: b.slot, fault: .Partial, state: b.after, earlier: b.before })
+        return
+    }
+    if b.kind == gpuabi.KIND_BUFFER { for s in mut o.spans { if s.slot == b.slot.to_u64() { s.slot = 0 } } }
+    let i = track(mut o, b.kind, b.slot)
+    let t = o.tracks[i].clone()
+    let moves = b.kind == gpuabi.KIND_IMAGE && (b.before == gpuabi.STATE_NONE || layout_of(b.before) != layout_of(b.after))
+    if b.kind == gpuabi.KIND_IMAGE && b.before != gpuabi.STATE_NONE && layout_of(t.layout) != layout_of(b.before) {
+        o.found.push(Hazard { cmd, kind: b.kind, slot: b.slot, fault: .Layout, state: b.before, earlier: t.layout })
+    }
+    let reads: Vec<Access> = []
+    for r in t.reads {
+        if extend(o, r, now, b.before, b.after) is .Some(x) { reads.push(x) } else {
+            if moves { o.found.push(Hazard { cmd, kind: b.kind, slot: b.slot, fault: fault_of(o, r, now, .WriteAfterRead), state: b.before, earlier: r.state }) }
+            reads.push(r)
+        }
+    }
+    let write = t.write
+    if t.write is .Some(w) {
+        if extend(o, w, now, b.before, b.after) is .Some(x) { write = .Some(x) } else {
+            if moves { o.found.push(Hazard { cmd, kind: b.kind, slot: b.slot, fault: fault_of(o, w, now, .WriteAfterWrite), state: b.before, earlier: w.state }) }
+        }
+    }
+    if moves {
+        // A layout change writes the image, and only `after` sees the result.
+        write = .Some(Access { state: b.after, queue: o.batch_queue[now.to_u64()], batch: now, seen: covers(b.after) })
+        reads = []
+    }
+    if b.kind == gpuabi.KIND_IMAGE { o.tracks[i].layout = b.after }
+    o.tracks[i].write = write
+    o.tracks[i].reads = reads
+}
+
+priv fn copy_into(mut o: Oracle, cmd: u32, now: u32, slot: u64, from: u64, bytes: u64) {
+    let again = false
+    for s in o.spans {
+        if s.slot != slot { continue }
+        again = true
+        if s.from < from + bytes && from < s.to { o.found.push(Hazard { cmd, kind: gpuabi.KIND_BUFFER, slot: slot.to_u32(), fault: .Overlap, state: gpuabi.STATE_XFER_DST, earlier: gpuabi.STATE_XFER_DST }) }
+    }
+    o.spans.push(Span { slot, from, to: from + bytes })
+    if !again { access(mut o, cmd, now, gpuabi.KIND_BUFFER, slot.to_u32(), gpuabi.STATE_XFER_DST) }
+}
+
+/// Replays one frame. `uses` are the shader accesses the passes declared; copies, targets, indirect arguments,
+/// builds and the present image are read from the stream itself. Hazards are added to `found`.
+pub fn Oracle.frame(mut o: Oracle, cmds: [gpuabi.GpuCmd], data: [u8], uses: [Use]) {
+    // Everything of the frame before is now "batch 0": the other queue waited for it, this queue still needs barriers.
+    for t in mut o.tracks {
+        if t.write is .Some(w) { t.write = .Some(Access { batch: 0, ..w }) }
+        for r in mut t.reads { r.batch = 0 }
+    }
+    o.batch_queue = [gpuabi.QUEUE_GRAPHICS]
+    o.waits = [0]
+    o.spans.clear()
+    let now: u32 = 0
+    let next: u64 = 0
+    let last_image: u64 = 0
+    for i in 0..cmds.len() {
+        let c = cmds[i]
+        let at = i.to_u32()
+        while next < uses.len() && uses[next].cmd <= at {
+            let u = uses[next]
+            next += 1
+            // These are read from the commands below.
+            if u.state == gpuabi.STATE_XFER_DST || u.state == gpuabi.STATE_XFER_SRC || u.state == gpuabi.STATE_COLOR || u.state == gpuabi.STATE_DEPTH_RW { continue }
+            if u.state == gpuabi.STATE_ACCEL_BUILD && u.kind == gpuabi.KIND_ACCEL || u.state == gpuabi.STATE_PRESENT { continue }
+            access(mut o, at, now, u.kind, u.slot, u.state)
+        }
+        if c.op != gpuabi.OP_COPY_TO_IMAGE { last_image = 0 }
+        if c.op != gpuabi.OP_COPY_BUFFER && c.op != gpuabi.OP_BARRIERS { o.spans.clear() }
+        if c.op == gpuabi.OP_BATCH {
+            now += 1
+            o.batch_queue.push(c.x)
+            let w: u64 = 0
+            for k in [c.y, c.z] { if k != 0 { w = w | 1u64 << k.to_u64() | o.waits[k.to_u64()] } }
+            // Earlier batches of this queue pass on what they waited for.
+            for k in 1..now.to_u64() { if o.batch_queue[k] == c.x { w = w | o.waits[k] } }
+            // A wait for a batch also covers the batches before it on its queue.
+            for k in 1..now.to_u64() { for j in k..now.to_u64() { if w >> j & 1 == 1 && o.batch_queue[k] == o.batch_queue[j] { w = w | 1u64 << k } } }
+            o.waits.push(w)
+        }
+        if c.op == gpuabi.OP_BARRIERS {
+            for k in 0..c.x.to_u64() {
+                let b = c.a + k * 32
+                barrier(mut o, at, now, gpuabi.GpuBarrier {
+                    kind: contract.pak.u32_at(data, b), slot: contract.pak.u32_at(data, b + 4), before: contract.pak.u32_at(data, b + 8), after: contract.pak.u32_at(data, b + 12)
+                    base_mip: contract.pak.u32_at(data, b + 16), mips: contract.pak.u32_at(data, b + 20), base_layer: contract.pak.u32_at(data, b + 24), layers: contract.pak.u32_at(data, b + 28)
+                })
+            }
+        }
+        if c.op == gpuabi.OP_RASTER_BEGIN {
+            for k in 0..4u64 {
+                let slot = contract.pak.u32_at(data, c.a + k * 16)
+                if slot != 0 { access(mut o, at, now, gpuabi.KIND_IMAGE, slot, gpuabi.STATE_COLOR) }
+            }
+            let depth = contract.pak.u32_at(data, c.a + 64)
+            let read = contract.pak.u32_at(data, c.a + 84) & native.TARGET_DEPTH_READ != 0
+            if depth != 0 { access(mut o, at, now, gpuabi.KIND_IMAGE, depth, if read { gpuabi.STATE_DEPTH_R } else { gpuabi.STATE_DEPTH_RW }) }
+        }
+        if c.op == gpuabi.OP_DISPATCH_INDIRECT || c.op == gpuabi.OP_DRAW_MESH_INDIRECT_COUNT {
+            if c.a != 0 { access(mut o, at, now, gpuabi.KIND_BUFFER, c.a.to_u32(), gpuabi.STATE_INDIRECT) }
+            if c.c != 0 { access(mut o, at, now, gpuabi.KIND_BUFFER, c.c.to_u32(), gpuabi.STATE_INDIRECT) }
+        }
+        if c.op == gpuabi.OP_COPY_BUFFER {
+            if c.a != 0 { access(mut o, at, now, gpuabi.KIND_BUFFER, c.a.to_u32(), gpuabi.STATE_XFER_SRC) }
+            copy_into(mut o, at, now, c.c, c.d, c.x.to_u64())
+        }
+        if c.op == gpuabi.OP_FILL { access(mut o, at, now, gpuabi.KIND_BUFFER, c.a.to_u32(), gpuabi.STATE_XFER_DST) }
+        if c.op == gpuabi.OP_COPY_TO_IMAGE {
+            if c.a != 0 { access(mut o, at, now, gpuabi.KIND_BUFFER, c.a.to_u32(), gpuabi.STATE_XFER_SRC) }
+            // A run of copies fills the mips and layers of one image.
+            if last_image != c.c { access(mut o, at, now, gpuabi.KIND_IMAGE, c.c.to_u32(), gpuabi.STATE_XFER_DST) }
+            last_image = c.c
+        }
+        if c.op == gpuabi.OP_COPY_FROM_IMAGE {
+            access(mut o, at, now, gpuabi.KIND_IMAGE, c.c.to_u32(), gpuabi.STATE_XFER_SRC)
+            access(mut o, at, now, gpuabi.KIND_BUFFER, c.a.to_u32(), gpuabi.STATE_XFER_DST)
+        }
+        if c.op == gpuabi.OP_ACCEL_BUILD {
+            for k in 0..c.x.to_u64() {
+                let b = c.a + k * 64
+                access(mut o, at, now, gpuabi.KIND_ACCEL, contract.pak.u32_at(data, b + 4), gpuabi.STATE_ACCEL_BUILD)
+                if contract.pak.u32_at(data, b) == native.ACCEL_COMPACT { access(mut o, at, now, gpuabi.KIND_ACCEL, contract.pak.u32_at(data, b + 8), gpuabi.STATE_ACCEL_BUILD) }
+            }
+        }
+        if c.op == gpuabi.OP_PRESENT { access(mut o, at, now, gpuabi.KIND_IMAGE, c.a.to_u32(), gpuabi.STATE_PRESENT) }
+    }
+}
+
+/// One stream on its own, starting from resources nobody has used.
+pub fn check_stream(cmds: [gpuabi.GpuCmd], data: [u8], uses: [Use]) -> Vec<Hazard> {
+    let o = Oracle.new()
+    o.frame(cmds, data, uses)
+    std.mem.take(mut o.found)
+}

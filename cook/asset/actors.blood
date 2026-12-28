@@ -1,0 +1,138 @@
+/// Writes `actors.geo` (vehicles, plates, people) and `anim.pak`. Record layouts: `docs/formats-actors.md`.
+namespace cook.asset
+
+pub const SEC_CAR: u32 = 64
+pub const SEC_CAR_NAMES: u32 = 65
+pub const SEC_PERSON: u32 = 66
+pub const SEC_PERSON_NAMES: u32 = 67
+pub const SEC_JOINT: u32 = 68
+pub const SEC_WEIGHT: u32 = 69
+
+const ACTORS_OUT: str = "data/cooked/actors.geo"
+const ANIM_OUT: str = "data/cooked/anim.pak"
+
+const PEOPLE: [str; 17] = [
+    "Male_Adult_01", "Male_Adult_03", "Male_Adult_06", "Male_Adult_08", "Male_Adult_11", "Male_Adult_16", "Female_Adult_01", "Female_Adult_02",
+    "Female_Adult_05", "Female_Adult_08", "Female_Adult_12", "Female_Adult_15", "Female_Child_01", "Business_Male_01", "Business_Male_04", "Business_Female_02", "Police_Male_01",
+]
+
+/// Game name and source file of every clip. `umbrella_talk_01` and `_listen_01` are left out: their recordings jump.
+const CLIPS: [(str, str); 34] = [
+    ("m_walk", "m_walk_neutral"), ("m_walk_1", "m_walk_neutral_01"), ("m_walk_2", "m_walk_neutral_02"), ("m_walk_3", "m_walk_neutral_03"),
+    ("m_run", "m_run_neutral"), ("m_run_1", "m_run_neutral_01"), ("m_run_2", "m_run_neutral_02"),
+    ("f_walk", "f_walk_neutral"), ("f_walk_1", "f_walk_neutral_01"), ("f_walk_2", "f_walk_neutral_02"), ("f_walk_3", "f_walk_neutral_03"), ("f_walk_4", "f_walk_neutral_04"),
+    ("f_run", "f_run_neutral"), ("f_run_1", "f_run_neutral_01"), ("f_run_2", "f_run_neutral_02"),
+    ("m_idle", "s_m_idle_neutral_01"), ("m_idle_1", "s_m_idle_neutral_04"), ("m_look", "s_m_idle_look_around_01"), ("m_sit", "s_m_sit_chair_idle_neutral_01"),
+    ("m_talk", "s_m_gestic_talk_neutral_01"), ("m_talk_1", "s_m_gestic_talk_excited_01"), ("m_phone", "s_m_cell_phone_talk_01"), ("m_listen", "s_m_cell_phone_listen_01"),
+    ("m_umbrella", "s_m_umbrella_idle_01"), ("m_umbrella_1", "s_m_umbrella_idle_02"),
+    ("f_idle", "s_f_idle_neutral_01"), ("f_idle_1", "s_f_idle_neutral_04"), ("f_look", "s_f_idle_look_around_01"), ("f_sit", "s_f_sit_chair_idle_neutral_01"),
+    ("f_talk", "s_f_gestic_talk_neutral_01"), ("f_talk_1", "s_f_gestic_talk_relaxed_01"), ("f_phone", "s_f_cell_phone_textmessage"),
+    ("f_umbrella", "s_f_umbrella_idle_01"), ("f_umbrella_1", "s_f_umbrella_idle_02"),
+]
+
+priv fn put_f(mut b: std.bytes.Bytes, xs: [f32]) { for x in xs { b.push_u32_le(x.to_bits()) } }
+
+priv fn put_v(mut b: std.bytes.Bytes, v: math.Vec3) { put_f(mut b, [v.x, v.y, v.z]) }
+
+/// One flat plate a number, 0.52 x 0.11 m, centred, facing +z (the tail of a car).
+priv fn plate_meshes(mut g: cook.mesh.Geo, tex: TexIndex) needs { cook.mesh.Meshopt } {
+    let m = plain([1.0, 1.0, 1.0], 0.35, 0.0, 0)
+    m.albedo = g.texture("plates")
+    let mi = material_index(mut g, "number_plate", m)
+    let n: u64 = 0
+    for r in tex.rects {
+        if !r.name.starts_with("plates/") { continue }
+        let (w, h) = (r.metres[0] * 0.5, r.metres[1] * 0.5)
+        let raw = cook.mesh.RawMesh { material: mi }
+        for k in 0..4u64 {
+            let (x, y): (f32, f32) = (if k == 1 || k == 2 { 1.0 } else { 0.0 }, if k >= 2 { 1.0 } else { 0.0 })
+            raw.positions.push(math.Vec3.new((x * 2.0 - 1.0) * w, (y * 2.0 - 1.0) * h, 0.0))
+            raw.normals.push(math.Vec3.Z)
+            raw.uvs.push(math.Vec2.new(r.uv[0] + (r.uv[2] - r.uv[0]) * x, r.uv[3] + (r.uv[1] - r.uv[3]) * y))
+        }
+        raw.indices = [0, 1, 2, 0, 2, 3]
+        raw.make_tangents()
+        g.add("plate_${n}", cook.mesh.pack([raw], cook.mesh.PackOptions {}), 0)
+        n += 1
+    }
+}
+
+pub fn two(x: f32) -> str {
+    let n = (x.abs() * 1000.0).round().to_u64()
+    let r = "${n % 1000}"
+    while r.len() < 3 { r = "0${r}" }
+    "${if x < 0.0 { "-" } else { "" }}${n / 1000}.${r}"
+}
+
+pub struct Actors { pub geo: cook.mesh.Geo, pub cars: Vec<Car>, pub people: Vec<Person> }
+
+pub fn cook_actors(tex: TexIndex, only: str) -> Actors needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let g = cook.mesh.Geo.new()
+    let file = "data/cooked/tex/actors.sets.tsv"
+    let sets = tsv(std.sys.Fs.read_text(file)?, 6, file)?
+    let rules = tsv(std.sys.Fs.read_text("cook/asset/carmats.tsv")?, 5, "cook/asset/carmats.tsv")?
+    let fixes = tsv(std.sys.Fs.read_text("cook/asset/carfix.tsv")?, 9, "cook/asset/carfix.tsv")?
+    let cars: Vec<Car> = []
+    for r in tsv(std.sys.Fs.read_text("cook/asset/cars.tsv")?, 9, "cook/asset/cars.tsv")? {
+        if only == "" || only == r[0] { cars.push(cook_car(mut g, tex, r, rules, sets, fixes)?) }
+    }
+    plate_meshes(mut g, tex)
+    let weights: Vec<Weight> = []
+    let people: Vec<Person> = []
+    let first_vertex: Vec<u32> = []
+    for n in PEOPLE {
+        if only != "" { break }
+        first_vertex.push(g.vertices.len().to_u32())
+        people.push(cook_person(mut g, tex, n, sets, mut weights)?)
+    }
+    let b = std.bytes.Bytes.new()
+    let names = std.bytes.Bytes.new()
+    for c in cars {
+        names.push_str(c.name); names.push_byte('\n')
+        for m in c.mesh { b.push_u32_le(m) }
+        let d = c.dims
+        put_f(mut b, [d.wheelbase, d.track[0], d.track[1], d.radius[0], d.radius[1], d.tyre_width[0], d.tyre_width[1], d.length, d.width, d.height, d.clearance, d.nose, d.tail])
+        put_v(mut b, d.head); put_v(mut b, d.rear); put_v(mut b, d.plate[0]); put_v(mut b, d.plate[1])
+        put_f(mut b, [0.0, 0.0])
+    }
+    g.extra.push(cook.mesh.Extra { kind: SEC_CAR, elem_size: 128, data: b.view_of().to_vec() })
+    g.extra.push(cook.mesh.Extra { kind: SEC_CAR_NAMES, elem_size: 1, data: names.view_of().to_vec() })
+    b.clear(); names.clear()
+    let joints = std.bytes.Bytes.new()
+    for i in 0..people.len() {
+        let p = people[i]
+        names.push_str(p.name); names.push_byte('\n')
+        for x in [p.mesh, p.first_weight, first_vertex[i], p.vertices, (i * JOINTS).to_u32()] { b.push_u32_le(x) }
+        put_f(mut b, [p.skeleton.pelvis, p.height, 0.0])
+        for j in p.skeleton.joints {
+            let t = j.inverse_bind
+            for v in [t.x_axis, t.y_axis, t.z_axis, t.translation, j.offset] { put_v(mut joints, v) }
+            joints.push_u32_le(j.parent.to_u32())
+        }
+    }
+    g.extra.push(cook.mesh.Extra { kind: SEC_PERSON, elem_size: 32, data: b.view_of().to_vec() })
+    g.extra.push(cook.mesh.Extra { kind: SEC_PERSON_NAMES, elem_size: 1, data: names.view_of().to_vec() })
+    g.extra.push(cook.mesh.Extra { kind: SEC_JOINT, elem_size: 64, data: joints.view_of().to_vec() })
+    b.clear()
+    for w in weights { b.push_bytes(w.joint); b.push_bytes(w.weight) }
+    g.extra.push(cook.mesh.Extra { kind: SEC_WEIGHT, elem_size: 8, data: b.view_of().to_vec() })
+    Actors { geo: g, cars, people }
+}
+
+/// The same numbers as text, for the physics tables and for people.
+pub fn car_table(cars: [Car]) -> str {
+    let s = "name\tphysics\twheelbase\ttrack_front\ttrack_rear\tradius_front\tradius_rear\ttyre_front\ttyre_rear\tlength\twidth\theight\tclearance\ttriangles\n"
+    for c in cars {
+        let d = c.dims
+        s = "${s}${c.name}\t${c.physics}"
+        for x in [d.wheelbase, d.track[0], d.track[1], d.radius[0], d.radius[1], d.tyre_width[0], d.tyre_width[1], d.length, d.width, d.height, d.clearance] { s = "${s}\t${two(x)}" }
+        s = "${s}\t${c.source_triangles}\n"
+    }
+    s
+}
+
+pub fn cook_clips() -> actors.Clips needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let c = actors.Clips {}
+    for (name, file) in CLIPS { cook_clip(mut c, name, file)? }
+    c
+}

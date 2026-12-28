@@ -1,0 +1,148 @@
+/// The police's one shared mind: whether they want the player, how badly, and what ends it.
+/// Stepped ten times a second. Where the units drive is in police.blood.
+namespace rules
+
+@derive(Eq, Copy, Hash, Show)
+pub enum PursuitPhase { Clear, Pursuit, Search, Busted }
+
+/// Times in steps. Tests use short ones.
+@derive(Copy)
+pub struct PursuitTuning {
+    pub unseen: u16 = 30
+    pub boxed: u16 = 40
+    pub search: u16 = 150
+    pub search_per_heat: u16 = 80
+    /// How long the player looks at the fine before driving on.
+    pub booked: u16 = 40
+    pub deploy: u16 = 50
+    /// A law-abiding driver loses one offence point this often.
+    pub forget: u16 = 20
+}
+
+@derive(Eq, Copy, Hash)
+pub struct Pursuit {
+    pub phase: PursuitPhase = .Clear
+    pub points: u16 = 0
+    /// 1 to 5 while wanted, otherwise 0.
+    pub heat: u8 = 0
+    /// Units on the road.
+    pub units: u8 = 0
+    /// Steps unseen in Pursuit, or since the phase began.
+    pub t: u16 = 0
+    pub box: u16 = 0
+    pub wait: u16 = 0
+    /// Heat when the player was caught, which sets the fine.
+    pub booked: u8 = 0
+}
+
+/// One step: points for new offences, whether any officer sees the player, and whether the player
+/// stands still with a unit beside.
+@derive(Eq, Copy, Hash)
+pub struct PursuitAct { pub points: u16 = 0, pub seen: bool = false, pub boxed: bool = false }
+
+pub const MAX_POINTS: u16 = 250
+pub const MAX_HEAT: u8 = 5
+
+pub fn heat_of(points: u16) -> u8 {
+    if points >= 200 { 5 } else if points >= 140 { 4 } else if points >= 90 { 3 } else if points >= 50 { 2 } else if points >= 20 { 1 } else { 0 }
+}
+
+pub fn units_for(heat: u8) -> u8 { if heat > 4 { 4 } else { heat } }
+
+pub fn Pursuit.wanted(p: Pursuit) -> bool { p.phase is .Pursuit | .Search }
+
+pub fn pursuit_step(p: Pursuit, k: PursuitTuning, a: PursuitAct) -> Pursuit {
+    let points = std.num.min(p.points + std.num.min(a.points, MAX_POINTS), MAX_POINTS)
+    let n = Pursuit { points, ..p }
+    let level = std.num.max(p.heat, heat_of(points))
+    match p.phase {
+        .Clear => {
+            if heat_of(points) > 0 && a.seen { return Pursuit { phase: .Pursuit, heat: heat_of(points), t: 0, box: 0, wait: k.deploy, ..n } }
+            n.t = p.t + 1
+            if a.points > 0 { n.t = 0 }
+            if n.t >= k.forget {
+                n.t = 0
+                if points > 0 { n.points = points - 1 }
+            }
+            n
+        }
+        .Pursuit => {
+            n.heat = level
+            n = deploy(n, k)
+            // Rocking back and forth does not start the count again.
+            n.box = if a.seen && a.boxed { p.box + 1 } else { std.num.max(p.box, 2) - 2 }
+            if n.box >= k.boxed { return Pursuit { phase: .Busted, heat: 0, booked: level, t: 0, box: 0, ..n } }
+            n.t = if a.seen { 0 } else { p.t + 1 }
+            if n.t >= k.unseen { return Pursuit { phase: .Search, t: 0, box: 0, ..n } }
+            n
+        }
+        .Search => {
+            n.heat = level
+            n = deploy(n, k)
+            if a.seen { return Pursuit { phase: .Pursuit, t: 0, box: 0, ..n } }
+            n.t = p.t + 1
+            if n.t >= k.search + k.search_per_heat * level.to_u16() { return Pursuit {} }
+            n
+        }
+        .Busted => {
+            n.points = p.points
+            n.t = p.t + 1
+            if n.t >= k.booked { Pursuit {} } else { n }
+        }
+    }
+}
+
+/// One more unit joins every `deploy` steps until the heat's number is reached.
+priv fn deploy(p: Pursuit, k: PursuitTuning) -> Pursuit {
+    if p.units >= units_for(p.heat) { return Pursuit { wait: 0, ..p } }
+    if p.wait + 1 < k.deploy { return Pursuit { wait: p.wait + 1, ..p } }
+    Pursuit { units: p.units + 1, wait: 0, ..p }
+}
+
+// Offence points.
+pub const OFFENCE_RED: u16 = 5
+pub const OFFENCE_SPEED: u16 = 8
+pub const OFFENCE_WRONG_WAY: u16 = 6
+pub const OFFENCE_HIT_CAR: u16 = 12
+pub const OFFENCE_HIT_POLICE: u16 = 25
+pub const OFFENCE_PEDESTRIAN_ZONE: u16 = 10
+/// Continuing offences count again after this many steps.
+const AGAIN: u16 = 50
+
+/// What the player did during one step, as others see it.
+@derive(Copy)
+pub struct Conduct {
+    pub ran_red: bool = false
+    /// m/s over the limit.
+    pub over: f32 = 0.0
+    pub wrong_way: bool = false
+    pub closed: bool = false
+    pub hit_car: bool = false
+    pub hit_police: bool = false
+}
+
+/// Remembers how long ago each continuing offence last counted.
+@derive(Copy, Eq)
+pub struct Offences { pub speed: u16 = 0, pub wrong: u16 = 0, pub closed: u16 = 0, pub hit: u16 = 0 }
+
+/// Points for this step. Only crashes count when nobody watches.
+pub fn Offences.count(mut o: Offences, c: Conduct, seen: bool) -> u16 {
+    let sum: u16 = 0
+    if c.ran_red && seen { sum += OFFENCE_RED }
+    sum += again(mut o.speed, c.over > 11.2 && seen, OFFENCE_SPEED)
+    sum += again(mut o.wrong, c.wrong_way && seen, OFFENCE_WRONG_WAY)
+    sum += again(mut o.closed, c.closed && seen, OFFENCE_PEDESTRIAN_ZONE)
+    // One crash gives several contacts.
+    if o.hit > 0 { o.hit -= 1 } else if c.hit_police || c.hit_car {
+        sum += if c.hit_police { OFFENCE_HIT_POLICE } else { OFFENCE_HIT_CAR }
+        o.hit = 10
+    }
+    sum
+}
+
+priv fn again(mut left: u16, on: bool, points: u16) -> u16 {
+    if left > 0 { left -= 1 }
+    if !on || left > 0 { return 0 }
+    left = AGAIN
+    points
+}

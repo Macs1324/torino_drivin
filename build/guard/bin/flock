@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Stands in for flock on the GPU lock. While build/gpu.hold exists nobody may use the card.
+# A run that faults the GPU creates that file, so a bad build cannot hang the desktop twice.
+real=/run/current-system/sw/bin/flock
+root=/home/macs/Code/torinosimulator
+case "$*" in *gpu.lock*) ;; *) exec "$real" "$@" ;; esac
+held() { [ -e "$root/build/gpu.hold" ] && { echo "GPU RESERVED: $(cat "$root/build/gpu.hold")" >&2; exit 75; }; }
+held
+case " $* " in *" --flags 32 "*) echo "REFUSED: the reference mode (--flags 32) faulted the card on 27 Dec 22:44 and its cause is unproven. Nothing was run." >&2; exit 73 ;; esac
+# A pak older than the shaders or than the code that fills their blocks can hang the card (the likely cause of 27 Dec 19:22).
+if [ -d shaders ] && [ -e data/cooked/shaders.pak ]; then
+  newer=$(find shaders render/fx render/light render/frame.blood gpuabi -type f -newer data/cooked/shaders.pak 2>/dev/null | head -3 | tr '\n' ' ')
+  [ -n "$newer" ] && { echo "STALE SHADERS: data/cooked/shaders.pak is older than $newer. Run tools/shaders.sh, build the program again, then retry. Nothing was run." >&2; exit 74; }
+fi
+since=$(date +%s)
+"$real" "$@"
+code=$?
+if /run/current-system/sw/bin/journalctl -k --no-pager --since "@$since" 2>/dev/null | grep -qE 'amdgpu.*(page fault|ring .* timeout|GPU reset begin)'; then
+  echo "a test run faulted the GPU at $(date +%H:%M:%S): $*. This can crash the user's desktop. Do not run GPU programs. Find the cause by reading the code (clashing slots or scopes, stale shaders.pak, bad addresses, unbounded loops) and report it; only the integrator clears this." > "$root/build/gpu.hold"
+  echo "GPU FAULT: $(cat "$root/build/gpu.hold")" >&2
+  exit 76
+fi
+exit $code

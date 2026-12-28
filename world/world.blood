@@ -1,0 +1,88 @@
+/// The city at run time. `World.load` checks and indexes the two files; after that every query is a read that
+/// allocates nothing.
+namespace world
+
+const LANE_CELL: f32 = 32.0
+const LANE_COLS: u32 = 100
+const LANE_ROWS: u32 = 84
+
+/// Part `at` of lane `lane`: the piece from point `at` to `at + 1`.
+@derive(Copy)
+priv struct Piece { lane: u32, at: u32 }
+
+pub struct World {
+    pub map: Map
+    // Lane pieces by 32 m cell: pieces of cell `c` are `piece_at[c]..piece_at[c + 1]`.
+    priv pieces: Vec<Piece>
+    priv piece_at: Vec<u32>
+}
+
+pub fn World.load(bytes: [u8], osm_bytes: [u8]) -> World fails { contract.pak.Bad } {
+    let m = Map.read(bytes, osm_bytes)?
+    // Posts of the second file stay out of the first one, whose licence is another.
+    let before = m.walls.len()
+    for i in 0..m.street_props.len() {
+        let p = m.street_props[i]
+        let r: f32 = match p.kind {
+            PROP_TORET => 0.3
+            PROP_BIN => 0.25
+            PROP_BUS_STOP | PROP_TRAM_STOP => 0.08
+            PROP_BOOKS => 0.45
+            PROP_LEMON => 0.4
+            PROP_FLOWERS | PROP_GREENS => 0.9
+            PROP_WIRE_POLE => 0.14
+            PROP_PLANTER => 0.55
+            PROP_KIOSK => 1.6
+            PROP_CONTAINERS | PROP_SHELTER => 0.5
+            PROP_POST_BOX | PROP_METER => 0.18
+            PROP_BOLLARD => 0.12
+            PROP_SIGN => 0.05
+            _ => 0.0
+        }
+        let tall: f32 = if p.kind == PROP_WIRE_POLE { 8.0 } else if p.kind == PROP_BUS_STOP || p.kind == PROP_TRAM_STOP || p.kind == PROP_SIGN || p.kind == PROP_SHELTER || p.kind == PROP_KIOSK { 2.6 } else { 1.1 }
+        if r > 0.0 { m.add_post(p.x, p.y, p.z, r, tall, POST_STREET_PROP | i.to_u32()) }
+        // Long things have a post at each end too.
+        if p.kind == PROP_CONTAINERS || p.kind == PROP_SHELTER { for s in [-1.45f32, 1.45] { m.add_post(p.x + s * std.f32.cos(p.yaw), p.y, p.z - s * std.f32.sin(p.yaw), r, tall, POST_STREET_PROP | i.to_u32()) } }
+        if p.kind == PROP_BOOKS { for s in [-0.8f32, 0.8] { m.add_post(p.x + s * std.f32.cos(p.yaw), p.y, p.z - s * std.f32.sin(p.yaw), r, tall, POST_STREET_PROP | i.to_u32()) } }
+    }
+    for i in 0..m.heads.len() { if m.heads[i].kind == 0 { m.add_post(m.heads[i].pos.x, m.heads[i].pos.y, m.heads[i].pos.z, 0.07, 3.2, POST_HEAD | i.to_u32()) } }
+    if m.walls.len() > before { m.index_walls() }
+    World.of(move m)
+}
+
+priv fn lane_cell(x: f32, z: f32) -> u32 {
+    let c = std.f32.clamp((x - MIN_X) / LANE_CELL, 0.0, 99.0).to_u32()
+    let r = std.f32.clamp((z - MIN_Z) / LANE_CELL, 0.0, 83.0).to_u32()
+    r * LANE_COLS + c
+}
+
+/// A world over tables made in memory, for tests and tools. The tables must be `sound`.
+pub fn World.of(move m: Map) -> World {
+    assert m.sound()
+    let counts: Vec<u32> = Vec.filled((LANE_COLS * LANE_ROWS + 1).to_u64(), 0)
+    for l in m.lanes { for i in 0..l.count - 1 { counts[(piece_cell(m, l, i) + 1).to_u64()] += 1 } }
+    for c in 1..counts.len() { counts[c] += counts[c - 1] }
+    let fill = counts.clone()
+    let pieces: Vec<Piece> = Vec.filled(counts[counts.len() - 1].to_u64(), Piece { lane: 0, at: 0 })
+    for id in 0..m.lanes.len() {
+        let l = m.lanes[id]
+        for i in 0..l.count - 1 {
+            let c = piece_cell(m, l, i).to_u64()
+            pieces[fill[c].to_u64()] = Piece { lane: id.to_u32(), at: i }
+            fill[c] += 1
+        }
+    }
+    World { map: move m, pieces, piece_at: counts }
+}
+
+/// A piece is filed under the cell of its middle. Pieces are at most 16 m long, see `cook.city`.
+priv fn piece_cell(m: Map, l: Lane, i: u32) -> u32 {
+    let a = m.lane_points[(l.first + i).to_u64()]
+    let b = m.lane_points[(l.first + i + 1).to_u64()]
+    lane_cell((a.x + b.x) * 0.5, (a.z + b.z) * 0.5)
+}
+
+/// The street or square at `pos`: the name of the nearest lane, or "".
+pub fn street(w: World, pos: math.Vec3) -> view str {
+    if nearest(w, pos, .None, 60.0) is .Some(l) { w.map.names[w.map.lanes[l.lane.to_u64()].name.to_u64()] } else { "" }
+}

@@ -1,0 +1,638 @@
+/// The program: opens the device, runs the pictures, obeys the script.
+namespace game
+
+const EXIT_OK: u8 = 0
+const EXIT_FAILED: u8 = 2
+const EXIT_GPU: u8 = 3
+const EXIT_DATA: u8 = 4
+
+struct Broken { code: u8, why: str }
+
+/// Where the script stands. Commands run one after another.
+struct Reader {
+    list: Vec<Command> = []
+    next: u64 = 0
+    /// Frames and ticks when the current command came up.
+    since_frame: u32 = 0
+    since_tick: u64 = 0
+    begun: bool = false
+    /// Pictures of the current shot or burst that are done.
+    done: u32 = 0
+    asked: bool = false
+    /// Lines of the control file already read.
+    lines: u64 = 0
+    replies: str = ""
+}
+
+/// Something that a script pressed and that must be let go.
+@derive(Copy)
+struct Due { at: u64, e: gpuabi.InputEvent }
+
+struct App {
+    g: Game
+    p: Perf = Perf {}
+    gates: Gates = Gates {}
+    pilot: Autopilot
+    view: u32 = 0
+    frame: u32 = 0
+    /// 120 a second whatever is on screen: the clock of scripts.
+    beats: u64 = 0
+    gpu: str = ""
+    failed: bool = false
+    glide: math.Vec3 = math.Vec3 {}
+    /// Device events that a script makes, and those that end them.
+    made: Vec<gpuabi.InputEvent>
+    dues: Vec<Due>
+    axis: contract.TickInput = contract.TickInput {}
+    axis_left: u32 = 0
+    /// Times of the last events by number, for the latency.
+    stamps: [u64; 256] = [0; 256]
+    last_shown: u64 = 0
+    /// A photo is on its way from the last picture.
+    photo: bool = false
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } { std.sys.Fs.read(path) catch { _ => fail Broken { code: EXIT_DATA, why: "cannot read $path" } } }
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
+fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError, contract.pak.Bad, render.core.Failed } {
+    if !exists(o.out) { std.sys.Fs.make_dir_all(o.out)? }
+    native.Native.paths("${o.out}/cache", "${o.out}/crash")
+    let (set, binds, first) = read_settings(dir)
+    if o.preset_given { set.set(front.SET_PRESET, match o.preset { "low" => 0, "medium" => 1, "ultra" => 3, _ => 2 }) }
+    let flags: u32 = if o.headless { native.OPEN_HEADLESS } else { 0 }
+    if o.validate { flags = flags | native.OPEN_VALIDATE }
+    if o.check { flags = flags | native.OPEN_SYNC_VALIDATE }
+    if !o.async { flags = flags | native.OPEN_NO_ASYNC }
+    if !o.headless && !o.windowed && set.get(front.SET_DISPLAY) != 2 { flags = flags | native.OPEN_FULLSCREEN }
+    let caps = gpuabi.DeviceCaps {}
+    let code = native.Native.open("Sotto i portici", gpuabi.OpenDesc { width: o.width, height: o.height, flags, ring_mb: 32 }, mut caps)
+    if code != native.OK { fail Broken { code: if code == native.ERR_UNSUPPORTED { EXIT_GPU } else { EXIT_FAILED }, why: native.error_text() } }
+    let from = native.Native.now_ns()
+    let geo: Vec<render.Source> = []
+    let textures = "${o.data}/textures.pak"
+    let actors_file = "${o.data}/actors.geo"
+    if o.scene == "test" { geo.push(render.Source.Memory(render.test_scene())) }
+    else {
+        let main = if o.scene == "city" { "${o.data}/city.geo" } else { o.scene.clone() }
+        if !exists(main) { fail Broken { code: EXIT_DATA, why: "no $main; build it, or try --scene test" } }
+        geo.push(render.Source.File(main))
+    }
+    if o.scene == "city" && exists("${o.data}/land.geo") { geo.push(render.Source.File("${o.data}/land.geo")) }
+    if exists(actors_file) { geo.push(render.Source.File(actors_file.clone())) }
+    let scale = if o.scale != 0.0 { o.scale } else { set.share(front.SET_SCALE) }
+    let r = render.Renderer.load(render.Options { geo, textures: if exists(textures) { textures } else { "" }, more: "${o.data}/extras.pak", land: "${o.data}/land.pak", splash: "art_san_carlo", max_side: if o.max_side != 0 { o.max_side } else { set.texture_side() }, width: o.width, height: o.height, scale, async: o.async, check: o.check }, read("${o.data}/shaders.pak")?)?
+    r.flags = o.flags
+    let gpu_done = native.Native.now_ns()
+    let name: Vec<u8> = Vec.filled(256, 0)
+    let n = native.Native.gpu_name(mut name.items.slice_mut(0, 256))
+    let gpu = std.text.from_utf8_lossy(name.view_of()[0..n])
+
+    // The interface first: without it nothing can be said.
+    let text = read("${o.data}/front.pak")?
+    let pack = front.load(text)?
+    for i in 0..std.num.min(pack.pages.len(), 9u64) { r.load_image(i.to_u32() + 1, gpuabi.FMT_R8, pack.pages[i].width, pack.pages[i].height, pack.texels(text, i)?)? }
+    let f = front.Front.new(move pack, front.load_map(read("${o.data}/map.pak")?)?, set, binds)
+
+    let bytes = read(actors_file)?
+    let scenery = Scenery.new()
+    scenery.load(bytes, if exists("${o.data}/anim.pak") { read("${o.data}/anim.pak")? } else { Vec.new<u8>() }, r.geo)?
+    let w = world.World.load(read("${o.data}/torino.world")?, read("${o.data}/torino_osm.world")?)?
+    let net = traffic.city(w)
+    let shapes = [q for q in scenery.cast.cars]
+    let shelf = Shelf.open(dir)
+    let begin = Start { seed: o.seed, save: title_save(), player: false, density: set.share(front.SET_TRAFFIC) }
+    let town = Town.open(move w, move net, move shapes, move begin)
+    std.sys.Stdio.eprintln("$gpu: ${r.geo.static_count} instances, ${r.geo.triangles} triangles, ${r.geo.texture_bytes >> 20} MB of textures; graphics ${(gpu_done - from) / 1_000_000} ms, city ${(native.Native.now_ns() - gpu_done) / 1_000_000} ms")
+    let g = Game.new(move o, move r, move town, move f, move scenery, dir, move shelf)
+    if exists("${g.o.data}/extras.pak") {
+        for i in 0..ART.len() { if g.r.load_picture(i.to_u32(), ART[i])?.is_some() { g.f.pen.slots.art[i] = render.PICTURE_FIRST + i.to_u32() } }
+    }
+    g.f.step(g.v.know, .Flow(.BootDone { first: first && g.o.script == "" && !g.o.headless }))
+    App { g: move g, gpu, pilot: Autopilot { route: Route {} }, made: Vec.with_capacity(64), dues: Vec.with_capacity(64) }
+}
+
+/// Drawings for the menus, in the order of front.ART_*.
+const ART: [str; 6] = ["art_san_carlo", "art_murazzi", "art_quadrilatero", "art_valentino", "art_tram", "art_results"]
+
+fn load_script(path: str) -> Reader needs { std.sys.Fs } fails { Broken } {
+    let t = Reader {}
+    if path == "" { return t }
+    let text = std.text.from_utf8_lossy(read(path)?)
+    for line in text.split("\n") { if line.trim() != "" && !line.trim().starts_with("#") {
+        t.list.push(command(line) catch { Bad { why } => fail Broken { code: EXIT_FAILED, why: "$path: $why" } })
+    } }
+    t
+}
+
+/// Reads what was appended to `DIR/in.jsonl` since the last look. A line counts once its newline is there.
+fn Reader.listen(mut t: Reader, dir: str) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/in.jsonl") catch { _ => return }
+    let lines = text.split("\n")
+    let i: u64 = 0
+    let whole: u64 = 0
+    for b in 0..text.len() { if text.byte(b) == 10 { whole += 1 } }
+    for line in lines {
+        if i >= t.lines && i < whole && line.trim() != "" {
+            try { t.list.push(command(line)?) } catch { Bad { why } => t.answer("{\"ok\":false,\"error\":${quoted(why)}}", dir) }
+        }
+        i += 1
+    }
+    t.lines = std.num.max(t.lines, whole)
+}
+
+fn Reader.answer(mut t: Reader, line: str, dir: str) needs { std.sys.Fs } {
+    if dir == "" { return }
+    t.replies.push(line)
+    t.replies.push("\n")
+    std.sys.Fs.write("$dir/out.jsonl", std.bytes.of_str(t.replies)) catch { _ => () }
+}
+
+/// Answers the current command and turns to the next.
+fn Reader.finish(mut t: Reader, mut a: App, file: str, error: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let id = t.list[t.next].id
+    let tick = a.g.town.sim.tick
+    let line = if error != "" { "{\"id\":$id,\"ok\":false,\"frame\":${a.frame},\"tick\":$tick,\"error\":${quoted(error)}}" } else if file != "" { "{\"id\":$id,\"ok\":true,\"frame\":${a.frame},\"tick\":$tick,\"file\":${quoted(file)}}" } else { "{\"id\":$id,\"ok\":true,\"frame\":${a.frame},\"tick\":$tick}" }
+    if error != "" { a.failed = true }
+    std.sys.Stdio.eprintln(line)
+    t.answer(line, a.g.o.control)
+    t.next += 1
+    t.begun = false
+    t.done = 0
+    t.asked = false
+}
+
+fn sidecar(a: App) -> str {
+    let g = a.g
+    let c = g.cam
+    let (p, q) = (c.pose.pos, c.pose.rot)
+    let v = g.town.now.player
+    let car = if v.id != 0 { g.scenery.cast.names[v.model.to_u64()].clone() } else { "" }
+    let f = [std.text.fmt_f32_fixed(x, 4) for x in [p.x, p.y, p.z, q.x, q.y, q.z, q.w, c.vfov, c.ev_bias, c.focus_m, c.aperture, v.pose.pos.x, v.pose.pos.z, front.heading_of(v.pose.rot) * 57.29578, g.town.sim.minute.to_f32()]]
+    let pose = if v.id != 0 { "\"car\":${quoted(car)},\"pose\":[${f[11]},${f[12]},${f[13]}]" } else { "\"car\":null,\"pose\":null" }
+    "{\"view\":\"${render.DEBUG_VIEWS[a.view.to_u64()]}\",\"camera\":{\"pos\":[${f[0]},${f[1]},${f[2]}],\"rot\":[${f[3]},${f[4]},${f[5]},${f[6]}],\"vfov\":${f[7]},\"ev_bias\":${f[8]},\"focus\":${f[9]},\"aperture\":${f[10]}},$pose,\"minute\":${f[14]},\"day\":${g.town.sim.day},\"weather\":\"${SKIES[g.town.sim.sky.to_u64() % 5]}\",\"seed\":${g.o.seed},\"build\":\"dev\",\"preset\":\"${g.o.preset}\",\"size\":[${g.r.out.0},${g.r.out.1}]}\n"
+}
+
+/// Writes the kept picture. The sidecar goes with the first picture of a shot.
+fn App.save(mut a: App, name: str, side: bool) -> str needs { native.Native, std.sys.Fs } fails { Broken, std.sys.IoError, render.core.Failed } {
+    let .Some(px) = a.g.r.take_capture()? else { fail Broken { code: EXIT_FAILED, why: "no picture was kept" } }
+    let file = "${a.g.o.out}/$name.png"
+    std.sys.Fs.write(file, png(a.g.r.out.0.to_u64(), a.g.r.out.1.to_u64(), px))?
+    if side { std.sys.Fs.write("${a.g.o.out}/$name.json", std.bytes.of_str(sidecar(a)))? }
+    file
+}
+
+/// `world`: every change becomes an order that travels in a `TickInput`, so replays hold it.
+fn App.change(mut a: App, e: WorldEdit) needs { native.Native } fails { Bad } {
+    if e.teleport.is_some() || e.mission.is_some() || e.heat.is_some() || e.car.is_some() {
+        if !a.g.in_world() { let s = a.g.start_of(rules.Save {}, true); a.g.enter(move s) }
+    }
+    if e.money is .Some(m) { a.g.town.order(mission(rules.DO_MONEY, std.num.min(m, 9_999_999u32).to_i32(), 0)) }
+    if e.minute is .Some(m) { a.g.town.order(contract.TickInput { cmd: contract.CMD_TIME, a: (m * 1000.0).round().to_i32(), b: (e.day ?? 0).to_i32() }) }
+    else if e.day is .Some(d) { a.g.town.order(contract.TickInput { cmd: contract.CMD_TIME, a: (a.g.town.sim.minute * 1000.0).round().to_i32(), b: d.to_i32() }) }
+    if e.weather is .Some(n) { for i in 0..5u64 { if SKIES[i] == n { a.g.town.order(contract.TickInput { cmd: contract.CMD_WEATHER, a: i.to_i32(), b: 1 }) } } }
+    if e.car.is_some() || e.paint.is_some() {
+        let m = a.g.town.sim.cars[0].model
+        if e.car is .Some(n) { m = a.g.scenery.cast.find(n) ?? fail Bad { why: "no car $n" } }
+        a.g.town.order(contract.TickInput { cmd: contract.CMD_CAR, a: m.to_i32(), b: (e.paint ?? a.g.town.sim.cars[0].paint.to_u32()).to_i32() })
+    }
+    if e.traffic is .Some(d) { a.g.town.order(contract.TickInput { cmd: contract.CMD_TRAFFIC, a: (d * 1000.0).round().to_i32() }) }
+    if e.teleport is .Some(t) {
+        let i = teleport(t[0], t[1], t[2])
+        i.d = ((e.speed ?? 0.0) * 1000.0).round().to_i32()
+        a.g.town.order(i)
+    }
+    if e.heat is .Some(h) { a.g.town.order(contract.TickInput { cmd: CMD_HEAT, a: h.to_i32() }) }
+    if e.mission is .Some(m) {
+        if m < 1 || m > rules.LAST.to_u32() { fail Bad { why: "missions run from 1 to ${rules.LAST}" } }
+        a.g.town.order(mission(rules.DO_START, m.to_i32(), 0))
+    }
+    a.g.settle_orders()
+}
+
+fn App.engage(mut a: App, file: str, place: bool) -> str needs { native.Native, std.sys.Fs } {
+    if file == "" { a.pilot.on = false; return "" }
+    if file == "goal" {
+        // To wherever the line on the map leads now.
+        let .Some(to) = a.g.guide.to else { return "there is no goal to drive to" }
+        let p = a.g.town.now.player.pose.pos
+        a.pilot = Autopilot { route: Route { name: "goal", points: [math.Vec2.new(p.x, p.z), to] } }
+    } else {
+        let text = std.sys.Fs.read_text(file) catch { _ => return "cannot read $file" }
+        let q = read_route(text) catch { Bad { why } => return why }
+        a.pilot = Autopilot { route: move q }
+    }
+    let world_edit = a.pilot.route.world
+    if place {
+        if !a.g.in_world() { let s = a.g.start_of(rules.Save {}, true); a.g.enter(move s) }
+        try { a.change(world_edit)? } catch { Bad { why } => return why }
+        let .Some(at) = a.pilot.start(a.g.town.probe.city) else { return "no lane near the first point of $file" }
+        a.g.town.order(teleport(at.0.x, at.0.z, at.1 * 57.29578))
+        a.g.settle_orders()
+    }
+    let p = a.g.town.now.player.pose
+    if a.pilot.engage(a.g.town.probe.city, p.pos, p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))) { "" } else { "the lanes do not lead along $file" }
+}
+
+/// Runs commands until one needs frames to pass. Before each frame; true while a shot wants the world to stand still.
+fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Broken, std.sys.IoError, contract.pak.Bad, render.core.Failed } {
+    while t.next < t.list.len() {
+        let c = t.list[t.next]
+        if !t.begun {
+            t.begun = true
+            t.since_frame = a.frame
+            t.since_tick = a.beats
+        }
+        let frames = a.frame - t.since_frame
+        let beats = a.beats - t.since_tick
+        if a.g.town.sim.tick < c.at_tick || frames < c.wait_frames { return false }
+        frames -= c.wait_frames
+        match c.deed {
+            .Quit => { a.g.quit = true; t.finish(mut a, "", ""); return false }
+            .Wait { ticks, frames: n, until } => {
+                if until is .Some(q) {
+                    let got = ""
+                    let why = ""
+                    let ok = q.holds(a.g.facts(a.frame, a.pilot), mut got) catch { Bad { why: w } => { why = w; false } }
+                    if !ok && why == "" && beats < ticks.to_u64() { return false }
+                    t.finish(mut a, "", if ok { "" } else if why != "" { why } else { "timed out: ${q.path} ${q.op} ${q.value}, but it is $got" })
+                } else {
+                    if frames < n || beats < ticks.to_u64() { return false }
+                    t.finish(mut a, "", "")
+                }
+            }
+            .View(k) => { a.view = k; t.finish(mut a, "", "") }
+            .Finish(k) => { a.g.finish = k; t.finish(mut a, "", "") }
+            .World(e) => {
+                let why = try { a.change(e)?; "" } catch { Bad { why } => why }
+                t.finish(mut a, "", why)
+            }
+            .Camera(q) => {
+                let why = try { a.change(c.world)?; "" } catch { Bad { why } => why }
+                if q is .Some(cam) {
+                    a.g.cam = cam
+                    a.glide = c.glide
+                    if c.over_ground { a.g.cam.pose.pos.y += a.g.town.ground(cam.pose.pos.x, cam.pose.pos.z) }
+                }
+                a.g.held = q.is_some()
+                a.g.scenery.fresh = true
+                t.finish(mut a, "", why)
+            }
+            .Press { events, release, hold } => {
+                for e in events { a.made.push(e) }
+                for e in release { a.dues.push(Due { at: a.beats + hold.to_u64(), e }) }
+                t.finish(mut a, "", "")
+                // The next command sees what the press did.
+                return false
+            }
+            .Axis { input, hold } => { a.axis = input; a.axis_left = hold; t.finish(mut a, "", "") }
+            .Assert(q) => {
+                let got = ""
+                let why = try { if q.holds(a.g.facts(a.frame, a.pilot), mut got)? { "" } else { "not so: ${q.path} ${q.op} ${q.value}, it is $got" } } catch { Bad { why } => why }
+                t.finish(mut a, "", why)
+            }
+            .Dump(name) => {
+                let file = "${a.g.o.out}/$name.state.json"
+                std.sys.Fs.write(file, std.bytes.of_str(facts_json(a.g.facts(a.frame, a.pilot))))?
+                t.finish(mut a, file, "")
+            }
+            .Pilot(file) => { let why = a.engage(file, false); t.finish(mut a, "", why) }
+            .Ui(on) => { a.g.show_ui = on; t.finish(mut a, "", "") }
+            .Resize { width, height } => { let _ = native.Native.window(0, width, height); t.finish(mut a, "", "") }
+            .PerfStart => { a.p.start(120_000); t.finish(mut a, "", "") }
+            .PerfStop(name) => {
+                let m = gpuabi.MemoryInfo {}
+                native.Native.memory(mut m)
+                let rep = a.p.stop(a.gates, Setting { route: name.clone(), gpu: a.gpu.clone(), vram_mb: m.used >> 20, ram_mb: resident_mb(), underruns: late.load(.Relaxed) })
+                std.sys.Fs.write("${a.g.o.out}/$name.frames.jsonl", std.bytes.of_str(rep.frames))?
+                std.sys.Fs.write("${a.g.o.out}/$name.summary.json", std.bytes.of_str(rep.summary))?
+                t.finish(mut a, "${a.g.o.out}/$name.summary.json", "")
+            }
+            .Shot { name, aov, warmup } => {
+                if frames < warmup { return false }
+                let base = a.view
+                if t.asked {
+                    let plain = aov.len() == 1 && aov[0] == "final"
+                    a.view = 0
+                    a.save(if plain { name.clone() } else { "$name.${aov[t.done.to_u64()]}" }, t.done == 0)?
+                    t.done += 1
+                    if t.done.to_u64() == aov.len() {
+                        t.finish(mut a, if plain { "${a.g.o.out}/$name.png" } else { "${a.g.o.out}/$name.${aov[0]}.png" }, "")
+                        continue
+                    }
+                }
+                let k = render.debug_view(aov[t.done.to_u64()]) ?? 0
+                // A view set by `view` stays for a plain shot.
+                a.view = if aov.len() == 1 && k == 0 { base } else { k }
+                a.g.r.want_capture()
+                t.asked = true
+                // Several views show one moment; a single one keeps its motion.
+                return aov.len() > 1
+            }
+            .Burst { name, frames: n } => {
+                if t.asked {
+                    a.save("$name.${t.done}", t.done == 0)?
+                    t.done += 1
+                    if t.done >= n { t.finish(mut a, "${a.g.o.out}/$name.0.png", ""); continue }
+                }
+                a.g.r.want_capture()
+                t.asked = true
+                return false
+            }
+        }
+    }
+    false
+}
+
+/// Resident memory of this process, 0 where /proc is missing.
+fn resident_mb() -> u64 needs { std.sys.Fs } {
+    let t = std.sys.Fs.read_text("/proc/self/statm") catch { _ => return 0 }
+    let i: u64 = 0
+    for w in t.split(" ") {
+        if i == 1 { return (std.num.parse_u64(w) ?? 0) * 4096 >> 20 }
+        i += 1
+    }
+    0
+}
+
+/// Everything the devices and the script did since the last look.
+fn App.events(mut a: App, mut ev: Vec<gpuabi.InputEvent>) needs { native.Native } {
+    let n = native.Native.poll(mut ev.items.slice_mut(0, 256))
+    for i in 0..n { a.take(ev[i]) }
+    let i: u64 = 0
+    while i < a.dues.len() {
+        if a.dues[i].at <= a.beats {
+            a.made.push(a.dues[i].e)
+            let _ = a.dues.try_remove(i)
+        } else { i += 1 }
+    }
+    for i in 0..a.made.len() { a.take(a.made[i]) }
+    a.made.clear()
+}
+
+fn App.take(mut a: App, e: gpuabi.InputEvent) {
+    a.stamps[e.id & 255] = e.t_ns
+    if e.kind == gpuabi.EV_QUIT { a.g.quit = true; a.g.shut = true }
+    if e.kind == gpuabi.EV_FOCUS { a.g.focused = e.value != 0.0 }
+    a.g.f.push(front.Raw { kind: e.kind, code: e.code, value: e.value }, a.g.v.know)
+}
+
+/// The input of one tick: a replay, a script, the autopilot, or the player.
+fn App.hands(mut a: App) -> contract.TickInput {
+    if a.axis_left > 0 {
+        a.axis_left -= 1
+        return a.axis
+    }
+    if a.pilot.on {
+        let s = a.g.town.sim
+        let i = a.pilot.drive(a.g.town.now, a.g.town.net, s.traffic.colours, s.params, s.assist)
+        // Lamps and horn stay with the player.
+        i.buttons = i.buttons | a.g.hands().buttons & (contract.BTN_LIGHTS | contract.BTN_HORN)
+        return i
+    }
+    a.g.hands()
+}
+
+/// The order inside one picture:
+///  1. between pictures: the script, what the interface asked for, loading and saving
+///  2. the renderer opens a frame, which waits for the screen
+///  3. device events, then the interface's own time
+///  4. ticks of the city, each with one input
+///  5. camera and scene, the driving display, the interface's list
+///  6. sound and rumble
+///  7. the renderer records and submits
+fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk, late: std.sync.Atomic<u64>, mut tape: Tape) needs { native.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Broken, std.sys.IoError, contract.pak.Bad, render.core.Failed } {
+    let ev: Vec<gpuabi.InputEvent> = Vec.filled(256, gpuabi.InputEvent {})
+    let last = native.Native.now_ns()
+    let shown: u64 = 0
+    let next: u64 = 0
+    a.g.apply(255)?
+    while !a.g.quit && (a.g.o.frames == 0 || a.frame < a.g.o.frames) {
+        let t0 = native.Native.now_ns()
+        if a.photo {
+            a.photo = false
+            if a.g.r.take_capture()? is .Some(px) {
+                a.g.photos += 1
+                let q = a.g.f.ui.crop(a.g.r.out.0.to_f32(), a.g.r.out.1.to_f32())
+                let (w, h) = (q.w.to_u32(), q.h.to_u32())
+                let _ = clerk.list.try_send(.Photo { path: "${a.g.dir}/photos/photo-${native.Native.now_ns() / 1_000_000}-${a.g.photos}.png", width: w, height: h, rgba: cut_out(px, a.g.r.out.0, q.x.to_u32(), q.y.to_u32(), w, h) })
+            }
+        }
+        if a.g.o.control != "" { t.listen(a.g.o.control) }
+        a.g.learn()
+        let at = t.next
+        let still = obey(mut a, mut t, late)?
+        if a.g.quit { break }
+        a.g.obey(clerk)?
+        if a.g.quit { break }
+        // Writing a picture is the script's time, not the game's.
+        let before = if t.asked || t.next != at { 0u64 } else { native.Native.now_ns() - t0 }
+
+        // A limit on the pictures a second waits here, before the devices are read.
+        if a.g.cap > 0 {
+            let step = 1_000_000_000u64 / a.g.cap.to_u64()
+            let now = native.Native.now_ns()
+            if next > now + 1_000_000 { std.time.sleep(std.time.nanos(next - now)) }
+            next = std.num.max(next, now.saturating_sub(step)) + step
+        }
+        let .Some(info) = a.g.r.begin()? else {
+            a.events(mut ev)
+            std.time.sleep(std.time.millis(2))
+            continue
+        }
+        let now = native.Native.now_ns()
+        let dt = std.num.min((now - last).to_f64() * 1.0e-9, 0.1f64)
+        last = now
+        if a.g.o.fixed { dt = 1.0 / 60.0 }
+        a.g.spent = [0; 10]
+        a.events(mut ev)
+        let k = a.g.v.know
+        a.g.f.frame(k, dt.to_f32())
+        a.g.care(dt.to_f32(), clerk)
+        let fronted = native.Native.now_ns()
+
+        let flow = a.g.f.ui.flow
+        let runs = !still && (flow.ticks() || !flow.world || a.g.tape.playing)
+        // The slower game of the accessibility page: fewer ticks for the same time.
+        a.g.owed += (if a.g.o.fixed { 2.0 } else { dt * contract.TICK_HZ.to_f64() }) * (if flow.world && !a.pilot.on { a.g.f.ui.set.share(front.SET_PACE).to_f64() } else { 1.0 })
+        // Behind by more than eight ticks: let the city run slower rather than ever later.
+        if a.g.owed > 9.0 { a.g.owed = 9.0 }
+        while a.g.owed >= 1.0 {
+            a.g.owed -= 1.0
+            a.beats += 1
+            if !runs { continue }
+            if a.g.tape.playing {
+                a.g.town.orders.clear()
+                if a.g.tape.next() is .Some(i) { a.g.tick(i) } else { a.g.quit = true; break }
+                if a.g.tape.broke.is_some() { a.g.quit = true; break }
+            } else if flow.world { let i = a.hands(); a.g.tick(i) } else { a.g.tick(contract.TickInput { buttons: contract.BTN_HANDBRAKE }) }
+        }
+        if !runs && !still { a.g.settle_orders() }
+        let ticked = native.Native.now_ns()
+
+        if a.g.held && !still { a.g.cam.pose.pos = a.g.cam.pose.pos.add(a.glide.scale(dt.to_f32())) }
+        a.g.look(if a.g.o.fixed || !runs { 1.0 } else { a.g.owed.to_f32() }, dt.to_f32(), a.view)
+        let looked = native.Native.now_ns()
+        a.g.instruments(dt.to_f32())
+        a.g.f.draw(a.g.v, a.g.r.out.0.to_f32(), a.g.r.out.1.to_f32())
+        let bare = a.g.shoot || a.g.held && !a.g.show_ui
+        let drawn = native.Native.now_ns()
+        a.g.listen(dt.to_f32())
+        if a.g.o.mute { tape.roll(dt, mut a.g.ears) } else { feed.with { mut f => f.give(mut a.g.ears) } }
+        a.g.ears.events.clear()
+        a.g.ears.press = 0
+        a.g.ears.say = 0
+        a.g.shake(dt.to_f32())
+        a.g.point()
+        let heard = native.Native.now_ns()
+        if a.g.shoot {
+            a.g.r.want_capture()
+            a.g.shoot = false
+            a.photo = true
+        }
+        a.g.r.frame(a.g.scene, if bare { a.g.empty } else { a.g.f.pen.out })?
+        let end = native.Native.now_ns()
+
+        // Presents tell the pace in a window; the loop itself does without one.
+        let interval = if !a.g.o.headless && info.last_present_ns > shown && shown != 0 { (info.last_present_ns - shown).to_f32() * 1.0e-6 } else { dt.to_f32() * 1000.0 }
+        if info.last_present_ns > shown { shown = info.last_present_ns }
+        let latency: f32 = 0.0
+        if info.last_input_id != 0 && info.last_input_id != a.last_shown {
+            a.last_shown = info.last_input_id
+            let at = a.stamps[info.last_input_id & 255]
+            if at != 0 && info.last_present_ns > at { latency = (info.last_present_ns - at).to_f32() * 1.0e-6 }
+        }
+        a.g.spent[1] = looked - ticked
+        a.g.spent[2] = (fronted - now) + (drawn - looked)
+        a.g.spent[3] = heard - drawn
+        a.g.spent[4] = end - heard
+        let parts: [f32; 10] = [0.0; 10]
+        for i in 0..10u64 { parts[i] = a.g.spent[i].to_f32() * 1.0e-6 }
+        a.p.add(a.g.town.sim.tick, (end - now + before).to_f32() * 1.0e-6, interval, latency, a.g.r.scale, parts, a.g.r.stats)
+        a.frame += 1
+        if !a.g.r.hazards.is_empty() {
+            for h in a.g.r.hazards { std.sys.Stdio.eprintln("hazard: ${h}") }
+            fail Broken { code: EXIT_FAILED, why: "the oracle found hazards in frame ${a.frame}" }
+        }
+    }
+}
+
+fn print_log() -> bool needs { native.Native, std.sys.Stdio } {
+    let b: Vec<u8> = Vec.filled(65536, 0)
+    let n = native.Native.log(mut b.items.slice_mut(0, 65536))
+    if n != 0 { std.sys.Stdio.eprintln(std.text.from_utf8_lossy(b.view_of()[0..n])) }
+    n != 0
+}
+
+/// `--spike`: the loads of docs/spikes/S1.md, seen from Piazza Castello.
+fn measure(mut a: App) needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Broken, std.sys.IoError, contract.pak.Bad, render.core.Failed } {
+    let at = math.Vec3.new(95.0, a.g.town.ground(95.0, 105.0) + 1.8, 105.0)
+    let cam = contract.Camera { pose: contract.Pose { pos: at, rot: look(math.Vec3.new(-115.0, 10.0, -145.0)) }, vfov: 58.0, cut: true }
+    let scene = contract.RenderScene { cam, prev_cam: cam, dt: 0.016, time: a.g.town.now.time }
+    let q = a.g.r.spike(scene, "${a.g.o.data}/city.geo", 60)?
+    let f = [std.text.fmt_f32_fixed(x, 3) for x in [q.build, q.top, q.rays, q.bounce, q.mesh, q.fill]]
+    std.sys.Stdio.eprintln("spike at ${a.g.r.size.0}x${a.g.r.size.1}, output ${a.g.r.out.0}x${a.g.r.out.1}\nshell ${q.shell_triangles} triangles, ${q.accel_mb} MB, bottom levels ${f[0]} ms, top level ${f[1]} ms\ncamera rays ${f[2]} ms, bounce rays ${f[3]} ms\nmesh shaders ${f[4]} ms for ${q.mesh_triangles} triangles, fill ${f[5]} ms")
+    print_log()
+    if native.Native.validation_count() != 0 { fail Broken { code: EXIT_FAILED, why: "validation messages" } }
+}
+
+/// The end of a replay: 0 when every hash was the stored one.
+fn App.verdict(a: App) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let t = a.g.tape
+    std.sys.Stdio.eprintln("hash ${a.g.town.sim.fingerprint()} after ${a.g.town.sim.tick} ticks")
+    if t.on && a.g.o.record != "" {
+        std.sys.Fs.write(a.g.o.record, t.write())?
+        std.sys.Stdio.eprintln("${a.g.o.record}: ${t.ticks()} ticks, ${t.hashes.len()} hashes")
+    }
+    if !t.playing { return EXIT_OK }
+    if t.broke is .Some(q) {
+        let file = "${a.g.o.out}/replay.state.json"
+        std.sys.Fs.write(file, std.bytes.of_str(facts_json(a.g.facts(a.frame, a.pilot))))?
+        std.sys.Stdio.eprintln("the replay differs at tick ${(q.0 + 1) * 120}: stored ${q.1}, now ${q.2}; state in $file")
+        return EXIT_FAILED
+    }
+    std.sys.Stdio.eprintln("the replay gave the same ${t.checked} of ${t.hashes.len()} hashes over ${t.ticks()} ticks")
+    if t.checked == t.hashes.len() || a.g.o.frames != 0 { EXIT_OK } else { EXIT_FAILED }
+}
+
+fn run(args: Vec<str>) -> u8 needs { native.Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Broken, Usage, std.Malformed, std.sys.IoError, contract.pak.Bad, render.core.Failed } {
+    let o = parse(args)?
+    let t = load_script(o.script)?
+    let dir = profile_dir(o)
+    let sounds = o.data.clone()
+    let a = start(move o, dir)?
+    if a.g.o.spike { measure(mut a)?; return EXIT_OK }
+    if exists("tests/gates.json") { let text = std.text.from_utf8_lossy(read("tests/gates.json")?); a.gates = read_gates(text) catch { Bad { why } => fail Broken { code: EXIT_FAILED, why } } }
+    a.g.tape.on = a.g.o.record != ""
+    if a.g.o.replay != "" {
+        a.g.tape = Trep.read(read(a.g.o.replay)?) catch { Bad { why } => fail Broken { code: EXIT_DATA, why }, _ => ? }
+        let s = Start { save: copy_save(a.g.tape.start.save), ..a.g.tape.start }
+        a.g.enter(move s)
+    } else if a.g.o.autopilot != "" {
+        let file = a.g.o.autopilot.clone()
+        let why = a.engage(file, true)
+        if why != "" { fail Broken { code: EXIT_FAILED, why } }
+    } else if a.g.o.drive {
+        let s = a.g.start_of(a.g.shelf.saves[a.g.shelf.slot.to_u64()], true)
+        a.g.enter(move s)
+    }
+    if a.g.o.scene != "city" {
+        a.g.held = true
+        a.g.cam = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(0.0, 1.7, 20.0), rot: look(math.Vec3.new(0.1, 0.1, -1.0)) }, vfov: 50.0, cut: true }
+    }
+
+    let feed = std.sync.Mutex.new(Feed.new())
+    let stop = std.sync.Atomic.new(0u32)
+    let late = std.sync.Atomic.new(0u64)
+    let clerk = Clerk.new()
+    let tape = if a.g.o.mute { Tape.new(sounds) } else { Tape.none() }
+    let loud = !a.g.o.mute && !a.g.o.headless
+    let ended: Option<Result<(), str>> = .None
+    let code = EXIT_FAILED
+    scope {
+        let ears = fork { if loud { sound_job(sounds, feed, stop, late) } }
+        let desk = fork { clerk_job(dir, clerk) }
+        let why = try { a.loop(mut t, feed, clerk, late, mut tape)?; "" } catch {
+            Broken { code: c, why } => { code = c; why }
+            std.sys.IoError { path, .. } => { code = EXIT_DATA; "cannot read or write $path" }
+            contract.pak.Bad { fault, kind } => { code = EXIT_DATA; "a data file is broken: $fault in section $kind" }
+            render.core.Failed { what, .. } => what
+        }
+        ended = .Some(if why == "" { .Ok(()) } else { .Err(why) })
+        stop.store(1, .Relaxed)
+        a.g.closed(clerk)
+        // Whatever still waits to be written is written before this.
+        let _ = clerk.list.send(.Stop)
+        std.tasks.Task.join_ok(move ears)
+        std.tasks.Task.join_ok(move desk)
+    }
+    Clerk.close(move clerk)
+    let _ = std.sync.Mutex.into_inner(move feed)
+    if ended is .Some(.Err(why)) { fail Broken { code, why } }
+    render.core.drain(mut a.g.r.frames)?
+    if a.g.o.mute { std.sys.Fs.write("${a.g.o.out}/mix.wav", tape.wav())? }
+    let verdict = a.verdict()?
+    print_log()
+    let warned = native.Native.validation_count()
+    let st = a.g.r.stats
+    std.sys.Stdio.eprintln("${a.frame} frames, last GPU ${std.text.fmt_f32_fixed(st.total, 2)} ms, ${st.meshlets} meshlets, ${st.triangles} triangles, overflow ${st.overflow}, validation ${if a.g.o.validate { "$warned messages" } else { "off" }}")
+    native.Native.save_pipelines()
+    if warned != 0 || a.failed { EXIT_FAILED } else { verdict }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    provide { native.Native, std.tasks.PoolTasks } {
+        let (code, why) = try { (run(std.os.args())?, "") } catch {
+            Usage { why } => (EXIT_FAILED, why)
+            Broken { code, why } => (code, why)
+            std.Malformed { .. } => (EXIT_DATA, "a data file is broken")
+            std.sys.IoError { path, .. } => (EXIT_DATA, "cannot read or write $path")
+            contract.pak.Bad { fault, kind } => (EXIT_DATA, "a data file is broken: $fault in section $kind")
+            render.core.Failed { what, .. } => (EXIT_FAILED, what)
+        }
+        if why != "" { print_log(); std.sys.Stdio.eprintln("torino: $why") }
+        native.Native.close()
+        code
+    }
+}

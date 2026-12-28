@@ -1,0 +1,116 @@
+/// The report's table of figures, measured the way the prototype measured them.
+namespace vehicle.tests
+
+priv struct Rig {
+    car: vehicle.Car
+    p: vehicle.CarParams
+    ctl: vehicle.Controls
+    road: vehicle.Road
+}
+
+priv fn rig(model: u16, speed: f32, substeps: u32) -> Rig {
+    let p = vehicle.car_params(model)
+    let car = vehicle.Car { model, substeps }
+    vehicle.place(mut car, p, vehicle.TestWorld {}, 0.0, 0.0, 1.0, 0.0, speed)
+    Rig { car, p, ctl: vehicle.Controls { esc: false }, road: vehicle.Road {} }
+}
+
+priv fn tick(mut r: Rig, w: vehicle.TestWorld) { vehicle.step(mut r.car, r.p, w, r.ctl, r.road) }
+
+/// Seconds to reach `goal` m/s at full throttle, between ticks by interpolation.
+priv fn sprint(model: u16, goal: f32, tcs: bool, substeps: u32) -> f32 {
+    let w = vehicle.TestWorld {}
+    let r = rig(model, 0.0, substeps)
+    r.ctl.throttle = 1.0
+    r.ctl.tcs = tcs
+    for i in 0..7200u32 {
+        let was = r.car.speed()
+        tick(mut r, w)
+        let now = r.car.speed()
+        if now >= goal { return (i.to_f32() + (goal - was) / (now - was)) * vehicle.TICK }
+    }
+    1000.0
+}
+
+priv fn top_speed(model: u16) -> f32 {
+    let w = vehicle.TestWorld {}
+    let r = rig(model, 0.0, 4)
+    r.ctl.throttle = 1.0
+    for _i in 0..7200u32 { tick(mut r, w) }
+    r.car.speed() * 3.6
+}
+
+/// Metres from 100 km/h to rest.
+priv fn stop(model: u16, abs: bool, grip: f32, substeps: u32) -> f32 {
+    let w = vehicle.TestWorld {}
+    let r = rig(model, 27.78, substeps)
+    r.ctl.brake = 1.0
+    r.ctl.abs = abs
+    r.road.grip = grip
+    for _i in 0..3600u32 {
+        tick(mut r, w)
+        if r.car.speed() < 0.05 { break }
+    }
+    r.car.at.x.to_f32()
+}
+
+/// Most lateral acceleration, g, holding 22 m/s while the wheel winds on.
+priv fn corner(model: u16, substeps: u32) -> f32 {
+    let w = vehicle.TestWorld {}
+    let r = rig(model, 22.0, substeps)
+    let best: f32 = 0.0
+    for i in 0..1440u32 {
+        let t = i.to_f32() * vehicle.TICK
+        let v = std.f32.sqrt(r.car.vel.x * r.car.vel.x + r.car.vel.y * r.car.vel.y)
+        r.ctl.steer = t * 0.02
+        r.ctl.throttle = std.f32.clamp((22.0 - v) * 0.8 + 0.1, 0.0, 1.0)
+        tick(mut r, w)
+        let g = v * r.car.rate.z / vehicle.GRAVITY
+        if t > 1.0 && g > best { best = g }
+    }
+    best
+}
+
+/// Within `share` of `want`.
+priv fn near(got: f32, want: f32, share: f32) -> bool { std.f32.abs(got - want) <= want * share }
+
+/// The report's row for one car. Times in s, distances in m, speeds in km/h, grip in g.
+priv struct Row { launch: f32, free: f32, two: f32, top: f32, abs: f32, locked: f32, wet: f32, ice: f32, side: f32 }
+
+priv fn check_row(m: u16, r: Row) {
+    assert near(sprint(m, 27.78, true, 4), r.launch, 0.03)
+    assert near(sprint(m, 27.78, false, 4), r.free, 0.03)
+    assert near(sprint(m, 55.56, true, 4), r.two, 0.03)
+    assert near(top_speed(m), r.top, 0.03)
+    assert near(stop(m, true, 1.0, 4), r.abs, 0.03)
+    assert near(stop(m, false, 1.0, 4), r.locked, 0.03)
+    // Shorter than the report by up to 3.3 %: its automatic pushed against the brakes in the last metres.
+    assert near(stop(m, true, 0.7, 4), r.wet, 0.035)
+    assert near(stop(m, true, 0.3, 4), r.ice, 0.03)
+    assert near(corner(m, 4), r.side, 0.03)
+}
+
+test "golden: Pulce S" {
+    check_row(vehicle.PULCE, Row { launch: 6.79, free: 7.06, two: 25.8, top: 231.0, abs: 41.3, locked: 47.3, wet: 57.4, ice: 123.2, side: 0.93 })
+}
+
+test "golden: Monviso GT" {
+    check_row(vehicle.MONVISO, Row { launch: 4.74, free: 5.29, two: 11.7, top: 324.0, abs: 36.0, locked: 41.4, wet: 49.4, ice: 109.8, side: 1.03 })
+}
+
+test "golden: Sangone 8" {
+    check_row(vehicle.SANGONE, Row { launch: 3.63, free: 4.26, two: 7.7, top: 378.0, abs: 32.0, locked: 39.0, wet: 44.5, ice: 98.8, side: 1.13 })
+}
+
+test "golden: Stura e-Quadro, whose traction control no longer costs time" {
+    // The report's 4.55 s and 12.2 s with traction control were its known fault; the goal is the time without.
+    check_row(vehicle.STURA, Row { launch: 3.86, free: 3.86, two: 11.5, top: 241.0, abs: 39.4, locked: 43.4, wet: 53.2, ice: 116.8, side: 1.04 })
+}
+
+test "240 and 960 Hz agree" {
+    for m in 0..4u16 {
+        assert near(sprint(m, 27.78, true, 2), sprint(m, 27.78, true, 8), 0.02)
+        assert near(corner(m, 2), corner(m, 8), 0.02)
+        assert near(stop(m, true, 1.0, 2), stop(m, true, 1.0, 8), 0.03)
+    }
+}

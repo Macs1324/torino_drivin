@@ -1,0 +1,241 @@
+/// Windows, shutters, pediments, balconies: the parts of one storey of one bay.
+/// Local frame of every facade part: x along the wall, y up from the bottom of the part, +z out of the wall.
+/// `d` is the level of detail, 0 finest to 3.
+namespace cook.mesh
+
+pub const HEAD_PLAIN: u8 = 0
+pub const HEAD_FLAT: u8 = 1
+pub const HEAD_TRIANGLE: u8 = 2
+pub const HEAD_CURVED: u8 = 3
+
+pub const SHUT_OPEN: u8 = 0
+pub const SHUT_CLOSED: u8 = 1
+pub const SHUT_AJAR: u8 = 2
+/// Upper halves closed, lower halves folded back.
+pub const SHUT_SPLIT: u8 = 3
+pub const SHUT_NONE: u8 = 4
+/// A rolling blind, half down.
+pub const SHUT_ROLLER: u8 = 5
+
+/// Two-leaf casement in an opening, `depth` behind the wall face.
+pub fn Build.casement(mut b: Build, mat: u16, r: Rect, z: f32, rows: u64, d: u64) {
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0)
+    b.card(M_GLASS, v3(r.x0, r.y0, z - 0.03), v3(r.x1, r.y0, z - 0.03), v3(r.x1, r.y1, z - 0.03), v3(r.x0, r.y1, z - 0.03), math.Vec3.Z)
+    if d >= 3 { return }
+    let f: f32 = 0.09
+    let m = (r.x0 + r.x1) * 0.5
+    let thick: f32 = 0.05
+    let bars: Vec<Rect> = [
+        Rect { x0: r.x0, x1: r.x0 + f, y0: r.y0, y1: r.y1 }, Rect { x0: r.x1 - f, x1: r.x1, y0: r.y0, y1: r.y1 }
+        Rect { x0: r.x0 + f, x1: r.x1 - f, y0: r.y0, y1: r.y0 + f * 1.4 }, Rect { x0: r.x0 + f, x1: r.x1 - f, y0: r.y1 - f, y1: r.y1 }
+        Rect { x0: m - 0.06, x1: m + 0.06, y0: r.y0 + f * 1.4, y1: r.y1 - f }
+    ]
+    for q in bars { b.cuboid(mat, v3(q.x0, q.y0, z - 0.03), v3(q.x1, q.y1, z + thick), F_BACK) }
+    if d >= 2 { return }
+    for i in 1..rows {
+        let y = r.y0 + h * i.to_f32() / rows.to_f32()
+        for s in [(r.x0 + f, m - 0.06), (m + 0.06, r.x1 - f)] { b.cuboid(mat, v3(s.0, y - 0.016, z - 0.03), v3(s.1, y + 0.016, z + 0.02), F_BACK | F_LEFT | F_RIGHT) }
+    }
+    if d == 0 { b.cuboid(M_BRASS, v3(m - 0.012, r.y0 + h * 0.45, z + thick), v3(m + 0.012, r.y0 + h * 0.45 + 0.12, z + thick + 0.03), F_BACK); let _ = w }
+}
+
+/// One louvred leaf, hinged at x = 0, running to x = w, face towards +z. Thickness 40 mm.
+pub fn Build.leaf(mut b: Build, mat: u16, w: f32, h: f32, d: u64) {
+    let f: f32 = 0.065
+    let t: f32 = 0.04
+    if d >= 2 { b.cuboid(mat, v3(0.0, 0.0, 0.0), v3(w, h, t), F_BACK); return }
+    b.cuboid(mat, v3(0.0, 0.0, 0.0), v3(f, h, t), 0)
+    b.cuboid(mat, v3(w - f, 0.0, 0.0), v3(w, h, t), 0)
+    let panels: u64 = if h > 1.7 { 2 } else { 1 }
+    let ph = h / panels.to_f32()
+    for i in 0..=panels {
+        let y = (ph * i.to_f32() - f * 0.6).clamp(0.0, h - f * 1.2)
+        b.cuboid(mat, v3(f, y, 0.0), v3(w - f, y + f * 1.2, t), F_LEFT | F_RIGHT)
+    }
+    let pitch: f32 = if d == 0 { 0.048 } else { 0.16 }
+    for i in 0..panels {
+        let (y0, y1) = (ph * i.to_f32() + f * 0.7, ph * (i + 1).to_f32() - f * 0.7)
+        let n = ((y1 - y0) / pitch).to_u64().to_f32().max(1.0)
+        let step = (y1 - y0) / n
+        for k in 0..n.to_u64() {
+            let y = y0 + step * k.to_f32()
+            // A slat falls towards the street, so its upper face catches light and its gap stays dark.
+            b.quad(mat, v3(f, y, t - 0.004), v3(w - f, y, t - 0.004), v3(w - f, y + step * 0.92, 0.006), v3(f, y + step * 0.92, 0.006))
+            if d == 0 { b.quad(mat, v3(w - f, y - 0.007, t - 0.005), v3(w - f, y, t - 0.004), v3(f, y, t - 0.004), v3(f, y - 0.007, t - 0.005)) }
+        }
+    }
+    if d == 1 { b.quad(mat, v3(w, 0.0, 0.004), v3(0.0, 0.0, 0.004), v3(0.0, h, 0.004), v3(w, h, 0.004)) }
+}
+
+/// Both leaves for an opening in the given state.
+pub fn Build.shutters(mut b: Build, mat: u16, r: Rect, state: u8, d: u64) {
+    if state == SHUT_NONE { return }
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0)
+    if state == SHUT_ROLLER {
+        b.cuboid(M_ROLLER, v3(r.x0, r.y1 - h * 0.45, -0.13), v3(r.x1, r.y1, -0.11), F_BACK | F_LEFT | F_RIGHT | F_TOP)
+        return
+    }
+    let leaf = w * 0.5
+    let keep = b.xf
+    let places: Vec<(f32, f32, f32)> = if state == SHUT_SPLIT { [(r.y0, h * 0.5, 1.0), (r.y0 + h * 0.5, h * 0.5, 0.0)] } else { [(r.y0, h, if state == SHUT_OPEN { 1.0 } else if state == SHUT_AJAR { 0.22 } else { 0.0 })] }
+    for p in places {
+        let (y, tall, open) = p
+        // 0 = across the opening, 1 = folded flat on the wall. The left leaf hinges at x0.
+        let a = open * 176.0 * std.f32.PI / 180.0
+        // A folded leaf shows its outer face to the wall, so both sides carry slats.
+        b.xf = keep.mul(turn_to(r.x0, y, 0.07, -a))
+        if open > 0.5 { b.xf = keep.mul(turn_to(r.x0 - leaf - 0.015, y, 0.065, 0.02)) }
+        b.leaf(mat, leaf - 0.004, tall - 0.006, d)
+        b.xf = keep.mul(turn_to(r.x1 - (leaf - 0.004) * a.cos(), y, 0.07 + (leaf - 0.004) * a.sin(), a))
+        if open > 0.5 { b.xf = keep.mul(turn_to(r.x1 + 0.015, y, 0.075, -0.02)) }
+        b.leaf(mat, leaf - 0.004, tall - 0.006, d)
+    }
+    b.xf = keep
+    if d == 0 && state == SHUT_OPEN {
+        for x in [r.x0 - leaf - 0.05, r.x1 + leaf + 0.03] { b.cuboid(M_IRON, v3(x, r.y0 + 0.12, 0.0), v3(x + 0.02, r.y0 + 0.2, 0.12), F_BACK) }
+    }
+}
+
+priv fn corbel(h: f32, out: f32) -> Vec<math.Vec2> {
+    // Side view of a scroll bracket: x out of the wall, y up, counter-clockwise.
+    let q: Vec<math.Vec2> = [v2(0.0, -h)]
+    for i in 0..=8 {
+        let t = i.to_f32() / 8.0
+        let bulge = 0.10 * (t * std.f32.PI).sin() * (1.0 - t)
+        q.push(v2(out * (0.12 + 0.88 * t * t * (1.6 - 0.6 * t)) + bulge, -h * (1.0 - t) * (1.0 - 0.15 * (t * std.f32.PI).sin())))
+    }
+    q.push(v2(0.0, 0.0))
+    q
+}
+
+/// A scroll bracket `w` wide with its top at `y`, centred on `x`.
+pub fn Build.bracket(mut b: Build, mat: u16, x: f32, y: f32, w: f32, h: f32, out: f32, d: u64) {
+    if d >= 3 { return }
+    if d == 2 { b.cuboid(mat, v3(x - w * 0.5, y - h * 0.6, 0.0), v3(x + w * 0.5, y, out * 0.7), F_BACK | F_TOP); return }
+    let keep = b.xf
+    // Extrusion runs along local z, so turn local x to point out of the wall.
+    b.xf = keep.mul(turn_to(x, y, 0.0, -std.f32.HALF_PI))
+    b.extrude(mat, corbel(h, out), -w * 0.5, w * 0.5)
+    b.xf = keep
+}
+
+/// The moulding over a window: two small brackets, a cornice, and a triangular or curved pediment.
+pub fn Build.head(mut b: Build, mat: u16, kind: u8, r: Rect, d: u64) {
+    if kind == HEAD_PLAIN { return }
+    let y = r.y1 + 0.34
+    let half = (r.x1 - r.x0) * 0.5 + 0.30
+    let m = (r.x0 + r.x1) * 0.5
+    let out: f32 = if kind == HEAD_FLAT { 0.18 } else { 0.26 }
+    let q: Vec<math.Vec2> = if d < 2 { [v2(0.0, -0.10), v2(0.04, -0.06), v2(0.06, -0.02), v2(out * 0.75, 0.0), v2(out * 0.75, 0.05), v2(out, 0.09), v2(out, 0.12), v2(0.0, 0.14)] } else { [v2(0.0, -0.06), v2(out, 0.04), v2(out, 0.12), v2(0.0, 0.14)] }
+    b.hood(mat, m - half + 0.05, m + half - 0.05, y, 0.0, q)
+    if d < 2 { for s in [-1.0f32, 1.0] { b.bracket(mat, m + s * (half - 0.12), y - 0.04, 0.12, 0.32, out * 0.7, d) } }
+    if kind == HEAD_FLAT { return }
+    let rise = half * (if kind == HEAD_TRIANGLE { 0.42 } else { 0.36 })
+    let y1 = y + 0.12
+    let wide = half + 0.14
+    let path: Vec<math.Vec3> = []
+    if kind == HEAD_TRIANGLE { path = [v3(m + wide, y1, 0.0), v3(m, y1 + rise, 0.0), v3(m - wide, y1, 0.0)] }
+    else {
+        let arc = Hole { x0: m - wide, x1: m + wide, y0: y1, spring: y1, rise }.curve(if d == 0 { 14 } else { 8 })
+        for p in arc { path.push(p.extend(0.0)) }
+    }
+    let rake: Vec<math.Vec2> = if d < 2 { [v2(0.10, 0.0), v2(0.10, out), v2(0.05, out + 0.02), v2(0.0, out - 0.04), v2(-0.05, 0.08), v2(-0.06, 0.0)] } else { [v2(0.10, 0.0), v2(0.10, out), v2(-0.05, 0.08), v2(-0.06, 0.0)] }
+    b.run(mat, path, math.Vec3.Z, rake)
+    let tym: Vec<math.Vec2> = [v2(m - wide, y1)]
+    tym.push(v2(m + wide, y1))
+    for i in 1..path.len() - 1 { tym.push(v2(path[i].x, path[i].y)) }
+    b.plate(mat, tym, 0.045)
+    if d == 0 && kind == HEAD_CURVED {
+        // A shell in the curved pediment.
+        for i in 0..7 { let a = 0.35 + i.to_f32() * 0.40; let (s, c) = a.sin_cos(); b.tube(mat, [v3(m, y1 + 0.03, 0.06), v3(m + c * rise * 0.6, y1 + 0.03 + s * rise * 0.6, 0.07)], [0.012, 0.035], 5) }
+    }
+}
+
+/// A railing from (0,0,0) along the path, 1 m high, bars 110 mm apart with a scroll band.
+pub fn Build.railing(mut b: Build, path: [math.Vec3], h: f32, d: u64) {
+    let rail: Vec<math.Vec2> = [v2(0.022, 0.0), v2(0.022, 0.018), v2(-0.022, 0.018), v2(-0.022, 0.0)]
+    for y in [0.07f32, h - 0.16, h - 0.02] {
+        if d >= 2 && y > 0.5 && y < h - 0.1 { continue }
+        let line: Vec<math.Vec3> = [p.add(v3(0.0, y, 0.0)) for p in path]
+        b.sweep(M_IRON, line, false, math.Vec3.Y, rail)
+        b.sweep(M_IRON, line, false, math.Vec3.Y, [v2(-0.022, 0.0), v2(0.022, 0.0)])
+    }
+    let gap: f32 = if d == 0 { 0.11 } else if d == 1 { 0.11 } else if d == 2 { 0.22 } else { 0.44 }
+    let t: f32 = if d < 2 { 0.007 } else if d == 2 { 0.011 } else { 0.016 }
+    for i in 0..path.len() - 1 {
+        let a = path[i]
+        let e = path[i + 1].sub(a)
+        let len = e.length()
+        let dir = e.scale(1.0 / len)
+        let n = (len / gap).round().max(1.0)
+        for k in 0..=n.to_u64() {
+            let p = a.add(dir.scale(len * k.to_f32() / n))
+            let side = dir.scale(t)
+            let out = dir.cross(math.Vec3.Y).scale(t)
+            let (c0, c1, c2, c3) = (p.sub(side).add(out), p.add(side).add(out), p.add(side).sub(out), p.sub(side).sub(out))
+            let (lo, hi) = (v3(0.0, 0.07, 0.0), v3(0.0, h - 0.02, 0.0))
+            for q in [(c0, c1), (c1, c2), (c2, c3), (c3, c0)] { b.quad(M_IRON, q.0.add(lo), q.1.add(lo), q.1.add(hi), q.0.add(hi)) }
+        }
+        if d == 0 {
+            // C-scrolls between every other pair of bars, and a knob at each corner.
+            let m = (n / 2.0).to_u64()
+            for k in 0..m {
+                let x = len * (2.0 * k.to_f32() + 1.0) / n
+                let s: Vec<math.Vec3> = []
+                for j in 0..=9 {
+                    let u = j.to_f32() / 9.0 * 2.0 - 1.0
+                    let a2 = u * 3.6
+                    let r = 0.05 * (1.0 - 0.55 * u.abs())
+                    s.push(a.add(dir.scale(x + r * a2.cos() - 0.01)).add(v3(0.0, h * 0.46 + u * 0.12 + r * a2.sin(), 0.0)))
+                }
+                b.tube(M_IRON, s, [0.006], 4)
+            }
+            let keep = b.xf
+            b.xf = keep.mul(move_to(a.x, h, a.z))
+            b.lathe(M_BRASS, [v2(0.0, -0.01), v2(0.025, 0.01), v2(0.03, 0.035), v2(0.02, 0.055), v2(0.0, 0.065)], 8, false)
+            b.xf = keep
+        }
+    }
+}
+
+/// A stone slab balcony `w` wide on brackets. Its floor is at y = 0.
+pub fn balcony(w: f32, out: f32, ends: bool, plants: bool, d: u64) -> Build {
+    let b = Build {}
+    let edge: Vec<math.Vec2> = if d < 2 { [v2(0.0, -0.14), v2(0.02, -0.13), v2(0.03, -0.09), v2(0.05, -0.07), v2(0.05, -0.01), v2(0.04, 0.0)] } else { [v2(0.0, -0.14), v2(0.05, -0.07), v2(0.05, 0.0)] }
+    let h = w * 0.5
+    let o = out - 0.05
+    let path: Vec<math.Vec3> = if ends { [v3(-h, 0.0, 0.0), v3(-h, 0.0, o), v3(h, 0.0, o), v3(h, 0.0, 0.0)] } else { [v3(-h, 0.0, o), v3(h, 0.0, o)] }
+    b.sweep(M_STONE, path, false, math.Vec3.Y, edge)
+    let e: f32 = if ends { 0.05 } else { 0.0 }
+    b.quad(M_STONE, v3(-h - e, 0.0, out), v3(h + e, 0.0, out), v3(h + e, 0.0, 0.0), v3(-h - e, 0.0, 0.0))
+    b.quad(M_STONE, v3(-h, -0.14, 0.0), v3(h, -0.14, 0.0), v3(h, -0.14, o), v3(-h, -0.14, o))
+    let n = (w / 1.1).round().max(2.0)
+    for i in 0..n.to_u64() {
+        let x = if ends { -h + 0.2 + (w - 0.4) * i.to_f32() / (n - 1.0) } else { -h + w * (i.to_f32() + 0.5) / n }
+        b.bracket(M_STONE, x, -0.14, 0.17, 0.55, out * 0.82, d)
+    }
+    let r = out - 0.08
+    let rail: Vec<math.Vec3> = if ends { [v3(-h + 0.04, 0.0, 0.0), v3(-h + 0.04, 0.0, r), v3(h - 0.04, 0.0, r), v3(h - 0.04, 0.0, 0.0)] } else { [v3(-h, 0.0, r), v3(h, 0.0, r)] }
+    b.railing(rail, 1.02, d)
+    if plants && d < 3 {
+        for i in 0..3 {
+            let x = -h * 0.55 + i.to_f32() * h * 0.5
+            b.cuboid(M_ROOF, v3(x - 0.22, 0.02, r - 0.26), v3(x + 0.22, 0.2, r - 0.06), F_BOTTOM)
+            b.shrub(v3(x, 0.32, r - 0.14), 0.26, if d == 0 { 26 } else { 9 }, i.to_u32() + 5)
+        }
+    }
+    b
+}
+
+/// A ball of leaf cards.
+pub fn Build.shrub(mut b: Build, at: math.Vec3, r: f32, cards: u32, seed: u32) {
+    for i in 0..cards {
+        let y = 1.0 - 2.0 * (i.to_f32() + 0.5) / cards.to_f32()
+        let a = i.to_f32() * 2.39996 + seed.to_f32()
+        let n = ring(a).scale((1.0 - y * y).sqrt()).add(v3(0.0, y, 0.0))
+        let (t, u) = basis(n.add(ring(a * 3.7).scale(0.5)).normalize_or_zero())
+        let c = at.add(n.scale(r * 0.72))
+        let (t2, u2) = (t.scale(r * 0.6), u.scale(r * 0.6))
+        b.card(M_SHRUB, c.sub(t2).sub(u2), c.add(t2).sub(u2), c.add(t2).add(u2), c.sub(t2).add(u2), n)
+    }
+}

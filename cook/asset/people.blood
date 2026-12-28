@@ -1,0 +1,218 @@
+/// Avatars and clips from the Rocketbox library. Every avatar gets the same 52 joints in the same order, so any clip
+/// plays on any of them. Face joints fold into the head. `tools/tex/fbx.sh` turns the FBX files into GLB first.
+namespace cook.asset
+
+const GLB_DIR: str = "data/cooked/work/people"
+
+/// Joint names without the `Bip01 ` prefix, parents before children.
+pub fn joint_names() -> Vec<str> {
+    let out: Vec<str> = ["Pelvis", "Spine", "Spine1", "Spine2", "Neck", "Head"]
+    for s in ["L", "R"] {
+        for n in ["Clavicle", "UpperArm", "Forearm", "Hand", "Finger0", "Finger01", "Finger02", "Finger1", "Finger11", "Finger12", "Finger2", "Finger21", "Finger22", "Finger3", "Finger31", "Finger32", "Finger4", "Finger41", "Finger42", "Thigh", "Calf", "Foot", "Toe0"] { out.push("${s} ${n}") }
+    }
+    out
+}
+
+priv fn bone(name: str) -> str { name.replace("Bip02", "Bip01").replace("Bip01 ", "") }
+
+/// Joint number of each node, `NO_PARENT` for the rest.
+priv fn joint_nodes(g: Glb, names: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in g.root.nodes {
+        let k = NO_PARENT
+        if n.name.starts_with("Bip0") { let b = bone(n.name); for i in 0..names.len() { if names[i] == b { k = i } } }
+        out.push(k)
+    }
+    out
+}
+
+/// Centimetres facing +z to metres facing -z.
+priv fn upright() -> math.Transform { math.Transform.from_rotation_y(std.f32.PI).mul(math.Transform.from_scale(math.Vec3.splat(0.01))) }
+
+/// Rigid joint frames in game space. A missing joint keeps the frame of its parent.
+priv fn frames(g: Glb, pose: Pose, joint_of: [u64]) -> Vec<math.Transform> fails { Broken } {
+    let out: Vec<math.Transform> = Vec.filled(JOINTS, math.Transform {})
+    let to = upright()
+    let found: u64 = 0
+    for p in g.nodes(pose)? {
+        let j = joint_of[p.node]
+        if j == NO_PARENT { continue }
+        let x = to.mul(p.world)
+        out[j] = math.Transform.from_cols(x.x_axis.normalize_or_zero(), x.y_axis.normalize_or_zero(), x.z_axis.normalize_or_zero(), x.translation)
+        found += 1
+    }
+    if found != JOINTS { fail Broken { why: "${g.file}: ${found} of 52 joints" } }
+    out
+}
+
+/// The parent of each joint in the shared order; -1 for the pelvis.
+priv fn parents(g: Glb, joint_of: [u64]) -> Vec<i32> fails { Broken } {
+    let out: Vec<i32> = Vec.filled(JOINTS, -1)
+    let nodes = g.nodes(Pose {})?
+    for p in nodes {
+        let j = joint_of[p.node]
+        if j == NO_PARENT { continue }
+        let up = p.parent
+        while up != NO_PARENT && joint_of[nodes[up].node] == NO_PARENT { up = nodes[up].parent }
+        out[j] = if up == NO_PARENT { -1 } else { joint_of[nodes[up].node].to_i32() }
+        if out[j] >= j.to_i32() { fail Broken { why: "${g.file}: joint order" } }
+    }
+    out
+}
+
+/// Rotation of a rigid frame.
+pub fn frame_quat(t: math.Transform) -> math.Quat {
+    let (x, y, z) = (t.x_axis, t.y_axis, t.z_axis)
+    let trace = x.x + y.y + z.z
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0
+        math.Quat.from_xyzw((y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25 * s)
+    } else if x.x > y.y && x.x > z.z {
+        let s = (1.0 + x.x - y.y - z.z).max(1.0e-9).sqrt() * 2.0
+        math.Quat.from_xyzw(0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s)
+    } else if y.y > z.z {
+        let s = (1.0 + y.y - x.x - z.z).max(1.0e-9).sqrt() * 2.0
+        math.Quat.from_xyzw((y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s)
+    } else {
+        let s = (1.0 + z.z - x.x - y.y).max(1.0e-9).sqrt() * 2.0
+        math.Quat.from_xyzw((z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s)
+    }
+    q.normalize_or_identity()
+}
+
+pub struct Person {
+    pub name: str
+    pub mesh: u32
+    pub skeleton: actors.Skeleton
+    /// First record of its weights; one record a vertex of the mesh, all levels.
+    pub first_weight: u32
+    pub vertices: u32
+    pub height: f32
+}
+
+/// Joints and weights of one vertex, four of each, weights adding up to 255.
+@derive(Copy)
+pub struct Weight { pub joint: [u8; 4] = [0; 4], pub weight: [u8; 4] = [255, 0, 0, 0] }
+
+pub fn cook_person(mut g: cook.mesh.Geo, tex: TexIndex, name: str, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let glb = Glb.open("${GLB_DIR}/${name}.glb")?
+    let names = joint_names()
+    let joint_of = joint_nodes(glb, names)
+    let rest = frames(glb, Pose {}, joint_of)?
+    let up = parents(glb, joint_of)?
+    let sk = actors.Skeleton { joints: [actors.Joint {}; 52], pelvis: rest[0].translation.y }
+    for j in 0..JOINTS {
+        let from = if up[j] < 0 { math.Transform {} } else { rest[up[j].to_u64()].inverse() }
+        sk.joints[j] = actors.Joint { inverse_bind: rest[j].inverse(), offset: from.mul(rest[j]).translation, parent: up[j] }
+    }
+    if glb.root.skins.len() != 1 { fail Broken { why: "${name}: skins" } }
+    // Skin joints that are not among the 52 (the face) follow their nearest kept ancestor.
+    let nodes = glb.nodes(Pose {})?
+    let kept: Vec<u8> = []
+    for n in glb.root.skins[0].joints {
+        let at = NO_PARENT
+        for i in 0..nodes.len() { if nodes[i].node == n { at = i } }
+        while at != NO_PARENT && joint_of[nodes[at].node] == NO_PARENT { at = nodes[at].parent }
+        kept.push(if at == NO_PARENT { 0 } else { joint_of[nodes[at].node].to_u8() })
+    }
+    let parts: Vec<cook.mesh.RawMesh> = []
+    let bound: Vec<Weight> = []
+    for p in glb.pieces(upright())? {
+        if p.joints.is_empty() || p.material >= glb.root.materials.len() { fail Broken { why: "${name}: a part without skin or material" } }
+        let mat = glb.root.materials[p.material].name
+        let set = ""
+        for r in sets { if r[0] == name && r[1] == mat { set = r[2].clone() } }
+        let .Some(k) = tex.set(set) else { fail Broken { why: "${name}: no texture set for ${mat}" } }
+        let s = tex.sets[k.to_u64()]
+        let mean = tex.images[s.albedo.to_u64() - 1].mean
+        let head = mat.ends_with("_head")
+        let cut = mat.ends_with("_opacity") || mat.ends_with("_glasses")
+        let m = plain(mean, if head { 0.55 } else if cut { 0.45 } else { 0.8 }, 0.0, if cut { cook.mesh.MODEL_ALPHA_TEST | cook.mesh.MODEL_TWO_SIDED } else { 0 })
+        let t = g.texture(set)
+        m.albedo = t
+        m.normal = if s.normal == 0 { 0 } else { t }
+        let raw = p.mesh.clone()
+        raw.material = material_index(mut g, set, m)
+        for i in 0..raw.positions.len() { bound.push(blend(p.joints.view_of()[i * 4..i * 4 + 4], p.weights.view_of()[i * 4..i * 4 + 4], kept)?) }
+        parts.push(raw)
+    }
+    let packed = cook.mesh.pack(parts, cook.mesh.PackOptions { max_error: [0.004, 0.014, 0.05], ratio: [0.5, 0.3, 0.15] })
+    let first = weights.len().to_u32()
+    for v in packed.source { weights.push(bound[v.to_u64()]) }
+    let top: f32 = 0.0
+    for p in parts { for v in p.positions { top = top.max(v.y) } }
+    let n = packed.vertices.len().to_u32()
+    Person { name: name.clone(), mesh: g.add("person_${name}", packed, 0), skeleton: sk, first_weight: first, vertices: n, height: top }
+}
+
+/// Folds source joints into kept ones and rounds the weights so they add up to 255.
+priv fn blend(joints: [f32], w: [f32], kept: [u8]) -> Weight fails { Broken } {
+    let j: [u8; 4] = [0; 4]
+    let s: [f32; 4] = [0.0; 4]
+    let n: u64 = 0
+    for k in 0..4u64 {
+        if w[k] <= 0.0 { continue }
+        if joints[k].to_u64() >= kept.len() { fail Broken { why: "skin joint out of range" } }
+        let to = kept[joints[k].to_u64()]
+        let at = n
+        for i in 0..n { if j[i] == to { at = i } }
+        if at == n { j[n] = to; n += 1 }
+        s[at] += w[k]
+    }
+    let sum = s[0] + s[1] + s[2] + s[3]
+    if sum < 1.0e-6 { return Weight {} }
+    let out = Weight { joint: j, weight: [0; 4] }
+    let left: i32 = 255
+    let big: u64 = 0
+    for k in 0..4u64 {
+        let q = (s[k] / sum * 255.0).round().to_i32()
+        out.weight[k] = q.to_u8()
+        left -= q
+        if s[k] > s[big] { big = k }
+    }
+    out.weight[big] = (out.weight[big].to_i32() + left).to_u8()
+    out
+}
+
+/// Samples a source animation at 30 Hz into the shared joint order.
+pub fn cook_clip(mut c: actors.Clips, name: str, file: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let glb = Glb.open("${GLB_DIR}/${file}.glb")?
+    let joint_of = joint_nodes(glb, joint_names())
+    let up = parents(glb, joint_of)?
+    let curves = glb.curves(0)?
+    let end = curves_end(curves)
+    let n = (end * actors.ANIM_HZ).round().to_u32() + 1
+    if n < 2 || n > 3000 { fail Broken { why: "${file}: ${n} frames" } }
+    let first = c.root.len().to_u32()
+    let rows: Vec<Vec<math.Transform>> = []
+    for f in 0..n { rows.push(frames(glb, glb.pose(curves, end * f.to_f32() / (n - 1).to_f32()), joint_of)?) }
+    // Even travel: the clip's own forward surge stays in the pelvis track.
+    let (a, b) = (rows[0][0].translation, rows[(n - 1).to_u64()][0].translation)
+    let gone = a.z - b.z
+    let walks = gone > 0.3
+    let last: Vec<[i16; 4]> = []
+    for f in 0..n.to_u64() {
+        let u = f.to_f32() / (n - 1).to_f32()
+        // A loop must close: spread what is left over the clip.
+        let fix = rows[0][0].translation.sub(rows[(n - 1).to_u64()][0].translation)
+        let p = rows[f][0].translation
+        let q = math.Vec3.new(p.x + fix.x * u, p.y + fix.y * u, p.z + fix.z * u)
+        c.root.push(actors.RootKey { pelvis: math.Vec3.new(q.x - a.x, q.y, q.z - a.z), travel: if walks { gone * u } else { 0.0 } })
+        let row: Vec<[i16; 4]> = []
+        for j in 0..JOINTS {
+            let own = if up[j] < 0 { rows[f][j] } else { rows[f][up[j].to_u64()].inverse().mul(rows[f][j]) }
+            let k = actors.quant(frame_quat(own))
+            // Neighbouring keys lie in one hemisphere, so plain blending works.
+            if !last.is_empty() {
+                let o = last[j]
+                let d = k[0].to_i64() * o[0].to_i64() + k[1].to_i64() * o[1].to_i64() + k[2].to_i64() * o[2].to_i64() + k[3].to_i64() * o[3].to_i64()
+                if d < 0 { k = [0 - k[0], 0 - k[1], 0 - k[2], 0 - k[3]] }
+            }
+            row.push(k)
+        }
+        for k in row { c.rot.push(k) }
+        last = move row
+    }
+    let rest = frames(glb, Pose {}, joint_of)?
+    c.clips.push(actors.Clip { name: name.clone(), first, frames: n, speed: if walks { gone / end } else { 0.0 }, pelvis: rest[0].translation.y })
+}

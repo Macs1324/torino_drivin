@@ -1,0 +1,673 @@
+/// Pedestrians. Walkers follow foot lanes and crossings, alone or two by two; others sit, talk, make a call or
+/// wait for a tram. They wait for a gap or a green head, drivers wait for them, and they always get out of the
+/// way of the player.
+namespace traffic
+
+pub const WALK_GONE: u8 = 0
+pub const WALK_ON: u8 = 1
+pub const WALK_WAIT: u8 = 2
+pub const WALK_DODGE: u8 = 3
+/// At a `Nook`.
+pub const WALK_STAY: u8 = 4
+/// Straight to the open door of a tram, or from there to a place on the platform.
+pub const WALK_BOARD: u8 = 5
+pub const WALK_ALIGHT: u8 = 6
+
+// `ActorView.clip` of people. Each has a male and a female version in `anim.pak`.
+pub const CLIP_IDLE: u16 = 0
+pub const CLIP_WALK: u16 = 1
+/// A run, out of somebody's way.
+pub const CLIP_DODGE: u16 = 2
+pub const CLIP_LOOK: u16 = 3
+pub const CLIP_SIT: u16 = 4
+pub const CLIP_TALK: u16 = 5
+pub const CLIP_PHONE: u16 = 6
+/// Standing under an umbrella.
+pub const CLIP_UMBRELLA: u16 = 7
+/// One who listens to `CLIP_TALK`.
+pub const CLIP_LISTEN: u16 = 8
+
+pub const PERSON_MODELS: u32 = 17
+const FIRST_WOMAN: u16 = 6
+/// Metres that one cycle of the walk covers, men and women.
+const STRIDE: [f32; 2] = [1.54, 1.63]
+
+const LEAP: f32 = 5.0
+/// Kept between a person and any obstacle, whatever happens.
+const SKIN: f32 = 0.45
+/// Share of people who stay somewhere rather than walk.
+const STAYERS: f32 = 0.36
+/// People exist inside this distance of the viewer.
+pub const CROWD: f32 = 150.0
+
+pub struct People {
+    pub state: Vec<u8> = []
+    pub lane: Vec<u32> = []
+    pub s: Vec<f32> = []
+    /// 1.0 along the lane, -1.0 against it.
+    pub dir: Vec<f32> = []
+    pub side: Vec<f32> = []
+    pub pace: Vec<f32> = []
+    pub v: Vec<f32> = []
+    pub phase: Vec<f32> = []
+    pub next: Vec<u32> = []
+    /// How far a dodge has moved this person off the path.
+    pub ox: Vec<f32> = []
+    pub oz: Vec<f32> = []
+    pub vx: Vec<f32> = []
+    pub vz: Vec<f32> = []
+    pub scare: Vec<f32> = []
+    pub look: Vec<u32> = []
+    pub clip: Vec<u16> = []
+    /// Where the body faces, radians about y, 0 is -Z. Turns smoothly.
+    pub face: Vec<f32> = []
+    /// Changes whenever somebody new takes the row.
+    pub turn: Vec<u16> = []
+    /// Whom this person walks beside, or `NONE`; and where a stayer stays.
+    pub mate: Vec<u32> = []
+    pub nook: Vec<u32> = []
+    pub timer: Vec<f32> = []
+    /// Where the side offset is drifting, to pass somebody.
+    priv lean: Vec<f32> = []
+    priv px: Vec<f32> = []
+    priv pz: Vec<f32> = []
+    /// Who is at each nook, or `NONE`.
+    priv taken: Vec<u32> = []
+    /// People on each crossing, how long it still lets people on, and how long it rests after.
+    pub on: Vec<u16> = []
+    pub open: Vec<f32> = []
+    pub rest: Vec<f32> = []
+}
+
+priv fn people_rows(n: u64, net: Net) -> People {
+    let crossings = net.crossings.len()
+    People {
+        state: Vec.filled(n, WALK_GONE), lane: Vec.filled(n, NONE), s: Vec.filled(n, 0.0), dir: Vec.filled(n, 1.0), side: Vec.filled(n, 0.0)
+        pace: Vec.filled(n, 1.3), v: Vec.filled(n, 0.0), phase: Vec.filled(n, 0.0), next: Vec.filled(n, NONE), ox: Vec.filled(n, 0.0), oz: Vec.filled(n, 0.0)
+        vx: Vec.filled(n, 0.0), vz: Vec.filled(n, 0.0), scare: Vec.filled(n, 0.0), look: Vec.filled(n, 0), clip: Vec.filled(n, CLIP_IDLE), face: Vec.filled(n, 0.0)
+        turn: Vec.filled(n, 0), mate: Vec.filled(n, NONE), nook: Vec.filled(n, NONE), timer: Vec.filled(n, 0.0), lean: Vec.filled(n, 0.0)
+        px: Vec.filled(n, 0.0), pz: Vec.filled(n, 0.0), taken: Vec.filled(net.nooks.len(), NONE)
+        on: Vec.filled(crossings, 0), open: Vec.filled(crossings, 0.0), rest: Vec.filled(crossings, 0.0)
+    }
+}
+
+/// The row of `actors.geo`'s people for a look. Children and officers are rare.
+pub fn person_model(look: u32) -> u16 {
+    let k = look % 100
+    if k == 0 { 16 } else if k < 4 { 12 } else { ((k * 7 + 3) % 15 + (if (k * 7 + 3) % 15 >= 12 { 1 } else { 0 })).to_u16() }
+}
+
+/// Which half of the clips fits a person.
+pub fn is_woman(model: u16) -> bool { (model >= FIRST_WOMAN && model <= 12) || model == 15 }
+
+pub fn Traffic.person_at(t: Traffic, net: Net, i: u64) -> Spot {
+    if t.people.nook[i] != NONE {
+        let n = net.nooks[t.people.nook[i].to_u64()]
+        return Spot { pos: math.Vec3 { x: n.pos.x + t.people.ox[i], y: n.pos.y, z: n.pos.z + t.people.oz[i] }, dir: n.dir }
+    }
+    let p = net.at(t.people.lane[i], t.people.s[i])
+    let k = t.people.side[i]
+    let d = p.dir.scale(t.people.dir[i])
+    Spot { pos: math.Vec3 { x: p.pos.x - p.dir.z * k + t.people.ox[i], y: p.pos.y, z: p.pos.z + p.dir.x * k + t.people.oz[i] }, dir: d }
+}
+
+/// Whether somebody may step onto the crossing now: no vehicle on it, and all others can stop.
+priv fn may_cross(mut t: Traffic, net: Net, c: u32) -> bool {
+    let k = c.to_u64()
+    let x = net.crossings[k]
+    let group = net.lanes[x.foot.to_u64()].group
+    call_signal(mut t, net, group)
+    let colour = colour_of(t, group)
+    if colour == contract.SIG_RED || colour == contract.SIG_YELLOW { return false }
+    if t.people.rest[k] > 0.0 { return false }
+    // People already crossing keep it open for a while; then drivers get a turn.
+    if t.people.on[k] > 0 && t.people.open[k] <= 0.0 && colour != contract.SIG_GREEN { return false }
+    if t.people.on[k] > 0 { return true }
+    for r in x.at..x.at + x.count {
+        let z = net.zebras[net.crossing_refs[r.to_u64()].to_u64()]
+        let l = net.lanes[z.lane.to_u64()]
+        if l.junction != NONE && t.favours[l.junction.to_u64()].who != NONE && t.favours[l.junction.to_u64()].link == z.lane { return false }
+        let e = t.head[z.lane.to_u64()]
+        while e != NONE {
+            let q = t.entries[e.to_u64()]
+            e = q.next
+            if q.rear > z.s + 2.0 { continue }
+            let d = z.s - 2.2 - q.front
+            if d < 0.3 { return false }
+            if q.v > STILL && q.v * q.v > 2.0 * SOFT_STOP * std.f32.max(d - q.v * 0.2, 0.05) { return false }
+        }
+    }
+    true
+}
+
+/// The way on from the end this person has reached: mostly straight ahead, and rather under an arcade.
+priv fn turn_corner(mut t: Traffic, net: Net, i: u64) -> u32 {
+    let l = net.lanes[t.people.lane[i].to_u64()]
+    let ahead = t.people.dir[i] > 0.0
+    let at = if ahead { l.next_at } else { l.prev_at }
+    let n = if ahead { l.next_n } else { l.prev_n }
+    if n == 0 { return NONE }
+    let end = net.at(t.people.lane[i], if ahead { l.len } else { 0.0 })
+    let sum: u32 = 0
+    for k in at..at + n { sum += corner_weight(net, end, t.people.dir[i], if ahead { net.next[k.to_u64()] } else { net.prev[k.to_u64()] }) }
+    let r = t.rng.below(sum.to_u64()).to_u32()
+    for k in at..at + n {
+        let x = if ahead { net.next[k.to_u64()] } else { net.prev[k.to_u64()] }
+        let w = corner_weight(net, end, t.people.dir[i], x)
+        if r < w { return x }
+        r -= w
+    }
+    NONE
+}
+
+priv fn corner_weight(net: Net, end: Spot, dir: f32, n: u32) -> u32 {
+    let l = net.lanes[n.to_u64()]
+    let forward = flat(end.pos, net.at(n, 0.0).pos) <= flat(end.pos, net.at(n, l.len).pos)
+    let d = net.at(n, l.len * 0.5).dir.dot(end.dir) * dir * (if forward { 1.0f32 } else { -1.0 })
+    let w: u32 = if d > 0.8 { 12 } else if d > 0.0 { 4 } else if d > -0.7 { 2 } else { 1 }
+    if l.flags & LANE_COVERED != 0 { w * 3 } else { w }
+}
+
+/// Move person `i` onto lane `n` at whichever end is nearest.
+priv fn enter(mut t: Traffic, net: Net, i: u64, n: u32) {
+    let old = net.lanes[t.people.lane[i].to_u64()]
+    let end = net.at(t.people.lane[i], if t.people.dir[i] > 0.0 { old.len } else { 0.0 }).pos
+    let before = t.person_at(net, i).pos
+    let l = net.lanes[n.to_u64()]
+    let forward = flat(end, net.at(n, 0.0).pos) <= flat(end, net.at(n, l.len).pos)
+    let was = t.people.dir[i]
+    t.people.lane[i] = n
+    t.people.dir[i] = if forward { 1.0 } else { -1.0 }
+    t.people.s[i] = if forward { 0.0 } else { l.len }
+    let k = std.f32.clamp(t.people.side[i] * was * t.people.dir[i], -l.width * 0.42, l.width * 0.42)
+    t.people.side[i] = k
+    t.people.lean[i] = k
+    t.people.next[i] = NONE
+    // Carry the corner's jump as an offset that fades, so nobody teleports.
+    let after = t.person_at(net, i).pos
+    t.people.ox[i] += before.x - after.x
+    t.people.oz[i] += before.z - after.z
+}
+
+priv fn step_people(mut t: Traffic, net: Net, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
+    for k in 0..t.people.on.len() {
+        if t.people.on[k] == 0 {
+            if t.people.open[k] < 6.0 && t.people.open[k] > -100.0 {
+                t.people.rest[k] = 3.0
+                t.people.open[k] = -200.0
+            }
+            t.people.rest[k] = std.f32.max(t.people.rest[k] - DT, 0.0)
+            if t.people.rest[k] == 0.0 { t.people.open[k] = 6.0 }
+        } else { t.people.open[k] -= DT }
+    }
+    for i in 0..t.people.state.len() {
+        let state = t.people.state[i]
+        if state == WALK_GONE { continue }
+        let think = (clock.tick + i.to_u32()) % DECIDE == 0
+        if t.people.nook[i] != NONE { stay(mut t, net, i, think, clock) } else if t.people.mate[i] != NONE { walk_beside(mut t, net, i) } else { walk(mut t, net, i, think) }
+        if t.people.state[i] == WALK_GONE { continue }
+        dodge(mut t, net, i, obstacles, clock, mut ev)
+        let p = t.person_at(net, i)
+        t.people.px[i] = p.pos.x
+        t.people.pz[i] = p.pos.z
+        // Face where the feet go, or where the place says.
+        let scared = t.people.state[i] == WALK_DODGE
+        let moved = t.people.vx[i] * t.people.vx[i] + t.people.vz[i] * t.people.vz[i]
+        let to = if (scared || t.people.state[i] >= WALK_BOARD) && moved > 0.2 { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else { p.dir }
+        let off = (std.f32.atan2(-to.x, -to.z) - t.people.face[i]) % 6.2831855
+        if off > 3.1415927 { off -= 6.2831855 }
+        if off < -3.1415927 { off += 6.2831855 }
+        t.people.face[i] += std.f32.clamp(off * 8.0, -7.0, 7.0) * DT
+        if scared {
+            t.people.clip[i] = if moved > 0.8 { CLIP_DODGE } else { CLIP_IDLE }
+            t.people.phase[i] = (t.people.phase[i] + moved.sqrt() * DT / 2.45).fract()
+        }
+    }
+}
+
+/// One tick of somebody on the way somewhere.
+priv fn walk(mut t: Traffic, net: Net, i: u64, think: bool) {
+    let l = net.lanes[t.people.lane[i].to_u64()]
+    let want = t.people.pace[i]
+    let left = if t.people.dir[i] > 0.0 { l.len - t.people.s[i] } else { t.people.s[i] }
+    if left < 1.5 && t.people.next[i] == NONE { t.people.next[i] = turn_corner(mut t, net, i) }
+    let n = t.people.next[i]
+    let over = if n == NONE { NONE } else { net.crossing[n.to_u64()] }
+    if over != NONE && left < 0.6 && t.people.state[i] != WALK_DODGE {
+        if think && may_cross(mut t, net, over) {
+            enter(mut t, net, i, n)
+            t.people.on[over.to_u64()] += 1
+            t.people.state[i] = WALK_ON
+        } else {
+            t.people.state[i] = WALK_WAIT
+            want = 0.0
+        }
+    } else if t.people.state[i] == WALK_WAIT { t.people.state[i] = WALK_ON }
+    let here = net.crossing[t.people.lane[i].to_u64()]
+    if here != NONE { want = t.people.pace[i] * 1.2 }
+    if think && want > 0.0 { want = pass_by(mut t, i, l.width, want) } else if want > 0.0 && t.people.timer[i] > 0.0 { want *= 0.45 }
+    if t.people.timer[i] > 0.0 { t.people.timer[i] -= DT }
+    t.people.side[i] += std.f32.clamp(t.people.lean[i] - t.people.side[i], -0.45 * DT, 0.45 * DT)
+    t.people.v[i] += std.f32.clamp(want - t.people.v[i], -3.0 * DT, 3.0 * DT)
+    t.people.s[i] += t.people.dir[i] * t.people.v[i] * DT
+    step_legs(mut t, i)
+    let gone = if t.people.dir[i] > 0.0 { t.people.s[i] >= net.lanes[t.people.lane[i].to_u64()].len } else { t.people.s[i] <= 0.0 }
+    if !gone { return }
+    if here != NONE { t.people.on[here.to_u64()] -= 1 }
+    if t.people.next[i] == NONE { t.people.next[i] = turn_corner(mut t, net, i) }
+    let to = t.people.next[i]
+    if to == NONE || (net.crossing[to.to_u64()] != NONE && !may_cross(mut t, net, net.crossing[to.to_u64()])) {
+        // Turn back rather than step into traffic.
+        t.people.dir[i] = -t.people.dir[i]
+        t.people.next[i] = NONE
+        t.people.s[i] = std.f32.clamp(t.people.s[i], 0.01, net.lanes[t.people.lane[i].to_u64()].len - 0.01)
+        if here != NONE { t.people.on[here.to_u64()] += 1 }
+    } else {
+        enter(mut t, net, i, to)
+        let c = net.crossing[to.to_u64()]
+        if c != NONE { t.people.on[c.to_u64()] += 1 }
+    }
+}
+
+priv fn step_legs(mut t: Traffic, i: u64) {
+    if t.people.v[i] > 0.15 {
+        t.people.clip[i] = CLIP_WALK
+        t.people.phase[i] = (t.people.phase[i] + t.people.v[i] * DT / (if is_woman(person_model(t.people.look[i])) { STRIDE[1] } else { STRIDE[0] })).fract()
+    } else {
+        t.people.clip[i] = CLIP_IDLE
+        t.people.phase[i] = (t.people.phase[i] + DT / 14.0).fract()
+    }
+}
+
+/// Step aside for whoever stands or comes close ahead; slow down behind somebody when there is no room.
+priv fn pass_by(mut t: Traffic, i: u64, width: f32, want: f32) -> f32 {
+    let f = t.people.face[i]
+    let dx = -f.sin()
+    let dz = -f.cos()
+    let near: f32 = 2.2
+    let across: f32 = 0.0
+    let same = false
+    for k in 0..t.people.state.len() {
+        if t.people.state[k] == WALK_GONE || k == i || t.people.mate[k] == i.to_u32() { continue }
+        let x = t.people.px[k] - t.people.px[i]
+        let z = t.people.pz[k] - t.people.pz[i]
+        let front = x * dx + z * dz
+        if front <= 0.05 || front >= near { continue }
+        let side = z * dx - x * dz
+        if side.abs() > 0.55 { continue }
+        near = front
+        across = side
+        same = t.people.v[k] > 0.3 && (t.people.face[k] - f).cos() > 0.5
+    }
+    if near >= 2.2 { return want }
+    // Offsets count to the right of the lane, the look goes the way the person walks.
+    let by = (if across > 0.0 { -0.65f32 } else { 0.65 }) * t.people.dir[i]
+    let most = width * 0.46
+    let to = t.people.side[i] + by
+    if to.abs() > most { to = t.people.side[i] - by }
+    if to.abs() <= most && !same || (same && near < 1.4 && to.abs() <= most) { t.people.lean[i] = to } else if near < 0.9 {
+        t.people.timer[i] = 0.4
+        return want * 0.45
+    }
+    want
+}
+
+/// The second of two keeps level with the first.
+priv fn walk_beside(mut t: Traffic, net: Net, i: u64) {
+    let m = t.people.mate[i].to_u64()
+    if t.people.state[m] == WALK_GONE || t.people.nook[m] != NONE {
+        t.people.state[i] = WALK_GONE
+        return
+    }
+    let new = t.people.lane[i] != t.people.lane[m]
+    let before = if new { t.person_at(net, i).pos } else { math.Vec3 {} }
+    let l = net.lanes[t.people.lane[m].to_u64()]
+    t.people.lane[i] = t.people.lane[m]
+    t.people.dir[i] = t.people.dir[m]
+    t.people.s[i] = t.people.s[m]
+    let k = t.people.side[m] + (if t.people.side[m] > 0.0 { -0.68f32 } else { 0.68 })
+    if l.width < 1.6 { k = t.people.side[m] + (if t.people.side[m] > 0.0 { -0.5f32 } else { 0.5 }) }
+    if new {
+        t.people.side[i] = k
+        let after = t.person_at(net, i).pos
+        t.people.ox[i] += before.x - after.x
+        t.people.oz[i] += before.z - after.z
+    } else { t.people.side[i] += std.f32.clamp(k - t.people.side[i], -0.6 * DT, 0.6 * DT) }
+    t.people.v[i] = t.people.v[m]
+    if t.people.state[i] != WALK_DODGE { t.people.state[i] = if t.people.state[m] == WALK_WAIT { WALK_WAIT } else { WALK_ON } }
+    step_legs(mut t, i)
+}
+
+/// One tick of somebody who has a place. Those at a stop get on when the doors open.
+priv fn stay(mut t: Traffic, net: Net, i: u64, think: bool, clock: Clock) {
+    let n = net.nooks[t.people.nook[i].to_u64()]
+    let s = t.people.state[i]
+    if s == WALK_BOARD || s == WALK_ALIGHT {
+        // Towards the door, or from there to the place itself.
+        let (tx, tz) = if s == WALK_BOARD { (t.people.s[i], t.people.side[i]) } else { (0.0f32, 0.0f32) }
+        let x = tx - t.people.ox[i]
+        let z = tz - t.people.oz[i]
+        let far = (x * x + z * z).sqrt()
+        let v = std.f32.min(t.people.pace[i], far * 3.0 + 0.2)
+        if far < 0.12 {
+            t.people.vx[i] = 0.0
+            t.people.vz[i] = 0.0
+            t.people.v[i] = 0.0
+            if s == WALK_BOARD { vanish(mut t, i) } else {
+                t.people.state[i] = WALK_STAY
+                t.people.clip[i] = CLIP_LOOK
+            }
+            return
+        }
+        t.people.vx[i] = x / far * v
+        t.people.vz[i] = z / far * v
+        t.people.ox[i] += t.people.vx[i] * DT
+        t.people.oz[i] += t.people.vz[i] * DT
+        t.people.v[i] = v
+        step_legs(mut t, i)
+        return
+    }
+    if s == WALK_DODGE { return }
+    // Long clips: half a minute from start to end.
+    t.people.phase[i] = (t.people.phase[i] + DT / (if t.people.clip[i] == CLIP_LOOK { 4.6f32 } else { 30.0 })).fract()
+    if !think { return }
+    t.people.timer[i] -= 0.1
+    if t.people.timer[i] <= 0.0 {
+        t.people.timer[i] = if n.why == NOOK_TALK { (1100 - clock.tick % 1100).to_f32() * DT + 0.05 } else { 8.0 + 24.0 * t.rng.unit_f32() }
+        t.people.clip[i] = stay_clip(mut t, n, i, clock)
+    }
+    if n.why != NOOK_TRAM && n.why != NOOK_BUS { return }
+    // Vehicles stand at a stop with their front at it, so the doors are behind that.
+    let stop = net.stops[n.with.to_u64()]
+    let e = t.head[stop.lane.to_u64()]
+    while e != NONE {
+        let x = t.entries[e.to_u64()]
+        e = x.next
+        if x.who >= OBSTACLE || t.cars.mode[x.who.to_u64()] != MODE_DWELL || t.cars.stop[x.who.to_u64()] != n.with { continue }
+        let left = t.cars.timer[x.who.to_u64()]
+        if left < 6.0 || t.rng.below(12) != 0 { return }
+        let q = door(t, net, x.who.to_u64(), n.pos)
+        t.people.state[i] = WALK_BOARD
+        t.people.s[i] = q.x - n.pos.x
+        t.people.side[i] = q.z - n.pos.z
+        t.people.pace[i] = 1.3
+        return
+    }
+}
+
+/// The door of a standing tram or bus nearest to `p`, on its right side.
+priv fn door(t: Traffic, net: Net, who: u64, p: math.Vec3) -> math.Vec3 {
+    let b = body_of(t.cars.model[who])
+    let best = math.Vec3 {}
+    let least: f32 = 1.0e9
+    let doors: [f32; 4] = if b.len > 20.0 { [4.0, 11.0, 17.5, 24.0] } else { [1.3, 6.2, 6.2, 9.4] }
+    for back in doors {
+        let q = t.point_at(net, who, back)
+        let at = math.Vec3 { x: q.pos.x - q.dir.z * (b.width * 0.5 - 0.25), y: p.y, z: q.pos.z + q.dir.x * (b.width * 0.5 - 0.25) }
+        if flat(at, p) < least {
+            least = flat(at, p)
+            best = at
+        }
+    }
+    best
+}
+
+/// What somebody does at a place for the next while.
+priv fn stay_clip(mut t: Traffic, n: Nook, i: u64, clock: Clock) -> u16 {
+    let r = t.rng.below(10)
+    match n.why {
+        NOOK_SIT => CLIP_SIT
+        // Talk goes round: whoever's turn it is by the clock.
+        NOOK_TALK => if (clock.tick / 1100 + n.with) % 2 == t.people.nook[i] - n.with { CLIP_TALK } else { CLIP_LISTEN }
+        NOOK_ALONE => if r < 5 { CLIP_PHONE } else if r < 7 { CLIP_LOOK } else { CLIP_IDLE }
+        _ => if clock.rain > 0.25 { CLIP_UMBRELLA } else if r < 3 { CLIP_PHONE } else if r < 6 { CLIP_LOOK } else { CLIP_IDLE }
+    }
+}
+
+priv fn vanish(mut t: Traffic, i: u64) {
+    if t.people.state[i] == WALK_GONE { return }
+    let k = t.people.nook[i]
+    if k != NONE {
+        t.people.taken[k.to_u64()] = NONE
+        t.people.nook[i] = NONE
+    }
+    t.people.mate[i] = NONE
+    t.people.state[i] = WALK_GONE
+}
+
+/// Leap out of the path of anything fast, then drift back. Ends outside every obstacle.
+priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
+    let p = t.person_at(net, i).pos
+    let push_x: f32 = 0.0
+    let push_z: f32 = 0.0
+    for o in obstacles {
+        let rx = p.x - o.pos.x
+        let rz = p.z - o.pos.z
+        let v2 = o.vel.x * o.vel.x + o.vel.z * o.vel.z
+        if rx * rx + rz * rz > 40.0 * 40.0 || v2 < 2.0 { continue }
+        let t_near = std.f32.clamp((rx * o.vel.x + rz * o.vel.z) / v2, 0.0, 1.6)
+        let cx = rx - o.vel.x * t_near
+        let cz = rz - o.vel.z * t_near
+        let miss = (cx * cx + cz * cz).sqrt()
+        let safe = o.half_width + 1.1 + (if t_near == 0.0 { o.half_len } else { 0.0 })
+        if miss >= safe { continue }
+        // To the side this person is already on.
+        let v = v2.sqrt()
+        let across = (o.vel.x * rz - o.vel.z * rx) / v
+        let k: f32 = if across >= 0.0 { 1.0 } else { -1.0 }
+        push_x = -o.vel.z / v * k
+        push_z = o.vel.x / v * k
+        if t.people.scare[i] <= 0.0 && t_near < 1.0 {
+            ev.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: i.to_u32(), other: 1, tick: clock.tick, pos: p, power: std.f32.min(v / 20.0, 1.0) })
+        }
+        t.people.scare[i] = 1.2
+    }
+    let going = t.people.state[i] == WALK_BOARD || t.people.state[i] == WALK_ALIGHT
+    if t.people.scare[i] > 0.0 || !going {
+        let blend = 14.0 * DT
+        t.people.vx[i] += (push_x * LEAP - t.people.vx[i]) * blend
+        t.people.vz[i] += (push_z * LEAP - t.people.vz[i]) * blend
+    }
+    if t.people.scare[i] > 0.0 {
+        t.people.scare[i] -= DT
+        t.people.state[i] = WALK_DODGE
+    } else if !going {
+        if t.people.state[i] == WALK_DODGE {
+            t.people.state[i] = if t.people.nook[i] != NONE { WALK_ALIGHT } else { WALK_ON }
+            if t.people.nook[i] != NONE { return }
+        }
+        let far = (t.people.ox[i] * t.people.ox[i] + t.people.oz[i] * t.people.oz[i]).sqrt()
+        let back = if far > 0.0 { std.f32.min(1.1 * DT / far, 1.0) } else { 0.0 }
+        t.people.ox[i] -= t.people.ox[i] * back
+        t.people.oz[i] -= t.people.oz[i] * back
+    }
+    if t.people.scare[i] > 0.0 || !going {
+        t.people.ox[i] += t.people.vx[i] * DT
+        t.people.oz[i] += t.people.vz[i] * DT
+    }
+    for o in obstacles {
+        let q = t.person_at(net, i).pos
+        let rx = q.x - o.pos.x
+        let rz = q.z - o.pos.z
+        let f = rx * o.dir.x + rz * o.dir.z
+        let r = -rx * o.dir.z + rz * o.dir.x
+        let over_f = o.half_len + SKIN - f.abs()
+        let over_r = o.half_width + SKIN - r.abs()
+        if over_f <= 0.0 || over_r <= 0.0 { continue }
+        if over_r <= over_f {
+            let k = std.f32.copysign(over_r, r)
+            t.people.ox[i] -= o.dir.z * k
+            t.people.oz[i] += o.dir.x * k
+        } else {
+            let k = std.f32.copysign(over_f, f)
+            t.people.ox[i] += o.dir.x * k
+            t.people.oz[i] += o.dir.z * k
+        }
+    }
+}
+
+// ---- who comes and goes -------------------------------------------------------------------------
+
+/// Keep the streets around the viewer busy; people come and go only unseen or far away.
+priv fn stock_people(mut t: Traffic, net: Net, f: Focus, clock: Clock, anywhere: bool) {
+    let n = t.people.state.len()
+    if n == 0 { return }
+    let want = (n.to_f32() * std.f32.clamp(clock.density, 0.0, 1.0) * (1.0 - 0.5 * clock.rain)).to_u32()
+    let live: u32 = 0
+    let staying: u32 = 0
+    let free: u64 = n
+    let spare: u64 = n
+    for i in 0..n {
+        if t.people.state[i] == WALK_GONE {
+            spare = free
+            free = i
+        } else {
+            live += 1
+            if t.people.nook[i] != NONE { staying += 1 }
+        }
+    }
+    let pick = t.rng.below(n)
+    if t.people.state[pick] != WALK_GONE && (t.people.nook[pick] != NONE || net.crossing[t.people.lane[pick].to_u64()] == NONE) {
+        let p = t.person_at(net, pick).pos
+        let d = flat(p, f.pos)
+        if d > CROWD + 20.0 || (d > 25.0 && live > want && !sees(f, p)) {
+            // Friends go together.
+            let k = t.people.nook[pick]
+            if k != NONE && net.nooks[k.to_u64()].why == NOOK_TALK {
+                let q = net.nooks[k.to_u64()].with
+                for j in q.to_u64()..std.num.min(q.to_u64() + 3, net.nooks.len()) { if net.nooks[j].with == q && t.people.taken[j] != NONE { vanish(mut t, t.people.taken[j].to_u64()) } }
+            } else { vanish(mut t, pick) }
+            return
+        }
+    }
+    if live >= want || free == n { return }
+    if staying.to_f32() < want.to_f32() * STAYERS && net.nooks.len() > 0 && t.rng.below(2) == 0 {
+        take_nook(mut t, net, f, free, clock, anywhere)
+        return
+    }
+    let r = if anywhere { 8.0 + (CROWD - 20.0) * t.rng.unit_f32().sqrt() } else { 30.0 + (CROWD - 30.0) * t.rng.unit_f32() }
+    let (sin, cos) = (t.rng.unit_f32() * 6.2831855).sin_cos()
+    let at = math.Vec3 { x: f.pos.x + r * cos, y: f.pos.y, z: f.pos.z + r * sin }
+    let hits = std.mem.take(mut t.hits)
+    let hit = net.nearest(at, 25.0, LANE_FOOT, mut hits)
+    t.hits = hits
+    let .Some(h) = hit else { return }
+    let l = net.lanes[h.lane.to_u64()]
+    if l.is_link() || (!anywhere && r < 110.0 && sees(f, net.at(h.lane, h.s).pos)) { return }
+    // The arcades are where the city walks.
+    if l.flags & LANE_COVERED == 0 && t.rng.below(5) < 3 { return }
+    let dir: f32 = if t.rng.below(2) == 0 { 1.0 } else { -1.0 }
+    // Most keep to the right.
+    let k = t.rng.unit_f32() * 0.42
+    if t.rng.below(5) == 0 { k = -k * 0.6 }
+    new_person(mut t, free)
+    t.people.lane[free] = h.lane
+    t.people.s[free] = std.f32.clamp(h.s, 0.7, std.f32.max(l.len - 0.7, 0.7))
+    t.people.dir[free] = dir
+    t.people.side[free] = k * dir * l.width
+    t.people.lean[free] = t.people.side[free]
+    t.people.v[free] = t.people.pace[free]
+    t.people.state[free] = WALK_ON
+    t.people.clip[free] = CLIP_WALK
+    turn_to(mut t, free, net.at(h.lane, h.s).dir.scale(dir))
+    if spare == n || live + 1 >= want || t.rng.below(4) != 0 { return }
+    new_person(mut t, spare)
+    t.people.lane[spare] = h.lane
+    t.people.s[spare] = t.people.s[free]
+    t.people.dir[spare] = dir
+    t.people.side[spare] = t.people.side[free] + (if t.people.side[free] > 0.0 { -0.68f32 } else { 0.68 })
+    t.people.mate[spare] = free.to_u32()
+    t.people.pace[free] = std.f32.min(t.people.pace[free], 1.2)
+    t.people.state[spare] = WALK_ON
+    t.people.clip[spare] = CLIP_WALK
+    t.people.face[spare] = t.people.face[free]
+}
+
+priv fn new_person(mut t: Traffic, i: u64) {
+    t.people.pace[i] = 1.0 + 0.3 * t.rng.unit_f32() + 0.35 * t.rng.unit_f32()
+    t.people.v[i] = 0.0
+    t.people.phase[i] = t.rng.unit_f32()
+    t.people.next[i] = NONE
+    t.people.ox[i] = 0.0
+    t.people.oz[i] = 0.0
+    t.people.vx[i] = 0.0
+    t.people.vz[i] = 0.0
+    t.people.scare[i] = 0.0
+    t.people.timer[i] = 0.0
+    t.people.look[i] = t.rng.next().to_u32()
+    t.people.mate[i] = NONE
+    t.people.nook[i] = NONE
+    t.people.turn[i] = t.people.turn[i].wrapping_add(1)
+    // Whoever drew this row last may have had company.
+    for k in 0..t.people.mate.len() { if t.people.mate[k] == i.to_u32() && t.people.state[k] != WALK_GONE { vanish(mut t, k) } }
+}
+
+/// Two or three friends stand together from now on, the first of them in row `i`.
+priv fn meet_up(mut t: Traffic, net: Net, i: u64, first: u32, clock: Clock) {
+    let row = i
+    for j in first.to_u64()..std.num.min(first.to_u64() + 3, net.nooks.len()) {
+        if net.nooks[j].with != first || net.nooks[j].why != NOOK_TALK { break }
+        if j > first.to_u64() {
+            row = 0
+            while row < t.people.state.len() && t.people.state[row] != WALK_GONE { row += 1 }
+            if row == t.people.state.len() {
+                // Nobody left to talk to.
+                if j == first.to_u64() + 1 { vanish(mut t, i) }
+                return
+            }
+        }
+        new_person(mut t, row)
+        t.people.nook[row] = j.to_u32()
+        t.people.taken[j] = row.to_u32()
+        turn_to(mut t, row, net.nooks[j].dir)
+        t.people.timer[row] = (1100 - clock.tick % 1100).to_f32() * DT
+        t.people.clip[row] = stay_clip(mut t, net.nooks[j], row, clock)
+        t.people.state[row] = WALK_STAY
+        t.people.px[row] = net.nooks[j].pos.x
+        t.people.pz[row] = net.nooks[j].pos.z
+    }
+}
+
+priv fn turn_to(mut t: Traffic, i: u64, d: math.Vec3) { t.people.face[i] = std.f32.atan2(-d.x, -d.z) }
+
+/// Somebody new at a free place: anywhere unseen, or stepping off a tram whose doors are open.
+priv fn take_nook(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anywhere: bool) {
+    let (x0, x1, z0, z1) = squares_near(net.nook_cells, f.pos, CROWD)
+    if x1 < x0 { return }
+    let c = ((z0 + t.rng.below((z1 - z0 + 1).to_u64()).to_u32()) * net.nook_cells.nx + x0 + t.rng.below((x1 - x0 + 1).to_u64()).to_u32()).to_u64()
+    let n = net.nook_cells.at[c + 1] - net.nook_cells.at[c]
+    if n == 0 { return }
+    let k = net.nook_cells.rows[(net.nook_cells.at[c] + t.rng.below(n.to_u64()).to_u32()).to_u64()]
+    let q = net.nooks[k.to_u64()]
+    let d = flat(q.pos, f.pos)
+    if t.people.taken[k.to_u64()] != NONE || d > CROWD || (q.why == NOOK_SIT && clock.rain > 0.2) { return }
+    let off: Option<math.Vec3> = .None
+    if !anywhere && (d < 25.0 || (d < 110.0 && sees(f, q.pos))) {
+        if q.why != NOOK_TRAM && q.why != NOOK_BUS { return }
+        let e = t.head[net.stops[q.with.to_u64()].lane.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            if x.who < OBSTACLE && t.cars.mode[x.who.to_u64()] == MODE_DWELL && t.cars.stop[x.who.to_u64()] == q.with && t.cars.timer[x.who.to_u64()] > 4.0 { off = .Some(door(t, net, x.who.to_u64(), q.pos)) }
+        }
+        if off.is_none() { return }
+    }
+    if q.why == NOOK_TALK {
+        meet_up(mut t, net, i, q.with, clock)
+        return
+    }
+    new_person(mut t, i)
+    t.people.nook[i] = k
+    t.people.taken[k.to_u64()] = i.to_u32()
+    turn_to(mut t, i, q.dir)
+    t.people.timer[i] = 4.0 + 20.0 * t.rng.unit_f32()
+    t.people.clip[i] = stay_clip(mut t, q, i, clock)
+    t.people.state[i] = WALK_STAY
+    if off is .Some(o) {
+        t.people.ox[i] = o.x - q.pos.x
+        t.people.oz[i] = o.z - q.pos.z
+        t.people.state[i] = WALK_ALIGHT
+    }
+    t.people.px[i] = q.pos.x + t.people.ox[i]
+    t.people.pz[i] = q.pos.z + t.people.oz[i]
+}

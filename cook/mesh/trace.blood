@@ -1,0 +1,422 @@
+/// A path tracer over packed `TGEO` data, for looking at meshes without a GPU.
+/// It reads the same bytes as the renderer, so it also checks packing. Textures are replaced by simple noise.
+namespace cook.mesh
+
+@derive(Copy)
+struct Node { lo: math.Vec3, first: u32, hi: math.Vec3, count: u32 }
+
+@derive(Copy)
+struct Tri { a: math.Vec3, e1: math.Vec3, e2: math.Vec3, ia: u32, ib: u32, ic: u32, mat: u32 }
+
+@derive(Copy)
+struct Placed { fwd: math.Transform, inv: math.Transform, root: u32, tint: u32, seed: u32 }
+
+@derive(Copy)
+struct Box3 { lo: math.Vec3, hi: math.Vec3, id: u32 }
+
+pub struct Tracer {
+    priv nodes: Vec<Node> = []
+    priv tris: Vec<Tri> = []
+    priv placed: Vec<Placed> = []
+    priv top: u32 = 0
+    priv normals: Vec<math.Vec3> = []
+    priv uvs: Vec<math.Vec2> = []
+}
+
+@derive(Copy)
+pub struct Shot {
+    pub eye: math.Vec3
+    pub at: math.Vec3
+    pub vfov: f32 = 50.0
+    pub w: u64 = 960
+    pub h: u64 = 540
+    pub samples: u32 = 24
+    /// Towards the sun.
+    pub sun: math.Vec3 = math.Vec3 { x: 0.5, y: 0.62, z: 0.6 }
+    pub night: bool = false
+    pub exposure: f32 = 1.0
+}
+
+@derive(Copy)
+struct Hit { t: f32, tri: u32, inst: u32, u: f32, v: f32 }
+
+priv fn unpack(i: gpuabi.GpuInstance) -> math.Transform {
+    let m = i.transform
+    math.Transform.from_cols(v3(m[0], m[4], m[8]), v3(m[1], m[5], m[9]), v3(m[2], m[6], m[10]), v3(m[3], m[7], m[11]))
+}
+
+/// An instance record from a transform.
+pub fn instance(mesh: u32, xf: math.Transform, tint: u32, seed: u32, flags: u32) -> gpuabi.GpuInstance {
+    let (x, y, z, t) = (xf.x_axis, xf.y_axis, xf.z_axis, xf.translation)
+    gpuabi.GpuInstance { transform: [x.x, y.x, z.x, t.x, x.y, y.y, z.y, t.y, x.z, y.z, z.z, t.z], mesh, tint, seed, flags }
+}
+
+/// Median split over `items[from..to]`; children sit side by side. Returns the node index.
+priv fn split(mut nodes: Vec<Node>, mut items: Vec<Box3>, root: u64, start: u64, end: u64, leaf: u64) {
+    let todo: Vec<(u64, u64, u64)> = [(root, start, end)]
+    while (try todo.pop()).ok() is .Some(job) {
+        let (at, from, to) = job
+        let b = math.Aabb.EMPTY
+        let c = math.Aabb.EMPTY
+        for i in from..to { b = b.expand(items[i].lo).expand(items[i].hi); c = c.expand(items[i].lo.add(items[i].hi)) }
+        if to - from <= leaf {
+            nodes[at] = Node { lo: b.min, hi: b.max, first: from.to_u32(), count: (to - from).to_u32() }
+            continue
+        }
+        let d = c.max.sub(c.min)
+        let axis: u8 = if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
+        let pivot = pick(c.min.add(c.max).scale(0.5), axis)
+        let m = from
+        for i in from..to {
+            if pick(items[i].lo.add(items[i].hi), axis) < pivot { let t = items[m]; items[m] = items[i]; items[i] = t; m += 1 }
+        }
+        if m == from || m == to { m = (from + to) / 2 }
+        let kid = nodes.len()
+        nodes.push(Node { lo: b.min, hi: b.max, first: 0, count: 0 })
+        nodes.push(Node { lo: b.min, hi: b.max, first: 0, count: 0 })
+        nodes[at] = Node { lo: b.min, hi: b.max, first: kid.to_u32(), count: 0 }
+        todo.push((kid, from, m))
+        todo.push((kid + 1, m, to))
+    }
+}
+
+priv fn pick(v: math.Vec3, axis: u8) -> f32 { if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+/// Builds the acceleration data for `g.instances` at one level of detail.
+pub fn Tracer.new(g: Geo, lod: u64) -> Tracer {
+    let t = Tracer {}
+    for v in g.vertices { t.normals.push(oct_decode(v.normal)); t.uvs.push(vertex_uv(v)) }
+    let roots: Vec<u32> = []
+    let used: Vec<bool> = Vec.filled(g.meshes.len(), false)
+    for i in g.instances { used[i.mesh.to_u64()] = true }
+    for mi in 0..g.meshes.len() {
+        let m = g.meshes[mi]
+        let (first, count): (u64, u64) = if used[mi] { lod_range(m, lod) } else { (0, 0) }
+        let items: Vec<Box3> = []
+        let raw: Vec<Tri> = []
+        for k in first..first + count {
+            let s = g.meshlets[k]
+            for i in 0..(s.counts >> 8 & 255) {
+                let w = g.triangles[(s.tri_off + i).to_u64()]
+                let (ia, ib, ic) = (s.vertex_off + (w & 255), s.vertex_off + (w >> 8 & 255), s.vertex_off + (w >> 16))
+                let a = vertex_position(g.vertices[ia.to_u64()], m)
+                let b = vertex_position(g.vertices[ib.to_u64()], m)
+                let c = vertex_position(g.vertices[ic.to_u64()], m)
+                items.push(Box3 { lo: a.min(b).min(c), hi: a.max(b).max(c), id: raw.len().to_u32() })
+                raw.push(Tri { a, e1: b.sub(a), e2: c.sub(a), ia, ib, ic, mat: s.counts >> 16 })
+            }
+        }
+        let root = t.nodes.len()
+        roots.push(root.to_u32())
+        t.nodes.push(Node { lo: v3(1.0, 1.0, 1.0), hi: v3(-1.0, -1.0, -1.0), first: 0, count: 0 })
+        if items.is_empty() { t.nodes[root].count = 1; t.nodes[root].first = t.tris.len().to_u32(); t.tris.push(Tri { a: math.Vec3.ZERO, e1: math.Vec3.ZERO, e2: math.Vec3.ZERO, ia: 0, ib: 0, ic: 0, mat: 0 }); continue }
+        split(mut t.nodes, mut items, root, 0, items.len(), 4)
+        let base = t.tris.len().to_u32()
+        for i in root..t.nodes.len() { if t.nodes[i].count > 0 { t.nodes[i].first += base } }
+        for b in items { t.tris.push(raw[b.id.to_u64()]) }
+    }
+    let boxes: Vec<Box3> = []
+    let all: Vec<Placed> = []
+    for i in g.instances {
+        let fwd = unpack(i)
+        let root = roots[i.mesh.to_u64()]
+        let n = t.nodes[root.to_u64()]
+        let b = math.Aabb.EMPTY
+        for c in 0..8 { b = b.expand(fwd.transform_point3(v3(if c & 1 == 0 { n.lo.x } else { n.hi.x }, if c & 2 == 0 { n.lo.y } else { n.hi.y }, if c & 4 == 0 { n.lo.z } else { n.hi.z }))) }
+        boxes.push(Box3 { lo: b.min, hi: b.max, id: all.len().to_u32() })
+        all.push(Placed { fwd, inv: fwd.inverse(), root, tint: i.tint, seed: i.seed })
+    }
+    t.top = t.nodes.len().to_u32()
+    t.nodes.push(Node { lo: v3(1.0, 1.0, 1.0), hi: v3(-1.0, -1.0, -1.0), first: 0, count: 0 })
+    if !boxes.is_empty() { split(mut t.nodes, mut boxes, t.top.to_u64(), 0, boxes.len(), 1) }
+    for b in boxes { t.placed.push(all[b.id.to_u64()]) }
+    t
+}
+
+@inline
+priv fn slab_hit(n: Node, o: math.Vec3, inv: math.Vec3, far: f32) -> f32 {
+    let a = n.lo.sub(o).mul(inv)
+    let b = n.hi.sub(o).mul(inv)
+    let near = a.x.min(b.x).max(a.y.min(b.y)).max(a.z.min(b.z)).max(0.0)
+    let exit = a.x.max(b.x).min(a.y.max(b.y)).min(a.z.max(b.z)).min(far)
+    if near <= exit { near } else { std.f32.INFINITY }
+}
+
+priv fn safe_inv(d: math.Vec3) -> math.Vec3 {
+    let f = v3(if d.x.abs() < 1.0e-9 { 1.0e-9 } else { d.x }, if d.y.abs() < 1.0e-9 { 1.0e-9 } else { d.y }, if d.z.abs() < 1.0e-9 { 1.0e-9 } else { d.z })
+    v3(1.0 / f.x, 1.0 / f.y, 1.0 / f.z)
+}
+
+/// Nearest hit, or any hit when `any`. Alpha-tested cards are cut by a drawn leaf shape.
+priv fn Tracer.cast(s: Tracer, g: Geo, o: math.Vec3, d: math.Vec3, far: f32, any: bool) -> Hit {
+    let best = Hit { t: far, tri: 0xffff_ffff, inst: 0, u: 0.0, v: 0.0 }
+    let stack: [u32; 96] = [0; 96]
+    let n: u64 = 1
+    stack[0] = s.top
+    let ro = o
+    let rd = d
+    let ri = safe_inv(d)
+    let inst: u32 = 0
+    let floor: u64 = 0          // stack height below which the ray is back in world space
+    let inside = false
+    while n > 0 {
+        if inside && n <= floor { inside = false; ro = o; rd = d; ri = safe_inv(d) }
+        n -= 1
+        let node = s.nodes[stack[n].to_u64()]
+        if slab_hit(node, ro, ri, best.t) >= best.t { continue }
+        if node.count == 0 {
+            let a = slab_hit(s.nodes[node.first.to_u64()], ro, ri, best.t)
+            let b = slab_hit(s.nodes[node.first.to_u64() + 1], ro, ri, best.t)
+            let (near, off, tn, tf) = if a <= b { (node.first, node.first + 1, a, b) } else { (node.first + 1, node.first, b, a) }
+            if tf < best.t { stack[n] = off; n += 1 }
+            if tn < best.t { stack[n] = near; n += 1 }
+            continue
+        }
+        if !inside {
+            inst = node.first
+            let p = s.placed[inst.to_u64()]
+            ro = p.inv.transform_point3(o)
+            rd = p.inv.transform_vector3(d)
+            ri = safe_inv(rd)
+            inside = true
+            floor = n
+            stack[n] = p.root
+            n += 1
+            continue
+        }
+        for i in node.first..node.first + node.count {
+            let t = s.tris[i.to_u64()]
+            let q = rd.cross(t.e2)
+            let det = t.e1.dot(q)
+            if det.abs() < 1.0e-14 { continue }
+            let f = 1.0 / det
+            let r = ro.sub(t.a)
+            let u = f * r.dot(q)
+            if u < 0.0 || u > 1.0 { continue }
+            let c = r.cross(t.e1)
+            let v = f * rd.dot(c)
+            if v < 0.0 || u + v > 1.0 { continue }
+            let h = f * t.e2.dot(c)
+            if h <= 0.0004 || h >= best.t { continue }
+            if g.materials[t.mat.to_u64()].model & MODEL_ALPHA_TEST != 0 && !leaf_mask(s.uv_at(t, u, v)) { continue }
+            best = Hit { t: h, tri: i, inst, u, v }
+            if any { return best }
+        }
+    }
+    best
+}
+
+/// Distance to the first surface along a ray of unit length, `far` if there is none.
+pub fn Tracer.reach(s: Tracer, g: Geo, o: math.Vec3, d: math.Vec3, far: f32) -> f32 { s.cast(g, o, d, far, false).t }
+
+priv fn Tracer.uv_at(s: Tracer, t: Tri, u: f32, v: f32) -> math.Vec2 {
+    s.uvs[t.ia.to_u64()].scale(1.0 - u - v).add(s.uvs[t.ib.to_u64()].scale(u)).add(s.uvs[t.ic.to_u64()].scale(v))
+}
+
+/// Stands in for a leaf texture: seven pointed leaves around a twig from the bottom middle of the card.
+priv fn leaf_mask(uv: math.Vec2) -> bool {
+    let cell = v2((uv.x * 2.0).fract(), (uv.y * 2.0).fract())
+    let p = v2(cell.x - 0.5, 1.0 - cell.y)
+    if p.x.abs() < 0.007 && p.y < 0.75 { return true }
+    for i in 0..12 {
+        let y = 0.10 + 0.064 * i.to_f32()
+        let a: f32 = if i == 11 { 0.0 } else if i % 2 == 0 { 0.95 } else { -0.95 }
+        let (s, c) = a.sin_cos()
+        let q = p.sub(v2(0.0, y))
+        let l = v2(q.x * c - q.y * s, q.x * s + q.y * c)
+        let reach = 0.27 - 0.008 * i.to_f32()
+        let t = (l.y - 0.06) / (reach - 0.06)
+        if l.y > 0.0 && t <= 0.0 && l.x.abs() < 0.005 { return true }
+        if t > 0.0 && t < 1.0 && l.x.abs() < 0.062 * (t.pow(0.7) * std.f32.PI).sin() * (0.8 + 0.2 * (t * 22.0).sin()) { return true }
+    }
+    false
+}
+
+@derive(Copy)
+struct Rng { s: u32 }
+
+@overflow(wrap)
+priv fn Rng.next(mut r: Rng) -> f32 {
+    r.s = r.s * 747796405 + 2891336453
+    let w = (r.s >> ((r.s >> 28) + 4) ^ r.s) * 277803737
+    ((w >> 22 ^ w) >> 8).to_f32() / 16777216.0
+}
+
+@overflow(wrap)
+priv fn hash3(x: i32, y: i32, z: i32) -> f32 {
+    let h = x.to_u32() * 374761393 + y.to_u32() * 668265263 + z.to_u32() * 2147483647
+    h = (h ^ h >> 13) * 1274126177
+    ((h ^ h >> 16) & 0xffff).to_f32() / 65535.0
+}
+
+/// Smooth noise in 0..1.
+pub fn noise(p: math.Vec3) -> f32 {
+    let f = p.floor()
+    let q = p.sub(f)
+    let w = v3(q.x * q.x * (3.0 - 2.0 * q.x), q.y * q.y * (3.0 - 2.0 * q.y), q.z * q.z * (3.0 - 2.0 * q.z))
+    let (x, y, z) = (f.x.to_i32(), f.y.to_i32(), f.z.to_i32())
+    let row = [0.0f32; 4]
+    for i in 0..4 {
+        let (dy, dz) = (i.to_i32() % 2, i.to_i32() / 2)
+        row[i] = std.f32.lerp(hash3(x, y + dy, z + dz), hash3(x + 1, y + dy, z + dz), w.x)
+    }
+    std.f32.lerp(std.f32.lerp(row[0], row[1], w.y), std.f32.lerp(row[2], row[3], w.y), w.z)
+}
+
+priv fn sky(d: math.Vec3, s: Shot) -> math.Vec3 {
+    let up = d.y.max(0.0)
+    if s.night { return v3(0.010, 0.017, 0.042).scale(1.0 - 0.6 * up) }
+    let k = (1.0 - up).pow(3.0)
+    let glow = d.dot(s.sun.normalize_or_zero()).max(0.0).pow(8.0) * 0.5
+    v3(0.22, 0.42, 0.86).lerp(v3(0.80, 0.90, 1.0), k).add(v3(1.0, 0.8, 0.55).scale(glow)).scale(1.15)
+}
+
+priv fn cosine(n: math.Vec3, mut r: Rng) -> math.Vec3 {
+    let (b1, b2) = basis(n)
+    let (s, c) = (r.next() * std.f32.TAU).sin_cos()
+    let e = r.next()
+    b1.scale(c * e.sqrt()).add(b2.scale(s * e.sqrt())).add(n.scale((1.0 - e).max(0.0).sqrt()))
+}
+
+priv fn Tracer.radiance(s: Tracer, g: Geo, shot: Shot, from: math.Vec3, dir: math.Vec3, mut r: Rng) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    let gain = math.Vec3.ONE
+    let o = from
+    let d = dir
+    let sun = shot.sun.normalize_or_zero()
+    for depth in 0..4 {
+        let h = s.cast(g, o, d, 4000.0, false)
+        if h.tri == 0xffff_ffff { sum = sum.add(gain.mul(sky(d, shot))); break }
+        let t = s.tris[h.tri.to_u64()]
+        let place = s.placed[h.inst.to_u64()]
+        let m = g.materials[t.mat.to_u64()]
+        let ln = s.normals[t.ia.to_u64()].scale(1.0 - h.u - h.v).add(s.normals[t.ib.to_u64()].scale(h.u)).add(s.normals[t.ic.to_u64()].scale(h.v))
+        let inv = place.inv
+        let n = v3(inv.x_axis.dot(ln), inv.y_axis.dot(ln), inv.z_axis.dot(ln)).normalize_or_zero()
+        let face = place.fwd.transform_vector3(t.e1).cross(place.fwd.transform_vector3(t.e2)).normalize_or_zero()
+        let p = o.add(d.scale(h.t))
+        if face.dot(d) > 0.0 { face = face.neg() }
+        if n.dot(face) < 0.0 { n = n.neg() }
+        let col = v3(m.tint[0], m.tint[1], m.tint[2])
+        if m.model & MODEL_TINT != 0 { col = col.mul(v3((place.tint & 255).to_f32(), (place.tint >> 8 & 255).to_f32(), (place.tint >> 16 & 255).to_f32()).scale(1.0 / 255.0)) }
+        if m.model & MODEL_BOX_UV != 0 { col = col.scale(0.86 + 0.18 * noise(p.scale(1.7)) + 0.1 * noise(p.scale(23.0))) }
+        let kind = m.model & 255
+        if m.model & MODEL_WORLD_UV != 0 { col = col.scale(0.8 + 0.2 * noise(p.scale(0.7)) + 0.2 * noise(p.scale(9.0))) }
+        if m.model & MODEL_FACADE != 0 {
+            // Windows with louvres beside them, as the far wall material has to draw them.
+            let q = s.uv_at(t, h.u, h.v)
+            let c = v2(q.x.fract() - 0.5, q.y.fract() - m.params[2])
+            if q.y > 0.0 && c.y > 0.0 && c.y < m.params[1] && c.x.abs() < m.params[0] {
+                col = if c.x.abs() < m.params[0] * 0.5 { v3(0.03, 0.035, 0.04) } else { v3(0.16, 0.15, 0.12) }
+            } else if q.y < 0.0 && q.y > -0.8 && c.x.abs() < 0.33 { col = v3(0.05, 0.045, 0.04) }
+        }
+        if m.model & MODEL_GLOW != 0 {
+            let lit: f32 = if shot.night { m.params[3] * 0.0016 } else { 0.05 }
+            if kind == MODEL_WINDOW { lit = if shot.night { lit * (0.4 + 0.8 * noise(p.scale(1.3))) } else { 0.10 * noise(p.scale(2.0)) } }
+            sum = sum.add(gain.mul(v3(m.params[0], m.params[1], m.params[2]).scale(lit)))
+            if kind != MODEL_WINDOW { break }
+        } else if kind == MODEL_WINDOW && m.model & MODEL_FACADE == 0 && shot.night && place.seed % 5 == 0 {
+            sum = sum.add(gain.mul(v3(m.params[0], m.params[1], m.params[2]).scale(m.params[3] * 0.0012)))
+        }
+        let metal = m.params[0] * (if m.model & (MODEL_GLOW | 255) == 0 { 1.0 } else { 0.0 })
+        let f0: f32 = 0.04
+        let schlick = f0 + (1.0 - f0) * (1.0 + d.dot(n)).clamp(0.0, 1.0).pow(5.0)
+        let gloss = m.tint[3] < 0.35
+        if metal > 0.5 || gloss && r.next() < schlick {
+            let mirror = d.sub(n.scale(2.0 * d.dot(n)))
+            let rough = m.tint[3] * m.tint[3]
+            d = mirror.add(cosine(n, mut r).sub(n.scale(0.5)).scale(rough)).normalize_or_zero()
+            if d.dot(face) <= 0.0 { d = mirror }
+            if metal > 0.5 { gain = gain.mul(col) }
+            o = p.add(face.scale(0.002))
+            continue
+        }
+        o = p.add(face.scale(0.002))
+        if shot.night {
+            // One lamp, chosen in proportion to its unshadowed light.
+            let total: f32 = 0.0
+            let chosen: u64 = 0
+            let light: f32 = 0.0
+            for i in 0..g.lights.len() {
+                let to = v3(g.lights[i].pos[0], g.lights[i].pos[1], g.lights[i].pos[2]).sub(p)
+                let w = g.lights[i].lumens * (n.dot(to) / to.length()).max(0.0) / to.length_sq().max(0.05)
+                if w <= 0.0 { continue }
+                total += w
+                if r.next() * total < w { chosen = i; light = w }
+            }
+            if light > 0.0 {
+                let to = v3(g.lights[chosen].pos[0], g.lights[chosen].pos[1], g.lights[chosen].pos[2]).sub(p)
+                let dist = to.length()
+                if s.cast(g, o, to.scale(1.0 / dist), dist - 0.75, true).tri == 0xffff_ffff {
+                    sum = sum.add(gain.mul(col).mul(v3(1.0, 0.71, 0.42)).scale(total * 0.0022))
+                }
+            }
+        } else {
+            let cos = n.dot(sun)
+            let leaf = kind == MODEL_FOLIAGE
+            if leaf { cos = cos.abs().max(0.25) * 0.8 }
+            if cos > 0.0 {
+                let aim = sun.add(v3(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5).scale(0.012)).normalize_or_zero()
+                let start = if leaf { p.add(sun.scale(0.01)) } else { o }
+                if s.cast(g, start, aim, 4000.0, true).tri == 0xffff_ffff { sum = sum.add(gain.mul(col).mul(v3(1.0, 0.90, 0.76)).scale(3.6 * cos)) }
+            }
+        }
+        gain = gain.mul(col)
+        d = cosine(n, mut r)
+        if kind == MODEL_FOLIAGE && r.next() < 0.4 { d = d.neg(); o = p.sub(face.scale(0.002)) }
+        if gain.x.max(gain.y).max(gain.z) < 0.02 { break }
+    }
+    sum
+}
+
+priv fn film(x: f32) -> u8 {
+    let c = x.max(0.0)
+    let y = (c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14)).clamp(0.0, 1.0)
+    let s = if y <= 0.0031308 { y * 12.92 } else { 1.055 * y.pow(1.0 / 2.4) - 0.055 }
+    (s * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()
+}
+
+/// Renders one view to 8-bit RGB.
+/// Height of the ground below or above a point.
+pub fn Tracer.ground(s: Tracer, g: Geo, x: f32, z: f32) -> f32 {
+    let y: f32 = 250.0
+    for _ in 0..200 {
+        let h = s.cast(g, v3(x, y, z), v3(0.0, -1.0, 0.0), 1000.0, false)
+        if h.t > 900.0 { return 0.0 }
+        y -= h.t + 0.01
+        let m = s.tris[h.tri.to_u64()].mat
+        if m >= M_GROUND.to_u32() && m < M_SHELL_PLASTER.to_u32() { return y }
+    }
+    y
+}
+
+/// Same place, with heights of 1000 and more counted from the ground.
+pub fn Tracer.settle(s: Tracer, g: Geo, p: math.Vec3) -> math.Vec3 { if p.y >= 1000.0 { v3(p.x, s.ground(g, p.x, p.z) + p.y - 1000.0, p.z) } else { p } }
+
+pub fn Tracer.render(s: Tracer, g: Geo, shot: Shot) -> Vec<u8> needs { std.tasks.Tasks } {
+    let back = shot.eye.sub(shot.at).normalize_or_zero()
+    let right = math.Vec3.Y.cross(back).normalize_or_zero()
+    let up = back.cross(right)
+    let k = (shot.vfov * 0.5 * std.f32.PI / 180.0).tan()
+    let rows: Vec<u64> = [y for y in 0..shot.h]
+    let lines = std.tasks.par_map_dynamic(rows, 4) { y =>
+        let out: Vec<u8> = Vec.with_capacity(shot.w * 3)
+        for x in 0..shot.w {
+            let r = Rng { s: (y * shot.w + x).to_u32().wrapping_mul(2654435761) }
+            let c = math.Vec3.ZERO
+            for _ in 0..shot.samples {
+                let sx = ((x.to_f32() + r.next()) * 2.0 - shot.w.to_f32()) / shot.h.to_f32() * k
+                let sy = (1.0 - (y.to_f32() + r.next()) * 2.0 / shot.h.to_f32()) * k
+                let d = right.scale(sx).add(up.scale(sy)).sub(back).normalize_or_zero()
+                // Clamp single samples: a preview may lose energy but not sparkle.
+                c = c.add(s.radiance(g, shot, shot.eye, d, mut r).min(math.Vec3.splat(8.0)))
+            }
+            let e = c.scale(shot.exposure * 0.40 / shot.samples.to_f32())
+            out.push(film(e.x)); out.push(film(e.y)); out.push(film(e.z))
+        }
+        out
+    }
+    let all: Vec<u8> = Vec.with_capacity(shot.w * shot.h * 3)
+    for l in lines { for x in l { all.push(x) } }
+    all
+}

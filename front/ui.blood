@@ -1,0 +1,924 @@
+/// The interface as a pure state machine. `ui_step` takes one event at a time; drawing only reads the result.
+namespace front
+
+/// One degree in radians.
+pub const DEG: f32 = 0.017_453_293
+
+pub const MISSIONS: u8 = 12
+/// Taxi, delivery and the time trials come after the missions under the same numbers.
+pub const JOBS: u8 = 5
+pub const TASKS: u8 = 17
+pub const PLACES: u8 = 10
+pub const CARS: u8 = 4
+pub const PAINTS: i16 = 8
+pub const PHOTO_ROWS: u8 = 12
+const PAGES: u8 = 7
+
+/// What the game knows and the interface must respect.
+@derive(Copy)
+pub struct Know {
+    /// One bit for each slot with a game in it, each car owned, each place discovered.
+    pub slots: u8 = 0
+    pub cars: u8 = 1
+    pub places: u16 = 0
+    pub money: u32 = 0
+    pub price: [u32; 4] = [0, 0, 0, 0]
+    /// 0 locked, 1 open, 2 done.
+    pub mission: [u8; 17] = [0; 17]
+    pub mission_at: [math.Vec2; 17] = [math.Vec2 {}; 17]
+    pub place_at: [math.Vec2; 10] = [math.Vec2 {}; 10]
+    pub car_at: math.Vec2 = math.Vec2 {}
+    /// The mission whose start line the car stands on, or 255.
+    pub near: u8 = 255
+    /// The garage: the car that is driven and its damage in percent, each car's colour, and one bit for each colour it has.
+    pub drives: u8 = 0
+    pub damage: u8 = 0
+    pub colour: [u8; 4] = [0, 0, 0, 0]
+    pub colours: [u8; 4] = [1, 1, 1, 1]
+    pub paint_price: u32 = 0
+    pub repair_price: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum UiEvent {
+    Move(Way)
+    Accept
+    Back
+    /// The pad's X and Y, or R and F.
+    Extra
+    Second
+    Tab(i8)
+    Pause
+    /// A one-shot driving action, ACT_*.
+    Do(u8)
+    /// The pointer moved, or was pressed; the game answers with `Hover` or `Press` through `Front.point`.
+    Point
+    Click
+    Hover { item: u8, part: u8 }
+    Press { item: u8, part: u8 }
+    Wheel(f32)
+    Bound { dev: u8, code: u16 }
+    Flow(Ev)
+    Tick { dt: f32, pan: PanEvent }
+}
+
+/// `Pan` in whole thousandths, so events can be compared and recorded.
+@derive(Copy, Eq)
+pub struct PanEvent { pub x: i16 = 0, pub y: i16 = 0, pub zoom: i16 = 0, pub turn_x: i16 = 0, pub turn_y: i16 = 0 }
+
+pub fn Pan.event(p: Pan) -> PanEvent {
+    PanEvent { x: (p.x * 1000.0).to_i16(), y: (p.y * 1000.0).to_i16(), zoom: (p.zoom * 1000.0).to_i16(), turn_x: (p.turn_x * 1000.0).to_i16(), turn_y: (p.turn_y * 1000.0).to_i16() }
+}
+
+pub const SND_MOVE: u8 = 0
+pub const SND_OK: u8 = 1
+pub const SND_BACK: u8 = 2
+pub const SND_NO: u8 = 3
+pub const SND_CHANGE: u8 = 4
+pub const SND_COUNT: u8 = 5
+pub const SND_GO: u8 = 6
+pub const SND_SHUTTER: u8 = 7
+
+/// Work for the game, in the order it must be done.
+@derive(Copy, Eq)
+pub enum Fx {
+    /// FX_* bits of the flow.
+    Flow(u32)
+    /// Load this slot, or begin afresh in it.
+    Slot { slot: u8, fresh: bool }
+    Mission(u8)
+    Setting(u8)
+    Binding
+    /// Settings or bindings should be written to disk.
+    Keep
+    Buy(u8)
+    /// Give this car the shown colour; mend the car that is driven.
+    Paint(u8)
+    Repair
+    /// Show this car in the garage.
+    Look
+    /// Take the shown car onto the road.
+    Take
+    /// Lead to this spot; mission numbers start at 0, places at 100. 255 clears the route.
+    Route(u8)
+    Travel(u8)
+    Camera
+    Radio(i8)
+    Shoot
+    Sound(u8)
+}
+
+@derive(Copy)
+pub struct Garage { pub car: u8 = 0, pub paint: [i16; 4] = [0, 3, 4, 5], pub yaw: f32 = 0.6, pub pitch: f32 = 0.12, pub spin: f32 = 0.0 }
+
+@derive(Copy)
+pub struct UiState {
+    pub flow: Flow = Flow {}
+    pub set: Settings
+    pub binds: Binds = Binds {}
+    /// The focused item of every screen, by Screen order, and of the open dialog.
+    pub focus: [u8; 17] = [0; 17]
+    pub modal_focus: u8 = 0
+    pub tab: u8 = 0
+    pub page: u8 = 0
+    pub mission: u8 = 0
+    pub slot: u8 = 0
+    /// The button of a used slot that is chosen: carry on, or begin a new game there.
+    pub afresh: bool = false
+    /// Bindings page: the column, and the action waiting for a key.
+    pub bind_dev: u8 = 1
+    pub bind_act: u8 = 0
+    pub bind_code: u16 = 0xFFFF
+    pub bind_to: u8 = 0
+    /// Display mode and resolution before the last change, and the seconds left to confirm it.
+    pub old_video: [i16; 2] = [0, 0]
+    pub video_left: f32 = 0.0
+    pub trying: bool = false
+    /// Boot: seconds shown, and whether the game is ready behind it (1 yes, 2 yes and first run).
+    pub boot: f32 = 0.0
+    pub ready: u8 = 0
+    /// Seconds until the start; below zero while "go" is still shown.
+    pub count: f32 = 0.0
+    pub shown: f32 = 0.0
+    pub map_tab: u8 = 0
+    pub map_at: math.Vec2 = math.Vec2 {}
+    /// Metres of city from top to bottom of the screen.
+    pub map_span: f32 = 1500.0
+    pub filters: u8 = 15
+    pub route: u8 = 255
+    pub garage: Garage = Garage {}
+    pub photo: [i16; 12] = [0; 12]
+    pub photo_hidden: bool = false
+    pub fast: bool = false
+}
+
+pub fn UiState.new(set: Settings, binds: Binds) -> UiState {
+    let s = UiState { set, binds }
+    for i in 0..PHOTO_ROWS.to_u64() { s.photo[i] = PHOTO[i].start }
+    s
+}
+
+@derive(Copy)
+pub struct PhotoRow { pub name: u16, pub lo: i16, pub hi: i16, pub step: i16, pub start: i16, pub wrap: bool = false }
+
+pub const PH_FOCAL: u8 = 0
+pub const PH_APERTURE: u8 = 1
+pub const PH_FOCUS: u8 = 2
+pub const PH_EXPOSURE: u8 = 3
+pub const PH_ROLL: u8 = 4
+pub const PH_TIME: u8 = 5
+pub const PH_WEATHER: u8 = 6
+pub const PH_GRADE: u8 = 7
+pub const PH_STRENGTH: u8 = 8
+pub const PH_FRAME: u8 = 9
+pub const PH_STEER: u8 = 10
+pub const PH_LIGHTS: u8 = 11
+
+pub const PHOTO: [PhotoRow; 12] = [
+    PhotoRow { name: S_PH_FOCAL, lo: 0, hi: 10, step: 1, start: 5 }, PhotoRow { name: S_PH_APERTURE, lo: 0, hi: 7, step: 1, start: 4 }
+    PhotoRow { name: S_PH_FOCUS, lo: 0, hi: 60, step: 1, start: 24 }, PhotoRow { name: S_PH_EXPOSURE, lo: -9, hi: 9, step: 1, start: 0 }
+    PhotoRow { name: S_PH_ROLL, lo: -45, hi: 45, step: 1, start: 0 }, PhotoRow { name: S_PH_TIME, lo: 0, hi: 95, step: 1, start: 66, wrap: true }
+    PhotoRow { name: S_PH_WEATHER, lo: 0, hi: 3, step: 1, start: 0, wrap: true }, PhotoRow { name: S_PH_GRADE, lo: 0, hi: 7, step: 1, start: 0, wrap: true }
+    PhotoRow { name: S_PH_STRENGTH, lo: 0, hi: 100, step: 10, start: 100 }, PhotoRow { name: S_PH_FRAME, lo: 0, hi: 5, step: 1, start: 0, wrap: true }
+    PhotoRow { name: S_PH_STEER, lo: -30, hi: 30, step: 5, start: 0 }, PhotoRow { name: S_PH_LIGHTS, lo: 0, hi: 1, step: 1, start: 0, wrap: true }
+]
+
+const FOCALS: [f32; 11] = [14.0, 18.0, 24.0, 28.0, 35.0, 50.0, 70.0, 85.0, 105.0, 135.0, 200.0]
+const APERTURES: [f32; 8] = [1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0]
+
+/// The photo settings in real units.
+@derive(Copy)
+pub struct Shot { pub focal_mm: f32, pub aperture: f32, pub focus_m: f32, pub ev: f32, pub roll: f32, pub minute: f32, pub weather: u8, pub grade: u8, pub strength: f32, pub steer: f32, pub lights: bool }
+
+pub fn UiState.shot(s: UiState) -> Shot {
+    let v = s.photo
+    Shot {
+        focal_mm: FOCALS[v[PH_FOCAL.to_u64()].to_u64()], aperture: APERTURES[v[PH_APERTURE.to_u64()].to_u64()], focus_m: focus_metres(v[PH_FOCUS.to_u64()])
+        ev: v[PH_EXPOSURE.to_u64()].to_f32() / 3.0, roll: v[PH_ROLL.to_u64()].to_f32() * DEG, minute: v[PH_TIME.to_u64()].to_f32() * 15.0, weather: v[PH_WEATHER.to_u64()].to_u8()
+        grade: v[PH_GRADE.to_u64()].to_u8(), strength: v[PH_STRENGTH.to_u64()].to_f32() / 100.0, steer: v[PH_STEER.to_u64()].to_f32() * DEG, lights: v[PH_LIGHTS.to_u64()] != 0
+    }
+}
+
+/// 0.5 m to 500 m in even ratios.
+priv fn focus_metres(v: i16) -> f32 { 0.5 * 1000.0f32.pow(v.to_f32() / 60.0) }
+
+/// The value of the focus row for something `m` metres away.
+pub fn focus_step(m: f32) -> i16 { (60.0 * std.f32.ln(std.f32.max(m, 0.5) * 2.0) / std.f32.ln(1000.0)).round().clamp(0.0, 60.0).to_i16() }
+
+const RATIOS: [f32; 6] = [0.0, 1.5, 1.7778, 2.39, 0.8, 0.5625]
+
+/// The part of a picture of `w` by `h` that the photo's format keeps: x, y, width, height.
+pub fn UiState.crop(s: UiState, w: f32, h: f32) -> Rect {
+    let ratio = RATIOS[s.photo[PH_FRAME.to_u64()].to_u64()]
+    if ratio == 0.0 { return Rect { x: 0.0, y: 0.0, w, h } }
+    let (a, b) = (std.f32.min(w, h * ratio), std.f32.min(h, w / ratio))
+    Rect { x: (w - a) * 0.5, y: (h - b) * 0.5, w: a, h: b }
+}
+
+const MENU_LABELS: [u16; 7] = [S_MENU_CONTINUE, S_MENU_NEW, S_MENU_MISSIONS, S_MENU_GARAGE, S_MENU_SETTINGS, S_MENU_CREDITS, S_MENU_EXIT]
+const MENU_HINTS: [u16; 7] = [S_HINT_CONTINUE, S_HINT_NEW, S_HINT_MISSIONS, S_HINT_GARAGE, S_HINT_SETTINGS, S_HINT_CREDITS, S_HINT_EXIT]
+
+/// Pause lists nine entries; the two about the running mission are hidden outside one.
+const PAUSE_LABELS: [u16; 9] = [S_MENU_RESUME, S_MENU_RETRY, S_MENU_ABANDON, S_MENU_MAP, S_MENU_MISSIONS, S_MENU_GARAGE, S_MENU_PHOTO, S_MENU_SETTINGS, S_MENU_TITLE]
+const PAUSE_HINTS: [u16; 9] = [S_HINT_RESUME, S_HINT_RETRY, S_HINT_ABANDON, S_HINT_MAP, S_HINT_MISSIONS, S_HINT_GARAGE, S_HINT_PHOTO, S_HINT_SETTINGS, S_HINT_TITLE]
+
+pub const MAP_MISSIONS: u8 = 0
+pub const MAP_JOBS: u8 = 1
+pub const MAP_PLACES: u8 = 2
+pub const MAP_LEGEND: u8 = 3
+const MAP_ROWS: [u8; 4] = [12, 5, 10, 4]
+
+/// The mission or job under the focus of the map, or 255 on its other pages.
+pub fn UiState.task(s: UiState) -> u8 { if s.map_tab == MAP_MISSIONS { s.item() } else if s.map_tab == MAP_JOBS { MISSIONS + s.item() } else { 255 } }
+
+/// Taxi and delivery begin wherever the car is.
+pub fn anywhere(task: u8) -> bool { task == MISSIONS || task == MISSIONS + 1 }
+
+/// How many items the open screen has.
+pub fn item_count(s: UiState) -> u8 {
+    match s.flow.screen {
+        .Main => 7
+        .Slots => 3
+        .Pause => 9
+        .Map => MAP_ROWS[s.map_tab.to_u64()]
+        .Brief | .Results | .Quit => 2
+        .Garage => 4
+        .Settings => if s.tab == TAB_BINDS { ACTS + 1 } else { row_count(s.tab) }
+        .Photo => PHOTO_ROWS
+        .FirstRun => 1
+        _ => 0
+    }
+}
+
+pub fn is_enabled(s: UiState, k: Know, item: u8) -> bool {
+    match s.flow.screen {
+        .Main => item != 0 || k.slots != 0
+        .Pause => match item {
+            1 | 2 => s.flow.mission
+            // Changing cars or missions waits until the running one is over.
+            4 | 5 => !s.flow.mission
+            _ => true
+        }
+        .Map => match s.map_tab {
+            MAP_MISSIONS => k.mission[item.to_u64()] != 0
+            MAP_JOBS => k.mission[(MISSIONS + item).to_u64()] != 0
+            _ => true
+        }
+        .Garage => item != GAR_REPAIR || k.damage > 0 && s.garage.car == k.drives
+        .Settings => if s.tab == TAB_BINDS { true } else {
+            let row = first_row(s.tab) + item
+            !(s.set.on(SET_REDUCE) && (row == SET_SHAKE || row == SET_BLUR))
+        }
+        _ => true
+    }
+}
+
+pub fn UiState.item(s: UiState) -> u8 { s.focus[screen_index(s.flow.screen)] }
+
+pub fn screen_index(c: Screen) -> u64 {
+    match c {
+        .Boot => 0, .FirstRun => 1, .Title => 2, .Main => 3, .Slots => 4, .Load => 5, .Drive => 6, .Pause => 7, .Map => 8, .Brief => 9, .Countdown => 10
+        .Results => 11, .Garage => 12, .Settings => 13, .Photo => 14, .Credits => 15, .Quit => 16
+    }
+}
+
+priv fn put_focus(mut s: UiState, item: u8) { s.focus[screen_index(s.flow.screen)] = item }
+
+/// Move the focus onto something that exists and is enabled.
+priv fn repair(mut s: UiState, k: Know) {
+    let n = item_count(s)
+    if n == 0 { return }
+    let at = std.num.min(s.item(), n - 1)
+    for i in 0..n {
+        let j = (at + i) % n
+        if is_enabled(s, k, j) {
+            put_focus(mut s, j)
+            return
+        }
+    }
+    // A list with nothing to choose keeps its first line, which then refuses Accept.
+    put_focus(mut s, 0)
+}
+
+/// Send an event through the flow and do what every arrival needs.
+priv fn go(mut s: UiState, k: Know, e: Ev, mut fx: Vec<Fx>) -> bool {
+    let .Some(n) = s.flow.step(e) else { return false }
+    let before = s.flow
+    s.flow = n.f
+    if n.f.modal != before.modal { s.modal_focus = if n.f.modal is .Overwrite { 1 } else { 0 } }
+    if n.fx != 0 { fx.push(.Flow(n.fx)) }
+    if (n.fx & FX_MISSION) != 0 {
+        s.count = 3.0
+        fx.push(.Sound(SND_COUNT))
+    }
+    if n.f.screen != before.screen {
+        s.shown = 0.0
+        let deeper = n.f.depth > before.depth
+        if n.f.screen is .Map && deeper {
+            s.map_at = k.car_at
+            s.map_tab = if s.flow.world && s.mission >= MISSIONS { MAP_JOBS } else { MAP_MISSIONS }
+            if s.flow.world { put_focus(mut s, if s.mission >= MISSIONS { s.mission - MISSIONS } else { s.mission }) }
+        }
+        if n.f.screen is .Results { put_focus(mut s, 0) }
+        if deeper && n.f.screen is .Pause | .Brief | .Quit | .Main { put_focus(mut s, 0) }
+        if deeper && n.f.screen is .Slots {
+            // A new game goes into the first empty slot if there is one.
+            s.afresh = false
+            let free: u8 = 0
+            while free < 3 && (k.slots >> free) & 1 == 1 { free += 1 }
+            put_focus(mut s, if free < 3 { free } else { s.slot })
+        }
+        if deeper && n.f.screen is .Settings { put_focus(mut s, 0) }
+        if n.f.screen is .Photo { s.photo_hidden = false }
+        if before.screen is .Settings | .FirstRun { fx.push(.Keep) }
+        repair(mut s, k)
+    }
+    true
+}
+
+priv fn say_no(mut fx: Vec<Fx>) { fx.push(.Sound(SND_NO)) }
+
+priv fn open(mut s: UiState, k: Know, to: Screen, mut fx: Vec<Fx>) { if go(mut s, k, .Open(to), mut fx) { fx.push(.Sound(SND_OK)) } else { say_no(mut fx) } }
+
+priv fn change_setting(mut s: UiState, k: Know, row: u8, dir: i16, mut fx: Vec<Fx>) {
+    let before = s.set
+    s.set.nudge(row, dir)
+    if s.set.get(row) == before.get(row) {
+        say_no(mut fx)
+        return
+    }
+    if is_video_mode(row) {
+        // The oldest confirmed mode is the one to return to.
+        if !s.trying { s.old_video = [before.get(SET_DISPLAY), before.get(SET_RES)] }
+        s.trying = true
+        s.video_left = 15.0
+        let _ = go(mut s, k, .AskVideo, mut fx)
+    }
+    fx.push(.Setting(row))
+    fx.push(.Sound(SND_CHANGE))
+}
+
+priv fn revert_video(mut s: UiState, mut fx: Vec<Fx>) {
+    s.trying = false
+    s.set.set(SET_DISPLAY, s.old_video[0])
+    s.set.set(SET_RES, s.old_video[1])
+    fx.push(.Setting(SET_DISPLAY))
+    fx.push(.Setting(SET_RES))
+}
+
+/// Yes or no to the open dialog.
+priv fn answer(mut s: UiState, k: Know, yes: bool, mut fx: Vec<Fx>) {
+    let asked = s.flow.modal
+    if !go(mut s, k, if yes { .Yes } else { .No }, mut fx) { return }
+    fx.push(.Sound(if yes { SND_OK } else { SND_BACK }))
+    match asked {
+        .Overwrite => if yes {
+            fx.push(.Slot { slot: s.slot, fresh: true })
+            let _ = go(mut s, k, .Start, mut fx)
+        }
+        .KeepVideo => if yes {
+            s.trying = false
+            fx.push(.Keep)
+        } else { revert_video(mut s, mut fx) }
+        .Swap => if yes {
+            s.binds.set(s.bind_act, s.bind_dev, s.bind_code)
+            fx.push(.Binding)
+        }
+        _ => ()
+    }
+}
+
+priv fn bound(mut s: UiState, k: Know, dev: u8, code: u16, mut fx: Vec<Fx>) {
+    if dev != s.bind_dev || !may_bind(s.bind_act, dev, code) {
+        say_no(mut fx)
+        return
+    }
+    let _ = go(mut s, k, .Yes, mut fx)
+    if s.binds.clash(s.bind_act, dev, code) is .Some(other) {
+        s.bind_code = code
+        s.bind_to = other
+        let _ = go(mut s, k, .AskSwap, mut fx)
+        fx.push(.Sound(SND_NO))
+        return
+    }
+    s.binds.set(s.bind_act, dev, code)
+    fx.push(.Binding)
+    fx.push(.Sound(SND_OK))
+}
+
+priv fn choose_spot(mut s: UiState, k: Know) {
+    if s.task() < TASKS { s.map_at = k.mission_at[s.task().to_u64()] }
+    if s.map_tab == MAP_PLACES { s.map_at = k.place_at[s.item().to_u64()] }
+}
+
+priv fn accept(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
+    let i = s.item()
+    if item_count(s) > 0 && !is_enabled(s, k, i) {
+        say_no(mut fx)
+        return
+    }
+    match s.flow.screen {
+        .Title => if go(mut s, k, .AnyKey, mut fx) { fx.push(.Sound(SND_OK)) }
+        .FirstRun => next_page(mut s, k, 1, mut fx)
+        .Main => match i {
+            0 => {
+                // The newest game; the game keeps its number in `slot`.
+                fx.push(.Slot { slot: s.slot, fresh: false })
+                let _ = go(mut s, k, .Start, mut fx)
+                fx.push(.Sound(SND_OK))
+            }
+            1 => open(mut s, k, .Slots, mut fx)
+            2 => open(mut s, k, .Map, mut fx)
+            3 => open(mut s, k, .Garage, mut fx)
+            4 => open(mut s, k, .Settings, mut fx)
+            5 => open(mut s, k, .Credits, mut fx)
+            _ => open(mut s, k, .Quit, mut fx)
+        }
+        .Slots => {
+            s.slot = i
+            let used = (k.slots >> i) & 1 == 1
+            if used && s.afresh {
+                let _ = go(mut s, k, .AskOverwrite, mut fx)
+                fx.push(.Sound(SND_NO))
+            } else {
+                fx.push(.Slot { slot: i, fresh: !used })
+                let _ = go(mut s, k, .Start, mut fx)
+                fx.push(.Sound(SND_OK))
+            }
+        }
+        .Pause => {
+            match i {
+                0 => { let _ = go(mut s, k, .PauseKey, mut fx) }
+                1 => { let _ = go(mut s, k, .Retry, mut fx) }
+                2 => { let _ = go(mut s, k, .Abandon, mut fx) }
+                3 | 4 => {
+                    open(mut s, k, .Map, mut fx)
+                    return
+                }
+                5 => {
+                    open(mut s, k, .Garage, mut fx)
+                    return
+                }
+                6 => {
+                    open(mut s, k, .Photo, mut fx)
+                    return
+                }
+                7 => {
+                    open(mut s, k, .Settings, mut fx)
+                    return
+                }
+                _ => {
+                    open(mut s, k, .Quit, mut fx)
+                    return
+                }
+            }
+            fx.push(.Sound(SND_OK))
+        }
+        .Map => {
+            if s.map_tab == MAP_LEGEND {
+                s.filters = s.filters ^ (1u8 << i)
+                fx.push(.Sound(SND_CHANGE))
+                return
+            }
+            if s.map_tab == MAP_PLACES {
+                route_to(mut s, 100 + i, mut fx)
+                return
+            }
+            // The running mission stays the one that Retry means.
+            if s.flow.mission { say_no(mut fx) } else {
+                s.mission = s.task()
+                open(mut s, k, .Brief, mut fx)
+            }
+        }
+        .Brief => if i == 0 {
+            fx.push(.Mission(s.mission))
+            let _ = go(mut s, k, .Go, mut fx)
+            fx.push(.Sound(SND_OK))
+        } else { back(mut s, k, mut fx) }
+        .Results => {
+            if s.shown < REVEAL {
+                s.shown = REVEAL
+                return
+            }
+            let _ = go(mut s, k, if i == 0 { .Continue } else { .Retry }, mut fx)
+            fx.push(.Sound(SND_OK))
+        }
+        .Garage => match i {
+            GAR_REPAIR => if k.money >= k.repair_price {
+                fx.push(.Repair)
+                fx.push(.Sound(SND_OK))
+            } else { say_no(mut fx) }
+            GAR_BUTTON => garage_button(mut s, k, mut fx)
+            _ => change_car(mut s, 1, mut fx)
+        }
+        .Settings => {
+            if s.tab == TAB_BINDS {
+                if i == ACTS {
+                    s.binds.reset()
+                    fx.push(.Binding)
+                    fx.push(.Sound(SND_CHANGE))
+                    return
+                }
+                if is_fixed(i, s.bind_dev) {
+                    say_no(mut fx)
+                    return
+                }
+                s.bind_act = i
+                let _ = go(mut s, k, .AskBind, mut fx)
+                fx.push(.Sound(SND_OK))
+                return
+            }
+            change_setting(mut s, k, first_row(s.tab) + i, 1, mut fx)
+        }
+        .Photo => {
+            fx.push(.Shoot)
+            fx.push(.Sound(SND_SHUTTER))
+        }
+        .Credits => s.fast = !s.fast
+        .Quit => if i == 0 {
+            let _ = go(mut s, k, .SaveAndLeave, mut fx)
+            fx.push(.Sound(SND_OK))
+        } else { back(mut s, k, mut fx) }
+        _ => ()
+    }
+}
+
+/// Seconds the results take to appear.
+pub const REVEAL: f32 = 2.5
+
+priv fn route_to(mut s: UiState, to: u8, mut fx: Vec<Fx>) {
+    s.route = if s.route == to { 255 } else { to }
+    fx.push(.Route(s.route))
+    fx.push(.Sound(SND_CHANGE))
+}
+
+priv fn next_page(mut s: UiState, k: Know, by: i16, mut fx: Vec<Fx>) {
+    let p = s.page.to_i16() + by
+    if p < 0 {
+        say_no(mut fx)
+        return
+    }
+    if p >= PAGES.to_i16() { let _ = go(mut s, k, .FirstDone, mut fx) } else {
+        s.page = p.to_u8()
+        s.shown = 0.0
+    }
+    fx.push(.Sound(SND_OK))
+}
+
+priv fn back(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
+    if s.flow.screen is .FirstRun {
+        next_page(mut s, k, -1, mut fx)
+        return
+    }
+    if s.flow.screen is .Photo && s.photo_hidden {
+        s.photo_hidden = false
+        return
+    }
+    if go(mut s, k, .Back, mut fx) { fx.push(.Sound(SND_BACK)) }
+}
+
+priv fn turn(v: i16, by: i16, n: i16) -> i16 { (v + by + n) % n }
+
+pub const GAR_CAR: u8 = 0
+pub const GAR_COLOUR: u8 = 1
+pub const GAR_REPAIR: u8 = 2
+pub const GAR_BUTTON: u8 = 3
+
+/// What the button of the garage does with the shown car, and what it costs.
+@derive(Copy, Eq)
+pub enum Deal { Buy(u32), Paint(u32), Drive }
+
+pub fn UiState.deal(s: UiState, k: Know) -> Deal {
+    let c = s.garage.car.to_u64()
+    if (k.cars >> s.garage.car) & 1 == 0 { return .Buy(k.price[c]) }
+    let want = s.garage.paint[c].to_u8()
+    if want != k.colour[c] { .Paint(if (k.colours[c] >> want) & 1 == 1 { 0 } else { k.paint_price }) } else { .Drive }
+}
+
+priv fn garage_button(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
+    match s.deal(k) {
+        .Buy(cost) => if k.money >= cost { fx.push(.Buy(s.garage.car)) } else {
+            say_no(mut fx)
+            return
+        }
+        .Paint(cost) => if k.money >= cost { fx.push(.Paint(s.garage.car)) } else {
+            say_no(mut fx)
+            return
+        }
+        .Drive => {
+            fx.push(.Take)
+            // From the title the drive begins at once.
+            if s.flow.world { let _ = go(mut s, k, .PauseKey, mut fx) } else {
+                fx.push(.Slot { slot: s.slot, fresh: false })
+                let _ = go(mut s, k, .Start, mut fx)
+            }
+        }
+    }
+    fx.push(.Sound(SND_OK))
+}
+
+priv fn change_car(mut s: UiState, by: i16, mut fx: Vec<Fx>) {
+    let c = s.garage.car.to_u64()
+    match s.focus[12] {
+        0 => s.garage.car = turn(s.garage.car.to_i16(), by, CARS.to_i16()).to_u8()
+        1 => s.garage.paint[c] = turn(s.garage.paint[c], by, PAINTS)
+        _ => return
+    }
+    fx.push(.Look)
+    fx.push(.Sound(SND_CHANGE))
+}
+
+const FIRST_ROWS: [u8; 7] = [SET_LANG, SET_TEXT, SET_SUBS, SET_BRIGHT, SET_REDUCE, 255, SET_ASSIST]
+
+/// The setting that a first-run page changes, or 255.
+pub fn page_row(page: u8) -> u8 { FIRST_ROWS[page.to_u64()] }
+
+/// Left or right on the focused item.
+priv fn change(mut s: UiState, k: Know, by: i16, mut fx: Vec<Fx>) {
+    match s.flow.screen {
+        .Settings => {
+            if s.tab == TAB_BINDS {
+                s.bind_dev = 1 - s.bind_dev
+                fx.push(.Sound(SND_MOVE))
+            } else { if is_enabled(s, k, s.item()) { change_setting(mut s, k, first_row(s.tab) + s.item(), by, mut fx) } else { say_no(mut fx) } }
+        }
+        .FirstRun => if page_row(s.page) != 255 { change_setting(mut s, k, page_row(s.page), by, mut fx) }
+        .Garage => change_car(mut s, by, mut fx)
+        .Photo => {
+            let i = s.item().to_u64()
+            let r = PHOTO[i]
+            let v = s.photo[i] + by * r.step
+            s.photo[i] = if v > r.hi { if r.wrap { r.lo } else { r.hi } } else { if v < r.lo { if r.wrap { r.hi } else { r.lo } } else { v } }
+            fx.push(.Sound(SND_CHANGE))
+        }
+        // Dialogs and choices side by side.
+        .Results | .Quit | .Brief => step_focus(mut s, k, by, mut fx)
+        .Slots => {
+            s.afresh = false
+            step_focus(mut s, k, by, mut fx)
+        }
+        _ => ()
+    }
+}
+
+priv fn step_focus(mut s: UiState, k: Know, by: i16, mut fx: Vec<Fx>) {
+    let n = item_count(s).to_i16()
+    if n == 0 { return }
+    let at = s.item().to_i16()
+    for _ in 0..n {
+        at = turn(at, by, n)
+        if is_enabled(s, k, at.to_u8()) { break }
+    }
+    if at.to_u8() != s.item() {
+        put_focus(mut s, at.to_u8())
+        fx.push(.Sound(SND_MOVE))
+        if s.flow.screen is .Map { choose_spot(mut s, k) }
+    }
+}
+
+priv fn turn_tab(mut s: UiState, k: Know, by: i8, mut fx: Vec<Fx>) {
+    match s.flow.screen {
+        .Settings => {
+            s.tab = turn(s.tab.to_i16(), by.to_i16(), TABS.to_i16()).to_u8()
+            put_focus(mut s, 0)
+        }
+        .Map => {
+            s.map_tab = turn(s.map_tab.to_i16(), by.to_i16(), 4).to_u8()
+            put_focus(mut s, 0)
+        }
+        .Garage => {
+            put_focus(mut s, 0)
+            change_car(mut s, by.to_i16(), mut fx)
+            return
+        }
+        _ => return
+    }
+    repair(mut s, k)
+    fx.push(.Sound(SND_MOVE))
+}
+
+priv fn extra(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
+    match s.flow.screen {
+        .FirstRun => {
+            let _ = go(mut s, k, .FirstDone, mut fx)
+            fx.push(.Sound(SND_OK))
+        }
+        // One press from the title to the accessibility page.
+        .Title => {
+            s.tab = TAB_ACCESS
+            open(mut s, k, .Settings, mut fx)
+        }
+        .Settings => {
+            if s.tab == TAB_BINDS {
+                s.binds.reset()
+                fx.push(.Binding)
+            } else {
+                let keep = [s.set.get(SET_DISPLAY), s.set.get(SET_RES)]
+                s.set.reset_tab(s.tab)
+                // A reset must not black out the screen without the dialog.
+                s.set.set(SET_DISPLAY, keep[0])
+                s.set.set(SET_RES, keep[1])
+                fx.push(.Setting(255))
+            }
+            fx.push(.Sound(SND_CHANGE))
+        }
+        .Map => {
+            if s.map_tab == MAP_PLACES { route_to(mut s, 100 + s.item(), mut fx) }
+            if s.task() < TASKS { if is_enabled(s, k, s.item()) && !anywhere(s.task()) { route_to(mut s, s.task(), mut fx) } else { say_no(mut fx) } }
+        }
+        .Slots => if (k.slots >> s.item()) & 1 == 1 {
+            s.slot = s.item()
+            s.afresh = true
+            let _ = go(mut s, k, .AskOverwrite, mut fx)
+            fx.push(.Sound(SND_NO))
+        }
+        .Photo => s.photo_hidden = !s.photo_hidden
+        _ => ()
+    }
+}
+
+priv fn second(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
+    if !(s.flow.screen is .Map) { return }
+    if s.map_tab == MAP_PLACES && s.flow.world && !s.flow.mission && (k.places >> s.item()) & 1 == 1 {
+        fx.push(.Travel(s.item()))
+        fx.push(.Sound(SND_OK))
+        let _ = go(mut s, k, .PauseKey, mut fx)
+        return
+    }
+    if s.map_tab != MAP_PLACES {
+        s.map_at = k.car_at
+        fx.push(.Sound(SND_MOVE))
+        return
+    }
+    say_no(mut fx)
+}
+
+priv fn tick(mut s: UiState, k: Know, dt: f32, pan: PanEvent, mut fx: Vec<Fx>) {
+    s.shown = std.f32.min(s.shown + dt, 600.0)
+    if s.flow.screen is .Boot {
+        s.boot += dt
+        if s.ready != 0 && s.boot >= 1.5 { let _ = go(mut s, k, .BootDone { first: s.ready == 2 }, mut fx) }
+    }
+    if s.trying {
+        s.video_left -= dt
+        let open = s.flow.modal is .KeepVideo || s.flow.under is .KeepVideo
+        // Reverts when the time is up, and also when another dialog pushed the question away.
+        if !open { revert_video(mut s, mut fx) } else { if s.video_left <= 0.0 && s.flow.modal is .KeepVideo { answer(mut s, k, false, mut fx) } }
+    }
+    if s.flow.ticks() && s.count > -1.0 {
+        let before = s.count
+        s.count = std.f32.max(s.count - dt, -1.0)
+        if s.flow.screen is .Countdown {
+            if s.count.ceil() != before.ceil() && s.count > 0.0 { fx.push(.Sound(SND_COUNT)) }
+            if s.count <= 0.0 {
+                let _ = go(mut s, k, .CountedDown, mut fx)
+                fx.push(.Sound(SND_GO))
+            }
+        }
+    }
+    if !(s.flow.modal is .None) { return }
+    let x = pan.x.to_f32() / 1000.0
+    let y = pan.y.to_f32() / 1000.0
+    match s.flow.screen {
+        .Map => {
+            // The same speed on screen at every scale.
+            s.map_span = (s.map_span * (-pan.zoom.to_f32() / 1000.0 * dt * 1.6).exp()).clamp(300.0, 2600.0)
+            let v = s.map_span * 0.7 * dt
+            s.map_at = math.Vec2.new((s.map_at.x + x * v).clamp(-1700.0, 1750.0), (s.map_at.y + y * v).clamp(-800.0, 2280.0))
+        }
+        .Garage => {
+            let push = (pan.turn_x.to_f32() / 1000.0) * 2.2
+            s.garage.spin += (push - s.garage.spin) * decay(dt, if push.abs() > 0.01 { 0.08 } else { 0.35 })
+            s.garage.yaw = (s.garage.yaw + s.garage.spin * dt).rem_euclid(std.f32.TAU)
+            s.garage.pitch = (s.garage.pitch + pan.turn_y.to_f32() / 1000.0 * dt).clamp(0.02, 0.7)
+        }
+        _ => ()
+    }
+}
+
+/// One event. Never fails: an event with no meaning here leaves the state as it was.
+pub fn ui_step(old: UiState, k: Know, e: UiEvent, mut fx: Vec<Fx>) -> UiState {
+    let s = old
+    // The dialog takes everything except time and the outside world.
+    if !(s.flow.modal is .None) {
+        match e {
+            .Tick { dt, pan } => tick(mut s, k, dt, pan, mut fx)
+            .Flow(ev) => outside(mut s, k, ev, mut fx)
+            .Bound { dev, code } => if s.flow.modal is .Bind { bound(mut s, k, dev, code, mut fx) }
+            .Back => answer(mut s, k, false, mut fx)
+            .Accept => if !(s.flow.modal is .Bind) { answer(mut s, k, s.modal_focus == 0, mut fx) }
+            .Move(_) => if modal_choices(s.flow.modal) == 2 {
+                s.modal_focus = 1 - s.modal_focus
+                fx.push(.Sound(SND_MOVE))
+            }
+            .Hover { item, .. } => if item < modal_choices(s.flow.modal) { s.modal_focus = item }
+            .Press { item, .. } => if item < modal_choices(s.flow.modal) && !(s.flow.modal is .Bind) { answer(mut s, k, item == 0, mut fx) }
+            _ => ()
+        }
+        return s
+    }
+    match e {
+        .Tick { dt, pan } => tick(mut s, k, dt, pan, mut fx)
+        .Flow(ev) => outside(mut s, k, ev, mut fx)
+        .Move(w) => {
+            // Side by side on some screens, in a column on the others.
+            let row = s.flow.screen is .Slots | .Results | .Brief | .Quit
+            match w {
+                .Up => if !row { step_focus(mut s, k, -1, mut fx) } else { turn_slot(mut s, k, false, mut fx) }
+                .Down => if !row { step_focus(mut s, k, 1, mut fx) } else { turn_slot(mut s, k, true, mut fx) }
+                .Left => change(mut s, k, -1, mut fx)
+                .Right => change(mut s, k, 1, mut fx)
+            }
+        }
+        .Accept => accept(mut s, k, mut fx)
+        .Back => back(mut s, k, mut fx)
+        .Extra => extra(mut s, k, mut fx)
+        .Second => second(mut s, k, mut fx)
+        .Tab(by) => turn_tab(mut s, k, by, mut fx)
+        .Pause => {
+            if s.flow.screen is .Title | .FirstRun | .Results | .Main { accept(mut s, k, mut fx) } else { if go(mut s, k, .PauseKey, mut fx) { fx.push(.Sound(SND_OK)) } }
+        }
+        .Do(act) => if s.flow.driving() { act_on(mut s, k, act, mut fx) }
+        .Hover { item, .. } => if item < item_count(s) && item != s.item() && is_enabled(s, k, item) { put_focus(mut s, item) }
+        .Press { item, part } => press(mut s, k, item, part, mut fx)
+        .Wheel(v) => if s.flow.screen is .Map { s.map_span = (s.map_span * (-v * 0.15).exp()).clamp(300.0, 2600.0) } else { step_focus(mut s, k, if v > 0.0 { -1 } else { 1 }, mut fx) }
+        _ => ()
+    }
+    s
+}
+
+/// The two buttons of a used slot lie one above the other.
+priv fn turn_slot(mut s: UiState, k: Know, afresh: bool, mut fx: Vec<Fx>) {
+    if !(s.flow.screen is .Slots) || (k.slots >> s.item()) & 1 == 0 || s.afresh == afresh { return }
+    s.afresh = afresh
+    fx.push(.Sound(SND_MOVE))
+}
+
+/// Parts of an item the pointer can press.
+pub const PART_BODY: u8 = 0
+pub const PART_LESS: u8 = 1
+pub const PART_MORE: u8 = 2
+/// `item` is a tab.
+pub const PART_TAB: u8 = 3
+/// The key or pad column of a binding.
+pub const PART_KEYS: u8 = 4
+pub const PART_PAD: u8 = 5
+
+priv fn press(mut s: UiState, k: Know, item: u8, part: u8, mut fx: Vec<Fx>) {
+    if part == PART_TAB {
+        if s.flow.screen is .Settings && item < TABS { turn_tab(mut s, k, item.to_i8() - s.tab.to_i8(), mut fx) }
+        if s.flow.screen is .Map && item < 4 { turn_tab(mut s, k, item.to_i8() - s.map_tab.to_i8(), mut fx) }
+        return
+    }
+    if item_count(s) == 0 {
+        accept(mut s, k, mut fx)
+        return
+    }
+    if item >= item_count(s) || !is_enabled(s, k, item) { return }
+    put_focus(mut s, item)
+    if part == PART_KEYS || part == PART_PAD { s.bind_dev = if part == PART_PAD { DEV_PAD } else { DEV_KEYS } }
+    if s.flow.screen is .Slots {
+        // The card itself chooses, its buttons act.
+        s.afresh = part == PART_MORE
+        if part != PART_BODY || (k.slots >> item) & 1 == 0 { accept(mut s, k, mut fx) }
+        return
+    }
+    if part == PART_LESS || part == PART_MORE { change(mut s, k, if part == PART_LESS { -1 } else { 1 }, mut fx) } else {
+        // Clicking a photo row selects it; the picture is taken with the button.
+        if !(s.flow.screen is .Photo) { accept(mut s, k, mut fx) }
+        if s.flow.screen is .Map { choose_spot(mut s, k) }
+    }
+}
+
+priv fn act_on(mut s: UiState, k: Know, act: u8, mut fx: Vec<Fx>) {
+    match act {
+        ACT_MAP => if s.flow.screen is .Drive { open(mut s, k, .Map, mut fx) }
+        ACT_PHOTO => if s.flow.screen is .Drive { open(mut s, k, .Photo, mut fx) }
+        ACT_CAMERA => fx.push(.Camera)
+        ACT_RADIO_PREV => fx.push(.Radio(-1))
+        ACT_RADIO_NEXT => fx.push(.Radio(1))
+        ACT_USE => if k.near < TASKS && s.flow.screen is .Drive && !s.flow.mission {
+            s.mission = k.near
+            open(mut s, k, .Brief, mut fx)
+        }
+        _ => ()
+    }
+}
+
+/// Events from the game: loading, saving, devices, the end of a mission.
+priv fn outside(mut s: UiState, k: Know, e: Ev, mut fx: Vec<Fx>) {
+    if e is .BootDone { first } {
+        s.ready = if first { 2 } else { 1 }
+        return
+    }
+    let _ = go(mut s, k, e, mut fx)
+}
+
+/// Buttons in a dialog.
+pub fn modal_choices(m: Modal) -> u8 {
+    match m {
+        .None | .Bind => 0
+        .PadLost | .FocusLost | .LoadFailed => 1
+        _ => 2
+    }
+}

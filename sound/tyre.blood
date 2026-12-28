@@ -1,0 +1,180 @@
+/// Tyres and wind of the player's car. Each wheel hears its own surface and slip.
+namespace sound
+
+/// How a surface sounds. `pitch` is the spacing of its joints in metres, 0 for none.
+@derive(Copy)
+priv struct Ground { hz: f32, q: f32, level: f32, bright: f32, pitch: f32, knock: f32, squeal: f32, crunch: f32 }
+
+/// By `contract.SURF_*`: asphalt, slab, sett, marble, rail, paint, gravel, grass.
+priv const GROUND: [Ground; 8] = [
+    Ground { hz: 850.0, q: 0.6, level: 1.0, bright: 0.30, pitch: 0.0, knock: 0.0, squeal: 1.0, crunch: 0.0 },
+    Ground { hz: 700.0, q: 0.6, level: 0.9, bright: 0.25, pitch: 0.5, knock: 0.85, squeal: 0.8, crunch: 0.0 },
+    Ground { hz: 520.0, q: 0.5, level: 1.3, bright: 0.35, pitch: 0.10, knock: 1.0, squeal: 0.35, crunch: 0.0 },
+    Ground { hz: 1000.0, q: 0.7, level: 0.7, bright: 0.20, pitch: 0.0, knock: 0.0, squeal: 1.3, crunch: 0.0 },
+    Ground { hz: 1500.0, q: 1.4, level: 0.9, bright: 0.60, pitch: 0.0, knock: 0.0, squeal: 0.8, crunch: 0.0 },
+    Ground { hz: 900.0, q: 0.7, level: 0.8, bright: 0.20, pitch: 0.0, knock: 0.0, squeal: 1.1, crunch: 0.0 },
+    Ground { hz: 1300.0, q: 0.4, level: 1.4, bright: 1.00, pitch: 0.035, knock: 0.25, squeal: 0.0, crunch: 1.0 },
+    Ground { hz: 260.0, q: 0.5, level: 0.7, bright: 0.12, pitch: 0.0, knock: 0.0, squeal: 0.0, crunch: 0.3 },
+]
+
+priv fn ground(surface: u8) -> Ground { GROUND[if surface < 8 { surface.to_u64() } else { 0 }] }
+
+@derive(Copy)
+priv struct Wheel {
+    rng: Rng = Rng {}
+    roll: Svf = Svf {}
+    hiss: Svf = Svf {}
+    thud: Svf = Svf {}
+    slap: Svf = Svf {}
+    cry1: Svf = Svf {}
+    cry2: Svf = Svf {}
+    growl: Svf = Svf {}
+    step: f32 = 0.0
+    hit: f32 = 0.0
+    grain: Lp = Lp { a: 0.02 }
+    jitter: Lp = Lp { a: 0.004 }
+    saw_a: f32 = 0.0
+    saw_b: f32 = 0.37
+    level: Ramp = Ramp {}
+    bright: Ramp = Ramp {}
+    knock: Ramp = Ramp {}
+    wet: Ramp = Ramp {}
+    cry: Ramp = Ramp {}
+    scrub: Ramp = Ramp {}
+    low: Ramp = Ramp {}
+    pace: Ramp = Ramp {}
+    hz: Ramp = Ramp {}
+    slip: f32 = 0.0
+    base: f32 = 850.0
+}
+
+pub struct Tyres { wheels: [Wheel; 4], wind: Svf, wind2: Svf, gust: Lp, gale: Ramp, rng: Rng, wind_level: Ramp }
+
+pub fn Tyres.new() -> Tyres {
+    let t = Tyres { wheels: [Wheel {}; 4], wind: Svf {}, wind2: Svf {}, gust: Lp { a: 0.0001 }, gale: Ramp {}, rng: seeded(91), wind_level: Ramp {} }
+    let base: [f32; 4] = [905.0, 948.0, 822.0, 861.0]
+    for i in 0..4u64 {
+        t.wheels[i].rng = seeded(i.to_u32() + 21)
+        t.wheels[i].base = base[i]
+        t.wheels[i].step = i.to_f32() * 0.27
+        t.wheels[i].hz.v = base[i]
+        t.wheels[i].growl.tune(320.0, 1.4, RATE)
+    }
+    t
+}
+
+/// How much of a squeal, scrub and growl a combined slip gives. 1.0 is peak grip.
+pub fn slip_voice(slip: f32) -> (f32, f32, f32) {
+    let s = slip.abs()
+    let cry = ramp01(s, 0.96, 1.25) * (1.0 - 0.7 * ramp01(s, 1.7, 3.2))
+    let scrub = ramp01(s, 1.1, 2.6)
+    let growl = ramp01(s, 0.84, 1.0) * (1.0 - 0.6 * ramp01(s, 1.15, 1.6))
+    (cry, scrub, growl)
+}
+
+pub fn Tyres.control(mut t: Tyres, v: contract.VehicleView, w: contract.Weather, cover: f32) {
+    let speed = clamp(v.vel.length(), 0.0, 90.0)
+    // About 10 dB per doubling in town, less above, where wind takes over.
+    let pace = std.f32.pow(speed / 14.0, if speed < 14.0 { 1.65 } else { 1.2 })
+    let wet = unit(w.wet) * (1.0 - cover)
+    for i in 0..4u64 {
+        let c = v.wheels[i]
+        let g = ground(c.surface)
+        let touching = ramp01(c.load, 50.0, 900.0)
+        let load = touching * clamp(std.f32.sqrt(c.load / 3500.0), 0.3, 1.5)
+        t.wheels[i].slip += ((if std.f32.is_finite(c.slip) { clamp(c.slip.abs(), 0.0, 6.0) } else { 0.0 }) - t.wheels[i].slip) * 0.22
+        let (cry, scrub, growl) = slip_voice(t.wheels[i].slip)
+        let going = ramp01(speed.max(c.spin.abs() * 0.3), 1.0, 5.0) * touching
+        let dry = db(-14.0 * wet) * g.squeal
+        let film = wet * (1.0 + 0.15 * std.f32.min(c.depth_mm.to_f32(), 8.0))
+        t.wheels[i].level.to(0.55 * pace * g.level * load)
+        t.wheels[i].bright.to(0.30 * pace * g.bright * load)
+        t.wheels[i].knock.to(g.knock * load * 1.6 * std.f32.sqrt(ramp01(speed, 0.4, 16.0)))
+        t.wheels[i].pace.to(if g.pitch > 0.0 { std.f32.min(speed / g.pitch, 9000.0) / RATE } else { 0.0 })
+        t.wheels[i].wet.to(0.55 * film * std.f32.pow(speed / 14.0, 1.3) * touching)
+        t.wheels[i].cry.to(1.15 * cry * going * dry)
+        t.wheels[i].scrub.to((0.75 * scrub * (0.3 + 0.7 * g.squeal) + g.crunch * 0.4 * ramp01(t.wheels[i].slip, 0.5, 2.0)) * going)
+        t.wheels[i].low.to(1.0 * growl * going * dry)
+        t.wheels[i].hz.to(t.wheels[i].base * (0.86 + 0.22 * ramp01(t.wheels[i].slip, 0.95, 1.8)) * (1.0 - 0.10 * ramp01(c.load, 3000.0, 8000.0)))
+        t.wheels[i].roll.tune(g.hz * (0.8 + 0.25 * std.f32.min(speed / 14.0, 2.0)), g.q, RATE)
+        t.wheels[i].hiss.tune(3600.0, 0.5, RATE)
+        t.wheels[i].thud.tune(if g.pitch > 0.3 { 74.0 } else { 105.0 }, 2.2, RATE)
+        t.wheels[i].slap.tune(if g.pitch > 0.3 { 260.0 } else { 390.0 }, 1.8, RATE)
+        t.wheels[i].cry1.tune(t.wheels[i].hz.v, 5.0, RATE)
+        t.wheels[i].cry2.tune(t.wheels[i].hz.v * 2.35, 4.0, RATE)
+        t.wheels[i].roll.rest()
+        t.wheels[i].hiss.rest()
+        t.wheels[i].thud.rest()
+        t.wheels[i].slap.rest()
+        t.wheels[i].cry1.rest()
+        t.wheels[i].cry2.rest()
+        t.wheels[i].growl.rest()
+    }
+    let air = speed + 0.7 * clamp(w.wind.length(), 0.0, 40.0) * (1.0 - 0.7 * cover)
+    // About 10 dB per doubling of speed, faint at 40 km/h and strong at 160.
+    t.wind_level.to(1.25 * std.f32.pow(air / 44.0, 1.75))
+    t.wind.tune(240.0 + 13.0 * air, 0.45, RATE)
+    t.wind2.tune(900.0 + 40.0 * air, 0.7, RATE)
+}
+
+/// Adds tyres and wind in stereo, left wheels left.
+pub fn Tyres.block(mut t: Tyres, mut l: Vec<f32>, mut r: Vec<f32>) {
+    for k in 0..4u64 {
+        let near: f32 = if k < 2 { 0.8 } else { 1.0 }
+        let gl: f32 = if k & 1 == 0 { 0.85 * near } else { 0.45 * near }
+        let gr: f32 = if k & 1 == 0 { 0.45 * near } else { 0.85 * near }
+        let w = t.wheels[k]
+        for i in 0..BLOCK {
+            let n = w.rng.next()
+            let y = w.roll.band(n) * w.level.next() + w.hiss.high(n) * w.bright.next() * 0.25
+            // Joints between slabs and setts: one knock per joint, each a little different.
+            w.step += w.pace.next()
+            if w.step >= 1.0 {
+                w.step = w.step - 1.0 + 0.16 * w.rng.unit()
+                w.hit = 0.45 + 0.55 * w.rng.unit()
+            }
+            let knock = w.knock.next()
+            let blow = w.hit * (0.5 + 0.5 * n) * knock
+            w.hit *= 0.988
+            y += 0.9 * w.thud.band(blow) + 0.7 * w.slap.band(blow)
+            y += w.hiss.bp * w.wet.next() * 0.55
+            let cry = w.cry.next()
+            let scrub = w.scrub.next()
+            let low = w.low.next()
+            let hz = w.hz.next()
+            if cry + scrub + low > 0.0001 {
+                let j = w.jitter.step(w.rng.next())
+                let inc = hz * (1.0 + 0.85 * j) / RATE
+                w.saw_a = wrap(w.saw_a + inc)
+                w.saw_b = wrap(w.saw_b + inc * 1.0137)
+                let a = 2.0 * w.saw_a - 1.0 - audio.poly_blep(w.saw_a, inc)
+                let b = 2.0 * w.saw_b - 1.0 - audio.poly_blep(w.saw_b, inc * 1.0137)
+                let grain = 0.75 + 4.0 * w.grain.step(n)
+                let tone = (a + 0.8 * b) * 0.5 + 0.35 * n
+                y += (w.cry1.band(tone) + 0.45 * w.cry2.band(tone)) * cry * grain
+                y += w.growl.band(n) * (low + 0.8 * scrub) * 1.2 + w.roll.bp * scrub * 1.1
+            }
+            l[i] += y * gl
+            r[i] += y * gr
+        }
+        t.wheels[k] = w
+    }
+    for i in 0..BLOCK {
+        let n = t.rng.next()
+        let g = t.wind_level.next() * (1.0 + 9.0 * t.gust.step(t.rng.next()))
+        let a = t.wind.band(n) * g
+        let b = t.wind2.band(n) * g * 0.22
+        l[i] += a + b
+        r[i] += a - b
+    }
+}
+
+test "squeal starts near peak grip and gives way to scrubbing" {
+    let (c0, s0, g0) = slip_voice(0.8)
+    let (c1, s1, g1) = slip_voice(1.0)
+    let (c2, s2, _) = slip_voice(1.3)
+    let (c3, s3, _) = slip_voice(3.0)
+    assert c0 == 0.0 && s0 == 0.0 && g0 == 0.0
+    assert g1 > 0.9 && c1 < 0.3 && s1 == 0.0
+    assert c2 > 0.9 && s2 < 0.3 && c3 < 0.5 && s3 == 1.0
+}

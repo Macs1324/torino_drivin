@@ -1,0 +1,179 @@
+/// Ground floor fronts: the wall behind an arcade, or the street wall of a building without one.
+namespace cook.mesh
+
+pub const SHOPS: u64 = 9
+
+/// Invented names, one for every variant and series.
+priv fn shop_name(kind: u64, series: u64) -> str {
+    let names: Vec<str> = ["CAFFE DEL TORETTO", "LIBRERIA PORTICI", "ANTICA CAMICERIA", "PASTICCERIA BELVA", "OTTICA MERIDIANA", "BOTTEGA ROSSETTI", "GELATERIA NEVALBA", "CARTOLERIA PO", "VINI E SALE", "PROFUMI ARDESIA", "CAPPELLI VANDA", "TABACCHI", "PANETTERIA GRANO", "ERBORISTERIA LIMA", "MODISTERIA IRIS", "CIOCCOLATO NOTTE"
+        "SARTORIA MANDELLI", "BAR TRAMVIA", "FIORI DI RIVA", "FOTO LUMEN", "CICLI SALITA", "OSTERIA DEL REMO", "GIOIELLI ORSO", "MERCERIA NINA", "GRISSINI E PANE", "BISTROT ZIGZAG", "ANTICHITA VALPERINA", "MUSICA E DISCHI", "DROGHERIA MOLE", "CALZATURE FREJA", "TESSUTI TRAMALTA", "GIOCATTOLI PIRI", "ENOTECA BRICCO"]
+    names[(kind * 5 + series * 13) % names.len()].clone()
+}
+
+/// A glazed front between `x0` and `x1` with a door in the middle, on a base `y0` high.
+priv fn Build.glazing(mut b: Build, mat: u16, x0: f32, x1: f32, y0: f32, y1: f32, z: f32, door: bool, d: u64) {
+    b.card(M_SHOP_GLASS, v3(x0, 0.0, z - 0.05), v3(x1, 0.0, z - 0.05), v3(x1, y1, z - 0.05), v3(x0, y1, z - 0.05), math.Vec3.Z)
+    let m = (x0 + x1) * 0.5
+    let half: f32 = if door { 0.5 } else { 0.0 }
+    if d < 3 {
+        for s in [(x0, m - half), (m + half, x1)] { if s.1 - s.0 > 0.1 { b.cuboid(mat, v3(s.0, 0.0, z - 0.05), v3(s.1, y0, z + 0.04), F_BACK | F_BOTTOM) } }
+        let posts: Vec<f32> = if door { [x0, m - half - 0.05, m + half - 0.05, x1 - 0.1] } else { [x0, x1 - 0.1] }
+        for x in posts { b.cuboid(mat, v3(x, 0.0, z - 0.05), v3(x + 0.1, y1, z + 0.06), F_BACK | F_BOTTOM) }
+        b.cuboid(mat, v3(x0, y1 - 0.1, z - 0.05), v3(x1, y1, z + 0.06), F_BACK)
+        if door { b.cuboid(mat, v3(m - half, 2.3, z - 0.05), v3(m + half, 2.38, z + 0.05), F_BACK) }
+        if door && d < 2 {
+            for x in [m - half + 0.05, m + half - 0.15] { b.cuboid(mat, v3(x, 0.02, z - 0.04), v3(x + 0.1, 2.3, z + 0.02), F_BACK) }
+            b.cuboid(mat, v3(m - half + 0.15, 0.02, z - 0.04), v3(m + half - 0.15, 0.26, z + 0.02), F_BACK)
+            b.tube(M_BRASS, [v3(m - half + 0.17, 0.95, z + 0.06), v3(m - half + 0.17, 1.35, z + 0.06)], [0.013], 6)
+        }
+    }
+}
+
+/// `kind` 0 dark wood, 1 black glass with brass letters, 2 rolled down, 3 carriage gate, 4 cafe with marble base,
+/// 5 plain modern, 6 small arched door with an oval window, 7 pharmacy-like white front,
+/// 8 no shop, a barred window over a cellar light.
+/// `h` is the height of the wall. `mezzanine` adds a window high up, as in the arcades.
+pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, d: u64) -> Build {
+    let b = Build {}
+    let half = w * 0.5
+    let open = (w - 1.0).min(3.4) * 0.5
+    let top: f32 = if h < 4.6 { 2.95 } else { 3.05 }
+    let holes: Vec<Rect> = []
+    let gate = kind == 3
+    let little = kind == 6
+    let front = Rect { x0: -open, x1: open, y0: 0.0, y1: top }
+    let home = kind == 8
+    let window = Rect { x0: -0.55, x1: 0.55, y0: 1.35, y1: 3.15 }
+    let cellar = Rect { x0: -0.45, x1: 0.45, y0: 0.18, y1: 0.55 }
+    if home { holes.push(window); holes.push(cellar) }
+    if !gate && !little && !home { holes.push(front) }
+    let mez = Rect { x0: -0.55, x1: 0.55, y0: h - 2.35, y1: h - 1.45 }
+    let has_mez = mezzanine && h > 6.0 && !gate
+    if has_mez { holes.push(mez) }
+    if gate || little {
+        let (r, spring): (f32, f32) = if gate { ((w - 0.9).min(2.9) * 0.5, 2.55) } else { (0.62, 2.1) }
+        let arch = Hole { x0: -r, x1: r, y0: 0.0, spring, rise: if gate { r * 0.62 } else { r } }
+        let lid = arch.top() + 0.5
+        b.wall(wall, Rect { x0: -half, x1: half, y0: lid, y1: h }, 0.0, holes)
+        b.pierced(wall, -half, half, 0.0, lid, 0.0, arch, 0.3, segments(20, d))
+        b.surround(M_STONE, arch, 0.0, segments(20, d), [v2(0.32, -0.01), v2(0.32, 0.05), v2(0.26, 0.09), v2(0.1, 0.09), v2(0.06, 0.05), v2(0.0, 0.05), v2(0.0, 0.0)])
+        if gate {
+            // Two green iron leaves: solid below, bars above.
+            b.cuboid(M_GATE, v3(-r, 0.0, -0.3), v3(r, 1.45, -0.26), F_BACK | F_BOTTOM)
+            b.quad(M_SHOP_BLACK, v3(-r, 1.4, -0.31), v3(r, 1.4, -0.31), v3(r, arch.top(), -0.31), v3(-r, arch.top(), -0.31))
+            if d < 3 {
+                for x in [-r, -0.05, r - 0.1] { b.cuboid(M_GATE, v3(x, 0.0, -0.27), v3(x + 0.1, spring + 0.2, -0.21), F_BACK) }
+                b.cuboid(M_GATE, v3(-r, 1.42, -0.28), v3(r, 1.5, -0.2), F_BACK)
+                b.cuboid(M_GATE, v3(-r, spring - 0.04, -0.28), v3(r, spring + 0.04, -0.2), F_BACK)
+                let n = (r * 2.0 / 0.13).to_u64()
+                if d < 2 { for i in 1..n { let x = -r + r * 2.0 * i.to_f32() / n.to_f32(); b.tube(M_GATE, [v3(x, 1.45, -0.25), v3(x, spring + arch.rise * (1.0 - (x / r) * (x / r)).max(0.0).sqrt() - 0.02, -0.25)], [0.011], 4) } }
+                for s in [-1.0f32, 1.0] { b.slab(M_GATE, v3(s * r * 0.5 - r * 0.38, 0.2, -0.26), v3(s * r * 0.5 + r * 0.38, 1.25, -0.235), 0.012) }
+                b.cuboid(M_WHITE, v3(-0.2, 1.6, -0.23), v3(0.2, 2.1, -0.22), F_BACK)
+                b.cuboid(M_RED, v3(-0.16, 1.72, -0.22), v3(0.16, 2.0, -0.215), F_BACK)
+            }
+        } else {
+            b.pierced(M_SHOP_WOOD, -r, r, 0.0, arch.top(), -0.3, Hole { x0: -r + 0.12, x1: r - 0.12, y0: 1.1, spring, rise: r - 0.12 }, 0.03, segments(20, d))
+            b.quad(M_SHOP_GLASS, v3(-r, 1.0, -0.33), v3(r, 1.0, -0.33), v3(r, arch.top(), -0.33), v3(-r, arch.top(), -0.33))
+            b.slab(M_SHOP_WOOD, v3(-r + 0.14, 0.2, -0.3), v3(r - 0.14, 0.95, -0.27), 0.015)
+            // Oval window beside the door, as on Piazza Vittorio.
+            let ox = half - 0.95
+            let rim: Vec<math.Vec3> = []
+            for i in 0..segments(24, d) { let (s, c) = (std.f32.TAU * i.to_f32() / segments(24, d).to_f32()).sin_cos(); rim.push(v3(ox + 0.36 * c, h * 0.52 + 0.52 * s, 0.0)) }
+            b.sweep(M_STONE, rim, true, math.Vec3.Z, [v2(0.14, 0.0), v2(0.14, 0.05), v2(0.04, 0.07), v2(0.0, 0.03), v2(0.0, 0.0)])
+            b.plate(M_GLASS, [v2(p.x, p.y) for p in rim], 0.004)
+        }
+    } else {
+        b.wall(wall, Rect { x0: -half, x1: half, y0: 0.0, y1: h }, 0.0, holes)
+        if home {
+            b.recess(wall, M_TRIM, window, 0.0, 0.22, F_BACK)
+            b.casement(M_FRAME, window, -0.2, 3, d)
+            b.surround(M_STONE, Hole { x0: window.x0, x1: window.x1, y0: window.y0, spring: window.y1 }, 0.0, 1, band(0.16, 0.05))
+            b.cuboid(M_STONE, v3(-0.8, 1.2, 0.0), v3(0.8, 1.35, 0.1), F_BACK)
+            b.recess(M_STONE, M_SHOP_BLACK, cellar, 0.0, 0.2, 0)
+            if d < 3 {
+                for i in 0..7 { let x = -0.48 + 0.16 * i.to_f32(); b.tube(M_IRON, [v3(x, 1.36, -0.04), v3(x, 3.14, -0.04)], [0.01], if d == 0 { 5 } else { 3 }) }
+                for y in [1.8f32, 2.3, 2.8] { b.cuboid(M_IRON, v3(-0.55, y, -0.05), v3(0.55, y + 0.03, -0.03), F_BACK) }
+                for i in 0..4 { let x = -0.36 + 0.24 * i.to_f32(); b.tube(M_IRON, [v3(x, 0.18, -0.03), v3(x, 0.55, -0.03)], [0.012], 3) }
+            }
+        } else {
+        b.recess(wall, M_SHOP_BLACK, front, 0.0, 0.42, F_BACK)
+        b.quad(M_CONCRETE, v3(-open, 0.02, 0.0), v3(open, 0.02, 0.0), v3(open, 0.02, -0.42), v3(-open, 0.02, -0.42))
+        }
+    }
+    let name = shop_name(kind, series)
+    if kind == 0 || kind == 4 {
+        // Panelled wood surround with a fascia and a small cornice.
+        let m = if kind == 0 { M_SHOP_WOOD } else { M_GATE }
+        b.glazing(m, -open, open, if kind == 0 { 0.55 } else { 0.7 }, top, -0.22, true, d)
+        for s in [-1.0f32, 1.0] {
+            let (x0, x1) = if s < 0.0 { (-open - 0.34, -open) } else { (open, open + 0.34) }
+            b.cuboid(if kind == 4 { M_MARBLE } else { m }, v3(x0, 0.0, 0.0), v3(x1, 0.6, 0.13), F_BACK | F_BOTTOM)
+            b.cuboid(m, v3(x0, 0.6, 0.0), v3(x1, top, 0.1), F_BACK)
+            if d < 2 { b.slab(m, v3(x0 + 0.06, 0.75, 0.1), v3(x1 - 0.06, top - 0.15, 0.125), 0.02) }
+        }
+        b.cuboid(m, v3(-open - 0.34, top, 0.0), v3(open + 0.34, top + 0.62, 0.12), F_BACK)
+        b.hood(m, -open - 0.34, open + 0.34, top + 0.62, 0.12, [v2(0.0, 0.0), v2(0.03, 0.02), v2(0.12, 0.09), v2(0.12, 0.13), v2(0.0, 0.15)])
+        if d < 2 { b.text(M_BRASS, name, 0.0, top + 0.31, 0.128, (0.30f32).min(open * 1.9 / text_width(name, 1.0)), 0.035) }
+    } else if kind == 1 || kind == 7 {
+        let m = if kind == 1 { M_SHOP_BLACK } else { M_MARBLE }
+        b.glazing(M_BRASS, -open + 0.1, open - 0.1, 0.18, top - 0.05, -0.2, true, d)
+        for s in [-1.0f32, 1.0] { let (x0, x1) = if s < 0.0 { (-open - 0.3, -open + 0.1) } else { (open - 0.1, open + 0.3) }; b.cuboid(m, v3(x0, 0.0, -0.3), v3(x1, top, 0.05), F_BACK | F_BOTTOM) }
+        b.cuboid(m, v3(-open - 0.3, top - 0.05, -0.3), v3(open + 0.3, top + 0.6, 0.06), F_BACK)
+        if d < 2 { b.text(if kind == 1 { M_SIGN_GLOW } else { M_GATE }, name, 0.0, top + 0.27, 0.068, (0.28f32).min(open * 1.9 / text_width(name, 1.0)), 0.04) }
+        if kind == 7 && d < 3 {
+            // A green cross on an arm.
+            b.cuboid(M_STEEL, v3(open + 0.42, 3.35, 0.0), v3(open + 0.46, 3.4, 0.35), F_BACK)
+            b.cuboid(M_LIGHT_GREEN, v3(open + 0.39, 3.25, 0.3), v3(open + 0.49, 3.5, 1.0), 0)
+            b.cuboid(M_LIGHT_GREEN, v3(open + 0.385, 3.02, 0.53), v3(open + 0.495, 3.73, 0.77), 0)
+        }
+    } else if kind == 2 {
+        // Rolled down: ribbed steel, box above.
+        let n: u64 = if d == 0 { 38 } else if d == 1 { 18 } else { 1 }
+        for i in 0..n {
+            let (y0, y1) = (top * i.to_f32() / n.to_f32(), top * (i + 1).to_f32() / n.to_f32())
+            let ym = y0 + (y1 - y0) * 0.6
+            b.quad(M_ROLLER, v3(-open, y0, -0.2), v3(open, y0, -0.2), v3(open, ym, -0.182), v3(-open, ym, -0.182))
+            b.quad(M_ROLLER, v3(-open, ym, -0.182), v3(open, ym, -0.182), v3(open, y1, -0.2), v3(-open, y1, -0.2))
+        }
+        b.cuboid(M_SHOP_WOOD, v3(-open - 0.2, top, 0.0), v3(open + 0.2, top + 0.5, 0.1), F_BACK)
+        if d < 2 { b.text(M_WHITE, name, 0.0, top + 0.25, 0.108, (0.26f32).min(open * 1.8 / text_width(name, 1.0)), 0.04) }
+    } else if kind == 5 {
+        b.glazing(M_STEEL, -open, open, 0.08, top, -0.12, series % 2 == 0, d)
+        b.surround(M_STONE, Hole { x0: -open, x1: open, y0: 0.0, spring: top }, 0.0, 1, band(0.28, 0.05))
+        // Its name stands on the board above. On the glass: opening hours, a card or two, half a blind in some.
+        if d < 2 {
+            let x = -open + 0.32
+            b.cuboid(M_WHITE, v3(x, 1.35, -0.168), v3(x + 0.21, 1.65, -0.166), F_BACK)
+            b.cuboid(if series < 2 { M_RED } else { M_BLUE }, v3(x + 0.02, 1.57, -0.166), v3(x + 0.19, 1.63, -0.165), F_BACK)
+            b.cuboid(M_YELLOW, v3(x + 0.26, 1.38, -0.168), v3(x + 0.36, 1.48, -0.166), F_BACK)
+        }
+        if series == 3 { b.quad(M_AWNING, v3(-open + 0.05, top - 0.95, -0.163), v3(open - 0.05, top - 0.95, -0.163), v3(open - 0.05, top - 0.05, -0.163), v3(-open + 0.05, top - 0.05, -0.163)) }
+    }
+    // A canvas awning over the pavement, on two arms.
+    if !mezzanine && (kind == 4 || kind == 0 && series % 2 == 1 || kind == 5 && series >= 2) {
+        let (y0, y1, z) = (top + 0.02, top + 0.75, 1.25f32)
+        let mat = if series == 1 { M_SHOP_WOOD } else if series == 2 { M_GATE } else { M_AWNING }
+        let e = open + 0.3
+        b.quad(mat, v3(-e, y0, z), v3(e, y0, z), v3(e, y1, 0.14), v3(-e, y1, 0.14))
+        b.quad(mat, v3(e, y0 - 0.015, z), v3(-e, y0 - 0.015, z), v3(-e, y1 - 0.015, 0.14), v3(e, y1 - 0.015, 0.14))
+        b.quad(mat, v3(-e, y0 - 0.24, z), v3(e, y0 - 0.24, z), v3(e, y0, z), v3(-e, y0, z))
+        b.quad(mat, v3(e, y0 - 0.24, z - 0.01), v3(-e, y0 - 0.24, z - 0.01), v3(-e, y0, z - 0.01), v3(e, y0, z - 0.01))
+        if d < 2 { for x in [-e + 0.05, e - 0.05] { b.tube(M_STEEL, [v3(x, y0 - 0.5, 0.12), v3(x, y0 - 0.01, z - 0.03)], [0.014], 5) } }
+    }
+    if has_mez {
+        b.recess(wall, M_SHOP_BLACK, mez, 0.0, 0.16, F_BACK)
+        b.casement(M_FRAME_DARK, mez, -0.12, 2, d)
+        b.surround(M_STONE, Hole { x0: mez.x0, x1: mez.x1, y0: mez.y0, spring: mez.y1 }, 0.0, 1, band(0.13, 0.04))
+    }
+    // Grey stone skirting left and right of the opening.
+    // Closes the gap where the pavement falls along the wall.
+    if !home { b.cuboid(M_STONE, v3(-half + 0.05, -1.5, -0.45), v3(half - 0.05, if gate || little { 0.03 } else { 0.015 }, -0.005), F_BOTTOM | F_LEFT | F_RIGHT) }
+    let e = if gate { (w - 0.9).min(2.9) * 0.5 + 0.32 } else if little { 0.95 } else if home { 0.0 } else { open + 0.36 }
+    if home && d < 3 { b.wall(M_STONE, Rect { x0: -half, x1: half, y0: -1.5, y1: 0.75 }, 0.04, [cellar]); b.quad(M_STONE, v3(-half, 0.75, 0.04), v3(half, 0.75, 0.04), v3(half, 0.75, 0.0), v3(-half, 0.75, 0.0)) }
+    else if half - e > 0.05 && d < 3 {
+        b.cuboid(M_STONE, v3(-half, -1.5, 0.0), v3(-e, 0.55, 0.04), F_BACK | F_BOTTOM | F_LEFT)
+        b.cuboid(M_STONE, v3(e, -1.5, 0.0), v3(half, 0.55, 0.04), F_BACK | F_BOTTOM | F_RIGHT)
+    }
+    b.quad(M_STONE, v3(-half, -1.5, 0.0), v3(half, -1.5, 0.0), v3(half, 0.0, 0.0), v3(-half, 0.0, 0.0))
+    b
+}

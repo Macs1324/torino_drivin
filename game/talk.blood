@@ -1,0 +1,156 @@
+/// Who speaks: the missions, the police radio, the trams. One voice at a time, each with its line for the subtitles.
+namespace game
+
+/// A recorded line: its clip in the bank, how long it takes, and what the subtitles say.
+@derive(Copy)
+struct Speech { clip: u32 = 0, secs: f32 = 0.0, who: u16 = 0, line: u16 = 0 }
+
+pub struct Talk {
+    list: [Speech; 4] = [Speech {}; 4]
+    waiting: u64 = 0
+    pub now: Speech = Speech {}
+    left: f32 = 0.0
+    /// Seconds until the police radio or a tram may speak again.
+    police: f32 = 0.0
+    tram: f32 = 0.0
+    told: u32 = 0
+    phase: u8 = 0
+    halted: u32 = 0
+}
+
+// What each line is about, counted from sound.SAY_POLICE.
+const POLICE_START: u32 = 0
+const POLICE_VIA_PO: u32 = 1
+const POLICE_CASTELLO: u32 = 2
+const POLICE_BRIDGE: u32 = 3
+const POLICE_BLOCK: u32 = 4
+const POLICE_ZTL: u32 = 5
+const POLICE_LOST: u32 = 6
+const POLICE_STOPPED: u32 = 7
+const POLICE_OFF: u32 = 8
+
+/// Seconds of the recordings, with a breath at the end; tools/gen/voices.tsv has them exactly.
+const TRAM_SECS: [f32; 9] = [4.1, 3.3, 3.7, 3.6, 3.1, 3.3, 4.1, 2.9, 3.0]
+const POLICE_SECS: [f32; 9] = [4.4, 4.4, 4.1, 3.7, 4.1, 4.0, 4.8, 3.8, 3.0]
+const MISSION_SECS: [[f32; 12]; 2] = [[4.7, 5.7, 4.6, 6.1, 5.1, 4.1, 6.6, 6.2, 6.8, 5.8, 5.2, 4.8], [6.8, 5.6, 5.2, 6.5, 6.2, 5.9, 5.8, 4.6, 5.7, 5.2, 3.9, 4.8]]
+
+fn police_line(k: u32) -> Speech { Speech { clip: sound.SAY_POLICE + k, secs: POLICE_SECS[k.to_u64()], who: front.S_WHO_POLICE, line: front.S_SAY_POLICE_1 + k.to_u16() } }
+
+fn tram_line(k: u32) -> Speech { Speech { clip: sound.SAY_TRAM + k, secs: TRAM_SECS[k.to_u64()], who: front.S_WHO_TRAM, line: front.S_SAY_TRAM_1 + k.to_u16() } }
+
+/// The summary of mission `id`, 1 to 12, in the language of the texts. The voices of the city stay Italian.
+pub fn mission_line(id: u8, english: bool) -> Speech {
+    let i = id.to_u64() - 1
+    let lang: u64 = if english { 1 } else { 0 }
+    Speech { clip: sound.SAY_MISSION + (lang * 12 + i).to_u32(), secs: MISSION_SECS[lang][i], line: front.mission_text(id - 1, 1) }
+}
+
+pub fn Talk.say(mut t: Talk, s: Speech) {
+    if t.waiting == t.list.len() { return }
+    t.list[t.waiting] = s
+    t.waiting += 1
+}
+
+/// Something that cannot wait: whatever was going to be said is forgotten.
+pub fn Talk.interrupt(mut t: Talk, s: Speech) {
+    t.waiting = 0
+    t.left = 0.0
+    t.say(s)
+}
+
+/// Time passes. Returns the clip that begins now, or 0.
+pub fn Talk.step(mut t: Talk, dt: f32) -> u32 {
+    t.police = std.f32.max(t.police - dt, 0.0)
+    t.tram = std.f32.max(t.tram - dt, 0.0)
+    t.left = std.f32.max(t.left - dt, 0.0)
+    if t.left > 0.0 { return 0 }
+    t.now = Speech {}
+    if t.waiting == 0 { return 0 }
+    t.now = t.list[0]
+    for i in 1..t.list.len() { t.list[i - 1] = t.list[i] }
+    t.waiting -= 1
+    t.left = t.now.secs
+    t.now.clip
+}
+
+/// What the police radio has to say about a chase. `about` is the line for the place where the car is, or 0.
+fn Talk.chase(mut t: Talk, p: rules.PursuitPhase, heat: u8, about: u32) {
+    let phase: u8 = match p { .Clear => 0, .Pursuit => 1, .Search => 2, .Busted => 3 }
+    let was = t.phase
+    t.phase = phase
+    if phase != was {
+        // The end of a chase is news at once; a car that is seen again was never away.
+        match (was, phase) {
+            (0, 1) => t.interrupt(police_line(POLICE_START))
+            (_, 2) => t.interrupt(police_line(POLICE_LOST))
+            (_, 3) => t.interrupt(police_line(POLICE_STOPPED))
+            (2, 0) => t.interrupt(police_line(POLICE_OFF))
+            _ => {}
+        }
+        t.police = 9.0
+        if phase == 0 { t.told = 0 }
+        return
+    }
+    if phase != 1 || t.police > 0.0 || t.waiting > 0 || t.left > 0.0 { return }
+    let k = if heat >= 3 && t.told & (1u32 << POLICE_BLOCK) == 0 { POLICE_BLOCK } else { about }
+    // Each thing is said once in a chase.
+    if k == 0 || t.told & (1u32 << k) != 0 { return }
+    t.told = t.told | (1u32 << k)
+    t.police = 12.0
+    t.say(police_line(k))
+}
+
+/// Listens to the city: the chase and the trams that stop beside the car.
+pub fn Game.overhear(mut g: Game) {
+    let s = g.town.sim
+    let p = g.town.now.player.pose.pos
+    let about = if g.near_place(5, p, 260.0) { POLICE_BRIDGE } else if g.near_place(1, p, 130.0) { POLICE_CASTELLO } else if s.rules.in_zone { POLICE_ZTL } else if on_via_po(p) { POLICE_VIA_PO } else { 0u32 }
+    g.talk.chase(s.rules.pursuit.phase, g.town.now.rules.heat, about)
+    if g.talk.tram > 0.0 || g.talk.phase != 0 || g.talk.waiting > 0 || g.talk.left > 0.0 { return }
+    for t in g.town.now.trams {
+        if t.clip != 0 || t.vel.length() > 0.2 || t.pose.pos.distance(p) > 22.0 { continue }
+        if t.id == g.talk.halted { return }
+        g.talk.halted = t.id
+        g.talk.tram = 40.0
+        g.talk.say(tram_line(if t.tint == 13 { 0 } else { 7 }))
+        return
+    }
+}
+
+fn Game.near_place(g: Game, i: u64, p: math.Vec3, r: f32) -> bool { (g.v.know.place_at[i].x - p.x).hypot(g.v.know.place_at[i].y - p.z) < r }
+
+/// Within the street: 700 m from Piazza Castello to Piazza Vittorio.
+fn on_via_po(p: math.Vec3) -> bool {
+    let (ax, az, bx, bz) = (165.0f32, 164.0f32, 724.0f32, 656.0f32)
+    let (dx, dz) = (bx - ax, bz - az)
+    let t = ((p.x - ax) * dx + (p.z - az) * dz) / (dx * dx + dz * dz)
+    t > 0.0 && t < 1.0 && (p.x - ax - dx * t).hypot(p.z - az - dz * t) < 16.0
+}
+
+test "lines wait for each other, and the end of a chase cuts in" {
+    let t = Talk {}
+    t.say(mission_line(1, false))
+    t.say(tram_line(0))
+    assert t.step(0.1) == sound.SAY_MISSION && t.now.line == front.S_M1_SUM
+    let n: u32 = 0
+    while t.now.clip == sound.SAY_MISSION && n < 1000 {
+        let _ = t.step(0.1)
+        n += 1
+    }
+    assert n >= 46 && n <= 49 && t.now.clip == sound.SAY_TRAM
+    t.chase(.Pursuit, 1, 0)
+    assert t.step(0.1) == sound.SAY_POLICE + POLICE_START
+    // The place is reported once, some seconds later.
+    let said: u32 = 0
+    for _ in 0..600u32 {
+        t.chase(.Pursuit, 1, POLICE_VIA_PO)
+        if t.step(0.1) == sound.SAY_POLICE + POLICE_VIA_PO { said += 1 }
+    }
+    assert said == 1
+    t.chase(.Busted, 1, 0)
+    assert t.step(0.1) == sound.SAY_POLICE + POLICE_STOPPED
+}
+
+test "every line has its text and its clip" {
+    assert mission_line(12, true).clip == sound.SAY_MISSION + 23 && police_line(8).line == front.S_SAY_POLICE_9 && tram_line(8).line == front.S_SAY_TRAM_9
+}

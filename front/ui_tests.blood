@@ -1,0 +1,234 @@
+namespace front
+
+priv fn at(screen: Screen) -> UiState {
+    let s = UiState.new(Settings.new(), Binds.new())
+    s.flow = Flow { screen, world: screen is .Drive | .Pause }
+    s
+}
+
+priv fn go_all(mut s: UiState, k: Know, list: [UiEvent]) -> Vec<Fx> {
+    let fx: Vec<Fx> = []
+    for e in list { s = ui_step(s, k, e, mut fx) }
+    fx
+}
+
+test "a used slot carries on, or begins again after a question whose default is No" {
+    let s = at(.Main)
+    let k = Know { slots: 7 }
+    let _ = go_all(mut s, k, [.Move(.Down), .Accept])
+    assert s.flow.screen is .Slots && s.item() == 0 && !s.afresh
+    let t = s
+    let on = go_all(mut t, k, [.Move(.Right), .Accept])
+    assert on.contains(Fx.Slot { slot: 1, fresh: false }) && t.flow.screen is .Load
+    let _ = go_all(mut s, k, [.Move(.Down), .Accept])
+    assert s.flow.modal is .Overwrite && s.modal_focus == 1
+    let fx = go_all(mut s, k, [.Accept])
+    assert s.flow.screen is .Slots && s.flow.modal is .None && !fx.contains(Fx.Slot { slot: 0, fresh: true })
+    let yes = go_all(mut s, k, [.Extra, .Move(.Left), .Accept])
+    assert yes.contains(Fx.Slot { slot: 0, fresh: true }) && s.flow.screen is .Load
+}
+
+test "a new game goes to the first empty slot" {
+    let s = at(.Main)
+    let fx = go_all(mut s, Know { slots: 1 }, [.Move(.Down), .Accept, .Accept])
+    assert fx.contains(Fx.Slot { slot: 1, fresh: true })
+}
+
+test "the menu opens on Continue when there is a game" {
+    let s = at(.Title)
+    let fx = go_all(mut s, Know { slots: 2 }, [.Accept])
+    assert s.item() == 0 && fx.len() > 0
+    let _ = go_all(mut s, Know { slots: 2 }, [.Move(.Down), .Move(.Down), .Back, .Accept])
+    assert s.item() == 0
+}
+
+test "looking at the map in a mission does not change what Retry means" {
+    let s = at(.Drive)
+    s.mission = 2
+    s.flow.mission = true
+    let k = Know {}
+    for i in 0..17u64 { k.mission[i] = 1 }
+    let _ = go_all(mut s, k, [.Do(ACT_MAP), .Move(.Down), .Accept, .Tab(1), .Accept])
+    assert s.flow.screen is .Map && s.mission == 2
+}
+
+test "jobs open their brief, and a trial can be set as a goal" {
+    let s = at(.Drive)
+    let k = Know {}
+    for i in 0..17u64 { k.mission[i] = 1 }
+    let fx = go_all(mut s, k, [.Do(ACT_MAP), .Tab(1), .Extra, .Move(.Down), .Move(.Down), .Extra, .Accept])
+    assert fx.contains(Fx.Route(14)) && !fx.contains(Fx.Route(12)) && s.flow.screen is .Brief && s.mission == 14
+}
+
+test "the garage sells, paints and repairs only what there is" {
+    let s = at(.Garage)
+    let k = Know { price: [0, 4200, 7800, 6100], paint_price: 250, repair_price: 120, money: 500 }
+    // No damage: the repair row is skipped.
+    let _ = go_all(mut s, k, [.Move(.Down), .Move(.Down)])
+    assert s.item() == GAR_BUTTON && s.deal(k) == Deal.Drive
+    let paint = go_all(mut s, k, [.Move(.Up), .Move(.Right), .Move(.Down), .Accept])
+    assert s.deal(k) == Deal.Paint(250) && paint.contains(Fx.Paint(0)) && s.flow.screen is .Garage
+    let dear = go_all(mut s, k, [.Move(.Up), .Move(.Up), .Move(.Right), .Move(.Up), .Accept])
+    assert s.deal(k) == Deal.Buy(4200) && !dear.contains(Fx.Buy(1))
+    let hurt = Know { damage: 30, ..k }
+    s.garage.car = 0
+    s.focus[12] = GAR_REPAIR
+    assert go_all(mut s, hurt, [.Accept]).contains(Fx.Repair)
+    s.garage.paint[0] = 0
+    s.focus[12] = GAR_BUTTON
+    let away = go_all(mut s, k, [.Accept])
+    assert away.contains(Fx.Take) && s.flow.screen is .Load
+}
+
+test "Continue is skipped when there is no saved game" {
+    let s = at(.Title)
+    let _ = go_all(mut s, Know {}, [.Accept])
+    assert s.flow.screen is .Main && s.item() == 1
+}
+
+test "a display change goes back after fifteen seconds without an answer" {
+    let s = at(.Settings)
+    s.tab = TAB_GRAPHICS
+    s.focus[13] = SET_RES - first_row(TAB_GRAPHICS)
+    let old = s.set.get(SET_RES)
+    let _ = go_all(mut s, Know {}, [.Move(.Right)])
+    assert s.flow.modal is .KeepVideo && s.set.get(SET_RES) != old
+    let fx: Vec<Fx> = []
+    for _ in 0..16u32 { s = ui_step(s, Know {}, .Tick { dt: 1.0, pan: PanEvent {} }, mut fx) }
+    assert s.flow.modal is .None && s.set.get(SET_RES) == old && fx.contains(Fx.Setting(SET_RES))
+}
+
+test "binding a taken button offers a swap" {
+    let s = at(.Settings)
+    s.tab = TAB_BINDS
+    s.focus[13] = ACT_HANDBRAKE
+    let _ = go_all(mut s, Know {}, [.Accept, .Bound { dev: DEV_PAD, code: PAD_EAST }])
+    assert s.flow.modal is .Swap
+    let _ = go_all(mut s, Know {}, [.Accept])
+    assert s.binds.get(ACT_HANDBRAKE, DEV_PAD) == PAD_EAST && s.binds.get(ACT_UP, DEV_PAD) == PAD_SOUTH
+}
+
+test "the results can be hurried and then lead on" {
+    let s = at(.Results)
+    s.flow.world = true
+    s.flow.mission = true
+    let _ = go_all(mut s, Know {}, [.Accept])
+    assert s.flow.screen is .Results && s.shown >= REVEAL
+    let _ = go_all(mut s, Know {}, [.Accept])
+    assert s.flow.screen is .Drive
+}
+
+priv fn any_event(mut t: std.Tape) -> UiEvent {
+    match t.pick(22) {
+        0 => .Move(.Up)
+        1 | 2 => .Move(.Down)
+        3 => .Move(.Left)
+        4 => .Move(.Right)
+        5 | 6 | 7 => .Accept
+        8 => .Back
+        9 => .Extra
+        10 => .Second
+        11 => .Tab(1)
+        12 => .Tab(-1)
+        13 => .Pause
+        14 => .Do(t.pick(20).to_u8())
+        15 => .Press { item: t.pick(30).to_u8(), part: t.pick(6).to_u8() }
+        16 => .Hover { item: t.pick(30).to_u8(), part: 0 }
+        17 => .Bound { dev: t.pick(2).to_u8(), code: t.pick(40).to_u16() }
+        18 => .Wheel(1.0)
+        19 => .Flow([Ev.LoadDone, Ev.LoadBroken, Ev.Finished, Ev.PadLost, Ev.PadFound, Ev.FocusLost, Ev.SaveDone, Ev.SaveBroken][t.pick(8)])
+        20 => .Flow(.BootDone { first: t.pick(2) == 1 })
+        _ => .Tick { dt: 0.4, pan: PanEvent { x: 500, y: -700, zoom: 300, turn_x: 900, turn_y: -900 } }
+    }
+}
+
+test "the focus is always on something that exists and is enabled" {
+    verify.property(seed: 11, trials: 1500) { mut t: std.Tape =>
+        let s = UiState.new(Settings.new(), Binds.new())
+        let k = Know { slots: t.pick(8).to_u8(), cars: 1 + t.pick(8).to_u8() * 2, places: t.pick(1024).to_u16(), money: 20000, price: [0, 15000, 30000, 60000] }
+        k.mission[0] = 1
+        k.damage = t.pick(3).to_u8()
+        for i in 1..17u64 { k.mission[i] = t.pick(3).to_u8() }
+        let fx: Vec<Fx> = []
+        let ok = true
+        for _ in 0..60u32 {
+            fx.clear()
+            s = ui_step(s, k, any_event(mut t), mut fx)
+            let n = item_count(s)
+            ok = ok && (n == 0 || s.item() < n && is_enabled(s, k, s.item()))
+            ok = ok && s.modal_focus < std.num.max(modal_choices(s.flow.modal), 1)
+            // No two actions of one device share an input, and Pause is never lost.
+            for d in 0..2u8 { for a in 0..ACTS { ok = ok && s.binds.clash(a, d, s.binds.get(a, d)) is .None } }
+            ok = ok && s.binds.get(ACT_PAUSE, DEV_KEYS) != UNBOUND && s.binds.get(ACT_PAUSE, DEV_PAD) != UNBOUND
+        }
+        ok
+    }
+}
+
+test "bindings survive a round trip and ignore nonsense" {
+    let b = Binds.new()
+    b.set(ACT_HORN, DEV_KEYS, 60)
+    b.set(ACT_HORN, DEV_PAD, PAD_DOWN)
+    let out = std.bytes.Bytes.new()
+    b.save(mut out)
+    let c = Binds.read(out.to_str() ?? "")
+    for a in 0..ACTS { assert c.get(a, DEV_KEYS) == b.get(a, DEV_KEYS) && c.get(a, DEV_PAD) == b.get(a, DEV_PAD) }
+    let d = Binds.read("bind 2 7 1\nbind 99 1 1\nbind 15 65535 65535\nbind x\n")
+    assert d.get(ACT_LEFT, DEV_PAD) == STICK_LEFT && d.get(ACT_PAUSE, DEV_PAD) == PAD_MENU
+}
+
+priv fn driving() -> UiState {
+    let u = at(.Drive)
+    u
+}
+
+priv fn feed(mut i: Input, u: UiState, list: [Raw]) -> Vec<UiEvent> {
+    let out: Vec<UiEvent> = []
+    for r in list { i.push(r, u.binds, u, mut out) }
+    out
+}
+
+test "keys ramp, and full lock gets narrower with speed" {
+    let i = Input {}
+    let u = driving()
+    let _ = feed(mut i, u, [Raw { kind: RAW_KEY, code: 7, value: 1.0 }, Raw { kind: RAW_KEY, code: 26, value: 1.0 }])
+    let first = i.drive(u.binds, u.set, DriveState {})
+    assert first.steer > 0 && first.steer < 2000 && first.throttle < 5000
+    for _ in 0..60u32 { let _ = i.drive(u.binds, u.set, DriveState {}) }
+    let slow = i.drive(u.binds, u.set, DriveState {})
+    assert slow.steer > 32000 && slow.throttle == 65535
+    for _ in 0..200u32 { let _ = i.drive(u.binds, u.set, DriveState { speed: 40.0 }) }
+    let fast = i.drive(u.binds, u.set, DriveState { speed: 40.0 })
+    assert fast.steer < 8000 && fast.steer > 3000
+}
+
+test "the stick has a dead zone and the triggers a range" {
+    let i = Input {}
+    let u = driving()
+    let _ = feed(mut i, u, [Raw { kind: RAW_PAD_AXIS, code: 0, value: 0.05 }, Raw { kind: RAW_PAD_AXIS, code: 5, value: 0.02 }])
+    let r = i.drive(u.binds, u.set, DriveState {})
+    assert r.steer == 0 && r.throttle == 0
+    let _ = feed(mut i, u, [Raw { kind: RAW_PAD_AXIS, code: 0, value: -1.0 }, Raw { kind: RAW_PAD_AXIS, code: 5, value: 1.0 }, Raw { kind: RAW_PAD_AXIS, code: 4, value: 0.5 }])
+    for _ in 0..60u32 { r = i.drive(u.binds, u.set, DriveState {}) }
+    assert r.steer < -32000 && r.throttle == 65535 && r.brake > 20000 && r.brake < 32767
+}
+
+test "a menu key repeats after 350 ms and then every 90" {
+    let i = Input {}
+    let u = at(.Main)
+    let out: Vec<UiEvent> = []
+    i.push(Raw { kind: RAW_KEY, code: 81, value: 1.0 }, u.binds, u, mut out)
+    for _ in 0..60u32 { i.frame(u, 1.0 / 60.0, mut out) }
+    let n: u32 = 0
+    for e in out { if e is .Move(.Down) { n += 1 } }
+    assert n >= 8 && n <= 9
+}
+
+test "losing the window releases every key" {
+    let i = Input {}
+    let u = driving()
+    let out = feed(mut i, u, [Raw { kind: RAW_KEY, code: 26, value: 1.0 }, Raw { kind: RAW_FOCUS, code: 0, value: 0.0 }])
+    assert out.contains(UiEvent.Flow(.FocusLost))
+    for _ in 0..30u32 { let _ = i.drive(u.binds, u.set, DriveState {}) }
+    assert i.drive(u.binds, u.set, DriveState {}).throttle == 0
+}

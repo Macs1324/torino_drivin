@@ -1,0 +1,180 @@
+/// Reads front.pak: SDF fonts, pair kerning, the string table and the credits. Format: docs/formats-front.md.
+namespace front
+
+const FRONT_MAGIC: [u8; 4] = b"TFNT"
+const FRONT_VERSION: u32 = 1
+pub const MAX_PAGES: u64 = 4
+
+pub const FONT_NUMERAL: u8 = 0
+pub const FONT_TITLE: u8 = 1
+pub const FONT_CARD: u8 = 2
+pub const FONT_BODY: u8 = 3
+pub const FONT_LABEL: u8 = 4
+pub const FONT_SUBTITLE: u8 = 5
+pub const FONT_WORDMARK: u8 = 6
+const FONTS: u64 = 7
+
+pub const LANG_IT: u8 = 0
+pub const LANG_EN: u8 = 1
+
+/// Metrics are in em, distances downwards from the baseline are positive.
+@derive(Copy)
+pub struct Font {
+    pub em_px: f32
+    pub range_px: f32
+    pub ascent: f32
+    pub descent: f32
+    pub cap: f32
+    pub x_height: f32
+    pub first: u32
+    pub count: u32
+    pub first_kern: u32
+    pub kerns: u32
+}
+
+@derive(Copy)
+pub struct Glyph {
+    pub code: u32
+    pub page: u32
+    pub advance: f32
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub u0: u16
+    pub v0: u16
+    pub u1: u16
+    pub v1: u16
+}
+
+@derive(Copy)
+priv struct Kern { pair: u32, adjust: f32 }
+
+/// One atlas page: `width * height` bytes of distance at `offset` into the texel section. 128 is the outline.
+@derive(Copy)
+pub struct Page { pub width: u32, pub height: u32, pub offset: u64 }
+
+@derive(Copy)
+priv struct Span { from: u32, len: u32 }
+
+pub struct Pack {
+    pub fonts: Vec<Font>
+    pub glyphs: Vec<Glyph>
+    pub pages: Vec<Page>
+    priv kerns: Vec<Kern>
+    /// Glyph index + 1 for the first 256 code points of each font.
+    priv quick: Vec<u16>
+    priv spans: Vec<Span>
+    priv text: Vec<u8>
+    priv credits: Vec<u8>
+}
+
+pub fn load(b: [u8]) -> Pack fails { contract.pak.Bad } {
+    let t = contract.pak.open(b, FRONT_MAGIC, FRONT_VERSION)?
+    let stamp = t.section(b, 8, 4)?
+    if stamp.len() != 4 || contract.pak.u32_at(stamp, 0) != STRINGS_STAMP { fail contract.pak.Bad { fault: .Version, kind: 8 } }
+    let f = t.section(b, 1, 48)?
+    let g = t.section(b, 2, 40)?
+    let k = t.section(b, 3, 8)?
+    let p = t.section(b, 4, 16)?
+    let s = t.section(b, 6, 16)?
+    let texels = t.section(b, 5, 1)?
+    let out = Pack { fonts: [], glyphs: [], pages: [], kerns: [], quick: [], spans: [], text: t.section(b, 7, 1)?.to_vec(), credits: t.section(b, 9, 1)?.to_vec() }
+    for i in 0..g.len() / 40 {
+        let at = i * 40
+        out.glyphs.push(Glyph {
+            code: contract.pak.u32_at(g, at), page: contract.pak.u32_at(g, at + 4), advance: contract.pak.f32_at(g, at + 8)
+            x0: contract.pak.f32_at(g, at + 12), y0: contract.pak.f32_at(g, at + 16), x1: contract.pak.f32_at(g, at + 20), y1: contract.pak.f32_at(g, at + 24)
+            u0: contract.pak.u16_at(g, at + 28), v0: contract.pak.u16_at(g, at + 30), u1: contract.pak.u16_at(g, at + 32), v1: contract.pak.u16_at(g, at + 34)
+        })
+    }
+    for i in 0..k.len() / 8 {
+        let at = i * 8
+        let left = contract.pak.u16_at(k, at).to_u32()
+        out.kerns.push(Kern { pair: (left << 16) | contract.pak.u16_at(k, at + 2).to_u32(), adjust: contract.pak.f32_at(k, at + 4) })
+    }
+    for i in 0..p.len() / 16 {
+        let at = i * 16
+        let q = Page { width: contract.pak.u32_at(p, at), height: contract.pak.u32_at(p, at + 4), offset: contract.pak.u64_at(p, at + 8) }
+        if q.width == 0 || q.height == 0 || q.width > 16384 || q.height > 16384 || q.offset > texels.len() || q.width.to_u64() * q.height.to_u64() > texels.len() - q.offset {
+            fail contract.pak.Bad { fault: .Range, kind: 4 }
+        }
+        out.pages.push(q)
+    }
+    if out.pages.is_empty() || out.pages.len() > MAX_PAGES { fail contract.pak.Bad { fault: .Range, kind: 4 } }
+    for x in out.glyphs { if x.page.to_u64() >= out.pages.len() { fail contract.pak.Bad { fault: .Range, kind: 2 } } }
+    if f.len() / 48 < FONTS { fail contract.pak.Bad { fault: .Missing, kind: 1 } }
+    for i in 0..f.len() / 48 {
+        let at = i * 48
+        let x = Font {
+            em_px: contract.pak.f32_at(f, at), range_px: contract.pak.f32_at(f, at + 4), ascent: contract.pak.f32_at(f, at + 8)
+            descent: contract.pak.f32_at(f, at + 12), cap: contract.pak.f32_at(f, at + 16), x_height: contract.pak.f32_at(f, at + 20)
+            first: contract.pak.u32_at(f, at + 24), count: contract.pak.u32_at(f, at + 28), first_kern: contract.pak.u32_at(f, at + 32), kerns: contract.pak.u32_at(f, at + 36)
+        }
+        if x.first.to_u64() + x.count.to_u64() > out.glyphs.len() || x.first_kern.to_u64() + x.kerns.to_u64() > out.kerns.len() {
+            fail contract.pak.Bad { fault: .Range, kind: 1 }
+        }
+        let base = out.quick.len()
+        for _ in 0..256u64 { out.quick.push(0) }
+        for j in 0..x.count {
+            let c = out.glyphs[(x.first + j).to_u64()].code
+            if c < 256 { out.quick[base + c.to_u64()] = (j + 1).to_u16() }
+        }
+        out.fonts.push(x)
+    }
+    for i in 0..s.len() / 8 {
+        let q = Span { from: contract.pak.u32_at(s, i * 8), len: contract.pak.u32_at(s, i * 8 + 4) }
+        if q.from.to_u64() + q.len.to_u64() > out.text.len() { fail contract.pak.Bad { fault: .Range, kind: 6 } }
+        out.spans.push(q)
+    }
+    out
+}
+
+/// The texels of page `i`, to upload as an R8 image. `file` is what `load` read.
+pub fn Pack.texels(p: Pack, file: [u8], i: u64) -> [u8] from { file } fails { contract.pak.Bad } {
+    let t = contract.pak.open(file, FRONT_MAGIC, FRONT_VERSION)?
+    let all = t.section(file, 5, 1)?
+    let q = p.pages[i]
+    all[q.offset..q.offset + q.width.to_u64() * q.height.to_u64()]
+}
+
+/// The UTF-8 bytes of string `id`. An unknown id is empty.
+pub fn Pack.string(p: Pack, id: u16, lang: u8) -> [u8] from { p } {
+    let i = id.to_u64() * 2 + lang.to_u64()
+    if lang > 1 || i >= p.spans.len() { return p.text.view_of()[0..0] }
+    let s = p.spans[i]
+    p.text.view_of()[s.from.to_u64()..s.from.to_u64() + s.len.to_u64()]
+}
+
+/// Lines of text; a line that starts with '#' is a heading.
+pub fn Pack.credit_text(p: Pack) -> [u8] from { p } { p.credits.view_of() }
+
+/// The glyph index inside `font`, or of the hollow fallback when the font lacks `code`.
+priv fn glyph_at(p: Pack, font: u8, code: u32) -> Option<u32> {
+    let f = p.fonts[font.to_u64()]
+    if code < 256 {
+        let q = p.quick[font.to_u64() * 256 + code.to_u64()]
+        return if q == 0 { .None } else { .Some(q.to_u32() - 1) }
+    }
+    let lo: u32 = 0
+    let hi = f.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.glyphs[(f.first + mid).to_u64()].code < code { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < f.count && p.glyphs[(f.first + lo).to_u64()].code == code { .Some(lo) } else { .None }
+}
+
+priv fn kern_of(p: Pack, font: u8, left: u32, right: u32) -> f32 {
+    let f = p.fonts[font.to_u64()]
+    let want = (left << 16) | right
+    let lo = f.first_kern
+    let hi = f.first_kern + f.kerns
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let k = p.kerns[mid.to_u64()]
+        if k.pair == want { return k.adjust }
+        if k.pair < want { lo = mid + 1 } else { hi = mid }
+    }
+    0.0
+}

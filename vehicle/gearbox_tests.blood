@@ -1,0 +1,152 @@
+namespace vehicle.tests
+
+/// Road speed in bands, negative when rolling back. Speed may change in any phase.
+@derive(Copy, Eq, Ord, Hash)
+priv struct BoxState {
+    box: vehicle.Gearbox
+    v: i8
+    /// The driver has given up: from here he brakes and asks for neutral.
+    calm: bool
+    /// A gear was selected without passing through neutral.
+    clash: bool
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum BoxAct {
+    Tick { dv: i8, want: i8 }
+    Calm
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum BoxPred { Calm, Rest }
+
+@derive(Copy)
+priv struct BoxModel { guards: vehicle.Guards = vehicle.Guards {} }
+
+const FASTEST: i8 = 17
+const SLOWEST: i8 = -5
+
+priv fn ratios() -> [i64; 9] { [300, 300, 200, 140, 110, 90, 75, 0, 0] }
+
+priv fn shafts(v: i8) -> vehicle.Shafts {
+    vehicle.Shafts { speed: v.to_i64(), ratio: ratios(), top: 6, limit: 1200, still: 0, ticks: [1, 1, 1] }
+}
+
+impl verify.Named<BoxAct> for BoxModel {
+    fn action_name(_m: Self, a: BoxAct) -> str {
+        match a {
+            .Tick { .. } => "tick"
+            .Calm => "calm"
+        }
+    }
+}
+
+impl verify.Model<BoxState, BoxAct> for BoxModel {
+    fn init(_m: Self, mut out: Vec<BoxState>) {
+        let box = vehicle.Gearbox { gear: 0, target: 0 }
+        out.push(BoxState { box, v: 0, calm: false, clash: false })
+    }
+
+    fn actions(_m: Self, s: BoxState, mut out: Vec<BoxAct>) {
+        if s.calm {
+            let dv: i8 = if s.v > 0 { -1 } else if s.v < 0 { 1 } else { 0 }
+            out.push(.Tick { dv, want: 0 })
+            return
+        }
+        out.push(.Calm)
+        let dv: i8 = -1
+        while dv <= 1 {
+            let want: i8 = -1
+            while want <= 6 {
+                if s.v + dv <= FASTEST && s.v + dv >= SLOWEST { out.push(.Tick { dv, want }) }
+                want += 1
+            }
+            dv += 1
+        }
+    }
+
+    fn step(m: Self, s: BoxState, a: BoxAct) -> Option<BoxState> {
+        match a {
+            .Calm => .Some(BoxState { calm: true, ..s })
+            .Tick { dv, want } => {
+                let v = s.v + dv
+                let box = vehicle.gear_step(s.box, want, shafts(v), m.guards)
+                let clash = box.gear != s.box.gear && box.gear != 0 && !(s.box.phase is .Sync)
+                .Some(BoxState { box, v, calm: s.calm, clash })
+            }
+        }
+    }
+
+    // The rules are restated here from the ratios, not through `Shafts.fits`.
+    fn check(_m: Self, s: BoxState, mut broken: Vec<verify.FailureId>) {
+        if s.clash { broken.push(verify.FailureId.invariant("double engage", .Custom("clash"))) }
+        if s.box.gear == 0 || s.box.phase is .Open | .Sync { return }
+        let v = s.v.to_i64()
+        if s.box.gear > 0 && v * ratios()[s.box.gear.to_u64()] > 1200 {
+            broken.push(verify.FailureId.invariant("over-rev", .Custom("overrev")))
+        }
+        if s.box.gear < 0 && v > 0 { broken.push(verify.FailureId.invariant("reverse", .Custom("reverse"))) }
+        if s.box.gear < 0 && -v * 300 > 1200 { broken.push(verify.FailureId.invariant("over-rev", .Custom("overrev"))) }
+    }
+}
+
+impl verify.Temporal<BoxState, BoxAct, BoxPred, u8> for BoxModel {
+    fn holds(_m: Self, p: BoxPred, s: BoxState) -> bool {
+        match p {
+            .Calm => s.calm
+            .Rest => s.v == 0 && s.box.gear == 0 && s.box.phase is .Engaged
+        }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<BoxPred>>, mut _fair: Vec<verify.Fairness<u8>>) {
+        props.push(.LeadsTo { trigger: .Calm, response: .Rest })
+    }
+}
+
+priv fn explored(guards: vehicle.Guards) -> verify.Explored<BoxState, BoxAct, verify.Exact<BoxModel, BoxState>> {
+    verify.spec<BoxModel, BoxState, BoxAct>(BoxModel { guards })
+        .try_explore(.{ name: "gearbox", deadlock: true, max_states: .Some(250000) })
+}
+
+test "gearbox: no engaged over-rev, no reverse while moving, neutral at rest always reached" {
+    let sp = verify.spec<BoxModel, BoxState, BoxAct>(BoxModel {})
+    let found = explored(vehicle.Guards {})
+    found.verdict.assert_proved()
+    sp.liveness(found.space, .{ name: "gearbox" })
+    assert found.space.states_len() > 1000
+}
+
+test "gearbox: every mutant is caught" {
+    verify.assert_all_break([
+        verify.breaks("synchronise guard dropped", explored(vehicle.Guards { sync: false }).verdict, op: .Some("over-rev")),
+        verify.breaks("reverse guard dropped", explored(vehicle.Guards { reverse: false }).verdict, op: .Some("reverse")),
+        verify.breaks("double engage", explored(vehicle.Guards { single: false }).verdict, op: .Some("double engage")),
+    ])
+}
+
+test "gearbox: the request guard is only for feel" {
+    // The synchronise step checks again, so dropping this one is safe. Known from the prototype.
+    explored(vehicle.Guards { request: false }).verdict.assert_proved()
+}
+
+test "gearbox: a shift takes the ticks it was given" {
+    let s = vehicle.Shafts { speed: 1, ratio: ratios(), top: 6, limit: 1200, still: 0, ticks: [6, 12, 5] }
+    let b = vehicle.Gearbox {}
+    let n: u32 = 0
+    b = vehicle.gear_step(b, 2, s, vehicle.Guards {})
+    while !(b.phase is .Engaged) && n < 100 {
+        b = vehicle.gear_step(b, 2, s, vehicle.Guards {})
+        n += 1
+    }
+    assert b.gear == 2
+    assert n == 6 + 12 + 5 + 3
+}
+
+test "automatic: wheelspin does not shift up, and full throttle does not hunt" {
+    assert vehicle.auto_gear(1, 6, 0.99, 0.3, 0.55, 1.0, 1.0) == 1
+    assert vehicle.auto_gear(1, 6, 0.97, 0.95, 0.55, 1.0, 1.0) == 2
+    // Just after that shift the revs are under the kick-down point, yet first gear would over-rev.
+    assert vehicle.auto_gear(2, 6, 0.53, 0.53, 0.66, 1.82, 1.0) == 2
+    assert vehicle.auto_gear(3, 6, 0.15, 0.15, 0.75, 1.5, 0.3) == 2
+    assert vehicle.auto_gear(2, 6, 0.8, 0.8, 0.66, 1.82, 0.0) == 2
+}

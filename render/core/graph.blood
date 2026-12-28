@@ -1,0 +1,257 @@
+/// The command stream builder. Passes declare what they touch; the needed barriers follow from tracked states.
+/// Commands run in the order they are written. Nothing is culled or moved.
+namespace render.core
+
+/// Bytes of `{frame: u64, pass: u64}` in front of every pipeline's own push words.
+pub const PUSH_HEAD: u64 = 16
+
+/// One declared access, kept for `check_stream`. `cmd` is the first command it covers.
+@derive(Copy)
+pub struct Use { pub cmd: u32, pub kind: u32, pub slot: u32, pub state: u32 }
+
+pub struct Graph {
+    pub cmds: Vec<gpuabi.GpuCmd>
+    pub data: std.bytes.Bytes
+    /// Filled only while `logging`.
+    pub uses: Vec<Use>
+    pub logging: bool = false
+    /// Device address of this frame's constants; goes into every push block.
+    pub frame_at: u64 = 0
+    /// An image that every frame shows while things load, 0 = none.
+    pub splash: u32 = 0
+    priv images: Vec<u8>
+    priv buffers: Vec<u8>
+    priv accels: Vec<u8>
+    priv pending: Vec<gpuabi.GpuBarrier>
+    priv declared: Vec<Use>
+    priv scope: u32 = 0
+    priv batches: u32 = 0
+    priv raster: bool = false
+}
+
+pub fn Graph.new() -> Graph {
+    Graph {
+        cmds: Vec.with_capacity(1024), data: std.bytes.Bytes.with_capacity(65536), uses: [], pending: Vec.with_capacity(64), declared: Vec.with_capacity(64)
+        images: Vec.filled(native.MAX_IMAGES.to_u64(), 0), buffers: Vec.filled(native.MAX_BUFFERS.to_u64(), 0), accels: Vec.filled(native.MAX_ACCELS.to_u64(), 0)
+    }
+}
+
+/// Starts a new stream. States carry over from the last frame.
+pub fn Graph.reset(mut g: Graph, frame_at: u64) {
+    assert g.scope == 0 && !g.raster && g.pending.is_empty()
+    g.cmds.clear()
+    g.data.clear()
+    g.uses.clear()
+    g.batches = 0
+    g.frame_at = frame_at
+}
+
+/// The slot holds a new resource, or none.
+pub fn Graph.forget(mut g: Graph, kind: u32, slot: u32) { set_state(mut g, kind, slot, gpuabi.STATE_NONE) }
+
+pub fn Graph.state(g: Graph, kind: u32, slot: u32) -> u32 {
+    let i = slot.to_u64()
+    if kind == gpuabi.KIND_IMAGE { return g.images[i].to_u32() }
+    if kind == gpuabi.KIND_BUFFER { return g.buffers[i].to_u32() }
+    g.accels[i].to_u32()
+}
+
+priv fn set_state(mut g: Graph, kind: u32, slot: u32, state: u32) {
+    let i = slot.to_u64()
+    let s = state.to_u8()
+    if kind == gpuabi.KIND_IMAGE { g.images[i] = s } else { if kind == gpuabi.KIND_BUFFER { g.buffers[i] = s } else { g.accels[i] = s } }
+}
+
+pub fn state_writes(s: u32) -> bool {
+    s == gpuabi.STATE_XFER_DST || s == gpuabi.STATE_STORAGE_W || s == gpuabi.STATE_STORAGE_RW || s == gpuabi.STATE_COLOR || s == gpuabi.STATE_DEPTH_RW || s == gpuabi.STATE_ACCEL_BUILD
+}
+
+/// Starts a command buffer. Waits are batch numbers from earlier calls, 0 for none. Returns this batch's number.
+pub fn Graph.batch(mut g: Graph, queue: u32, wait_a: u32, wait_b: u32) -> u32 {
+    assert g.scope == 0 && g.pending.is_empty()
+    g.batches += 1
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_BATCH, x: queue, y: wait_a, z: wait_b })
+    g.batches
+}
+
+/// Every command belongs to a scope, which is also its timer row.
+pub fn Graph.begin(mut g: Graph, scope: u32) {
+    assert g.scope == 0 && scope != 0
+    g.scope = scope
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_BEGIN, x: scope })
+}
+
+pub fn Graph.end(mut g: Graph) {
+    assert g.pending.is_empty() && g.declared.is_empty()
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_END, x: g.scope })
+    g.scope = 0
+}
+
+/// Declares that the next commands use the whole resource in `state`. Commands after one another without a new
+/// declaration may overlap, so declare again between a write and what depends on it.
+pub fn Graph.touch(mut g: Graph, kind: u32, slot: u32, state: u32) {
+    assert !g.raster && slot != 0
+    let was = g.state(kind, slot)
+    for u in g.declared { if u.kind == kind && u.slot == slot { assert u.state == state; return } }
+    if was != state || state_writes(state) {
+        if was != gpuabi.STATE_NONE || kind == gpuabi.KIND_IMAGE { g.pending.push(gpuabi.GpuBarrier { kind, slot, before: was, after: state }) }
+        set_state(mut g, kind, slot, state)
+    }
+    g.declared.push(Use { cmd: 0, kind, slot, state })
+}
+
+pub fn Graph.image(mut g: Graph, slot: u32, state: u32) { g.touch(gpuabi.KIND_IMAGE, slot, state) }
+
+pub fn Graph.buffer(mut g: Graph, slot: u32, state: u32) { g.touch(gpuabi.KIND_BUFFER, slot, state) }
+
+pub fn Graph.accel(mut g: Graph, slot: u32, state: u32) { g.touch(gpuabi.KIND_ACCEL, slot, state) }
+
+priv fn align(mut g: Graph) { while g.data.len() % 8 != 0 { g.data.push_byte(0) } }
+
+priv fn flush(mut g: Graph) {
+    assert g.scope != 0
+    if !g.pending.is_empty() {
+        align(mut g)
+        let at = g.data.len()
+        for b in g.pending {
+            g.data.push_u32_le(b.kind)
+            g.data.push_u32_le(b.slot)
+            g.data.push_u32_le(b.before)
+            g.data.push_u32_le(b.after)
+            g.data.push_u64_le(0)
+            g.data.push_u64_le(0)
+        }
+        g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_BARRIERS, a: at, x: g.pending.len().to_u32() })
+        g.pending.clear()
+    }
+    if g.logging {
+        let cmd = g.cmds.len().to_u32()
+        for u in g.declared { g.uses.push(Use { cmd, ..u }) }
+    }
+    g.declared.clear()
+}
+
+/// Puts words into the frame's side data and returns their offset.
+pub fn Graph.words(mut g: Graph, xs: [u32]) -> u64 {
+    align(mut g)
+    let at = g.data.len()
+    for x in xs { g.data.push_u32_le(x) }
+    at
+}
+
+priv fn push(mut g: Graph, pass: u64, args: [u32]) -> u32 {
+    align(mut g)
+    let at = g.data.len().to_u32()
+    g.data.push_u64_le(g.frame_at)
+    g.data.push_u64_le(pass)
+    for x in args { g.data.push_u32_le(x) }
+    at
+}
+
+pub fn Graph.dispatch(mut g: Graph, pipeline: u32, pass: u64, args: [u32], x: u32, y: u32, z: u32) {
+    flush(mut g)
+    if x == 0 || y == 0 || z == 0 { return }
+    let at = push(mut g, pass, args)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DISPATCH, pipeline, push_at: at, push_len: (PUSH_HEAD + args.len() * 4).to_u32(), x, y, z })
+}
+
+pub fn Graph.dispatch_indirect(mut g: Graph, pipeline: u32, pass: u64, args: [u32], buffer: u32, offset: u64) {
+    g.buffer(buffer, gpuabi.STATE_INDIRECT)
+    flush(mut g)
+    let at = push(mut g, pass, args)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DISPATCH_INDIRECT, pipeline, push_at: at, push_len: (PUSH_HEAD + args.len() * 4).to_u32(), a: buffer.to_u64(), b: offset })
+}
+
+/// Opens a raster pass. The argument buffer of its draws must be declared before.
+pub fn Graph.raster_begin(mut g: Graph, t: gpuabi.PassTargets) {
+    for i in 0..4u64 { if t.color[i * 4] != 0 { g.image(t.color[i * 4], gpuabi.STATE_COLOR) } }
+    if t.depth_slot != 0 { g.image(t.depth_slot, if t.flags & native.TARGET_DEPTH_READ != 0 { gpuabi.STATE_DEPTH_R } else { gpuabi.STATE_DEPTH_RW }) }
+    flush(mut g)
+    let at = g.words(t.color)
+    for x in [t.depth_slot, t.depth_load, t.depth_layer, t.width, t.height, t.flags, 0, 0] { g.data.push_u32_le(x) }
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_RASTER_BEGIN, a: at })
+    g.raster = true
+}
+
+pub fn Graph.raster_end(mut g: Graph) {
+    assert g.raster
+    g.raster = false
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_RASTER_END })
+}
+
+pub fn Graph.viewport(mut g: Graph, x: u32, y: u32, w: u32, h: u32) { g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_VIEWPORT, x, y, z: w, w: h }) }
+
+pub fn Graph.scissor(mut g: Graph, x: u32, y: u32, w: u32, h: u32) { g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_VIEWPORT, a: 1, x, y, z: w, w: h }) }
+
+pub fn Graph.draw(mut g: Graph, pipeline: u32, pass: u64, args: [u32], vertices: u32, instances: u32, first: u32) {
+    assert g.raster
+    let at = push(mut g, pass, args)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DRAW, pipeline, push_at: at, push_len: (PUSH_HEAD + args.len() * 4).to_u32(), x: vertices, y: instances, z: first })
+}
+
+/// One indirect mesh draw whose three group counts stand at `offset`.
+pub fn Graph.draw_mesh(mut g: Graph, pipeline: u32, pass: u64, args: [u32], buffer: u32, offset: u64) {
+    assert g.raster
+    let at = push(mut g, pass, args)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DRAW_MESH_INDIRECT_COUNT, pipeline, push_at: at, push_len: (PUSH_HEAD + args.len() * 4).to_u32(), a: buffer.to_u64(), b: offset, x: 1, y: 12 })
+}
+
+/// `from` 0 is the upload ring. Several copies into one buffer in one scope must not overlap.
+pub fn Graph.copy_buffer(mut g: Graph, from: u32, from_at: u64, to: u32, to_at: u64, bytes: u32) {
+    if from != 0 { g.buffer(from, gpuabi.STATE_XFER_SRC) }
+    let last = g.cmds[g.cmds.len() - 1]
+    // A run of copies into the same buffer needs one barrier in front.
+    if !(last.op == gpuabi.OP_COPY_BUFFER && last.c == to.to_u64()) { g.buffer(to, gpuabi.STATE_XFER_DST) }
+    flush(mut g)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_BUFFER, a: from.to_u64(), b: from_at, c: to.to_u64(), d: to_at, x: bytes })
+}
+
+pub fn Graph.fill(mut g: Graph, buffer: u32, at: u64, bytes: u32, value: u32) {
+    g.buffer(buffer, gpuabi.STATE_XFER_DST)
+    flush(mut g)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_FILL, a: buffer.to_u64(), b: at, x: bytes, y: value })
+}
+
+/// One whole mip of one layer, from the ring.
+pub fn Graph.copy_to_image(mut g: Graph, from_at: u64, image: u32, mip: u32, layer: u32, w: u32, h: u32) {
+    let last = g.cmds[g.cmds.len() - 1]
+    if !(last.op == gpuabi.OP_COPY_TO_IMAGE && last.c == image.to_u64()) { g.image(image, gpuabi.STATE_XFER_DST) }
+    flush(mut g)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_TO_IMAGE, b: from_at, c: image.to_u64(), x: mip, y: layer, z: w, w: h })
+}
+
+pub fn Graph.copy_from_image(mut g: Graph, image: u32, mip: u32, w: u32, h: u32, buffer: u32, at: u64) {
+    g.image(image, gpuabi.STATE_XFER_SRC)
+    g.buffer(buffer, gpuabi.STATE_XFER_DST)
+    flush(mut g)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_FROM_IMAGE, a: buffer.to_u64(), b: at, c: image.to_u64(), x: mip, z: w, w: h })
+}
+
+/// Builds that may run together. Declare their input buffers before.
+pub fn Graph.accel_build(mut g: Graph, builds: [gpuabi.AccelBuild]) {
+    for b in builds {
+        g.accel(b.slot, gpuabi.STATE_ACCEL_BUILD)
+        if b.kind == native.ACCEL_COMPACT { g.accel(b.count, gpuabi.STATE_ACCEL_BUILD) }
+    }
+    flush(mut g)
+    align(mut g)
+    let at = g.data.len()
+    for b in builds {
+        for x in [b.kind, b.slot, b.count, b.flags] { g.data.push_u32_le(x) }
+        for x in [b.vertices, b.indices, b.instances, b.scratch] { g.data.push_u64_le(x) }
+        for x in [b.stride, b.max_vertex, 0, 0] { g.data.push_u32_le(x) }
+    }
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_ACCEL_BUILD, a: at, x: builds.len().to_u32() })
+}
+
+/// Makes a readback buffer visible to the CPU.
+pub fn Graph.host_read(mut g: Graph, buffer: u32) {
+    g.buffer(buffer, gpuabi.STATE_HOST_READ)
+    flush(mut g)
+}
+
+pub fn Graph.present(mut g: Graph, image: u32) {
+    g.image(image, gpuabi.STATE_PRESENT)
+    flush(mut g)
+    g.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_PRESENT, a: image.to_u64() })
+}

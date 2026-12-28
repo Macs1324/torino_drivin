@@ -1,0 +1,116 @@
+/// What the hands feel: two motors and two triggers, mixed from the car's state and events.
+namespace front
+
+/// Motor and trigger strength from 0 to 1. `lt_hz` and `rt_hz` are for triggers that can pulse; 0 is steady.
+@derive(Copy, Eq)
+pub struct Rumble { pub low: f32 = 0.0, pub high: f32 = 0.0, pub lt: f32 = 0.0, pub rt: f32 = 0.0, pub lt_hz: f32 = 0.0, pub rt_hz: f32 = 0.0 }
+
+/// A knock that fades: strengths, seconds left and its whole length.
+@derive(Copy)
+priv struct Knock { low: f32 = 0.0, high: f32 = 0.0, rt: f32 = 0.0, left: f32 = 0.0, span: f32 = 1.0, crash: bool = false }
+
+@derive(Copy)
+pub struct Haptics { priv knocks: [Knock; 6] = [Knock {}; 6], priv clock: f32 = 0.0, priv sent: Rumble = Rumble {}, priv wait: f32 = 0.0 }
+
+pub fn Haptics.new() -> Haptics { Haptics {} }
+
+/// The car as the hands need it. Slips are shares of the tyre's peak, 1 at the limit.
+@derive(Copy)
+pub struct Grip { pub front: f32 = 0.0, pub rear: f32 = 0.0, pub abs: bool = false, pub spin: bool = false, pub idle: bool = false, pub electric: bool = false }
+
+priv fn Haptics.knock(mut h: Haptics, k: Knock) {
+    // The weakest one makes room.
+    let at: u64 = 0
+    for i in 0..6u64 { if h.knocks[i].left < h.knocks[at].left { at = i } }
+    h.knocks[at] = k
+}
+
+/// The change of speed in m/s that an impact of `joules` gives a car of ordinary weight.
+pub fn blow_speed(joules: f32) -> f32 { (2.0 * std.f32.max(joules, 0.0) / 1300.0).sqrt() }
+
+/// An event of the player's own car. Impacts carry joules.
+pub fn Haptics.feel(mut h: Haptics, e: contract.SimEvent) {
+    match e.kind {
+        contract.EVT_RAIL => h.knock(Knock { low: 0.35, high: 0.15, left: 0.045, span: 0.045 })
+        contract.EVT_KERB => h.knock(Knock { low: 0.55, high: 0.2, left: 0.06, span: 0.06 })
+        contract.EVT_SHIFT => h.knock(Knock { low: 0.20, rt: 0.5, left: 0.035, span: 0.035 })
+        contract.EVT_IMPACT => {
+            let s = (blow_speed(e.power) / 12.0).clamp(0.15, 1.0)
+            let t = 0.08 + 0.20 * s
+            h.knock(Knock { low: s, high: s * 0.6, left: t, span: t, crash: true })
+        }
+        _ => ()
+    }
+}
+
+/// Sums stay below 0.85, without a corner in the curve.
+priv fn soft(x: f32) -> f32 { if x <= 0.6 { x } else { 0.6 + 0.25 * (1.0 - (-(x - 0.6) / 0.25).exp()) } }
+
+/// The mix right now. Everything that lasts stays at or under 0.25, or the hand goes numb.
+pub fn Haptics.mix(mut h: Haptics, car: contract.VehicleView, g: Grip, set: Settings, dt: f32) -> Rumble {
+    h.clock = (h.clock + dt) % 60.0
+    let road = set.share(SET_HAP_ROAD)
+    let engine = set.share(SET_HAP_ENGINE)
+    let blow = set.share(SET_HAP_IMPACT)
+    let trig = set.share(SET_HAP_TRIG)
+    let v = car.vel.length()
+    let r = Rumble {}
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    if g.idle && !g.electric { low += 0.03 * engine * (0.5 + 0.5 * (h.clock * std.f32.TAU * 12.0).sin()) }
+    let on: f32 = 0.0
+    for w in car.wheels { if w.surface == contract.SURF_SETT { on += 0.25 } }
+    if v > 0.5 {
+        low += on * (0.10 + 0.12 * (v / 25.0).clamp(0.0, 1.0)) * road
+        high += on * 0.05 * road
+    }
+    high += 0.30 * ((g.front - 0.9) / 0.4).clamp(0.0, 1.0) * road
+    if g.abs { high += 0.10 * road }
+    if g.spin { high += 0.15 * road }
+    low = std.f32.min(low, 0.25)
+    high = std.f32.min(high, 0.25)
+    if g.front > 0.9 { r.lt = 0.2 * trig }
+    if g.abs {
+        r.lt = 0.6 * trig
+        r.lt_hz = 14.0
+    }
+    if g.spin {
+        r.rt = 0.5 * trig
+        r.rt_hz = 25.0
+    }
+    for i in 0..6u64 {
+        let k = h.knocks[i]
+        if k.left <= 0.0 { continue }
+        let a = if k.crash { k.left / k.span } else { 1.0 }
+        let gain = if k.crash { blow } else { if k.rt > 0.0 { engine } else { road } }
+        low += k.low * a * gain
+        high += k.high * a * gain
+        r.rt = std.f32.max(r.rt, k.rt * trig)
+        h.knocks[i] = Knock { left: k.left - dt, ..k }
+    }
+    r.low = soft(low)
+    r.high = soft(high)
+    r
+}
+
+/// The mix when it must be sent to the pad: at most 60 times a second and only when something changed.
+/// Send it with a length of 100 ms, so a lost message cannot leave a motor running.
+pub fn Haptics.next(mut h: Haptics, car: contract.VehicleView, g: Grip, set: Settings, dt: f32) -> Option<Rumble> {
+    let r = h.mix(car, g, set, dt)
+    h.wait += dt
+    if h.wait < 1.0 / 61.0 { return .None }
+    let o = h.sent
+    let moved = (r.low - o.low).abs() > 0.02 || (r.high - o.high).abs() > 0.02 || (r.lt - o.lt).abs() > 0.02 || (r.rt - o.rt).abs() > 0.02 || r.lt_hz != o.lt_hz || r.rt_hz != o.rt_hz
+    // A steady strength is renewed before its length runs out.
+    let quiet = r.low == 0.0 && r.high == 0.0 && r.lt == 0.0 && r.rt == 0.0
+    let ended = quiet && !(o.low == 0.0 && o.high == 0.0 && o.lt == 0.0 && o.rt == 0.0)
+    if !moved && !ended && (quiet || h.wait < 0.08) { return .None }
+    h.wait = 0.0
+    h.sent = r
+    .Some(r)
+}
+
+pub fn Haptics.stop(mut h: Haptics) -> Rumble {
+    h = Haptics {}
+    Rumble {}
+}

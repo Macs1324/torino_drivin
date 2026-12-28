@@ -1,0 +1,94 @@
+/// The simulated city with everything around it: map, lane graph, the last two ticks, and the orders that wait for a tick.
+namespace game
+
+pub struct Town {
+    pub probe: front.CityProbe
+    pub net: traffic.Net
+    pub shapes: Vec<CarShape>
+    pub sim: Sim
+    pub was: contract.SimView
+    pub now: contract.SimView
+    pub start: Start
+    /// Commands from menus and scripts. One travels with each tick.
+    pub orders: Vec<contract.TickInput> = []
+    /// Set for one picture after the player was put somewhere else.
+    pub jumped: bool = true
+}
+
+fn sim_view() -> contract.SimView {
+    contract.SimView {
+        vehicles: Vec.with_capacity(256), trams: Vec.with_capacity(64), people: Vec.with_capacity(256), signals: Vec.with_capacity(2048), events: Vec.with_capacity(256)
+    }
+}
+
+pub fn Town.open(move w: world.World, move net: traffic.Net, move shapes: Vec<CarShape>, move start: Start) -> Town {
+    let sim = Sim.new(w, net, shapes, start)
+    let t = Town { probe: front.CityProbe.new(move w), net: move net, shapes: move shapes, sim: move sim, was: sim_view(), now: sim_view(), start: move start }
+    t.settle()
+    t
+}
+
+/// Begin again from another save.
+pub fn Town.restart(mut t: Town, move start: Start) {
+    t.sim = Sim.new(t.probe.city, t.net, t.shapes, start)
+    t.start = move start
+    t.orders.clear()
+    t.settle()
+}
+
+/// Both ticks show the same moment.
+pub fn Town.settle(mut t: Town) {
+    t.sim.publish(t.net, mut t.now)
+    t.sim.publish(t.net, mut t.was)
+    t.jumped = true
+}
+
+pub fn Town.order(mut t: Town, i: contract.TickInput) { t.orders.push(i) }
+
+/// Joins the next order to `i`. What comes out is what a replay stores.
+pub fn Town.sign(mut t: Town, i: contract.TickInput) -> contract.TickInput {
+    if t.orders.is_empty() { return i }
+    let o = t.orders.remove(0) catch { _ => return i }
+    contract.TickInput { cmd: o.cmd, a: o.a, b: o.b, c: o.c, d: o.d, ..i }
+}
+
+/// One tick. A still one only carries out its command.
+pub fn Town.tick(mut t: Town, i: contract.TickInput) needs { native.Native } {
+    let from = t.sim.cars[0].position()
+    if i.buttons & BTN_STILL != 0 {
+        t.sim.step(t.probe.city, t.net, i, { => 0u64 })
+        t.sim.publish(t.net, mut t.now)
+        t.sim.publish(t.net, mut t.was)
+    } else {
+        std.mem.swap(mut t.was, mut t.now)
+        t.sim.step(t.probe.city, t.net, i, { => native.Native.now_ns() })
+        let a = native.Native.now_ns()
+        t.sim.publish(t.net, mut t.now)
+        t.sim.spent[4] = native.Native.now_ns() - a
+    }
+    if from.distance(t.sim.cars[0].position()) > 5.0 { t.jumped = true }
+}
+
+/// A thousandth of a metre is the finest that an order can say.
+pub fn teleport(x: f32, z: f32, degrees: f32) -> contract.TickInput {
+    contract.TickInput { cmd: contract.CMD_TELEPORT, a: (x * 1000.0).round().to_i32(), b: (z * 1000.0).round().to_i32(), c: (degrees * 1000.0).round().to_i32() }
+}
+
+pub fn mission(what: i32, b: i32, c: i32) -> contract.TickInput { contract.TickInput { cmd: contract.CMD_MISSION, a: what, b, c } }
+
+pub fn Town.ground(t: Town, x: f32, z: f32) -> f32 {
+    let g = world.ground(t.probe.city, x, z, 1000.0)
+    if g.found { g.y } else { 0.0 }
+}
+
+/// Which bed of city noise belongs to a place.
+pub fn Town.zone(t: Town, p: math.Vec3, places: Vec<math.Vec2>, minute: f32) -> u8 {
+    let a = world.acoustics(t.probe.city, p)
+    if a.covered { return sound.ZONE_ARCADE }
+    // The market of Porta Palazzo, from early morning to two.
+    if minute > 420.0 && minute < 840.0 && (p.x + 188.0).hypot(p.z + 464.0) < 130.0 { return sound.ZONE_MARKET }
+    if places.len() > 7 && (p.x - places[4].x).hypot(p.z - places[4].y) < 110.0 { return sound.ZONE_RIVER }
+    let g = world.ground(t.probe.city, p.x, p.z, p.y + 0.5)
+    if g.found && (g.surface == contract.SURF_GRASS || g.surface == contract.SURF_GRAVEL) { return sound.ZONE_PARK }
+    if a.open > 0.75 && a.width_l > 25.0 && a.width_r > 25.0 { sound.ZONE_PIAZZA } else { sound.ZONE_STREET }
+}

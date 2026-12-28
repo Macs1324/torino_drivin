@@ -1,0 +1,158 @@
+/// Who keeps which shop: names, boards, fronts and the rooms behind the glass agree with each other.
+namespace cook.mesh
+
+/// A trade: its board, its whole front if it has one, and three rooms for `GpuInstance.seed` (see docs/extras.md).
+struct Trade { board: str, front: str = "", rooms: [u32; 3] }
+
+const TRADES: u64 = 12
+
+priv fn trades() -> Vec<Trade> {
+    [
+        Trade { board: "caffe", front: "caffe", rooms: [88, 205, 231] }
+        Trade { board: "libreria", front: "libreria", rooms: [13, 33, 83] }
+        Trade { board: "pasticceria", front: "pasticceria", rooms: [94, 114, 119] }
+        Trade { board: "farmacia", front: "farmacia", rooms: [23, 26, 147] }
+        Trade { board: "tabaccheria", rooms: [45, 70, 90] }
+        Trade { board: "sartoria", rooms: [93, 99, 135] }
+        Trade { board: "ottica", rooms: [7, 35, 48] }
+        Trade { board: "enoteca", rooms: [43, 69, 87] }
+        Trade { board: "gelateria", rooms: [129, 156, 214] }
+        Trade { board: "antichita", rooms: [56, 82, 91] }
+        Trade { board: "panetteria", rooms: [42, 55, 58] }
+        Trade { board: "cicli", rooms: [46, 71, 73] }
+        // Without a board of their own.
+        Trade { board: "", rooms: [117, 154, 155] }
+        Trade { board: "", rooms: [38, 113, 176] }
+        Trade { board: "", rooms: [10, 39, 47] }
+        Trade { board: "", rooms: [34, 68, 72] }
+    ]
+}
+
+/// The trade of each invented name in `shop_name`, in its order.
+const NAME_TRADES: [u8; 33] = [0, 1, 5, 2, 6, 13, 8, 1, 7, 3, 4, 4, 10, 3, 4, 2, 5, 0, 12, 6, 11, 14, 9, 5, 10, 14, 9, 13, 10, 6, 5, 11, 7]
+
+/// Room behind the glass of a shop of ours that carries its name on the front.
+pub fn shop_seed(kind: u64, series: u64, h: u32) -> u32 { trades()[NAME_TRADES[(kind * 5 + series * 13) % 33].to_u64()].rooms[(h >> 13).to_u64() % 3] }
+
+/// Meshes of `extras.geo` that shops, walls and squares use.
+pub fn borrowed() -> Vec<str> {
+    let out: Vec<str> = []
+    for t in trades() { if t.board != "" { out.push("sign/${t.board}") }; if t.front != "" { out.push("front/${t.front}") } }
+    for p in SMALL_PRINTS { out.push("poster/$p") }
+    for p in LARGE_PRINTS { out.push("poster/$p") }
+    for g in GHOSTS { out.push("wall/ghost_$g") }
+    for n in ["wall/portal", "wall/mask", "wall/cartouche", "prop/lemon", "prop/flowers", "prop/greens", "prop/vase", "prop/toret"] { out.push(n.clone()) }
+    out
+}
+
+pub const SMALL_PRINTS: [str; 12] = ["jazz", "cioccolato", "locandiera", "libri", "barocco", "tram", "amaro", "caffe", "circo", "coppa", "cinema", "ballo"]
+pub const LARGE_PRINTS: [str; 6] = ["gelato", "ottica", "cicli", "gomme", "olio", "musei"]
+pub const GHOSTS: [str; 4] = ["vermut", "pneumatici", "cioccolato", "sartoria"]
+
+/// Takes them all in. The painted fronts then follow the instance's tint, so that four models make many shops.
+pub fn Library.borrow_all(mut l: Library, from: Geo) {
+    for n in borrowed() { let _ = l.borrow(from, n) }
+    for i in 0..l.geo.material_names.len() { if l.geo.material_names[i] == "extra/fronts" { l.geo.materials[i].model = l.geo.materials[i].model | MODEL_TINT } }
+}
+
+/// How many bays a wall with a whole front takes in this kit, 0 if it cannot hold one: the hole is 4 m wide and 3.6 m high.
+pub fn open_bays(k: Kit) -> u64 { if k.ground_height() < 3.88 || k.name == "R" || k.name == "L" || k.name == "S" { 0 } else if k.pitch > 4.4 { 1 } else { 2 } }
+
+/// The wall around a borrowed front.
+pub fn shop_open(k: Kit, bays: u64, d: u64) -> Build {
+    let b = Build {}
+    let (half, h, wall) = (k.pitch * bays.to_f32() * 0.5, k.ground_height(), k.ground_mat())
+    let hole = Rect { x0: -2.0, x1: 2.0, y0: 0.0, y1: 3.6 }
+    let holes: Vec<Rect> = [hole]
+    if k.arcade != ARCADE_NONE && h > 6.0 {
+        let mez = Rect { x0: -0.55, x1: 0.55, y0: h - 2.35, y1: h - 1.45 }
+        holes.push(mez)
+        b.recess(wall, M_SHOP_BLACK, mez, 0.0, 0.16, F_BACK)
+        b.casement(M_FRAME_DARK, mez, -0.12, 2, d)
+        b.surround(M_STONE, Hole { x0: mez.x0, x1: mez.x1, y0: mez.y0, spring: mez.y1 }, 0.0, 1, band(0.13, 0.04))
+    }
+    b.wall(wall, Rect { x0: -half, x1: half, y0: 0.0, y1: h }, 0.0, holes)
+    b.recess(wall, M_SHOP_BLACK, hole, 0.0, 1.0, F_BOTTOM)
+    b.quad(M_CONCRETE, v3(-2.0, 0.01, 0.3), v3(2.0, 0.01, 0.3), v3(2.0, 0.01, -1.0), v3(-2.0, 0.01, -1.0))
+    b.quad(M_CONCRETE, v3(-2.1, -1.5, 0.3), v3(2.1, -1.5, 0.3), v3(2.1, 0.01, 0.3), v3(-2.1, 0.01, 0.3))
+    for s in [-1.0f32, 1.0] {
+        let (x0, x1) = if s < 0.0 { (-half, -2.1f32) } else { (2.1f32, half) }
+        b.cuboid(M_STONE, v3(x0, -1.5, 0.0), v3(x1, 0.55, 0.04), F_BACK | F_BOTTOM | (if s < 0.0 { F_LEFT } else { F_RIGHT }))
+    }
+    b
+}
+
+pub fn pick_shop(h: u32, arcaded: bool) -> u64 {
+    let r = h >> 11 & 15
+    if r < 4 { 0 } else if r < 6 { 1 } else if r < 7 { 2 } else if r < 9 { 3 } else if r < 11 { 4 } else if r < 14 { 5 } else if arcaded { 6 } else { 7 }
+}
+
+/// A whole front with the wall around it: `at` is the middle of its foot.
+priv fn Placer.whole_front(mut p: Placer, l: Library, k: Kit, at: math.Transform, wall: u32, h: u32) {
+    let t = trades()[(h >> 5).to_u64() % 4]
+    let paints: [u32; 7] = [0xffff_ffff, 0xffff_ffff, tint(236, 214, 206), tint(214, 226, 236), tint(196, 196, 190), tint(238, 232, 204), tint(208, 222, 204)]
+    p.put(l.mesh("${k.name}/open${open_bays(k)}"), at, wall, h, INST_MODULE)
+    p.put(l.mesh("front/${t.front}"), at, paints[(h >> 17).to_u64() % 7], t.rooms[(h >> 13).to_u64() % 3], INST_MODULE)
+}
+
+/// One of our own shops; the plain modern ones get a painted board of a trade.
+priv fn Placer.plain_shop(mut p: Placer, l: Library, k: Kit, at: math.Transform, kind: u64, wall: u32, h: u32) {
+    let series = (h >> 9 & 3).to_u64()
+    p.put(l.mesh("${k.name}/shop$kind.$series"), at, wall, if kind == 5 { trades()[(h >> 5).to_u64() % TRADES].rooms[(h >> 13).to_u64() % 3] } else { shop_seed(kind, series, h) }, INST_MODULE)
+    if kind != 5 || k.ground_height() < 4.1 { return }
+    let top: f32 = if k.ground_height() < 4.6 { 2.95 } else { 3.05 }
+    let s = ((k.pitch - 0.8).min(3.6) / 3.6).max(0.6)
+    p.put(l.mesh("sign/${trades()[(h >> 5).to_u64() % TRADES].board}"), at.mul(scaled(0.0, top + 0.34, 0.0, s, s)), 0xffff_ffff, h, INST_MODULE)
+}
+
+/// The street side of a ground floor without an arcade, `n` bays from `x0`.
+pub fn Placer.ground_floor(mut p: Placer, l: Library, f: Front, x0: f32, n: u64, sx: f32, base: f32, wall: u32) {
+    let k = l.kits[f.kit]
+    let name = k.name
+    let (step, sy) = (k.pitch * sx, base / k.ground_height())
+    let homely = chance(dice(f.house, 4, 9), 42)
+    let grand = name == "M" || name == "R" || name == "L"
+    let i: u64 = 0
+    while i < n {
+        let h = dice(f.seed, i.to_u32(), 1)
+        let x = x0 + step * (i.to_f32() + 0.5)
+        let gate = n > 3 && i == n / 2
+        let wide = open_bays(k)
+        if wide > 0 && !gate && !grand && !(wide == 2 && (i + 1 >= n || n > 3 && i + 1 == n / 2)) && step * wide.to_f32() > 4.35 && chance(h >> 3, if homely { 9 } else { 26 }) {
+            p.whole_front(l, k, f.at.mul(scaled(x + step * 0.5 * (wide - 1).to_f32(), 0.0, 0.0, sx, sy)), wall, h)
+            i += wide
+            continue
+        }
+        if gate && (name == "M" || name == "R") {
+            // A carved portal in a plain wall.
+            p.put(l.mesh("$name/blank${k.storeys.len()}"), f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), wall, h, INST_MODULE)
+            p.put(l.mesh("wall/portal"), f.at.mul(move_to(x, 0.0, 0.0)), 0xffff_ffff, h, INST_MODULE)
+            if base > 6.2 || chance(h, 50) { p.put(l.mesh("wall/cartouche"), f.at.mul(move_to(x, 5.25, 0.02)), 0xffff_ffff, h, INST_MODULE) }
+            i += 1
+            continue
+        }
+        let kind = if gate { 3 } else if grand { 8 } else if name == "N" { if chance(h >> 3, 45) { 5 } else { pick_shop(h, false) } } else if homely && chance(h >> 3, 82) { 8 } else { pick_shop(h, false) }
+        p.plain_shop(l, k, f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), kind, wall, h)
+        // A stone face on the keystone of some carriage gates.
+        if kind == 3 && chance(h >> 7, 40) { p.put(l.mesh("wall/mask"), f.at.mul(move_to(x, 2.62 + (k.pitch - 0.9).min(2.9) * 0.31, 0.09)), 0xffff_ffff, h, INST_MODULE) }
+        i += 1
+    }
+}
+
+/// The back wall of an arcade, `room` high.
+pub fn Placer.shop_row(mut p: Placer, l: Library, at: math.Transform, length: f32, kit: u64, room: f32, seed: u32, house: u32) {
+    let k = l.kits[kit]
+    let n = (length / k.pitch).round().max(1.0)
+    let w = length / n
+    let (sx, sy) = (w / k.pitch, room / k.ground_height())
+    let shades: [u32; 5] = [0xffff_ffff, tint(255, 246, 226), tint(240, 240, 236), tint(250, 232, 214), tint(236, 230, 206)]
+    let wall = shades[(dice(house, 3, 3) % 5).to_u64()]
+    let e = (length * 0.3).min(0.6)
+    p.put(l.mesh("backing"), at.mul(stretched(e, 0.05, -1.15, length - 2.0 * e, room - 0.1, 1.0)), 0xffff_ffff, 0, INST_MODULE)
+    for i in 0..n.to_u64() {
+        let h = dice(seed, i.to_u32(), 3)
+        let q = at.mul(scaled(w * (i.to_f32() + 0.5), 0.0, 0.0, sx, sy))
+        if length < k.pitch * 0.62 { p.put(l.mesh("${k.name}/blank${k.storeys.len()}"), q, wall, h, INST_MODULE); continue }
+        if open_bays(k) == 1 && w > 4.3 && sy > 0.8 && chance(h >> 3, 42) { p.whole_front(l, k, q, wall, h) } else { p.plain_shop(l, k, q, pick_shop(h, true), wall, h) }
+    }
+}

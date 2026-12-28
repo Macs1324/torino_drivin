@@ -1,0 +1,253 @@
+namespace tmrun
+
+/// Traffic and rules on the same road, joined the way the game does it.
+struct Street {
+    net: traffic.Net
+    t: traffic.Traffic
+    given: Vec<traffic.Obstacle> = []
+    boxes: Vec<traffic.Obstacle> = []
+    reds: Vec<traffic.Obstacle> = []
+    parked: Vec<traffic.Obstacle> = []
+    around: Vec<rules.Body> = []
+    cars: Vec<contract.VehicleView> = []
+    ev: Vec<contract.SimEvent> = []
+    density: f32 = 1.0
+    /// Deepest that a car of the rules has been in a car of the traffic, and where; the same for the player's.
+    deep: f32 = -100.0
+    mine: f32 = -100.0
+    where: math.Vec3 = math.Vec3 {}
+    /// What happened the first few times that somebody was in somebody.
+    note: str = ""
+    was: [f32; 8] = [-1.0; 8]
+    were: Vec<math.Vec3> = []
+    ids: Vec<u32> = []
+    jumps: u32 = 0
+    nanos: u64 = 0
+    peak: u64 = 0
+    ticks: u64 = 0
+}
+
+fn Street.new(w: world.World, seed: u64, at: math.Vec3) -> Street {
+    let net = traffic.city(w)
+    let t = traffic.Traffic.new(net, seed, 110, 8, 160)
+    traffic.populate(mut t, net, traffic.Focus { pos: at, eye: at }, 3)
+    Street { net, t, boxes: Vec.with_capacity(512), reds: Vec.with_capacity(256), parked: Vec.with_capacity(1024), around: Vec.with_capacity(2048), given: Vec.with_capacity(16), cars: Vec.with_capacity(16), ev: Vec.with_capacity(256) }
+}
+
+/// Everything before the rules in one tick: traffic sees the player and the cars of the rules, and the rules see traffic.
+fn Street.tick(mut s: Street, me: rules.Driver, mut r: rules.Rules, tick: u32) {
+    s.given.clear()
+    s.given.push(traffic.Obstacle { pos: me.pos, dir: me.dir, vel: me.dir.scale(me.v) })
+    s.cars.clear()
+    r.cars(mut s.cars)
+    for v in s.cars { s.given.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.NEG_Z), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
+    let f = traffic.Focus { pos: me.pos, vel: me.dir.scale(me.v), eye: me.pos.sub(me.dir.scale(6.0)), look: me.dir }
+    s.ev.clear()
+    traffic.step(mut s.t, s.net, f, s.given, traffic.Clock { tick, density: s.density }, mut s.ev)
+    let t0 = std.perf.now_ns()
+    s.boxes.clear()
+    s.t.boxes(s.net, me.pos, 320.0, mut s.boxes)
+    if tick % 12 == 0 {
+        s.reds.clear()
+        s.t.red_lines(s.net, me.pos, 45.0, mut s.reds)
+        for v in s.cars { s.t.red_lines(s.net, v.pose.pos, 45.0, mut s.reds) }
+    }
+    if tick % 30 == 0 {
+        s.parked.clear()
+        s.t.parked_boxes(s.net, me.pos, 260.0, mut s.parked)
+    }
+    s.around.clear()
+    for o in s.parked { s.around.push(rules.Body { pos: o.pos, dir: o.dir, half_len: o.half_len, half_width: o.half_width }) }
+    for o in s.boxes { s.around.push(rules.Body { pos: o.pos, dir: o.dir, vel: o.vel, half_len: o.half_len, half_width: o.half_width }) }
+    for o in s.reds { s.around.push(rules.Body { pos: o.pos, dir: o.dir, half_len: o.half_len, half_width: o.half_width, red: true }) }
+    r.meet(s.around)
+    s.nanos += std.perf.now_ns() - t0
+}
+
+fn Street.name_of(s: Street, p: math.Vec3) -> str {
+    for i in 0..s.t.cars.mode.len() { if s.t.cars.mode[i] != 0 && s.t.box_of(s.net, i, 0).pos.sub(p).length() < 0.1 { return "${traffic.describe(s.t, s.net, i.to_u32())} mode ${s.t.cars.mode[i]} odo ${s.t.cars.odo[i]}" } }
+    "parked"
+}
+
+/// After the rules: how deep anybody is in anybody.
+fn Street.check(mut s: Street, me: rules.Driver, r: rules.Rules) {
+    if s.ids.is_empty() { for _ in 0..s.t.cars.mode.len() {
+        s.ids.push(0xffff_ffff)
+        s.were.push(math.Vec3 {})
+    } }
+    // Nobody's body moves further than its wheels.
+    for i in 0..s.ids.len() { if s.t.cars.mode[i] != 0 {
+        let q = s.t.box_of(s.net, i, 0).pos
+        let far = q.sub(s.were[i]).length() - 2.0 * s.t.cars.v[i] / 120.0
+        if s.ids[i] == s.t.cars.id[i] && far > 0.12 {
+            s.jumps += 1
+            if s.note.len() < 1500 { s.note = "${s.note}\n   ${r.tick} jump $far of ${traffic.describe(s.t, s.net, i.to_u32())} lat ${s.t.cars.lat0[i]} ${s.t.cars.lat1[i]} behind ${s.t.cars.trail[i * traffic.BEHIND.to_u64()]}" }
+        }
+        s.were[i] = q
+        s.ids[i] = s.t.cars.id[i]
+    } }
+    let b = me.body(rules.PREY)
+    for o in s.around { if !o.red { s.mine = std.f32.max(s.mine, rules.depth(b, o)) } }
+    for k in 0..8u64 {
+        let d = if k < 4 { r.police.units[k].d.body(9) } else { r.rivals[k - 4].body(9) }
+        if !(if k < 4 { r.police.units[k].d.on } else { r.rivals[k - 4].on }) || d.pos.sub(me.pos).length() > 240.0 { continue }
+        let worst: f32 = -1.0
+        let by = rules.Body {}
+        for o in s.around {
+            if o.red { continue }
+            let e = rules.depth(d, o)
+            if e > worst {
+                worst = e
+                by = o
+            }
+            if e > 0.2 && e > s.deep + 0.02 && s.note.len() < 1500 { s.note = "${s.note}\n   ${r.tick} deeper car $k $e v ${d.vel.length()} at ${d.pos.x},${d.pos.z} was ${s.was[k]} by v ${o.vel.length()} len ${o.half_len} ${s.name_of(o.pos)}" }
+            if e > s.deep {
+                s.deep = e
+                s.where = d.pos
+            }
+        }
+        if worst > 0.05 && s.was[k] <= 0.05 && s.note.len() < 1500 { s.note = "${s.note}\n   ${r.tick} car $k at ${d.pos.x},${d.pos.z} dir ${d.dir.x},${d.dir.z} v ${d.vel.length()} from ${s.was[k]} to $worst: other ${by.pos.x},${by.pos.z} dir ${by.dir.x},${by.dir.z} v ${by.vel.length()} len ${by.half_len} ${s.name_of(by.pos)}" }
+        s.was[k] = worst
+    }
+}
+
+/// `live SEED MPS STYLE SECONDS`: the player hits a police car and then flees, stops, or stops for good after a chase
+/// of twenty seconds. STYLE: `flee`, `stop`, `late`, `calm`. One line of what came of it.
+priv fn live(w: world.World, seed: u64, top: f32, style: str, seconds: u32) -> bool needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let r = rules.Rules.new(w, seed, rules.Save { money: 50_000 })
+    let me = rules.Driver { way: Vec.with_capacity(2048), ..rules.Driver {} }
+    let router = world.Router.for_world(w)
+    let scratch: Vec<u32> = Vec.with_capacity(2048)
+    let out: Vec<rules.RulesCmd> = Vec.with_capacity(64)
+    if world.lane_near(w, goal_at(seed, 0), math.Vec3 {}) is .Some(q) { me.place(w, q.lane, q.s) }
+    let s = Street.new(w, seed, me.pos)
+    let trace = std.sys.Env.var("TRACE").is_some()
+    let at = (std.num.parse_u64(std.sys.Env.var("AT") ?? "0") ?? 0).to_u32()
+    let hard = std.num.min(std.num.parse_u64(std.sys.Env.var("HEAT") ?? "0") ?? 0, 5)
+    let dump = std.sys.Env.var("DUMP").is_some()
+    let turn: u64 = 0
+    let since: u32 = 0
+    let first: u32 = 0
+    let wanted: u32 = 0
+    let most: u8 = 0
+    let gone: f32 = 0.0
+    let stood: [f32; 4] = [0.0; 4]
+    let idle: f32 = 0.0
+    let nanos: u64 = 0
+    let peak: u64 = 0
+    let heap: u64 = 0
+    // A frame at 60 Hz: two ticks and everything the renderer asks for.
+    let frame: u64 = 0
+    let frames: u64 = 0
+    let worst: u64 = 0
+    let over: u32 = 0
+    let seen: Vec<contract.VehicleView> = Vec.with_capacity(2048)
+    let shown: Vec<contract.ActorView> = Vec.with_capacity(2048)
+    let log = ""
+    let ended: u32 = 0
+    let calm: u32 = 0
+    for tick in 0..seconds * 120 {
+        if me.arrived(w) || me.stuck > 5.0 {
+            turn += 1
+            me.stuck = 0.0
+            if world.lane_near(w, goal_at(seed, turn), math.Vec3 {}) is .Some(q) { me.go(w, mut router, mut scratch, q) }
+        }
+        let h0 = std.perf.heap_allocs()
+        let t0 = std.perf.now_ns()
+        s.tick(me, mut r, tick)
+        // The player gives cause for a chase once somebody watches.
+        if style != "calm" && !r.pursuit.wanted() && r.seen && tick > calm + 1200 { s.ev.push(contract.SimEvent { kind: contract.EVT_IMPACT, id: 1, other: rules.POLICE_ID, power: 9000.0, pos: me.pos.add(me.dir.scale(2.0)) }) }
+        let before = r.save.busts + r.save.escapes
+        out.clear()
+        rules.step(mut r, w, rules.RulesInput { player: me.view(1, 0, 0, 0) }, s.ev, contract.TickInput {}, mut out)
+        let dt = std.perf.now_ns() - t0
+        // Every second tick somebody draws the scene.
+        let t1 = std.perf.now_ns()
+        if tick % 2 == 1 {
+            seen.clear()
+            shown.clear()
+            s.t.views(s.net, true, mut seen)
+            s.t.parked_views(s.net, me.pos, 150.0, mut seen)
+            r.cars(mut seen)
+            s.t.tram_views(s.net, mut shown)
+            s.t.people_views(s.net, mut shown)
+        }
+        frame += dt + std.perf.now_ns() - t1
+        if tick > 1200 {
+            nanos += dt
+            peak = std.num.max(peak, dt)
+            heap += std.perf.heap_allocs() - h0
+            if tick % 2 == 1 {
+                frames += frame
+                worst = std.num.max(worst, frame)
+                if frame > 1_200_000 { over += 1 }
+            }
+        }
+        if tick % 2 == 1 { frame = 0 }
+        s.check(me, r)
+        if at > 0 && tick + 6 > at && tick < at + 3 {
+            for i in 0..4u64 { if r.police.units[i].d.on {
+                let u = r.police.units[i].d
+                std.sys.Stdio.write_out("$tick unit $i ${u.pos.x},${u.pos.z} v ${u.v} back ${u.back} cap ${u.cap}\n")?
+                for o in s.around { if !o.red && o.pos.sub(u.pos).length() < 7.0 { std.sys.Stdio.write_out("    ${o.pos.x},${o.pos.z} v ${o.vel.length()} len ${o.half_len} deep ${rules.depth(u.body(9), o)}\n")? } }
+            } }
+            for i in 0..s.t.cars.mode.len() { if s.t.cars.mode[i] != 0 && s.t.box_of(s.net, i, 0).pos.sub(r.police.units[0].d.pos).length() < 7.0 { std.sys.Stdio.write_out("    ${traffic.describe(s.t, s.net, i.to_u32())} mode ${s.t.cars.mode[i]} lat ${s.t.cars.lat0[i]} ${s.t.cars.lat1[i]}\n")? } }
+        }
+        if hard > 0 && r.pursuit.wanted() && since == 0 { r.pursuit = rules.Pursuit { phase: .Pursuit, points: [20u16, 50, 90, 140, 200][hard - 1], heat: hard.to_u8() } }
+        if r.pursuit.wanted() {
+            if since == 0 { since = tick }
+            if first == 0 { first = tick }
+            wanted += 1
+            most = std.num.max(most, r.pursuit.heat)
+        }
+        if r.save.busts + r.save.escapes > before {
+            log = "$log ${if r.pursuit.phase is .Busted { "bust" } else { "escape" }}@${(tick - since) / 120}s"
+            since = 0
+            ended += 1
+            if style != "flee" { break }
+        }
+        if r.pursuit.wanted() || r.pursuit.phase is .Busted { calm = tick }
+        for i in 0..4u64 { if r.police.units[i].d.on {
+            gone += r.police.units[i].d.v / 120.0
+            stood[i] = if r.police.units[i].d.v < 0.3 { stood[i] + 1.0 / 120.0 } else { 0.0 }
+            idle = std.f32.max(idle, stood[i])
+        } }
+        let stop = r.pursuit.phase is .Busted || (style == "stop" && since > 0 && tick > since + 360) || (style == "late" && since > 0 && tick > since + 2400)
+        let was = me.body(rules.PREY)
+        if tick % 12 == 5 { me.mind(w, r.police.around, rules.PREY, style != "calm", top) }
+        me.follow(w, r.police.tops, if stop { 0.0 } else { top })
+        me.keep_out(s.around, rules.PREY, was)
+        if trace && tick % 120 == 0 {
+            let l = "$tick me ${me.pos.x},${me.pos.z} v ${me.v} ${r.pursuit.phase} heat ${r.pursuit.heat}"
+            for u in r.police.units { if u.d.on { l = "$l | ${u.role} ${u.d.pos.sub(me.pos).length()} v ${u.d.v} cap ${u.d.cap} off ${u.d.off} want ${u.d.want} back ${u.d.back} sees ${u.sees} stuck ${u.d.stuck}" } }
+            std.sys.Stdio.write_out("$l\n")?
+        }
+        if dump && tick % 60 == 0 { shoot(s, me, r, tick)? }
+    }
+    std.sys.Stdio.write_out("live $style seed $seed top $top: wanted ${wanted / 120} s heat $most busts ${r.save.busts} escapes ${r.save.escapes}$log; police in traffic ${s.deep} at ${s.where.x},${s.where.z}, player in traffic ${s.mine}, police drove $gone m, stood $idle s, us_per_tick ${nanos.to_f64() / (seconds * 120).to_f64() / 1000.0} peak_us ${peak / 1000} frame_us ${frames.to_f64() / (seconds * 60 - 600).to_f64() / 1000.0} worst ${worst / 1000} over $over glue_us ${s.nanos.to_f64() / (seconds * 120).to_f64() / 1000.0} jumps ${s.jumps} heap_allocs $heap${s.note}\n")?
+    s.deep < 0.05
+}
+
+/// One moment for draw.py's boxes: everybody on the road.
+priv fn shoot(s: Street, me: rules.Driver, r: rules.Rules, tick: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let l = "shot $tick"
+    for o in s.around { if !o.red { l = "$l;t ${o.pos.x} ${o.pos.z} ${o.dir.x} ${o.dir.z} ${o.half_len} ${o.half_width}" } }
+    for u in r.police.units { if u.d.on { l = "$l;p ${u.d.pos.x} ${u.d.pos.z} ${u.d.dir.x} ${u.d.dir.z} 2.38 0.93" } }
+    for u in r.rivals { if u.on { l = "$l;r ${u.pos.x} ${u.pos.z} ${u.dir.x} ${u.dir.z} 2.38 0.93" } }
+    std.sys.Stdio.write_out("$l;m ${me.pos.x} ${me.pos.z} ${me.dir.x} ${me.dir.z} 2.2 0.9\n")?
+}
+
+fn Street.ran_red(mut s: Street, a: math.Vec3, b: math.Vec3) -> bool {
+    let red = s.t.ran_red(s.net, a, b)
+    if red && s.note.len() < 1500 {
+        let hits: Vec<traffic.Hit> = []
+        s.net.near(b, 3.5, traffic.LANE_CAR, mut hits)
+        for h in hits {
+            let l = s.net.lanes[h.lane.to_u64()]
+            if l.group == traffic.NONE { continue }
+            let q = s.net.at(h.lane, 0.0)
+            s.note = "${s.note}\n   red at ${b.x},${b.z}: link ${h.lane} group ${l.group} colour ${s.t.colours[l.group.to_u64()]} starts ${q.pos.x},${q.pos.z} dir ${q.dir.x},${q.dir.z}"
+        }
+    }
+    red
+}

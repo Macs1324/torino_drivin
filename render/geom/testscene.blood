@@ -1,0 +1,534 @@
+/// A street of arcades, a square with material samples and a tower, made in code and packed as TGEO.
+/// It stands in for city.geo in tests and until the city is cooked.
+namespace render
+
+@derive(Copy)
+struct Point { p: math.Vec3, n: math.Vec3, t: math.Vec3, u: f32, v: f32 }
+
+struct Soup { points: Vec<Point>, tris: Vec<(u32, u32, u32)>, material: u32 }
+
+@derive(Copy)
+struct Placed { t: math.Transform, mesh: u32, tint: u32, seed: u32 }
+
+pub struct SceneBuilder {
+    priv vertices: std.bytes.Bytes
+    priv triangles: std.bytes.Bytes
+    priv meshlets: std.bytes.Bytes
+    priv meshes: std.bytes.Bytes
+    priv materials: std.bytes.Bytes
+    priv mesh_names: std.bytes.Bytes
+    priv material_names: std.bytes.Bytes
+    priv set_names: std.bytes.Bytes
+    priv placed: Vec<Placed>
+    priv bounds: Vec<(math.Vec3, f32)>
+    priv sets: u32
+    priv seed: u32
+}
+
+pub fn SceneBuilder.new() -> SceneBuilder {
+    let b = SceneBuilder {
+        vertices: std.bytes.Bytes.new(), triangles: std.bytes.Bytes.new(), meshlets: std.bytes.Bytes.new(), meshes: std.bytes.Bytes.new(), materials: std.bytes.Bytes.new()
+        mesh_names: std.bytes.Bytes.new(), material_names: std.bytes.Bytes.new(), set_names: std.bytes.Bytes.new(), placed: [], bounds: [], sets: 1, seed: 1
+    }
+    b.set_names.push_str("-\n")
+    b
+}
+
+fn linear(c: u32) -> f32 {
+    let x = (c & 255).to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+}
+
+/// A material with a texture set by name ("" = none). `metres` 0 keeps the mesh's own uv.
+fn SceneBuilder.paint(mut b: SceneBuilder, name: str, set: str, colour: u32, rough: f32, metal: f32, metres: f32, model: u32) -> u32 {
+    let id = (b.materials.len() / 64).to_u32()
+    let line: u32 = 0
+    if set != "" {
+        b.set_names.push_str("$set\n")
+        line = b.sets
+        b.sets += 1
+    }
+    for _ in 0..4u32 { b.materials.push_u32_le(line) }
+    for x in [linear(colour >> 16), linear(colour >> 8), linear(colour), rough, if metres == 0.0 { 1.0 } else { 1.0 / metres }, 0.5, 0.5] { b.materials.push_u32_le(x.to_bits()) }
+    b.materials.push_u32_le(model | (if metres == 0.0 { 0 } else { 4096 }))
+    for x in [metal, 1.0, 0.0, 0.0] { b.materials.push_u32_le(x.to_bits()) }
+    b.material_names.push_str("$name\n")
+    id
+}
+
+fn snorm(x: f32) -> u32 { ((x * 32767.0).round().to_i32() & 0xffff).to_u32() }
+
+/// The frame of docs/formats-geo.md around a normal.
+fn frame_of(n: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let s: f32 = if n.z < 0.0 { -1.0 } else { 1.0 }
+    let a = -1.0 / (s + n.z)
+    let k = n.x * n.y * a
+    (math.Vec3.new(1.0 + s * n.x * n.x * a, s * k, -s * n.x), math.Vec3.new(k, s + n.y * n.y * a, -n.y))
+}
+
+fn encode(q: Point, origin: math.Vec3, scale: f32, mut out: std.bytes.Bytes) {
+    let p = q.p.sub(origin).scale(1.0 / (scale * 32767.0))
+    let l = q.n.x.abs() + q.n.y.abs() + q.n.z.abs()
+    let ox = q.n.x / l
+    let oy = q.n.y / l
+    if q.n.z < 0.0 {
+        let k = ox
+        ox = (1.0 - oy.abs()) * (if k >= 0.0 { 1.0 } else { -1.0 })
+        oy = (1.0 - k.abs()) * (if oy >= 0.0 { 1.0 } else { -1.0 })
+    }
+    let (b1, b2) = frame_of(q.n)
+    let turn = q.t.dot(b2).atan2(q.t.dot(b1)) / 6.2831855f32
+    let angle = ((turn - turn.floor()) * 32768.0).to_u32() & 0x7fff
+    out.push_u32_le(snorm(p.x) | snorm(p.y) << 16)
+    out.push_u32_le(snorm(p.z) | angle << 16)
+    out.push_u32_le(snorm(ox) | snorm(oy) << 16)
+    out.push_u32_le(q.u.to_f16().to_bits().to_u32() | q.v.to_f16().to_bits().to_u32() << 16)
+}
+
+/// Adds a mesh of up to four levels, best first. `errors` are those of the levels after the first.
+fn SceneBuilder.mesh(mut b: SceneBuilder, name: str, levels: [Vec<Soup>], errors: [f32; 2]) -> u32 {
+    let id = (b.meshes.len() / 48).to_u32()
+    let lo = math.Vec3.new(1.0e9, 1.0e9, 1.0e9)
+    let hi = lo.neg()
+    for s in levels[0] { for q in s.points { lo = lo.min(q.p); hi = hi.max(q.p) } }
+    let origin = lo.add(hi).scale(0.5)
+    let radius: f32 = 0.0
+    for l in levels { for s in l { for q in s.points { radius = std.num.max(radius, q.p.sub(origin).length()) } } }
+    let scale = radius * 1.0001 / 32767.0
+    let first: [u32; 4] = [0; 4]
+    let count: [u32; 4] = [0; 4]
+    for k in 0..levels.len() {
+        first[k] = (b.meshlets.len() / 32).to_u32()
+        for s in levels[k] { b.cluster(s, id, origin, scale) }
+        count[k] = (b.meshlets.len() / 32).to_u32() - first[k]
+    }
+    for x in [origin.x, origin.y, origin.z, scale] { b.meshes.push_u32_le(x.to_bits()) }
+    for x in first { b.meshes.push_u32_le(x) }
+    b.meshes.push_u32_le(count[0] | count[1] << 16)
+    b.meshes.push_u32_le(count[2] | count[3] << 16)
+    for x in errors { b.meshes.push_u32_le(x.to_bits()) }
+    b.mesh_names.push_str("$name\n")
+    b.bounds.push((origin, radius))
+    id
+}
+
+/// Meshlets in the order of the triangles.
+fn SceneBuilder.cluster(mut b: SceneBuilder, s: Soup, mesh: u32, origin: math.Vec3, scale: f32) {
+    let from: u64 = 0
+    let used: Vec<u32> = []
+    for i in 0..s.tris.len() + 1 {
+        let full = i == s.tris.len() || i - from == 64
+        if !full {
+            let fresh: u64 = 0
+            for c in [s.tris[i].0, s.tris[i].1, s.tris[i].2] { if !used.contains(c) { fresh += 1 } }
+            full = used.len() + fresh > 64
+        }
+        if full && i > from {
+            let vertex = (b.vertices.len() / 16).to_u32()
+            let tri = (b.triangles.len() / 4).to_u32()
+            let lo = math.Vec3.new(1.0e9, 1.0e9, 1.0e9)
+            let hi = lo.neg()
+            for v in used {
+                encode(s.points[v.to_u64()], origin, scale, mut b.vertices)
+                lo = lo.min(s.points[v.to_u64()].p)
+                hi = hi.max(s.points[v.to_u64()].p)
+            }
+            let mid = lo.add(hi).scale(0.5)
+            let r: f32 = 0.0
+            for v in used { r = std.num.max(r, s.points[v.to_u64()].p.sub(mid).length()) }
+            let axis = math.Vec3 {}
+            for k in from..i {
+                let t = s.tris[k]
+                b.triangles.push_u32_le(place(used, t.0) | place(used, t.1) << 8 | place(used, t.2) << 16)
+                axis = axis.add(facing(s, k))
+            }
+            axis = axis.normalize_or_zero()
+            let least: f32 = 1.0
+            for k in from..i { least = std.num.min(least, facing(s, k).dot(axis)) }
+            let cutoff = if least <= 0.1 { 127i32 } else { std.num.min(((1.0 - least * least).max(0.0).sqrt() * 127.0).ceil().to_i32() + 2, 127i32) }
+            let c = mid.sub(origin).scale(1.0 / (scale * 32767.0))
+            for x in [vertex, tri, used.len().to_u32() | (i - from).to_u32() << 8 | s.material << 16, snorm(c.x) | snorm(c.y) << 16, snorm(c.z) | (r / scale).ceil().to_u32() + 2 << 16] { b.meshlets.push_u32_le(x) }
+            b.meshlets.push_u32_le(byte(axis.x) | byte(axis.y) << 8 | byte(axis.z) << 16 | (cutoff & 255).to_u32() << 24)
+            b.meshlets.push_u32_le(mesh)
+            b.meshlets.push_u32_le(0)
+            used.clear()
+            from = i
+        }
+        if i < s.tris.len() { for c in [s.tris[i].0, s.tris[i].1, s.tris[i].2] { if !used.contains(c) { used.push(c) } } }
+    }
+}
+
+fn byte(x: f32) -> u32 { ((x * 127.0).round().to_i32() & 255).to_u32() }
+
+fn place(used: Vec<u32>, v: u32) -> u32 {
+    for i in 0..used.len() { if used[i] == v { return i.to_u32() } }
+    0
+}
+
+fn facing(s: Soup, k: u64) -> math.Vec3 {
+    let t = s.tris[k]
+    let a = s.points[t.0.to_u64()].p
+    s.points[t.1.to_u64()].p.sub(a).cross(s.points[t.2.to_u64()].p.sub(a)).normalize_or_zero()
+}
+
+pub fn SceneBuilder.put(mut b: SceneBuilder, mesh: u32, t: math.Transform, tint: u32) {
+    b.placed.push(Placed { t, mesh, tint, seed: (b.seed.to_u64() * 2654435761 & 0xffff_ffff).to_u32() })
+    b.seed += 1
+}
+
+fn SceneBuilder.at(mut b: SceneBuilder, mesh: u32, x: f32, y: f32, z: f32) { b.put(mesh, math.Transform.from_translation(math.Vec3.new(x, y, z)), 0xffff_ffff) }
+
+/// Sorts the instances into cells and packs everything.
+pub fn SceneBuilder.finish(move b: SceneBuilder) -> Vec<u8> {
+    let order: Vec<(i64, u64)> = []
+    for i in 0..b.placed.len() {
+        let p = b.placed[i].t.translation
+        order.push(((p.z / 24.0).floor().to_i64() * 4096 + (p.x / 24.0).floor().to_i64(), i))
+    }
+    order.sort()
+    let instances = std.bytes.Bytes.new()
+    let cells = std.bytes.Bytes.new()
+    let from: u64 = 0
+    for i in 0..order.len() + 1 {
+        if i < order.len() && order[i].0 == order[from].0 && i - from < 64 { continue }
+        if i == 0 { break }
+        let lo = math.Vec3.new(1.0e9, 1.0e9, 1.0e9)
+        let hi = lo.neg()
+        for k in from..i {
+            let q = b.placed[order[k].1]
+            let (o, r) = b.bounds[q.mesh.to_u64()]
+            let c = q.t.transform_point3(o)
+            let s = std.num.max(q.t.x_axis.length(), std.num.max(q.t.y_axis.length(), q.t.z_axis.length())) * r
+            lo = lo.min(c.sub(math.Vec3.new(s, s, s)))
+            hi = hi.max(c.add(math.Vec3.new(s, s, s)))
+            push_transform(mut instances, q.t)
+            for x in [q.mesh, q.tint, q.seed, 0u32] { instances.push_u32_le(x) }
+        }
+        let c = lo.add(hi).scale(0.5)
+        for x in [c.x, c.y, c.z, hi.sub(c).length()] { cells.push_u32_le(x.to_bits()) }
+        for x in [from.to_u32(), (i - from).to_u32(), 0, 0] { cells.push_u32_le(x) }
+        from = i
+    }
+    let w = contract.pak.Writer.new()
+    w.add(1, 16, b.vertices)
+    w.add(2, 4, b.triangles)
+    w.add(3, 32, b.meshlets)
+    w.add(4, 48, b.meshes)
+    w.add(5, 64, instances)
+    w.add(6, 32, cells)
+    w.add(7, 64, b.materials)
+    w.add(8, 1, b.mesh_names)
+    w.add(9, 1, b.material_names)
+    w.add(10, 1, b.set_names)
+    contract.pak.Writer.finish(move w, GEO_MAGIC, 1, 0)
+}
+
+// ---- Shapes ----
+
+fn soup(material: u32) -> Soup { Soup { points: [], tris: [], material } }
+
+/// Counter-clockwise seen from the side of `n`. The uv are metres along the edges.
+fn Soup.quad(mut s: Soup, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+    let t = b.sub(a).normalize_or_zero()
+    let up = n.cross(t)
+    let at = s.points.len().to_u32()
+    for p in [a, b, c, d] { s.points.push(Point { p, n, t, u: p.dot(t), v: -p.dot(up) }) }
+    s.tris.push((at, at + 1, at + 2))
+    s.tris.push((at, at + 2, at + 3))
+}
+
+/// A box standing on y = 0, centred in x and z, with broken edges of `e` metres.
+fn box_soup(material: u32, w: f32, h: f32, d: f32, e: f32) -> Soup {
+    let s = soup(material)
+    let half = math.Vec3.new(w * 0.5, h * 0.5, d * 0.5)
+    // Corner i (bits x y z) on the face of axis a is point i * 3 + a.
+    for i in 0..8u32 {
+        let sign = [(i & 1).to_f32() * 2.0 - 1.0, (i >> 1 & 1).to_f32() * 2.0 - 1.0, (i >> 2 & 1).to_f32() * 2.0 - 1.0]
+        for a in 0..3u64 {
+            let p = math.Vec3.new(sign[0] * (half.x - inset(0, a, e)), sign[1] * (half.y - inset(1, a, e)) + half.y, sign[2] * (half.z - inset(2, a, e)))
+            let n = math.Vec3.new(if a == 0 { sign[0] } else { 0.0 }, if a == 1 { sign[1] } else { 0.0 }, if a == 2 { sign[2] } else { 0.0 })
+            let t = if a == 0 { math.Vec3.new(0.0, 0.0, -sign[0]) } else { if a == 1 { math.Vec3.X } else { math.Vec3.new(sign[2], 0.0, 0.0) } }
+            let up = n.cross(t)
+            s.points.push(Point { p, n, t, u: p.dot(t), v: -p.dot(up) })
+        }
+    }
+    let faces = [[0u32, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]]
+    for f in 0..6u64 { s.ring4(faces[f], (f / 2).to_u32()) }
+    if e > 0.0 {
+        // Along the edges: the two corners differ in axis c, the faces are those of the other two.
+        for c in 0..3u32 { for i in 0..8u32 {
+            if i >> c & 1 != 0 { continue }
+            let j = i | 1u32 << c
+            let a = (c + 1) % 3
+            let b = (c + 2) % 3
+            s.face([i * 3 + a, j * 3 + a, j * 3 + b, i * 3 + b])
+        } }
+        for i in 0..8u32 { s.tri(i * 3, i * 3 + 1, i * 3 + 2) }
+    }
+    s
+}
+
+fn inset(axis: u64, face: u64, e: f32) -> f32 { if axis == face { 0.0 } else { e } }
+
+fn Soup.ring4(mut s: Soup, c: [u32; 4], a: u32) {
+    s.face([c[0] * 3 + a, c[1] * 3 + a, c[2] * 3 + a, c[3] * 3 + a])
+}
+
+fn Soup.face(mut s: Soup, q: [u32; 4]) {
+    s.tri(q[0], q[1], q[2])
+    s.tri(q[0], q[2], q[3])
+}
+
+/// Winds the triangle to agree with its normals.
+fn Soup.tri(mut s: Soup, a: u32, b: u32, c: u32) {
+    let (p, q, r) = (s.points[a.to_u64()], s.points[b.to_u64()], s.points[c.to_u64()])
+    if q.p.sub(p.p).cross(r.p.sub(p.p)).dot(p.n.add(q.n).add(r.n)) >= 0.0 { s.tris.push((a, b, c)) } else { s.tris.push((a, c, b)) }
+}
+
+/// A body of revolution: `profile` holds (radius, height) from the bottom up.
+fn turned(material: u32, profile: [(f32, f32)], around: u32) -> Soup {
+    let s = soup(material)
+    let along: f32 = 0.0
+    for k in 0..profile.len() {
+        let (r, y) = profile[k]
+        let lo = profile[if k == 0 { 0 } else { k - 1 }]
+        let hi = profile[std.num.min(k + 1, profile.len() - 1)]
+        let slope = math.Vec2.new(hi.1 - lo.1, lo.0 - hi.0)
+        let len = std.num.max((slope.x * slope.x + slope.y * slope.y).sqrt(), 1.0e-6)
+        if k > 0 { along += ((r - lo.0) * (r - lo.0) + (y - lo.1) * (y - lo.1)).sqrt() }
+        for i in 0..around + 1 {
+            let a = i.to_f32() / around.to_f32() * 6.2831855
+            let (sa, ca) = (a.sin(), a.cos())
+            s.points.push(Point { p: math.Vec3.new(ca * r, y, -sa * r), n: math.Vec3.new(ca * slope.x / len, slope.y / len, -sa * slope.x / len).normalize_or_zero(), t: math.Vec3.new(-sa, 0.0, -ca), u: a * std.num.max(r, 0.2), v: -along })
+        }
+    }
+    for k in 0..profile.len() - 1 { for i in 0..around {
+        let a = k.to_u32() * (around + 1) + i
+        s.face([a, a + 1, a + around + 2, a + around + 1])
+    } }
+    s
+}
+
+fn ball(material: u32, r: f32, rings: u32) -> Soup {
+    let p: Vec<(f32, f32)> = []
+    for i in 0..rings + 1 {
+        let a = i.to_f32() / rings.to_f32() * 3.1415927
+        p.push((std.num.max(a.sin() * r, 0.0), r - a.cos() * r))
+    }
+    turned(material, p, rings * 2)
+}
+
+/// A half-round arch in a wall `w` wide and `h` high above the springing line, opening `open` wide, `d` deep.
+fn arch(material: u32, w: f32, h: f32, d: f32, open: f32) -> Soup {
+    let s = soup(material)
+    let r = open * 0.5
+    let steps: u32 = 20
+    for i in 0..steps {
+        let a0 = 3.1415927 - i.to_f32() / steps.to_f32() * 3.1415927
+        let a1 = 3.1415927 - (i + 1).to_f32() / steps.to_f32() * 3.1415927
+        let (x0, y0, x1, y1) = (a0.cos() * r, a0.sin() * r, a1.cos() * r, a1.sin() * r)
+        let z = d * 0.5
+        s.quad(math.Vec3.new(x0, y0, z), math.Vec3.new(x1, y1, z), math.Vec3.new(x1, h, z), math.Vec3.new(x0, h, z))
+        s.quad(math.Vec3.new(x1, y1, -z), math.Vec3.new(x0, y0, -z), math.Vec3.new(x0, h, -z), math.Vec3.new(x1, h, -z))
+        s.quad(math.Vec3.new(x0, y0, -z), math.Vec3.new(x1, y1, -z), math.Vec3.new(x1, y1, z), math.Vec3.new(x0, y0, z))
+    }
+    for side in [-1.0f32, 1.0] {
+        let x0 = if side < 0.0 { -w * 0.5 } else { r }
+        let x1 = if side < 0.0 { -r } else { w * 0.5 }
+        for z in [d * 0.5, -d * 0.5] {
+            let (a, b) = if z > 0.0 { (x0, x1) } else { (x1, x0) }
+            s.quad(math.Vec3.new(a, 0.0, z), math.Vec3.new(b, 0.0, z), math.Vec3.new(b, h, z), math.Vec3.new(a, h, z))
+        }
+    }
+    s
+}
+
+/// A flat square field of `n` x `n` quads.
+fn field(material: u32, w: f32, d: f32, n: u32) -> Soup {
+    let s = soup(material)
+    for j in 0..n + 1 { for i in 0..n + 1 {
+        let x = (i.to_f32() / n.to_f32() - 0.5) * w
+        let z = (j.to_f32() / n.to_f32() - 0.5) * d
+        s.points.push(Point { p: math.Vec3.new(x, 0.0, z), n: math.Vec3.Y, t: math.Vec3.X, u: x, v: z })
+    } }
+    for j in 0..n { for i in 0..n {
+        let a = j * (n + 1) + i
+        s.face([a, a + 1, a + n + 2, a + n + 1])
+    } }
+    s
+}
+
+fn SceneBuilder.one(mut b: SceneBuilder, name: str, s: Soup) -> u32 { b.mesh(name, [[s.clone()]], [0.0, 0.0]) }
+
+fn tint(r: u32, g: u32, b: u32) -> u32 { r | g << 8 | b << 16 | 0xff00_0000 }
+
+/// Everything. The street runs along z, its floor is y = 0.
+pub fn test_scene() -> Vec<u8> {
+    let b = SceneBuilder.new()
+    let slab = b.paint("road", "slab_road", 0x8f8a80, 1.0, 1.0, 3.5, 0)
+    let walk = b.paint("walk", "slab_walk", 0x9a958b, 1.0, 1.0, 3.5, 0)
+    let floor = b.paint("arcade floor", "tiles_check", 0xa8a196, 1.0, 1.0, 2.4, 0)
+    let grass = b.paint("grass", "grass", 0x5a6a38, 1.0, 1.0, 2.0, 0)
+    let cream = b.paint("plaster cream", "plaster_fine", 0xd6cbb0, 1.0, 1.0, 3.0, 256)
+    let stone = b.paint("stone", "stone_ashlar", 0xaca59c, 1.0, 1.0, 2.4, 0)
+    let trim = b.paint("trim", "granite", 0xb2aa9d, 1.0, 1.0, 1.6, 0)
+    let vault = b.paint("vault", "plaster_soot", 0xcfc6b2, 1.0, 1.0, 3.0, 0)
+    let shutter = b.paint("shutter", "wood_painted", 0x5c685a, 1.0, 1.0, 0.8, 256)
+    let room = b.paint("window", "rooms", 0xffffff, 0.04, 0.0, 0.0, 2)
+    let shop = b.paint("shop", "shops", 0xffffff, 0.04, 0.0, 0.0, 2)
+    let iron = b.paint("iron", "metal_painted", 0x26372e, 1.0, 1.0, 1.2, 0)
+    let roof = b.paint("roof", "roof_coppi", 0x9a6248, 1.0, 1.0, 2.6, 0)
+    let gold = b.paint("gold", "", 0xffd38a, 0.25, 1.0, 1.0, 0)
+
+    let ground = b.one("road tile", field(slab, 10.0, 16.0, 4))
+    let side = b.one("walk tile", box_soup(walk, 3.5, 0.3, 16.0, 0.02))
+    let inner = b.one("arcade tile", box_soup(floor, 6.0, 0.3, 16.0, 0.0))
+    let lawn = b.one("field", field(grass, 1200.0, 1200.0, 24))
+    let square = b.one("square", field(slab, 60.0, 60.0, 12))
+    let pier = b.one("pier", box_soup(stone, 1.1, 4.0, 1.1, 0.03))
+    let cap = b.one("capital", box_soup(trim, 1.35, 0.28, 1.35, 0.05))
+    let bow = b.one("arch", arch(cream, 4.5, 2.6, 0.9, 3.4))
+    let ceiling = b.one("ceiling", box_soup(vault, 6.0, 0.3, 4.5, 0.0))
+    let back = b.one("shop wall", box_soup(cream, 4.5, 7.0, 0.4, 0.0))
+    let front = b.one("shop window", window_soup(shop, 3.0, 3.2))
+    let wall = b.one("wall", wall_soup(cream, 4.5, 4.2, 1.3, 2.4, 0.3))
+    let pane = b.one("window", window_soup(room, 1.3, 2.4))
+    let blind = b.one("shutter", box_soup(shutter, 0.62, 2.4, 0.05, 0.01))
+    let sill = b.one("sill", box_soup(trim, 1.7, 0.14, 0.4, 0.03))
+    let hood = b.one("hood", box_soup(trim, 1.8, 0.2, 0.45, 0.05))
+    let belt = b.one("belt", box_soup(trim, 4.5, 0.35, 0.5, 0.06))
+    let eaves = b.one("eaves", box_soup(trim, 4.5, 0.6, 1.4, 0.1))
+    let tiles = b.one("roof tile", box_soup(roof, 4.5, 0.2, 9.0, 0.0))
+    let block = b.one("block", box_soup(cream, 4.5, 24.0, 12.0, 0.0))
+    let post = b.mesh("lamp post", [[turned(iron, [(0.22, 0.0), (0.22, 0.5), (0.1, 0.7), (0.07, 1.2), (0.06, 4.6), (0.12, 4.7), (0.0, 4.8)], 20)], [turned(iron, [(0.22, 0.0), (0.2, 0.6), (0.07, 1.0), (0.06, 4.6), (0.0, 4.8)], 8)]], [0.02, 0.0])
+
+    b.at(lawn, 0.0, -0.05, 0.0)
+    let colours = [tint(255, 255, 255), tint(255, 232, 190), tint(250, 205, 160), tint(240, 240, 235), tint(235, 200, 175)]
+    for t in 0..14u32 {
+        let z = 24.0 - t.to_f32() * 16.0
+        b.at(ground, 0.0, 0.0, z)
+        for s in [-1.0f32, 1.0] {
+            b.at(side, s * 6.75, -0.16, z)
+            b.at(inner, s * 11.5, -0.15, z)
+        }
+    }
+    for n in 0..48u32 {
+        let z = 29.75 - n.to_f32() * 4.5
+        let house = n / 6
+        for s in [-1.0f32, 1.0] {
+            // Local +z looks at the street.
+            let turn = math.Quat.from_rotation_y(if s < 0.0 { 1.5707964 } else { -1.5707964 })
+            let colour = colours[((house * 7 + (if s < 0.0 { 3 } else { 0 })) % 5).to_u64()]
+            b.wall_at(pier, turn, s, z + 2.25, 0.14, 9.0, 0xffff_ffff)
+            b.wall_at(cap, turn, s, z + 2.25, 4.14, 9.0, 0xffff_ffff)
+            b.wall_at(bow, turn, s, z, 4.42, 9.0, colour)
+            b.wall_at(ceiling, math.Quat.IDENTITY, s, z, 6.7, 11.5, 0xffff_ffff)
+            b.wall_at(back, turn, s, z, 0.14, 14.7, colour)
+            b.wall_at(front, turn, s, z, 0.14, 14.48, 0xffff_ffff)
+            b.wall_at(belt, turn, s, z, 7.0, 8.75, 0xffff_ffff)
+            b.wall_at(block, turn, s, z, 7.0, 15.2, colour)
+            for f in 0..4u32 {
+                let y = 7.3 + f.to_f32() * 4.2
+                b.wall_at(wall, turn, s, z, y, 9.0, colour)
+                b.wall_at(pane, turn, s, z, y + 1.0, 9.22, 0xffff_ffff)
+                b.wall_at(sill, turn, s, z, y + 0.86, 8.8, 0xffff_ffff)
+                b.wall_at(hood, turn, s, z, y + 3.5, 8.78, 0xffff_ffff)
+                // Some shutters stand open, some are half closed.
+                let w = if (n * 5 + f * 3) % 7 == 0 { 0.35 } else { 0.99 }
+                for q in [-1.0f32, 1.0] { b.wall_at(blind, turn, s, z + q * w, y + 1.0, 8.81, 0xffff_ffff) }
+            }
+            b.wall_at(eaves, turn, s, z, 24.1, 8.7, 0xffff_ffff)
+            b.put(tiles, math.Transform.from_rotation_translation(math.Quat.from_rotation_z(-s * 0.42).mul(turn), math.Vec3.new(s * 12.4, 26.4, z)), 0xffff_ffff)
+            if n % 5 == 2 { b.at(post, s * 5.6, 0.14, z) }
+        }
+    }
+
+    // S11: a room without door or window in the open field, one wall thick, and a second one behind the arcade's back wall.
+    let cell = b.one("closed room", closed_room(cream, 5.0, 3.2, 0.3))
+    b.at(cell, 100.0, 0.0, 60.0)
+
+    // The square behind the start: rows of balls by roughness, dielectric, metal and paint.
+    b.at(square, 0.0, 0.0, 62.0)
+    for row in 0..3u32 { for i in 0..8u32 {
+        let rough = 0.05 + i.to_f32() / 7.0 * 0.95
+        let m = b.paint("ball $row $i", "", [0xb04030u32, 0xf0d090, 0x18305a][row.to_u64()], rough, if row == 1 { 1.0 } else { 0.0 }, 0.0, if row == 2 { 1 } else { 0 })
+        let mesh = b.mesh("ball $row $i", [[ball(m, 0.6, 32)], [ball(m, 0.6, 16)], [ball(m, 0.6, 8)]], [0.003, 0.012])
+        b.at(mesh, -5.6 + i.to_f32() * 1.6, row.to_f32() * 0.4, 48.0 + row.to_f32() * 2.4)
+    } }
+    // The far end: a tower with a dome and a spire.
+    let tower = b.one("tower", box_soup(cream, 26.0, 42.0, 26.0, 0.4))
+    let dome = b.mesh("dome", [[turned(roof, [(14.0, 0.0), (13.4, 9.0), (11.0, 19.0), (7.0, 28.0), (3.0, 34.0), (1.8, 36.0), (1.5, 48.0), (0.5, 70.0), (0.0, 84.0)], 48)], [turned(roof, [(14.0, 0.0), (11.0, 19.0), (3.0, 34.0), (1.5, 48.0), (0.0, 84.0)], 16)]], [0.5, 0.0])
+    b.at(tower, 0.0, 0.0, -245.0)
+    b.at(dome, 0.0, 42.0, -245.0)
+    let star = b.one("star", ball(gold, 1.6, 24))
+    b.at(star, 0.0, 124.0, -245.0)
+    SceneBuilder.finish(move b)
+}
+
+/// A hollow box: walls, floor and lid `thick` metres around a space of `side` x `h` x `side`.
+fn closed_room(material: u32, side: f32, h: f32, thick: f32) -> Soup {
+    let s = box_soup(material, side + 2.0 * thick, h + 2.0 * thick, side + 2.0 * thick, 0.0)
+    let inner = box_soup(material, side, h, side, 0.0)
+    let from = s.points.len().to_u32()
+    for q in inner.points { s.points.push(Point { p: q.p.add(math.Vec3.new(0.0, thick, 0.0)), n: q.n.neg(), t: q.t, u: q.u, v: q.v }) }
+    for t in inner.tris { s.tris.push((from + t.0, from + t.2, from + t.1)) }
+    s
+}
+
+/// `out` metres from the middle of the street on side `s`.
+fn SceneBuilder.wall_at(mut b: SceneBuilder, mesh: u32, turn: math.Quat, s: f32, z: f32, y: f32, out: f32, colour: u32) {
+    b.put(mesh, math.Transform.from_rotation_translation(turn, math.Vec3.new(s * out, y, z)), colour)
+}
+
+/// A wall panel with a deep opening, its face at +d/2.
+fn wall_soup(material: u32, w: f32, h: f32, ow: f32, oh: f32, d: f32) -> Soup {
+    let s = soup(material)
+    let z = d * 0.5
+    let (x0, x1, y0, y1) = (-ow * 0.5, ow * 0.5, 1.0f32, 1.0 + oh)
+    for q in [(-w * 0.5, x0, 0.0f32, h), (x1, w * 0.5, 0.0, h), (x0, x1, 0.0, y0), (x0, x1, y1, h)] {
+        s.quad(math.Vec3.new(q.0, q.2, z), math.Vec3.new(q.1, q.2, z), math.Vec3.new(q.1, q.3, z), math.Vec3.new(q.0, q.3, z))
+    }
+    s.quad(math.Vec3.new(x0, y0, z), math.Vec3.new(x0, y0, -z - 0.1), math.Vec3.new(x0, y1, -z - 0.1), math.Vec3.new(x0, y1, z))
+    s.quad(math.Vec3.new(x1, y0, -z - 0.1), math.Vec3.new(x1, y0, z), math.Vec3.new(x1, y1, z), math.Vec3.new(x1, y1, -z - 0.1))
+    s.quad(math.Vec3.new(x0, y1, -z - 0.1), math.Vec3.new(x1, y1, -z - 0.1), math.Vec3.new(x1, y1, z), math.Vec3.new(x0, y1, z))
+    s.quad(math.Vec3.new(x0, y0, z), math.Vec3.new(x1, y0, z), math.Vec3.new(x1, y0, -z - 0.1), math.Vec3.new(x0, y0, -z - 0.1))
+    s
+}
+
+/// One pane whose uv runs from 0 to 1.
+fn window_soup(glass: u32, w: f32, h: f32) -> Soup {
+    let s = soup(glass)
+    s.quad(math.Vec3.new(-w * 0.5, 0.0, 0.0), math.Vec3.new(w * 0.5, 0.0, 0.0), math.Vec3.new(w * 0.5, h, 0.0), math.Vec3.new(-w * 0.5, h, 0.0))
+    let uv = [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for i in 0..4u64 {
+        s.points[i].u = uv[i].0
+        s.points[i].v = uv[i].1
+    }
+    s
+}
+
+test "the test scene is a sound TGEO file" {
+    let b = test_scene()
+    let t = contract.pak.open(b, GEO_MAGIC, 1)?
+    let meshlets = t.section(b, 3, 32)?
+    let vertices = t.section(b, 1, 16)?
+    let triangles = t.section(b, 2, 4)?
+    let instances = t.section(b, 5, 64)?
+    let cells = t.section(b, 6, 32)?
+    assert meshlets.len() / 32 > 100 && instances.len() / 64 > 2000
+    for i in 0..meshlets.len() / 32 {
+        let r = meshlets[i * 32..i * 32 + 32]
+        let counts = contract.pak.u32_at(r, 8)
+        let (nv, nt) = (counts & 255, counts >> 8 & 255)
+        assert nv > 2 && nv <= 64 && nt > 0 && nt <= 64
+        assert (contract.pak.u32_at(r, 0) + nv).to_u64() * 16 <= vertices.len()
+        for k in 0..nt { let q = contract.pak.u32_at(triangles, (contract.pak.u32_at(r, 4) + k).to_u64() * 4); assert q & 255 < nv && q >> 8 & 255 < nv && q >> 16 < nv }
+    }
+    let seen: u32 = 0
+    for i in 0..cells.len() / 32 {
+        assert contract.pak.u32_at(cells, i * 32 + 16) == seen && contract.pak.u32_at(cells, i * 32 + 20) <= 64
+        seen += contract.pak.u32_at(cells, i * 32 + 20)
+    }
+    assert seen.to_u64() == instances.len() / 64
+}

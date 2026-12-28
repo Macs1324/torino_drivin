@@ -1,0 +1,68 @@
+/// When a frame may start, and when a resource may be destroyed. Pure; the renderer runs every real frame through it.
+namespace render.core
+
+@derive(Eq, Copy, Hash, Show)
+pub enum Phase { Idle, Open, Lost }
+
+/// `frame` is the newest frame begun, `completed` the newest one the GPU has finished.
+@derive(Eq, Copy, Hash)
+pub struct Frames { pub phase: Phase = .Idle, pub frame: u64 = 0, pub completed: u64 = 0 }
+
+@derive(Eq, Copy, Hash)
+pub enum FrameAct {
+    /// `begin_frame` answered OK.
+    Began { frame: u64, completed: u64 }
+    /// `begin_frame` answered SKIP or RESIZED: no frame is open.
+    Passed(u64)
+    Submitted
+    /// After `native.idle`.
+    Drained
+    Lost
+}
+
+/// `.None` means the bridge and the renderer disagree about the protocol.
+pub fn frames_step(f: Frames, a: FrameAct) -> Option<Frames> {
+    match a {
+        .Began { frame, completed } => {
+            // Two slots: the frame that used this slot before must be finished.
+            if !(f.phase is .Idle) || frame != f.frame + 1 || completed < f.completed || completed > f.frame || completed + native.FRAME_SLOTS.to_u64() < frame { return .None }
+            .Some(Frames { phase: .Open, frame, completed })
+        }
+        .Passed(completed) => {
+            if !(f.phase is .Idle) || completed < f.completed || completed > f.frame { return .None }
+            .Some(Frames { completed, ..f })
+        }
+        .Submitted => if f.phase is .Open { .Some(Frames { phase: .Idle, ..f }) } else { .None }
+        .Drained => if f.phase is .Idle { .Some(Frames { completed: f.frame, ..f }) } else { .None }
+        .Lost => .Some(Frames { phase: .Lost, ..f })
+    }
+}
+
+/// Whether a resource last named by frame `last_use` is free. After a loss the bridge is closed instead.
+pub fn can_destroy(f: Frames, last_use: u64) -> bool { !(f.phase is .Lost) && last_use <= f.completed }
+
+@derive(Copy)
+struct Retired { kind: u32, slot: u32, last_use: u64 }
+
+/// Resources waiting for the GPU to let go of them.
+pub struct Retire { priv waiting: Vec<Retired> }
+
+pub fn Retire.new() -> Retire { Retire { waiting: Vec.with_capacity(256) } }
+
+pub fn Retire.len(r: Retire) -> u64 { r.waiting.len() }
+
+/// The open frame, or the last one submitted, may still name the slot. No later frame may.
+pub fn Retire.push(mut r: Retire, f: Frames, kind: u32, slot: u32) { r.waiting.push(Retired { kind, slot, last_use: f.frame }) }
+
+/// Hands every slot that is free now to `destroy`.
+pub fn Retire.collect(mut r: Retire, f: Frames, destroy: (u32, u32) -> () fails E) fails E {
+    let kept: u64 = 0
+    for i in 0..r.waiting.len() {
+        let x = r.waiting[i]
+        if can_destroy(f, x.last_use) { destroy(x.kind, x.slot)? } else {
+            r.waiting[kept] = x
+            kept += 1
+        }
+    }
+    r.waiting.truncate(kept)
+}

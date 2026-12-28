@@ -1,0 +1,124 @@
+/// Small rewards for driving close and sideways: near misses and drifts. A pure state machine over what is on the road;
+/// money comes only from here, so a replay earns the same.
+namespace rules
+
+/// Nearer than this side to side is a near miss, metres.
+const CLOSE: f32 = 0.9
+/// How fast the two must pass each other, m/s.
+const PASS: f32 = 9.0
+/// Radians of slip from which a drift counts, and the speed it needs.
+const SLIDE: f32 = 0.24
+const SLIDE_V: f32 = 7.0
+
+pub const FLAIR_MISS: u8 = 1
+pub const FLAIR_DRIFT: u8 = 2
+
+@derive(Copy)
+pub struct Flair {
+    /// Near misses in a row, and seconds in which the next one still counts to the row.
+    pub row: u8 = 0
+    pub left: f32 = 0.0
+    /// Metres of the drift that is going on; 0 for none.
+    pub drift: f32 = 0.0
+    /// Seconds the drift may straighten before it is over.
+    grace: f32 = 0.0
+    /// Seconds without credit after a blow, and after a near miss.
+    calm: f32 = 0.0
+    /// The car beside the player: it pays once it has fallen behind untouched. `far` is how close it came.
+    beside: bool = false
+    far: f32 = 0.0
+}
+
+/// What a step of `flair_step` found: `kind` is one of `FLAIR_*` or 0, `size` metres of drift or misses in a row.
+@derive(Copy, Eq)
+pub struct Credit { pub kind: u8 = 0, pub size: u32 = 0, pub euro: u32 = 0 }
+
+/// The gap side to side while two cars pass each other fast, or 1e9.
+priv fn passing(me: Body, b: Body) -> f32 {
+    let (x, z) = (b.pos.x - me.pos.x, b.pos.z - me.pos.z)
+    if x.abs() > 9.0 || z.abs() > 9.0 || (b.pos.y - me.pos.y).abs() > 2.5 { return 1.0e9 }
+    let (vx, vz) = (b.vel.x - me.vel.x, b.vel.z - me.vel.z)
+    if (vx * vx + vz * vz).sqrt() < PASS { return 1.0e9 }
+    let front = x * me.dir.x + z * me.dir.z
+    let c = (me.dir.x * b.dir.x + me.dir.z * b.dir.z).abs()
+    let s = (me.dir.x * b.dir.z - me.dir.z * b.dir.x).abs()
+    if front.abs() > me.half_len + b.half_len * c + b.half_width * s { return 1.0e9 }
+    std.f32.max((z * me.dir.x - x * me.dir.z).abs() - me.half_width - b.half_len * s - b.half_width * c, 0.0)
+}
+
+/// Ten times a second. `slip` is the angle between where the car points and where it goes, `hit` a blow since the last look.
+pub fn flair_step(f: Flair, me: Body, slip: f32, hit: bool, around: [Body]) -> (Flair, Credit) {
+    let n = f
+    let v = me.vel.length()
+    n.left = std.f32.max(f.left - 0.1, 0.0)
+    if n.left == 0.0 { n.row = 0 }
+    n.calm = std.f32.max(f.calm - 0.1, 0.0)
+    if hit { return (Flair { calm: 1.5 }, Credit {}) }
+    // A drift goes on while the car is sideways; it pays by its length when it is caught.
+    let paid = Credit {}
+    let sideways = slip.abs() > SLIDE && slip.abs() < 1.4 && v > SLIDE_V
+    if sideways && n.calm == 0.0 {
+        n.drift = f.drift + v * 0.1
+        n.grace = 0.6
+    } else if f.drift > 0.0 {
+        n.grace = f.grace - 0.1
+        if n.grace <= 0.0 || v < 3.0 {
+            // Spun round or stopped: nothing for that.
+            if f.drift >= 12.0 && v > SLIDE_V * 0.7 && slip.abs() < 0.8 { paid = Credit { kind: FLAIR_DRIFT, size: f.drift.to_u32(), euro: std.num.min((f.drift / 6.0).to_u32(), 25) } }
+            n.drift = 0.0
+        }
+    }
+    let gap: f32 = 1.0e9
+    if v > 8.0 { for b in around { if !b.red && b.id != PREY { gap = std.f32.min(gap, passing(me, b)) } } }
+    if gap < CLOSE && n.calm == 0.0 {
+        n.beside = true
+        n.far = gap
+    } else if f.beside && gap > 1.0e8 {
+        n.beside = false
+        n.calm = 0.4
+        n.row = std.num.min(n.row + 1, 9)
+        n.left = 6.0
+        if paid.kind == 0 { paid = Credit { kind: FLAIR_MISS, size: n.row.to_u32(), euro: 2 + n.row.to_u32() } }
+    }
+    (n, paid)
+}
+
+fn flair_body(x: f32, z: f32, vz: f32) -> Body { Body { pos: math.Vec3 { x, y: 0.0, z }, vel: math.Vec3 { x: 0.0, y: 0.0, z: vz } } }
+
+test "a close pass pays once, a wide, slow or touching one never" {
+    // Side by side: bodies are 1.8 m wide, so 2.3 m apart leaves half a metre.
+    for (side, speed, blow, want) in [(2.3f32, -4.0f32, false, 1u32), (3.4, -4.0, false, 0), (2.3, -14.0, false, 0), (2.3, -4.0, true, 0)] {
+        let f = Flair {}
+        let sum: u32 = 0
+        for k in 0..60u32 {
+            let t = k.to_f32() * 0.1
+            let me = flair_body(0.0, -16.0 * t, -16.0)
+            let other = flair_body(side, -30.0 + speed * t, speed)
+            let (n, c) = flair_step(f, me, 0.0, blow && k == 25, [other])
+            f = n
+            if c.kind == FLAIR_MISS {
+                sum += 1
+                assert c.euro == 3
+            }
+        }
+        assert sum == want
+    }
+}
+
+test "a drift pays by its length when it is caught, not when it ends in a spin or a wall" {
+    for (end, want) in [(0.05f32, true), (1.6, false)] {
+        let f = Flair {}
+        let got = Credit {}
+        for k in 0..40u32 {
+            let slip = if k < 20 { 0.5f32 } else { end }
+            let (n, c) = flair_step(f, flair_body(0.0, 0.0, -12.0), slip, false, [])
+            f = n
+            if c.kind != 0 { got = c }
+        }
+        assert (got.kind == FLAIR_DRIFT) == want
+        if want { assert got.size == 24 && got.euro == 4 && f.drift == 0.0 }
+    }
+    let f = Flair { drift: 30.0, grace: 0.5 }
+    let (n, c) = flair_step(f, flair_body(0.0, 0.0, -12.0), 0.5, true, [])
+    assert n.drift == 0.0 && c.kind == 0
+}

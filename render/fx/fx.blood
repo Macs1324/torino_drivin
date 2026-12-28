@@ -1,0 +1,480 @@
+/// Weather, particles, people and damage on the renderer's side: what shaders/fx/fx.slang calls `Fx`, and its passes.
+namespace render
+
+// Slots 100 to 199 are this part's.
+const FX_CLOUD: u32 = 100
+const FX_NOISE: u32 = 103
+const FX_CLOUD_SHADOW: u32 = 104
+const FX_FOG: u32 = 105
+const FX_FOG_SUM: u32 = 107
+const FX_BLUR: u32 = 108
+const FX_TILES: u32 = 109
+const FX_LENS: u32 = 110
+const FX_LOCAL: u32 = 111
+const BUF_HILLS: u32 = 100
+const BUF_PARTICLES: u32 = 102
+
+const PARTICLES: u32 = 16384
+const MAX_SPAWNS: u64 = 64
+const MAX_SEGMENTS: u64 = 2048
+const MAX_BONES: u64 = 19968
+const MAX_ALL_DENTS: u64 = 1024
+const CLOUD_ROWS: u32 = 640
+/// The cloud dome is drawn 8 rows a frame. Below this row, where rays run long, half of their width a frame.
+const CLOUD_LOW_ROWS: u32 = 320
+const CLOUD_TURNS: u32 = 120
+const RINGS: u32 = 192
+const SPOKES: u32 = 2048
+const SECTORS: u32 = 64
+
+@derive(Copy)
+struct FxPipes { noise: u32, dome: u32, shadow: u32, scatter: u32, sum: u32, horizon: u32, step: u32, cards: u32, rain: u32, splash: u32, trails: u32, tiles: u32, blur: u32, dof: u32, local_meter: u32, local_smooth: u32 }
+
+struct Effects {
+    p: FxPipes
+    hills_at: u64 = 0
+    particles_at: u64 = 0
+    weights_at: u64 = 0
+    /// Nothing is drawn yet: noise, first clouds, empty particles.
+    fresh: bool = true
+    refill: bool = true
+    // Pictures of the clouds: shown a towards b, growing c.
+    a: u32 = 0
+    b: u32 = 0
+    c: u32 = 0
+    /// Turns of the growing picture done, of CLOUD_TURNS.
+    row: u32 = 0
+    /// Haze and fog that the tables of the air were made for.
+    air: f32 = 0.0
+    since: f32 = 0.0
+    drift: math.Vec3 = math.Vec3 {}
+    /// Where the clouds of the growing picture stand.
+    held: math.Vec3 = math.Vec3 {}
+    settle: u32 = 0
+    calm: u32 = 0
+    measured: u64 = 0
+    was_held: math.Vec3 = math.Vec3 {}
+    turn: u32 = 0
+    last_w: u32 = 0
+    last_h: u32 = 0
+    cover: f32 = -1.0
+    storm: f32 = 0.0
+    sun: math.Vec3 = math.Vec3 {}
+    head: u32 = 0
+    spawns: u32 = 0
+    segments: u32 = 0
+    drops: u32 = 0
+    blur: bool = false
+    coc: f32 = 0.0
+    prev_seconds: f32 = 0.0
+    /// Trees within a street's length of the eye, looked up now and then.
+    near_trees: Vec<math.Vec3> = []
+    sector: u32 = 0
+    sectors: u32 = 0
+    // Offsets in the ring.
+    bones: u64 = 0
+    dents: u64 = 0
+    trails: u64 = 0
+    spawn_at: u64 = 0
+    /// The newest point of each ribbon: its number and place in the scene's list.
+    end_id: [u32; 256] = [0; 256]
+    end_at: [u32; 256] = [0; 256]
+}
+
+fn effects(p: core.Pipelines) -> Effects fails { core.Failed } {
+    let pipes = FxPipes {
+        noise: p.slot("cloud_noise")?, dome: p.slot("cloud_dome")?, shadow: p.slot("cloud_shadow_map")?, scatter: p.slot("fog_scatter")?, sum: p.slot("fog_sum")?, horizon: p.slot("horizon")?
+        step: p.slot("particle_step")?, cards: p.slot("particles")?, rain: p.slot("rain")?, splash: p.slot("splash")?, trails: p.slot("trails")?, tiles: p.slot("blur_tiles")?, blur: p.slot("blur")?, dof: p.slot("dof")?, local_meter: p.slot("local_meter")?, local_smooth: p.slot("local_smooth")?
+    }
+    let near: Vec<math.Vec3> = Vec.with_capacity(64)
+    Effects { near_trees: near, p: pipes }
+}
+
+/// Images and buffers of a fixed size. `horizon` may be missing: then the land ends with the city.
+fn Effects.load(mut e: Effects, horizon: str, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+    let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
+    let half = gpuabi.FMT_RGBA16F
+    for i in 0..3u32 { core.make_image(FX_CLOUD + i, gpuabi.ImageDesc { format: half, width: 2560, height: CLOUD_ROWS, usage: both, flags: native.IMAGE_ASYNC }, "clouds")? }
+    core.make_image(FX_NOISE, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, width: 128, height: 128, depth: 128, usage: both, flags: native.IMAGE_ASYNC | native.IMAGE_VOLUME }, "noise")?
+    core.make_image(FX_CLOUD_SHADOW, gpuabi.ImageDesc { format: gpuabi.FMT_R16F, width: 256, height: 256, usage: both, flags: native.IMAGE_ASYNC }, "cloud shadow")?
+    for i in 0..3u32 { core.make_image(FX_FOG + i, gpuabi.ImageDesc { format: half, width: 160, height: 90, depth: 48, usage: both, flags: native.IMAGE_VOLUME }, "fog")? }
+    e.particles_at = core.make_buffer(BUF_PARTICLES, PARTICLES.to_u64() * 48, 0, "particles")?
+    if horizon == "" || !std.sys.Fs.exists(horizon)? { return }
+    let file = std.sys.Fs.read(horizon)?
+    let t = contract.pak.open(file, b"THOR", 1)?
+    let hills = t.section(file, 1, 8)?
+    let rings = t.section(file, 2, 4)?
+    if hills.len() != (RINGS * SPOKES * 8).to_u64() || rings.len() != (RINGS * 4).to_u64() { fail contract.pak.Bad { fault: .Range, kind: 1 } }
+    e.hills_at = core.make_buffer(BUF_HILLS, hills.len() + rings.len(), 0, "hills")?
+    let at: u64 = 0
+    while at < hills.len() {
+        let n = std.num.min(hills.len() - at, 1048576u64)
+        l.reserve(mut g, mut f, n)?
+        l.staging.push_bytes(hills[at..at + n])
+        l.to_buffer(BUF_HILLS, at, n)
+        at += n
+    }
+    l.reserve(mut g, mut f, rings.len())?
+    l.staging.push_bytes(rings)
+    l.to_buffer(BUF_HILLS, hills.len(), rings.len())
+}
+
+/// Images that follow the window.
+fn effects_resize(width: u32, height: u32, size: (u32, u32)) needs { native.Native } fails { core.Failed } {
+    let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
+    core.make_image(FX_BLUR, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width, height, usage: both }, "motion blur")?
+    core.make_image(FX_LENS, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: both }, "depth of field")?
+    for i in 0..2u32 { core.make_image(FX_LOCAL + i, gpuabi.ImageDesc { format: gpuabi.FMT_R16F, width: (width + 15) / 16, height: (height + 15) / 16, usage: both }, "local exposure")? }
+    core.make_image(FX_TILES, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: (width + 39) / 40, height: (height + 39) / 40, usage: both }, "motion tiles")?
+}
+
+fn unit_hash(n: u32) -> f32 {
+    let x = (n ^ n >> 16).to_u64() * 2146121005 & 0xffff_ffff
+    let y = (x ^ x >> 15) * 2221713035 & 0xffff_ffff
+    ((y ^ y >> 16) & 0xffff).to_f32() / 65536.0
+}
+
+fn ramp(a: f32, b: f32, x: f32) -> f32 { let t = std.num.min(std.num.max((x - a) / (b - a), 0.0f32), 1.0); t * t * (3.0 - 2.0 * t) }
+
+/// 0 in full leaf, 1 when the plane trees are brown.
+fn season(day: u16) -> f32 { let d = day.to_f32(); if d < 100.0 { 1.0 - ramp(70.0, 100.0, d) } else { ramp(262.0, 318.0, d) } }
+
+/// Metres above the sea where snow begins on the Alps.
+fn snow_line(day: u16) -> f32 {
+    let marks: [(f32, f32); 7] = [(0.0, 1050.0), (45.0, 1000.0), (105.0, 1800.0), (165.0, 2700.0), (235.0, 3050.0), (295.0, 2250.0), (366.0, 1050.0)]
+    let d = day.to_f32()
+    for i in 1..7u64 { if d <= marks[i].0 { let t = (d - marks[i - 1].0) / (marks[i].0 - marks[i - 1].0); return marks[i - 1].1 + (marks[i].1 - marks[i - 1].1) * t } }
+    1050.0
+}
+
+fn push_f(mut b: std.bytes.Bytes, x: f32) { b.push_u32_le(x.to_bits()) }
+
+/// Bones, dents, ribbons and new particles go into the ring before the frame's constants.
+fn Renderer.fx_lists(mut r: Renderer, s: contract.RenderScene) {
+    r.fx.bones = r.ring.len()
+    for i in 0..std.num.min(s.bones.len(), MAX_BONES) {
+        let m = s.bones[i]
+        for q in [[m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x], [m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y], [m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z]] { for x in q { push_f(mut r.ring, x) } }
+    }
+    align(mut r.ring)
+    r.fx.dents = r.ring.len()
+    for i in 0..std.num.min(s.dents.len(), MAX_ALL_DENTS) {
+        let d = s.dents[i]
+        push3(mut r.ring, d.pos)
+        push_f(mut r.ring, d.radius)
+        push3(mut r.ring, d.dir)
+        push_f(mut r.ring, d.depth)
+    }
+    align(mut r.ring)
+    r.fx.trails = r.ring.len()
+    r.fx.segments = 0
+    for i in 0..256u64 { r.fx.end_id[i] = 0; r.fx.end_at[i] = 0 }
+    for i in 0..s.trails.len() {
+        let p = s.trails[i]
+        let k = p.trail.to_u64() % 256
+        let (id, from) = (r.fx.end_id[k], r.fx.end_at[k])
+        r.fx.end_id[k] = p.trail
+        r.fx.end_at[k] = i.to_u32()
+        if id != p.trail || id == 0 || r.fx.segments.to_u64() >= MAX_SEGMENTS { continue }
+        let q = s.trails[from.to_u64()]
+        if q.pos.sub(s.cam.pose.pos).length_sq() > 14400.0 { continue }
+        for x in [q, p] {
+            push3(mut r.ring, x.pos)
+            push_f(mut r.ring, x.strength)
+            push3(mut r.ring, x.side)
+            r.ring.push_u32_le(x.trail)
+        }
+        r.fx.segments += 1
+    }
+    align(mut r.ring)
+    r.fx.spawn_at = r.ring.len()
+    r.fx.spawns = 0
+    for i in 0..s.emitters.len() { r.spawn(s.emitters[i], s.dt, i.to_u32()) }
+    r.fall_leaves(s)
+    align(mut r.ring)
+}
+
+fn Renderer.spawn(mut r: Renderer, e: contract.Emitter, dt: f32, k: u32) {
+    if r.fx.spawns.to_u64() >= MAX_SPAWNS || e.rate <= 0.0 { return }
+    // The fraction of a particle left over is one by chance.
+    let n = std.num.min((e.rate * dt + unit_hash(r.number * 977 + k * 131 + 5)).to_u32(), 512u32)
+    if n == 0 { return }
+    push3(mut r.ring, e.pos)
+    r.ring.push_u32_le(e.kind)
+    push3(mut r.ring, e.vel)
+    push_f(mut r.ring, e.size)
+    r.ring.push_u32_le(r.fx.head)
+    r.ring.push_u32_le(n)
+    r.fx.head = (r.fx.head + n) % PARTICLES
+    r.fx.spawns += 1
+}
+
+/// Leaves come down from the plane trees around the eye while the season lasts.
+fn Renderer.fall_leaves(mut r: Renderer, s: contract.RenderScene) {
+    let amount = season(s.time.day_of_year)
+    let day = s.time.day_of_year
+    if amount < 0.15 || day > 345 || day < 60 { return }
+    if r.number % 32 == 0 || r.fx.near_trees.is_empty() {
+        r.fx.near_trees.clear()
+        for t in r.geo.trees { if r.fx.near_trees.len() < 64 && t.sub(s.cam.pose.pos).length_sq() < 2500.0 { r.fx.near_trees.push(t) } }
+    }
+    let wind = s.weather.wind.length()
+    for i in 0..std.num.min(r.fx.near_trees.len(), 24u64) {
+        let k = (i + r.number.to_u64() * 7) % r.fx.near_trees.len()
+        let h = r.number * 64 + k.to_u32()
+        let from = r.fx.near_trees[k].add(math.Vec3.new(unit_hash(h) * 7.0 - 3.5, 4.0 + unit_hash(h + 7) * 6.0, unit_hash(h + 13) * 7.0 - 3.5))
+        r.spawn(contract.Emitter { kind: contract.EMIT_LEAF, pos: from, vel: math.Vec3.new(s.weather.wind.x * 0.5, -0.6, s.weather.wind.y * 0.5), rate: (0.8 + wind * 0.35) * amount, size: 0.075 }, s.dt, 100 + i.to_u32())
+    }
+}
+
+/// Moves the clouds and says what the passes have to do. Then the constants themselves, right behind FrameData.
+fn Renderer.fx_constants(mut r: Renderer, s: contract.RenderScene, base: u64, ahead: math.Vec3, fx: f32) {
+    let w = s.weather
+    let wind = math.Vec2.new(w.wind.x, w.wind.y)
+    // Air never stands quite still.
+    if wind.length() < 1.2 { wind = math.Vec2.new(1.1, 0.5) }
+    let storm = ramp(0.75, 1.0, w.rain)
+    // Clouds ride in faster air than the street has.
+    r.fx.drift = r.fx.drift.add(math.Vec3.new(wind.x * 2.2 + 3.0, 0.0, wind.y * 2.2 + 1.0).scale(s.dt))
+    let jumped = (w.cloud - r.fx.cover).abs() > 0.06 || (storm - r.fx.storm).abs() > 0.2 || s.time.sun_dir.sub(r.fx.sun).length() > 0.02
+    r.fx.since = std.num.min(r.fx.since + 1.0, 1000.0f32)
+    if r.fx.fresh || jumped {
+        r.fx.refill = true
+        r.fx.since = 0.0
+        r.fx.a = 0
+        r.fx.b = 0
+        r.fx.c = 0
+        r.fx.row = 0
+        r.fx.held = r.fx.drift
+        r.fx.was_held = r.fx.drift
+    } else {
+        if r.fx.refill { r.fx.c = 1; r.fx.turn += 1; r.fx.was_held = r.fx.held; r.fx.held = r.fx.drift }
+        r.fx.refill = false
+        if r.fx.row >= CLOUD_TURNS {
+            let free = if r.fx.a != r.fx.b { r.fx.a } else { 3 - r.fx.b - r.fx.c }
+            r.fx.a = r.fx.b
+            r.fx.b = r.fx.c
+            r.fx.c = free
+            r.fx.row = 0
+            r.fx.turn += 1
+            r.fx.was_held = r.fx.held
+            r.fx.held = r.fx.drift
+        }
+    }
+    r.fx.cover = w.cloud
+    r.fx.storm = storm
+    r.fx.sun = s.time.sun_dir
+    r.fx.drops = (std.num.min(w.rain, 1.0f32) * 15000.0).to_u32()
+    r.fx.blur = s.quality.motion_blur > 0.0 && s.cam.shutter > 0.0 && r.history
+    // The sectors of the horizon that the picture can show. A steep view needs all.
+    let flat = (ahead.x * ahead.x + ahead.z * ahead.z).sqrt()
+    let half = (1.0 / fx).atan() / std.num.max(flat, 0.2f32) + 0.12
+    r.fx.sectors = std.num.min((half * 2.0 / std.f32.TAU * SECTORS.to_f32()).ceil().to_u32() + 1, SECTORS)
+    let look = ahead.x.atan2(-ahead.z) - half
+    r.fx.sector = ((look / std.f32.TAU + 2.0) * SECTORS.to_f32()).floor().to_u32() % SECTORS
+
+    let at = r.ring.len()
+    for x in [base + r.fx.bones, r.fx.weights_at, base + r.fx.dents, base + r.fx.trails, base + r.fx.spawn_at, r.fx.particles_at, r.fx.hills_at, r.fx.hills_at + (RINGS * SPOKES * 8).to_u64()] { r.ring.push_u64_le(x) }
+    for x in [wind.x, wind.y, w.rain, w.fog, r.fx.held.x, r.fx.held.y, r.fx.held.z, if r.fx.refill { 0.0f32 } else { r.fx.row.to_f32() / CLOUD_TURNS.to_f32() }] { push_f(mut r.ring, x) }
+    for x in [r.fx.a, r.fx.b, r.fx.c, r.fx.row] { r.ring.push_u32_le(x) }
+    for x in [w.cloud, storm, season(s.time.day_of_year), snow_line(s.time.day_of_year), s.cam.shutter * s.quality.motion_blur] { push_f(mut r.ring, x) }
+    for x in [r.fx.spawns, r.fx.segments, r.fx.head] { r.ring.push_u32_le(x) }
+    for x in [w.haze_km, w.temperature, r.fx.prev_seconds] { push_f(mut r.ring, x) }
+    r.ring.push_u32_le(r.geo.mesh("wire") ?? 0xffff_ffff)
+    push3(mut r.ring, r.fx.held.sub(r.fx.was_held))
+    r.ring.push_u32_le(r.fx.turn % 64)
+    if r.fx.last_w == 0 { r.fx.last_w = r.size.0; r.fx.last_h = r.size.1 }
+    let k = r.look
+    for x in [r.fx.last_w, r.fx.last_h, r.geo.rooms2, r.geo.shops2, r.geo.rooms2_night, r.geo.shops2_night, levels_of(s.quality)] { r.ring.push_u32_le(x) }
+    r.fx.coc = blur_disc(s.cam)
+    for x in [k.lens.clamp(0.0, 1.0), k.sharpness.clamp(0.0, 1.0), if k.wet_lens { std.num.min(w.rain, 1.0f32) } else { 0.0 }, s.cam.focus_m, r.fx.coc] { push_f(mut r.ring, x) }
+    r.ring.push_u32_le(if k.grade < GRADES { k.grade.to_u32() } else { 0 })
+    for x in [k.strength.clamp(0.0, 1.0), r.fx.since, 0.0] { push_f(mut r.ring, x) }
+    r.fx.last_w = r.size.0
+    r.fx.last_h = r.size.1
+    r.fx.prev_seconds = s.seconds.to_f32()
+    assert r.ring.len() - at == 240
+    align(mut r.ring)
+}
+
+/// First row, first column and width of what turn `k` draws.
+fn cloud_part(k: u32) -> (u32, u32, u32) {
+    let low = CLOUD_LOW_ROWS / 8 * 2
+    if k < low { (k / 2 * 8, k % 2 * 1280, 1280) } else { ((k - low / 2) * 8, 0, 2560) }
+}
+
+test "the turns of the clouds cover the dome once" {
+    let area: u32 = 0
+    for k in 0..CLOUD_TURNS { let (row, from, wide) = cloud_part(k); assert row + 8 <= CLOUD_ROWS && from + wide <= 2560; area += wide * 8 }
+    let (last, _, _) = cloud_part(CLOUD_TURNS - 1)
+    assert area == 2560 * CLOUD_ROWS && last == CLOUD_ROWS - 8
+}
+
+/// First of the sky's passes: the noise, once.
+fn Renderer.make_noise(mut r: Renderer) {
+    if !r.fx.fresh { return }
+    r.g.image(FX_NOISE, WRITE)
+    r.g.dispatch(r.fx.p.noise, 0, [0, 0, 0, 0], 32, 32, 32)
+}
+
+/// After the tables of the air, before anything asks for light.
+fn Renderer.draw_clouds(mut r: Renderer) {
+    r.g.image(FX_NOISE, CS)
+    r.g.image(FX_CLOUD_SHADOW, WRITE)
+    r.g.dispatch(r.fx.p.shadow, 0, [if r.fx.refill { 0 } else { r.number % 8 * 32 }, 0, 0, 0], 32, if r.fx.refill { 32 } else { 4 }, 1)
+    r.g.image(FX_CLOUD_SHADOW, CS)
+    let c = FX_CLOUD + r.fx.c
+    r.g.image(c, WRITE)
+    if r.fx.refill {
+        // In strips, so that no single dispatch takes long.
+        for k in 0..CLOUD_ROWS / 64 { r.g.dispatch(r.fx.p.dome, 0, [k * 64, 1, 0, 0], 320, 8, 1) }
+    } else {
+        let (row, from, wide) = cloud_part(r.fx.row)
+        r.g.dispatch(r.fx.p.dome, 0, [row, 0, from, 0], wide / 8, 1, 1)
+        r.fx.row += 1
+    }
+    for i in [r.fx.a, r.fx.b] { r.g.image(FX_CLOUD + i, CS) }
+}
+
+fn Renderer.fog(mut r: Renderer) {
+    let now = FX_FOG + (r.number & 1)
+    let old = FX_FOG + 1 - (r.number & 1)
+    r.g.begin(SCOPE_FOG)
+    for i in [IMG_SHADOW, FX_NOISE, FX_CLOUD_SHADOW] { r.g.image(i, CS) }
+    if r.history { r.g.image(old, CS) }
+    r.g.buffer(BUF_SKY, READ)
+    r.g.buffer(BUF_EXPOSURE, READ)
+    r.g.image(now, WRITE)
+    r.g.dispatch(r.fx.p.scatter, 0, [now, old, 0, 0], 40, 23, 12)
+    r.g.image(now, CS)
+    r.g.image(FX_FOG_SUM, WRITE)
+    r.g.dispatch(r.fx.p.sum, 0, [now, 0, 0, 0], 20, 12, 1)
+    r.g.end()
+}
+
+/// Hills behind the lit city, then tyre marks on it. Before the glass.
+fn Renderer.horizon(mut r: Renderer) {
+    if r.fx.hills_at == 0 && r.fx.segments == 0 { return }
+    r.g.begin(SCOPE_HORIZON)
+    for i in [IMG_SKYVIEW, FX_CLOUD_SHADOW] { r.g.image(i, GFX) }
+    let lit = [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if r.fx.hills_at != 0 {
+        r.g.buffer(BUF_HILLS, READ)
+        r.g.raster_begin(gpuabi.PassTargets { color: lit, depth_slot: IMG_DEPTH, depth_load: gpuabi.LOAD_LOAD, width: r.size.0, height: r.size.1 })
+        r.g.draw(r.fx.p.horizon, 0, [r.fx.sector, 0, 0, 0], (RINGS - 1) * 32 * 6, r.fx.sectors, 0)
+        r.g.raster_end()
+    }
+    if r.fx.segments != 0 {
+        r.g.raster_begin(gpuabi.PassTargets { color: lit, depth_slot: IMG_DEPTH, depth_load: gpuabi.LOAD_LOAD, width: r.size.0, height: r.size.1, flags: native.TARGET_DEPTH_READ })
+        r.g.draw(r.fx.p.trails, 0, [0, 0, 0, 0], r.fx.segments * 6, 1, 0)
+        r.g.raster_end()
+    }
+    r.g.end()
+}
+
+fn Renderer.particles(mut r: Renderer) {
+    r.g.begin(SCOPE_PARTICLES)
+    r.g.image(IMG_DEPTH, CS)
+    r.g.buffer(BUF_PARTICLES, BOTH)
+    r.g.dispatch(r.fx.p.step, 0, [if r.fx.fresh { 1 } else { 0 }, 0, 0, 0], PARTICLES / 64, 1, 1)
+    r.g.buffer(BUF_PARTICLES, READ)
+    r.g.buffer(BUF_COVER, READ)
+    r.g.buffer(BUF_GRID, READ)
+    for i in [IMG_DEPTH, IMG_SHADOW, IMG_SKYVIEW, FX_NOISE, FX_CLOUD_SHADOW, FX_CLOUD + r.fx.a, FX_CLOUD + r.fx.b, IMG_GB0, IMG_GB1, IMG_GB2] { r.g.image(i, GFX) }
+    r.g.raster_begin(gpuabi.PassTargets { color: [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
+    r.g.draw(r.fx.p.cards, 0, [0, 0, 0, 0], PARTICLES * 6, 1, 0)
+    if r.fx.drops != 0 {
+        r.g.draw(r.fx.p.splash, 0, [0, 0, 0, 0], r.fx.drops / 2 * 6, 1, 0)
+        r.g.draw(r.fx.p.rain, 0, [0, 0, 0, 0], r.fx.drops * 6, 1, 0)
+    }
+    r.g.raster_end()
+    r.g.end()
+    r.fx.fresh = false
+}
+
+/// How bright each neighbourhood is, for `final`. After the exposure.
+fn Renderer.local_exposure(mut r: Renderer, from: u32) {
+    let (x, y) = (tiles((r.out.0 + 15) / 16, 8), tiles((r.out.1 + 15) / 16, 8))
+    r.g.image(from, CS)
+    r.g.buffer(BUF_EXPOSURE, READ)
+    r.g.image(FX_LOCAL, WRITE)
+    r.g.dispatch(r.fx.p.local_meter, 0, [from, 0, 0, 0], x, y, 1)
+    for (gap, a, b) in [(1u32, FX_LOCAL, FX_LOCAL + 1), (3, FX_LOCAL + 1, FX_LOCAL)] {
+        r.g.image(a, CS)
+        r.g.image(b, WRITE)
+        r.g.dispatch(r.fx.p.local_smooth, 0, [a, b, gap, 0], x, y, 1)
+    }
+}
+
+/// Returns the lit picture as the lens throws it.
+fn Renderer.focus(mut r: Renderer) -> u32 {
+    if r.fx.coc <= 0.0 { return IMG_LIT }
+    r.g.begin(SCOPE_BLUR)
+    for i in [IMG_LIT, IMG_DEPTH] { r.g.image(i, CS) }
+    r.g.image(FX_LENS, WRITE)
+    r.g.dispatch(r.fx.p.dof, 0, [FX_LENS, 0, 0, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1)
+    r.g.end()
+    FX_LENS
+}
+
+/// Returns the picture to go on with: `from` itself while nothing moves or blur is off.
+fn Renderer.motion_blur(mut r: Renderer, from: u32) -> u32 {
+    if !r.fx.blur { return from }
+    r.g.begin(SCOPE_BLUR)
+    r.g.image(from, CS)
+    r.g.image(FX_TILES, WRITE)
+    r.g.dispatch(r.fx.p.tiles, 0, [0, 0, 0, 0], tiles((r.out.0 + 39) / 40, 8), tiles((r.out.1 + 39) / 40, 8), 1)
+    r.g.image(FX_TILES, CS)
+    r.g.image(FX_BLUR, WRITE)
+    r.g.dispatch(r.fx.p.blur, 0, [from, 0, 0, 0], tiles(r.out.0, 8), tiles(r.out.1, 8), 1)
+    r.g.end()
+    FX_BLUR
+}
+
+/// The next share of the full render size, from the share now and the GPU's time for it. Too slow: at once down to what
+/// should fit. Fast for 30 pictures: up by a fiftieth, if the larger picture would still fit.
+fn next_share(share: f32, least: f32, gpu_ms: f32, target: f32, mut calm: u32) -> f32 {
+    if gpu_ms <= 0.0 { return share }
+    if gpu_ms > target {
+        calm = 0
+        // Two thirds of the time go with the pixels.
+        let want = share * (1.0 - 0.5 * std.num.min((gpu_ms - target) / (gpu_ms * 0.66), 0.6f32))
+        return std.num.max((want * 50.0).floor() / 50.0, least)
+    }
+    let more = std.num.min(share + 0.02, 1.0f32)
+    if share >= 1.0 || gpu_ms * (0.34 + 0.66 * more * more / (share * share)) > target * 0.96 { calm = 0; return share }
+    calm += 1
+    if calm < 30 { return share }
+    calm = 0
+    more
+}
+
+/// Changes the part of the render targets in use. Every pass takes its size from `FrameData.size`.
+fn Renderer.adapt(mut r: Renderer, s: contract.RenderScene) {
+    if !r.dynamic || r.full.0 == 0 { return }
+    // The newest number belongs to a picture two or three frames old: let a change show before the next one.
+    r.fx.settle = if r.fx.settle > 0 { r.fx.settle - 1 } else { 0 }
+    if r.fx.settle > 0 || r.stats.frame == r.fx.measured { return }
+    r.fx.measured = r.stats.frame
+    let next = next_share(r.share, std.num.min(std.num.max(s.quality.scale_min, 0.5f32), 1.0), r.stats.total, r.target_ms, mut r.fx.calm)
+    if next == r.share { return }
+    r.share = next
+    r.fx.settle = 4
+    r.size = (scaled(r.full.0, next), scaled(r.full.1, next))
+}
+
+test "the picture shrinks at once and grows slowly" {
+    let calm: u32 = 0
+    let s = next_share(1.0, 0.75, 16.0, 13.5, mut calm)
+    assert s < 0.95 && s >= 0.75
+    assert next_share(0.8, 0.75, 40.0, 13.5, mut calm) == 0.75
+    for _ in 0..29u32 { assert next_share(0.8, 0.75, 8.0, 13.5, mut calm) == 0.8 }
+    assert next_share(0.8, 0.75, 8.0, 13.5, mut calm) > 0.815
+    for _ in 0..90u32 { assert next_share(0.8, 0.75, 13.2, 13.5, mut calm) == 0.8 }
+}
+
+test "seasons and snow" {
+    assert season(180) == 0.0 && season(320) == 1.0 && season(290) > 0.3 && season(290) < 0.7 && season(20) == 1.0
+    assert snow_line(20) < 1100.0 && snow_line(235) == 3050.0 && snow_line(366) == 1050.0
+    for i in 0..1000u32 { let x = unit_hash(i); assert x >= 0.0 && x < 1.0 }
+}

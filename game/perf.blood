@@ -1,0 +1,156 @@
+/// Frame timing, collected between `perf start` and `perf stop` (docs/ARCHITECTURE.md 9.4).
+namespace game
+
+@derive(Copy)
+struct Sample { tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 10], s: render.Stats }
+
+/// The parts of a picture's CPU time, then what the ticks among them were spent on.
+pub const PARTS: [str; 10] = ["sim", "scene", "front", "sound", "record", "sim_traffic", "sim_cars", "sim_contacts", "sim_rules", "sim_views"]
+
+pub struct Perf {
+    pub running: bool = false
+    priv samples: Vec<Sample> = []
+    priv last: u64 = 0
+}
+
+/// Room for `frames`, so that measuring does not allocate.
+pub fn Perf.start(mut p: Perf, frames: u64) {
+    p.running = true
+    p.samples = Vec.with_capacity(frames)
+    p.last = 0
+}
+
+/// Once a frame. GPU numbers are those of the newest finished frame, so each frame is counted once.
+pub fn Perf.add(mut p: Perf, tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 10], s: render.Stats) {
+    if !p.running || s.frame == p.last || p.samples.len() == p.samples.cap() { return }
+    if p.last != 0 { p.samples.push(Sample { tick, cpu, interval, latency, scale, parts, s }) }
+    p.last = s.frame
+}
+
+fn ascending(mut v: Vec<f32>) { v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } } }
+
+/// Adds an item to a comma-separated list.
+fn item(mut list: str, x: str) {
+    if list != "" { list.push(",") }
+    list.push(x)
+}
+
+fn ms(x: f32) -> str { std.text.fmt_f32_fixed(x, 3) }
+
+/// avg, p50, p95, p99 and max of unsorted numbers.
+pub fn spread(xs: Vec<f32>) -> str {
+    if xs.is_empty() { return "{}" }
+    let v = xs.clone()
+    ascending(mut v)
+    let sum: f64 = 0.0
+    for x in v { sum += x.to_f64() }
+    "{\"avg\":${ms((sum / v.len().to_f64()).to_f32())},\"p50\":${ms(rank(v, 50))},\"p95\":${ms(rank(v, 95))},\"p99\":${ms(rank(v, 99))},\"max\":${ms(v[v.len() - 1])}}"
+}
+
+fn rank(v: Vec<f32>, q: u64) -> f32 { v[std.num.min(v.len() * q / 100, v.len() - 1)] }
+
+pub struct Report { pub frames: str, pub summary: str, pub gpu_avg: f32, pub passed: bool }
+
+/// Limits of tests/gates.json. Milliseconds; 0 stands for no limit.
+@derive(Copy)
+pub struct Gates { pub gpu_p99: f32 = 16.6, pub cpu_avg: f32 = 5.0, pub cpu_p99: f32 = 8.0, pub interval_p99: f32 = 0.0, pub latency_p50: f32 = 0.0, pub missed_share: f32 = 1.0, pub pass_over: f32 = 1.2, pub frames: f32 = 0.0 }
+
+pub fn read_gates(text: str) -> Gates fails { Bad } {
+    let v = std.json.Value.parse(text) catch { _ => fail Bad { why: "gates.json is not JSON" } }
+    let g = Gates {}
+    g.gpu_p99 = script_real(v, "gpu_p99_ms") ?? g.gpu_p99
+    g.cpu_avg = script_real(v, "cpu_avg_ms") ?? g.cpu_avg
+    g.cpu_p99 = script_real(v, "cpu_p99_ms") ?? g.cpu_p99
+    g.interval_p99 = script_real(v, "interval_p99_ms") ?? g.interval_p99
+    g.latency_p50 = script_real(v, "latency_p50_ms") ?? g.latency_p50
+    g.missed_share = script_real(v, "missed_share") ?? g.missed_share
+    g.pass_over = script_real(v, "pass_over") ?? g.pass_over
+    g.frames = script_real(v, "min_frames") ?? g.frames
+    g
+}
+
+/// What the report says beside the samples.
+pub struct Setting { pub route: str = "", pub gpu: str = "", pub build: str = "dev", pub vram_mb: u64 = 0, pub ram_mb: u64 = 0, pub underruns: u64 = 0 }
+
+fn sorted(xs: Vec<f32>) -> Vec<f32> {
+    let v = xs.clone()
+    ascending(mut v)
+    v
+}
+
+fn over(mut failed: str, name: str, xs: Vec<f32>, q: u64, most: f32) { if most > 0.0 && !xs.is_empty() && rank(sorted(xs), q) > most { item(mut failed, "\"$name\"") } }
+
+fn mean(xs: Vec<f32>) -> f32 {
+    if xs.is_empty() { return 0.0 }
+    let sum: f64 = 0.0
+    for x in xs { sum += x.to_f64() }
+    (sum / xs.len().to_f64()).to_f32()
+}
+
+pub fn Perf.stop(mut p: Perf, g: Gates, t: Setting) -> Report {
+    p.running = false
+    let lines = std.bytes.Bytes.new()
+    let passes = ""
+    let failed = ""
+    let missed: u32 = 0
+    for q in p.samples {
+        let parts = ""
+        let cpu = ""
+        let late: u32 = if q.interval > 25.0 { 1 } else { 0 }
+        missed += late
+        for i in 1..render.SCOPES.len() { if q.s.gpu[i] > 0.0 { item(mut parts, "\"${render.SCOPES[i].name}\":${ms(q.s.gpu[i])}") } }
+        for i in 0..PARTS.len() { item(mut cpu, "\"${PARTS[i]}\":${ms(q.parts[i])}") }
+        let v = q.s.by_view
+        lines.push_str("{\"frame\":${q.s.frame},\"tick\":${q.tick},\"gpu_ms\":${ms(q.s.total)},\"cpu_ms\":${ms(q.cpu)},\"interval_ms\":${ms(q.interval)},\"latency_ms\":${if q.latency > 0.0 { ms(q.latency) } else { "null" }},\"scale\":${ms(q.scale)},\"gpu\":{$parts},\"cpu\":{$cpu},\"meshlets\":[${v[0]},${v[1]},${v[2]},${v[3]},${v[4]},${v[5]}],\"tris\":${q.s.triangles},\"vram_mb\":${t.vram_mb},\"missed\":$late}\n")
+    }
+    for i in 2..render.SCOPES.len() {
+        let xs = [q.s.gpu[i] for q in p.samples]
+        let avg = mean(xs)
+        let n = render.SCOPES[i].name.clone()
+        let budget = render.SCOPES[i].budget
+        item(mut passes, "\"$n\":{\"avg\":${ms(avg)},\"p99\":${if xs.is_empty() { "0" } else { p99(xs) }},\"budget\":${ms(budget)}}")
+        if budget > 0.0 && avg > budget * g.pass_over { item(mut failed, "\"$n\"") }
+    }
+    let parts = ""
+    for i in 0..PARTS.len() { item(mut parts, "\"${PARTS[i]}\":${spread([q.parts[i] for q in p.samples])}") }
+    let n = p.samples.len()
+    let gpu = [q.s.total for q in p.samples]
+    let cpu = [q.cpu for q in p.samples]
+    let gaps = [q.interval for q in p.samples]
+    let late = [q.latency for q in p.samples if q.latency > 0.0]
+    over(mut failed, "gpu_ms", gpu, 99, g.gpu_p99)
+    over(mut failed, "cpu_ms", cpu, 99, g.cpu_p99)
+    over(mut failed, "interval_ms", gaps, 99, g.interval_p99)
+    over(mut failed, "latency_ms", late, 50, g.latency_p50)
+    if g.cpu_avg > 0.0 && mean(cpu) > g.cpu_avg { item(mut failed, "\"cpu_avg\"") }
+    if missed.to_f32() > g.missed_share * n.to_f32() { item(mut failed, "\"missed\"") }
+    // The 99th percentile of a handful of pictures says nothing.
+    if n.to_f32() < g.frames { item(mut failed, "\"frames\"") }
+    let summary = "{\"build\":\"${t.build}\",\"route\":\"${t.route}\",\"gpu\":\"${t.gpu}\",\"frames\":$n,\"gpu_ms\":${spread(gpu)},\n\"cpu_ms\":${spread(cpu)},\"interval_ms\":${spread(gaps)},\"latency_ms\":${spread(late)},\n\"cpu_parts\":{$parts},\n\"passes\":{$passes},\n\"missed_presents\":$missed,\"pipelines_created\":0,\"ram_mb\":${t.ram_mb},\"vram_mb\":${t.vram_mb},\"audio_underruns\":${t.underruns},\"gate\":\"${if failed == "" { "pass" } else { "fail" }}\",\"failed\":[$failed]}\n"
+    Report { frames: std.text.from_utf8_lossy(lines.view_of()), summary, gpu_avg: mean(gpu), passed: failed == "" }
+}
+
+fn p99(xs: Vec<f32>) -> str {
+    let v = xs.clone()
+    ascending(mut v)
+    ms(rank(v, 99))
+}
+
+test "percentiles" {
+    let s = spread([i.to_f32() for i in 0..100u32])
+    assert s == "{\"avg\":49.500,\"p50\":50.000,\"p95\":95.000,\"p99\":99.000,\"max\":99.000}"
+}
+
+test "each finished frame counts once and the report is JSON" {
+    let p = Perf {}
+    p.start(100)
+    for i in 1..21u64 { for _ in 0..2u32 { p.add(i.to_u32(), 1.0, 16.6, 0.0, 1.0, [0.1; 10], render.Stats { frame: i, total: 5.0 }) } }
+    let r = p.stop(Gates {}, Setting { route: "test", gpu: "none" })
+    let v = std.json.Value.parse(r.summary)?
+    let .Some(n) = v.get_view("frames") else { assert false; return }
+    assert n.as_u64() == .Some(19) && r.passed
+    p.start(100)
+    for i in 1..21u64 { p.add(i.to_u32(), 1.0, 16.6, 0.0, 1.0, [0.1; 10], render.Stats { frame: i, total: 5.0 }) }
+    assert !p.stop(Gates { frames: 300.0 }, Setting {}).passed
+    for line in r.frames.split("\n") { if line != "" { std.json.Value.parse(line)? } }
+}

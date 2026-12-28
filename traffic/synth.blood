@@ -1,0 +1,183 @@
+/// A made-up grid town for tests and for running the game before the real lane graph is cooked:
+/// avenues every third street, signals on them, give-way junctions elsewhere, one tram loop in
+/// mixed traffic, parking, pavements and crossings.
+namespace traffic
+
+const BOX: f32 = 12.0
+const LINE: f32 = 18.0
+const ZEBRA: f32 = 15.5
+
+@derive(Copy)
+pub struct Town {
+    pub nx: u32 = 6
+    pub nz: u32 = 6
+    pub block: f32 = 120.0
+    pub trams: bool = true
+    pub signals: bool = true
+}
+
+/// Lanes of one direction of one street, outer lane last.
+@derive(Copy)
+struct Carriage { lanes: [u32; 2], n: u32, tram: u32 }
+
+const NO_CARRIAGE: Carriage = Carriage { lanes: [NONE; 2], n: 0, tram: NONE }
+
+// Directions: 0 east, 1 south, 2 west, 3 north. Turning right adds one.
+priv fn heading(d: u32) -> math.Vec3 {
+    match d { 0 => math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, 1 => math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, 2 => math.Vec3 { x: -1.0, y: 0.0, z: 0.0 }, _ => math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+}
+
+priv fn right_of(d: math.Vec3) -> math.Vec3 { math.Vec3 { x: -d.z, y: 0.0, z: d.x } }
+
+priv fn wide(i: u32) -> bool { i % 3 == 1 }
+
+priv fn kerb(avenue: bool) -> f32 { if avenue { 9.0 } else { 5.5 } }
+
+pub fn town(c: Town) -> Net {
+    let b = NetBuilder {}
+    let nodes = (c.nx * c.nz).to_u64()
+    // Carriages leaving each node, by direction.
+    let out: Vec<Carriage> = Vec.filled(nodes * 4, NO_CARRIAGE)
+    for z in 0..c.nz { for x in 0..c.nx { for d in 0..4u32 {
+        let .Some(_) = beyond(c, x, z, d) else { continue }
+        let avenue = wide(if d % 2 == 0 { z } else { x })
+        let h = heading(d)
+        let r = right_of(h)
+        let from = math.Vec3 { x: x.to_f32() * c.block, y: 0.0, z: z.to_f32() * c.block }
+        let k = Carriage { n: if avenue { 2 } else { 1 }, ..NO_CARRIAGE }
+        for i in 0..k.n {
+            let side = 1.75 + 3.5 * i.to_f32()
+            let a = from.add(h.scale(LINE)).add(r.scale(side))
+            let e = from.add(h.scale(c.block - LINE)).add(r.scale(side))
+            k.lanes[i.to_u64()] = b.lane(Lane { width: 3.5, speed: if avenue { 13.9 } else { 9.7 } }, [a, e])
+        }
+        if k.n == 2 { b.beside(k.lanes[0], k.lanes[1]) }
+        let outer = k.lanes[(k.n - 1).to_u64()]
+        let s: f32 = 14.0
+        while s < c.block - 2.0 * LINE - 14.0 {
+            b.slot(outer, s, 2.35, (s * 7.0 + (x * 5 + z * 3 + d).to_f32() * 11.0) % 10.0 < 6.0)
+            s += 6.2
+        }
+        if c.trams && on_loop(c, x, z, d) {
+            let side = 1.75 + 3.5 * (k.n - 1).to_f32()
+            k.tram = b.lane(Lane { kind: LANE_TRAM, width: 3.0, speed: 11.0 }, [from.add(h.scale(LINE)).add(r.scale(side)), from.add(h.scale(c.block - LINE)).add(r.scale(side))])
+            if d % 2 == 0 { b.stop(k.tram, 60.0) }
+        }
+        out[((z * c.nx + x) * 4 + d).to_u64()] = k
+    } } }
+    for z in 0..c.nz { for x in 0..c.nx { junction(mut b, c, out, x, z) } }
+    pavements(mut b, c)
+    if c.trams {
+        let loop_lanes: Vec<u32> = []
+        let x: u32 = 1
+        let z: u32 = 1
+        let d: u32 = 0
+        loop {
+            let here = out[((z * c.nx + x) * 4 + d).to_u64()].tram
+            loop_lanes.push(here)
+            let .Some(n) = beyond(c, x, z, d) else { break }
+            x = n.0
+            z = n.1
+            let turn = if on_loop(c, x, z, d) { d } else { (d + 1) % 4 }
+            loop_lanes.push(b.tram_link(here, out[((z * c.nx + x) * 4 + turn).to_u64()].tram))
+            d = turn
+            if x == 1 && z == 1 { break }
+        }
+        b.line(13, loop_lanes)
+    }
+    b.finish()
+}
+
+/// The link that joins two tram lanes.
+priv fn NetBuilder.tram_link(b: NetBuilder, from: u32, to: u32) -> u32 {
+    for j in b.joins { if j.from == from { for k in b.joins { if k.from == j.to && k.to == to { return j.to } } } }
+    NONE
+}
+
+priv fn beyond(c: Town, x: u32, z: u32, d: u32) -> Option<(u32, u32)> {
+    match d {
+        0 => if x + 1 < c.nx { .Some((x + 1, z)) } else { .None }
+        1 => if z + 1 < c.nz { .Some((x, z + 1)) } else { .None }
+        2 => if x > 0 { .Some((x - 1, z)) } else { .None }
+        _ => if z > 0 { .Some((x, z - 1)) } else { .None }
+    }
+}
+
+/// The tram runs clockwise around the rectangle from node (1, 1) to node (nx - 2, nz - 2).
+priv fn on_loop(c: Town, x: u32, z: u32, d: u32) -> bool {
+    let x1 = c.nx - 2
+    let z1 = c.nz - 2
+    match d {
+        0 => z == 1 && x >= 1 && x < x1
+        1 => x == x1 && z >= 1 && z < z1
+        2 => z == z1 && x > 1 && x <= x1
+        _ => x == 1 && z > 1 && z <= z1
+    }
+}
+
+priv fn junction(mut b: NetBuilder, c: Town, out: Vec<Carriage>, x: u32, z: u32) {
+    let j = z * c.nx + x
+    let lit = c.signals && (wide(x) || wide(z)) && x > 0 && z > 0 && x + 1 < c.nx && z + 1 < c.nz
+    let first: u32 = NONE
+    if lit {
+        // Groups: east-west, north-south, pedestrians, trams.
+        first = b.signal(j, SignalPlan { time: if c.trams { Timing.tram(2) } else { Timing { ped: true, ..Timing {} } }, groups: 4, green: [1, 2, 0, 0, 0, 0, 8, 4] })
+    }
+    for d in 0..4u32 {
+        // Coming in heading `d`, from the node behind.
+        let .Some(back) = beyond(c, x, z, (d + 2) % 4) else { continue }
+        let from = out[((back.1 * c.nx + back.0) * 4 + d).to_u64()]
+        let rank: u8 = if d % 2 == 0 || lit { 4 } else { 0 }
+        for turn in 0..4u32 {
+            if turn == 2 { continue }
+            let to = out[(j * 4 + (d + turn) % 4).to_u64()]
+            if to.n == 0 { continue }
+            let group = if lit { first + d % 2 } else { NONE }
+            let spec = Lane { junction: j, group, prio: rank + (if turn == 0 { 2u8 } else { if turn == 1 { 1u8 } else { 0u8 } }) }
+            if turn == 1 { b.link(from.lanes[(from.n - 1).to_u64()], to.lanes[(to.n - 1).to_u64()], spec) }
+            if turn == 3 { b.link(from.lanes[0], to.lanes[0], spec) }
+            if turn == 0 { for i in 0..from.n { if i < to.n { b.link(from.lanes[i.to_u64()], to.lanes[i.to_u64()], spec) } } }
+            if from.tram != NONE && to.tram != NONE {
+                b.link(from.tram, to.tram, Lane { kind: LANE_TRAM, junction: j, group: if lit { first + 3 } else { NONE }, prio: 9 })
+            }
+        }
+    }
+}
+
+/// Pavements on both sides of every street, corners, and a crossing over every arm.
+priv fn pavements(mut b: NetBuilder, c: Town) {
+    // Foot of the crossing over arm `d` of each node, right side then left side when looking out.
+    let feet: Vec<[u32; 2]> = Vec.filled((c.nx * c.nz * 4).to_u64(), [NONE; 2])
+    for z in 0..c.nz { for x in 0..c.nx { for d in 0..4u32 {
+        let .Some(_) = beyond(c, x, z, d) else { continue }
+        let h = heading(d)
+        let r = right_of(h)
+        let half = kerb(wide(if d % 2 == 0 { z } else { x })) + 1.5
+        let o = math.Vec3 { x: x.to_f32() * c.block, y: 0.15, z: z.to_f32() * c.block }.add(h.scale(ZEBRA))
+        let j = z * c.nx + x
+        let group: u32 = NONE
+        for s in b.net.signals { if s.junction == j { group = s.first + 2 } }
+        b.lane(Lane { kind: LANE_FOOT, flags: LANE_LINK, width: 3.0, junction: j, group }, [o.add(r.scale(half)), o.sub(r.scale(half))])
+        for k in 0..2u64 {
+            let side = r.scale(if k == 0 { half } else { -half })
+            feet[(j * 4 + d).to_u64()][k] = b.lane(Lane { kind: LANE_FOOT, width: 2.4 }, [o.add(side), o.add(side).add(h.scale((c.block - 2.0 * ZEBRA) * 0.5))])
+        }
+    } } }
+    // Join whatever foot lanes share an end, and bridge the corners.
+    for z in 0..c.nz { for x in 0..c.nx { for d in 0..4u32 {
+        let j = z * c.nx + x
+        let a = feet[(j * 4 + d).to_u64()][0]
+        let e = feet[(j * 4 + (d + 1) % 4).to_u64()][1]
+        if a == NONE || e == NONE { continue }
+        b.lane(Lane { kind: LANE_FOOT, width: 2.4 }, [b.net.at(a, 0.0).pos, b.net.at(e, 0.0).pos])
+    } } }
+    let ends: Vec<(u32, math.Vec3)> = []
+    for i in 0..b.net.lanes.len().to_u32() {
+        let l = b.net.lanes[i.to_u64()]
+        if l.kind != LANE_FOOT { continue }
+        for p in [b.net.at(i, 0.0).pos, b.net.at(i, l.len).pos] {
+            for q in ends { if q.0 != i && flat(q.1, p) < 0.2 { b.join(q.0, i) } }
+            ends.push((i, p))
+        }
+    }
+}

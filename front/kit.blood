@@ -1,0 +1,340 @@
+/// The pieces every screen is made of: button symbols, bars, lists, sliders and tabs.
+namespace front
+
+/// Animated values that outlive a frame. Drawing moves them towards what it needs.
+@derive(Copy)
+pub struct Motion {
+    pub dt: f32 = 0.0
+    pub now: f32 = 0.0
+    /// Reduce motion: everything arrives at once.
+    pub still: bool = false
+    /// The outgoing screen is being drawn: springs stay as they are.
+    priv leaving: bool = false
+    priv entered: f32 = 1.0
+    priv fresh: bool = true
+    priv focus: Spring = Spring {}
+    priv size: Spring = Spring {}
+    priv scroll: Spring = Spring {}
+    priv tab_x: Spring = Spring {}
+    priv tab_w: Spring = Spring {}
+    priv modal: f32 = 0.0
+    priv modal_x: Spring = Spring {}
+    // The ground behind the menus.
+    priv frost: f32 = 0.0
+    priv side: f32 = 0.0
+    priv dark: f32 = 1.0
+    // The driving display.
+    priv shown: [f32; 10] = [0.0; 10]
+    priv speed: f32 = 0.0
+    priv speed_at: f32 = 0.0
+    priv revs: f32 = 0.0
+    priv zoom: Spring = Spring { x: 180.0 }
+    priv idle: f32 = 0.0
+    priv sweep: Spring = Spring {}
+}
+
+/// Move `x` towards `target`, or jump when motion is reduced.
+pub fn Motion.near(m: Motion, mut x: f32, target: f32, half_life: f32) { x += (target - x) * (if m.still { 1.0 } else { decay(m.dt, half_life) }) }
+
+pub fn Motion.pull(m: Motion, mut x: Spring, target: f32) {
+    if m.leaving { return }
+    if m.fresh || m.still { x = Spring { x: target } } else { x.to(target, 0.035, m.dt) }
+}
+
+/// The width `symbol` will use.
+pub fn Pen.symbol_width(mut p: Pen, dev: u8, code: u16, size: f32) -> f32 {
+    if dev == DEV_PAD { return if code == PAD_LB || code == PAD_RB || code == PAD_LT || code == PAD_RT { size * 1.32 } else { size } }
+    let b = p.take_buf()
+    push_key(p.pack, p.lang, mut b, code)
+    let w = std.f32.max(p.wide_raw(Face { font: FONT_LABEL, size: size * 0.62 / p.ts }, b) + size * 0.5, size)
+    p.buf = move b
+    w
+}
+
+/// Draw the symbol of a pad input or key, centred on `y`. Returns its width.
+pub fn Pen.symbol(mut p: Pen, dev: u8, code: u16, x: f32, y: f32, size: f32, rgba: u32) -> f32 {
+    let r = size * 0.5
+    let f = Face { font: FONT_LABEL, size: size * 0.62 / p.ts }
+    if dev == DEV_KEYS {
+        let b = p.take_buf()
+        push_key(p.pack, p.lang, mut b, code)
+        let w = std.f32.max(p.wide_raw(f, b) + size * 0.5, size)
+        p.round_path(Rect { x: x + 1.0, y: y - r + 1.0, w: w - 2.0, h: size - 2.0 }, 4.0)
+        p.stroke(rgba, 2.0, true)
+        let _ = p.raw(b, x + w * 0.5, y + p.cap(f) * 0.5, f, rgba, CENTRE)
+        p.buf = move b
+        return w
+    }
+    match code {
+        PAD_SOUTH | PAD_EAST | PAD_WEST | PAD_NORTH => {
+            p.ring(x + r, y, r - 1.0, rgba, 2.0)
+            let _ = p.raw([b"ABXY"[code.to_u64()]], x + r, y + p.cap(f) * 0.5, f, rgba, CENTRE)
+            size
+        }
+        PAD_MENU => {
+            p.ring(x + r, y, r - 1.0, rgba, 2.0)
+            for i in 0..3u8 { p.rect(x + r - size * 0.19, y - size * 0.14 + size * 0.12 * i.to_f32(), size * 0.38, 2.0, rgba) }
+            size
+        }
+        PAD_VIEW => {
+            p.ring(x + r, y, r - 1.0, rgba, 2.0)
+            p.round_path(Rect { x: x + r - size * 0.2, y: y - size * 0.15, w: size * 0.26, h: size * 0.2 }, 1.0)
+            p.stroke(rgba, 2.0, true)
+            p.round_rect(Rect { x: x + r - size * 0.06, y: y - size * 0.03, w: size * 0.28, h: size * 0.22 }, 1.0, rgba)
+            size
+        }
+        PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT => {
+            // A cross with one arm filled.
+            let a = size * 0.16
+            let l = r - 1.0
+            let c = x + r
+            p.start()
+            for q in [(-a, -l), (a, -l), (a, -a), (l, -a), (l, a), (a, a), (a, l), (-a, l), (-a, a), (-l, a), (-l, -a), (-a, -a)] { p.point(c + q.0, y + q.1) }
+            p.stroke(rgba, 2.0, true)
+            let d = match code {
+                PAD_UP => Rect { x: c - a, y: y - l, w: a * 2.0, h: l - a }
+                PAD_DOWN => Rect { x: c - a, y: y + a, w: a * 2.0, h: l - a }
+                PAD_LEFT => Rect { x: c - l, y: y - a, w: l - a, h: a * 2.0 }
+                _ => Rect { x: c + a, y: y - a, w: l - a, h: a * 2.0 }
+            }
+            p.rect(d.x, d.y, d.w, d.h, rgba)
+            size
+        }
+        STICK_LEFT | STICK_RIGHT | STICK_UP | STICK_DOWN | PAD_LS | PAD_RS => {
+            p.ring(x + r, y, r - 1.0, rgba, 2.0)
+            let g = Face { size: size * 0.46 / p.ts, ..f }
+            let _ = p.raw(if code == PAD_RS { b"RS" } else { b"LS" }, x + r, y + p.cap(g) * 0.5, g, rgba, CENTRE)
+            if code == STICK_LEFT || code == STICK_RIGHT {
+                let s: f32 = if code == STICK_LEFT { -1.0 } else { 1.0 }
+                let tip = x + r + s * (r + size * 0.26)
+                p.start()
+                p.point(tip - s * size * 0.12, y - size * 0.14)
+                p.point(tip, y)
+                p.point(tip - s * size * 0.12, y + size * 0.14)
+                p.stroke(rgba, 2.0, false)
+            }
+            size
+        }
+        UNBOUND => {
+            p.rect(x + size * 0.2, y - 1.0, size * 0.6, 2.0, fade(rgba, 0.5))
+            size
+        }
+        _ => {
+            // Shoulders are flat, triggers are rounded at the top.
+            let w = size * 1.32
+            let round: f32 = if code == PAD_LT || code == PAD_RT { size * 0.3 } else { 4.0 }
+            p.round_path(Rect { x: x + 1.0, y: y - r + 3.0, w: w - 2.0, h: size - 6.0 }, round)
+            p.stroke(rgba, 2.0, true)
+            let g = Face { size: size * 0.5 / p.ts, ..f }
+            let word = match code {
+                PAD_LB => b"LB"
+                PAD_RB => b"RB"
+                PAD_LT => b"LT"
+                _ => b"RT"
+            }
+            let _ = p.raw(word, x + w * 0.5, y + p.cap(g) * 0.5, g, rgba, CENTRE)
+            w
+        }
+    }
+}
+
+/// One entry of the bottom bar.
+@derive(Copy)
+priv struct Help { pad: u16, key: u16, text: u16 }
+
+const K_ENTER: u16 = 40
+const K_BACK: u16 = 41
+const K_R: u16 = 21
+const K_F: u16 = 9
+const K_Q: u16 = 20
+const K_E: u16 = 8
+
+priv fn help_width(mut p: Pen, dev: u8, h: Help) -> f32 {
+    p.wide(T_LABEL, h.text) + p.symbol_width(dev, if dev == DEV_KEYS { h.key } else { h.pad }, 34.0 * p.ts) + 52.0
+}
+
+/// The height of the bottom bar with these entries: it takes a second line rather than losing one.
+priv fn bar_height(mut p: Pen, dev: u8, list: [Help]) -> f32 {
+    let rows: f32 = 1.0
+    let x: f32 = 0.0
+    for h in list {
+        let w = help_width(mut p, dev, h)
+        if x + w > p.w - MARGIN * 2.0 + 40.0 && x > 0.0 {
+            rows += 1.0
+            x = 0.0
+        }
+        x += w
+    }
+    rows * 46.0 * p.ts + 34.0
+}
+
+priv fn bottom_bar(mut p: Pen, dev: u8, list: [Help]) {
+    let step = 46.0 * p.ts
+    let size = 34.0 * p.ts
+    let top = p.h - bar_height(mut p, dev, list)
+    let x = MARGIN
+    let y = top + step * 0.5
+    for h in list {
+        let w = help_width(mut p, dev, h)
+        if x + w > p.w - MARGIN + 40.0 && x > MARGIN {
+            x = MARGIN
+            y += step
+        }
+        let g = p.symbol(dev, if dev == DEV_KEYS { h.key } else { h.pad }, x, y, size, CALCE)
+        let _ = p.text(h.text, x + g + 12.0, y + p.cap(T_LABEL) * 0.5, T_LABEL, PIETRA, LEFT)
+        x += g + 12.0 + p.wide(T_LABEL, h.text) + 40.0
+    }
+}
+
+/// A vertical list of single lines with the sliding double rule. `labels` of 0 are skipped.
+priv fn menu(mut p: Pen, mut m: Motion, s: UiState, k: Know, labels: [u16], x: f32, y: f32, step: f32) -> f32 {
+    let at = y
+    let focus = s.item()
+    let drop = p.cap(T_BODY) * 0.5
+    for i in 0..labels.len() {
+        let on = is_enabled(s, k, i.to_u8())
+        // The two mission entries of the pause list come and go.
+        if !on && s.flow.screen is .Pause && (i == 1 || i == 2) { continue }
+        let mine = i.to_u8() == focus
+        if mine { m.pull(mut m.focus, at) }
+        let c = if !on { fade(PIETRA, 0.38) } else { if mine { CALCE } else { PIETRA } }
+        let _ = p.text(labels[i], x + 34.0, at + drop, T_BODY, c, LEFT)
+        p.hit(Rect { x, y: at - step * 0.5, w: std.f32.max(p.wide(T_BODY, labels[i]) + 60.0, 380.0), h: step }, i.to_u8(), PART_BODY)
+        at += step
+    }
+    let h = step * 0.62
+    let ry = if m.leaving { y } else { m.focus.x }
+    if !m.leaving { p.double_rule(x, ry - h * 0.5, h, p.pal.accent) }
+    at
+}
+
+/// Tabs with a sliding underline. Too many for the width: the row scrolls so the open one is whole.
+priv fn tabs(mut p: Pen, mut m: Motion, names: [u16], open: u8, area: Rect) {
+    let total: f32 = -36.0
+    let at: f32 = 0.0
+    for i in 0..names.len() {
+        if i.to_u8() == open { at = total + 36.0 }
+        total += p.wide(T_LABEL, names[i]) + 36.0
+    }
+    let w = p.wide(T_LABEL, names[open.to_u64()])
+    let shift = std.f32.max(std.f32.min(at + w * 0.5 - area.w * 0.5, total - area.w), 0.0)
+    m.pull(mut m.tab_x, area.x + at - shift)
+    m.pull(mut m.tab_w, w)
+    let old = p.clip_to(Rect { x: area.x - 6.0, w: area.w + 12.0, ..area })
+    let x = area.x - shift
+    let base = area.y + area.h * 0.5 + p.cap(T_LABEL) * 0.5
+    for i in 0..names.len() {
+        let n = p.text(names[i], x, base, T_LABEL, if i.to_u8() == open { CALCE } else { PIETRA }, LEFT)
+        if x + n > area.x && x < area.right() { p.hit(Rect { x: x - 18.0, y: area.y, w: n + 36.0, h: area.h }, i.to_u8(), PART_TAB) }
+        x += n + 36.0
+    }
+    p.rect(area.x - 6.0, area.bottom() - 1.0, area.w + 12.0, 1.0, fade(PIETRA, 0.3))
+    if !m.leaving { p.rect(m.tab_x.x, area.bottom() - 3.0, m.tab_w.x, 3.0, p.pal.accent) }
+    p.unclip(old)
+}
+
+/// " %" in Italian, "%" in English.
+priv fn push_percent(mut b: std.bytes.Bytes, lang: u8) { b.push_str(if lang == LANG_IT { " %" } else { "%" }) }
+
+/// A straight scale from 0 to 1 with a filled part and an upright mark.
+priv fn slider(mut p: Pen, x: f32, y: f32, w: f32, t: f32, zero: f32, c: u32) {
+    p.rect(x, y - 1.0, w, 2.0, fade(PIETRA, 0.35))
+    let a = std.f32.min(t, zero)
+    let b = std.f32.max(t, zero)
+    p.rect(x + w * a, y - 1.0, w * (b - a), 3.0, c)
+    p.rect(x + w * t - 1.5, y - 8.0, 3.0, 16.0, c)
+}
+
+/// The small arrows on both sides of a value.
+priv fn chevron(mut p: Pen, x: f32, y: f32, size: f32, right: bool, c: u32) {
+    let d: f32 = if right { 1.0 } else { -1.0 }
+    p.start()
+    p.point(x - d * size * 0.3, y - size * 0.55)
+    p.point(x + d * size * 0.3, y)
+    p.point(x - d * size * 0.3, y + size * 0.55)
+    p.stroke(c, 2.0, false)
+}
+
+/// A button with a thin outline; the chosen one is filled with the accent.
+priv fn button(mut p: Pen, r: Rect, text: u16, on: bool, item: u8) {
+    if on { p.round_rect(r, 2.0, p.pal.accent) } else {
+        p.round_path(Rect { x: r.x + 0.5, y: r.y + 0.5, w: r.w - 1.0, h: r.h - 1.0 }, 2.0)
+        p.stroke(fade(PIETRA, 0.55), 1.5, true)
+    }
+    let _ = p.fit(text, r.x + r.w * 0.5, r.y + r.h * 0.5 + p.cap(T_BODY) * 0.5, r.w - 32.0, T_BODY, if on { NOTTE } else { CALCE }, CENTRE)
+    p.hit(r, item, PART_BODY)
+}
+
+priv fn button_width(p: Pen, text: u16) -> f32 { p.wide(T_BODY, text) + 72.0 }
+
+/// A row of buttons from `x`; they go below each other when there is no room. Returns the bottom.
+priv fn buttons(mut p: Pen, x: f32, y: f32, room: f32, names: [u16], focus: u8) -> f32 {
+    let h = 30.0 + 34.0 * p.ts
+    let sum: f32 = 0.0
+    let most: f32 = 0.0
+    for n in names {
+        sum += button_width(p, n) + 20.0
+        most = std.f32.max(most, button_width(p, n))
+    }
+    let row = sum - 20.0 <= room
+    let ax = x
+    let ay = y
+    for i in 0..names.len() {
+        let w = if row { button_width(p, names[i]) } else { std.f32.min(most, room) }
+        button(mut p, Rect { x: ax, y: ay, w, h }, names[i], i.to_u8() == focus, i.to_u8())
+        if row { ax += w + 20.0 } else { ay += h + 14.0 }
+    }
+    if row { y + h } else { ay - 14.0 }
+}
+
+/// A label over a value, for facts in columns. `value` is in the pen's scratch buffer.
+priv fn fact(mut p: Pen, label: u16, value: [u8], x: f32, y: f32, f: Face) -> f32 {
+    let _ = p.text(label, x, y, T_LABEL, PIETRA, LEFT)
+    let base = y + p.lead(T_LABEL) * 0.35 + p.lead(f) * 0.85
+    let _ = p.raw(value, x, base, f, CALCE, LEFT)
+    base
+}
+
+/// Money with its unit.
+priv fn push_money(mut b: std.bytes.Bytes, n: u32, lang: u8) {
+    if lang == LANG_EN { b.push_str("€") }
+    push_grouped(mut b, n, lang)
+    if lang == LANG_IT { b.push_str(" €") }
+}
+
+/// The three medal bays. `lit` may be between two whole numbers while they light up.
+priv fn medal_bays(mut p: Pen, x: f32, y: f32, w: f32, lit: f32) {
+    let gap = w * 0.22
+    for i in 0..3u8 {
+        let r = Rect { x: x + (w + gap) * i.to_f32(), y, w, h: w * 1.75 }
+        let t = (lit - i.to_f32()).clamp(0.0, 1.0)
+        p.bay_path(r)
+        if t > 0.0 { p.fill(fade(p.pal.accent, t)) }
+        if t < 1.0 {
+            p.bay_path(Rect { x: r.x + 1.0, y: r.y + 1.0, w: r.w - 2.0, h: r.h - 2.0 })
+            p.stroke(fade(PIETRA, 0.5 * (1.0 - t)), 2.0, true)
+        }
+    }
+}
+
+priv fn wordmark_width(p: Pen, k: f32) -> f32 {
+    let f = Face { size: T_WORDMARK.size * k / grow(p, T_WORDMARK), ..T_WORDMARK }
+    p.cap(f) / 1.75 * 2.0 + 32.0 * k + p.wide(f, S_APP_TITLE)
+}
+
+/// "TORINO" with its line below. Returns the bottom.
+priv fn wordmark(mut p: Pen, x: f32, y: f32, k: f32) -> f32 {
+    let f = Face { size: T_WORDMARK.size * k / grow(p, T_WORDMARK), ..T_WORDMARK }
+    let cap = p.cap(f)
+    // The sign: two bays side by side, like the arcades of the great squares.
+    let bw = cap / 1.75
+    for i in 0..2u8 {
+        p.bay_path(Rect { x: x + (bw + 7.0 * k) * i.to_f32(), y: y - cap, w: bw, h: cap })
+        p.stroke(p.pal.accent, 4.0 * k, false)
+    }
+    let tx = x + bw * 2.0 + 32.0 * k
+    let _ = p.text(S_APP_TITLE, tx, y, f, CALCE, LEFT)
+    let g = Face { font: FONT_LABEL, size: 26.0 * k / p.ts, track: 0.06 }
+    let _ = p.text(S_APP_SUBTITLE, tx + 3.0, y + 46.0 * k, g, PIETRA, LEFT)
+    y + 46.0 * k
+}

@@ -1,0 +1,154 @@
+namespace game
+
+/// The real city, or `None` where the data is not built.
+fn test_city() -> Option<(world.World, traffic.Net, Vec<CarShape>)> needs { std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad } {
+    let dir = "data/cooked"
+    if !std.sys.Fs.exists("$dir/torino.world")? || !std.sys.Fs.exists("$dir/actors.geo")? { return .None }
+    let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let net = traffic.city(w)
+    let shapes = car_shapes(std.sys.Fs.read("$dir/actors.geo")?)?
+    .Some((move w, move net, move shapes))
+}
+
+test "the same inputs give the same city" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let hashes: [u64; 2] = [0; 2]
+    for run in 0..2u64 {
+        let s = Sim.new(w, net, shapes, Start { cars: 60, people: 60, trams: 4 })
+        let v = contract.SimView {}
+        let from = std.sys.Clock.now()
+        let most: [u64; 5] = [0; 5]
+        for t in 0..1200u32 {
+            let i = contract.TickInput { throttle: if t < 600 { 40000 } else { 0 }, brake: if t > 900 { 30000 } else { 0 }, steer: if t % 400 > 380 { 6000 } else { 0 }, buttons: contract.BTN_KEYS }
+            if t == 700 { i = contract.TickInput { cmd: contract.CMD_WEATHER, a: 2, b: 1, ..i } }
+            s.step(w, net, i, { => std.sys.Clock.now() })
+            for k in 0..5u64 { most[k] += s.spent[k] }
+            s.publish(net, mut v)
+        }
+        let c = s.cars[0]
+
+        std.sys.Stdio.eprintln("1200 ticks in ${(std.sys.Clock.now() - from) / 1_000_000} ms, car at ${c.position().x} ${c.position().y} ${c.position().z}, ${c.speed()} m/s, ${s.metres} m driven, ${v.vehicles.len()} cars, ${v.people.len()} people, ${v.trams.len()} tram parts, ${s.parked.len()} parked, microseconds a tick ${most[0] / 1_200_000} traffic ${most[1] / 1_200_000} cars ${most[2] / 1_200_000} contacts ${most[3] / 1_200_000} rules")
+        assert s.metres > 20.0
+        hashes[run] = s.fingerprint()
+    }
+    assert hashes[0] == hashes[1]
+} }
+
+/// The autopilot on `route` from `at` (or its first point) for at most `ticks`. Says what the worst wait was and what the car took.
+fn driven(at: Option<math.Vec3>, heading: f32, heat: i32, night: bool, ticks: u32, talk: bool) -> Option<(Autopilot, f32, f32)> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, contract.pak.Bad, Bad } {
+    let .Some((w, net, shapes)) = test_city()? else { return .None }
+    let s = Sim.new(w, net, shapes, Start {})
+    let v = contract.SimView {}
+    let p = Autopilot { route: read_route(std.sys.Fs.read_text("tests/routes/hero.json")?)? }
+    let from = p.start(w) ?? fail Bad { why: "no lane at the start" }
+    let (pos, dir) = if at is .Some(q) { (q, heading) } else { from }
+    s.step(w, net, teleport(pos.x, pos.z, dir * 57.29578), { => 0u64 })
+    if night {
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_TIME, a: 1_290_000 }, { => 0u64 })
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_WEATHER, a: 2, b: 1 }, { => 0u64 })
+    }
+    if heat > 0 { s.step(w, net, contract.TickInput { cmd: CMD_HEAT, a: heat }, { => 0u64 }) }
+    s.publish(net, mut v)
+    assert p.engage(w, v.player.pose.pos, v.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)))
+    let hurt: f32 = 0.0
+    for t in 0..ticks {
+        let i = p.drive(v, net, s.traffic.colours, s.params, s.assist)
+        s.step(w, net, i, { => 0u64 })
+        s.publish(net, mut v)
+        let now = s.hurt()
+        for e in s.events { if talk && (e.kind == contract.EVT_IMPACT) && e.power > 1500.0 { std.sys.Stdio.eprintln("tick $t: hit of ${e.power} J at ${e.pos.x} ${e.pos.y} ${e.pos.z}, car ${v.player.pose.pos.x} ${v.player.pose.pos.z} ${s.cars[0].speed()} m/s, why ${p.why}") } }
+        hurt = std.f32.max(hurt, now)
+        if talk && t % 240 == 0 { std.sys.Stdio.eprintln("tick $t: ${v.player.pose.pos.x} ${v.player.pose.pos.z} heading ${s.cars[0].heading() * 57.3} ${s.cars[0].speed()} m/s off ${p.off} why ${p.why} gas ${i.throttle} stuck ${p.stuck}, ${s.others.len()} others") }
+        if talk && p.stuck > 3.0 && t % 200 == 0 {
+            let me = v.player.pose.pos
+            let d = v.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+            std.sys.Stdio.eprintln("  stuck ${p.stuck} aside ${p.aside} lat ${p.lat} back ${p.back} brake ${i.brake} gas ${i.throttle}")
+            for o in v.trams { if flat_gap(o.pose.pos, me) < 20.0 { std.sys.Stdio.eprintln("    tram ${o.id} ahead ${o.pose.pos.sub(me).dot(d)} v ${o.vel.length()}") } }
+            for o in v.vehicles { if flat_gap(o.pose.pos, me) < 14.0 {
+                let to = o.pose.pos.sub(me)
+                let e = o.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+                std.sys.Stdio.eprintln("    car ${o.id} model ${o.model} ahead ${to.dot(d)} right ${to.z * d.x - to.x * d.z} turned ${(e.x.atan2(-e.z) - d.x.atan2(-d.z)) * 57.3} v ${o.vel.length()} half ${s.params[o.model.to_u64()].hull.x}")
+            } }
+        }
+        if p.done { break }
+    }
+    .Some((move p, hurt, s.metres))
+}
+
+/// Ticks of the long drives: the first bends and most of Via Po, or everything with WHOLE=1 and a long --timeout.
+fn far_enough() -> u32 needs { std.sys.Env } { if std.sys.Env.var("WHOLE").is_some() { 36000 } else { 9000 } }
+
+test "the autopilot drives the hero route" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
+    let ticks = far_enough()
+    let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, false, ticks, false)? else { return }
+    std.sys.Stdio.eprintln("hero: $metres m, longest wait ${p.worst} s, damage $hurt")
+    assert p.done || ticks == 9000 && metres > 400.0
+    assert p.worst < 25.0 && hurt < 0.05
+} }
+
+test "rain at night does not lock the autopilot in" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
+    let ticks = far_enough()
+    let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, true, ticks, false)? else { return }
+    std.sys.Stdio.eprintln("night: $metres m, longest wait ${p.worst} s, damage $hurt")
+    assert p.done || ticks == 9000 && metres > 300.0
+    assert p.worst < 25.0 && hurt < 0.05
+} }
+
+test "a player who stands in Via Po is boxed in by four police cars and never hit" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for seed in 1..3u64 {
+        let s = Sim.new(w, net, shapes, Start { seed })
+        s.step(w, net, teleport(470.0, 420.2, 133.5), { => 0u64 })
+        s.step(w, net, contract.TickInput { cmd: CMD_HEAT, a: 5 }, { => 0u64 })
+        let busted: u32 = 0
+        let hits: u32 = 0
+        for t in 0..120 * 100u32 {
+            s.step(w, net, contract.TickInput { buttons: contract.BTN_HANDBRAKE }, { => 0u64 })
+            for e in s.events { if e.kind == contract.EVT_IMPACT && e.id == PLAYER_ID && e.power > 100.0 {
+                hits += 1
+                std.sys.Stdio.eprintln("seed $seed tick $t: ${e.power} J by ${e.other}")
+            } }
+            if s.rules.pursuit.phase is .Busted {
+                busted = t
+                break
+            }
+        }
+        std.sys.Stdio.eprintln("seed $seed: caught after ${busted / 120} s, $hits hits, heat ${s.rules.pursuit.heat}")
+        assert busted > 0 && hits == 0
+    }
+} }
+
+test "a chase leaves the autopilot on its way" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+    // From the middle of Via Po: the points behind the car are done.
+    let .Some((p, hurt, metres)) = driven(.Some(math.Vec3.new(470.0, 0.0, 420.2)), 2.33, 3, false, 4800, false)? else { return }
+    assert metres > 250.0 && p.off < 4.0 && hurt < 0.3
+} }
+
+test "a recorded drive replays with the same hashes, twice" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let tape = Trep { on: true }
+    let s = Sim.new(w, net, shapes, Start { seed: 7, cars: 60, people: 60, trams: 4 })
+    tape.begin(Start { seed: 7, cars: 60, people: 60, trams: 4 })
+    for t in 0..2400u32 {
+        // Gas, bends, a gear held down, a change of weather and car, a jump and the police.
+        let i = contract.TickInput { throttle: if t % 700 < 450 { 50000 } else { 0 }, brake: if t % 700 > 600 { 40000 } else { 0 }, steer: ((t % 240).to_i32() * 90 - 10800).to_i16(), buttons: contract.BTN_KEYS }
+        if t == 300 { i = contract.TickInput { cmd: contract.CMD_WEATHER, a: 2, b: 1, ..i } }
+        if t == 700 { i = contract.TickInput { cmd: contract.CMD_CAR, a: 2, b: 3, ..i } }
+        if t == 1000 { i = teleport(407.2, 361.0, 133.0) }
+        if t == 1100 { i = contract.TickInput { cmd: CMD_HEAT, a: 4, ..i } }
+        tape.keep(i)
+        s.step(w, net, i, { => 0u64 })
+        tape.mark(s)
+    }
+    assert tape.hashes.len() == 20
+    let bytes = tape.write()
+    for _k in 0..2u32 {
+        let r = Trep.read(bytes)?
+        let again = Sim.new(w, net, shapes, Start { save: copy_save(r.start.save), ..r.start })
+        while r.next() is .Some(i) {
+            again.step(w, net, i, { => 0u64 })
+            r.mark(again)
+        }
+        assert r.broke.is_none() && r.checked == 20 && again.fingerprint() == s.fingerprint()
+    }
+} }

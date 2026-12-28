@@ -1,0 +1,55 @@
+/// Packs the clips of `clips.tsv`, already cut and converted to 48 kHz float WAV, into `sound.pak`.
+namespace soundlab
+
+priv const LOOP_JOIN: u64 = 48000
+
+/// The end of a loop fades into its beginning with equal power, so the join is inaudible.
+priv fn join(mut x: Vec<f32>, channels: u64) {
+    let frames = x.len() / channels
+    let n = if frames / 4 < LOOP_JOIN { frames / 4 } else { LOOP_JOIN }
+    let keep = frames - n
+    for i in 0..n {
+        let t = i.to_f32() / n.to_f32() * 1.5707963
+        for c in 0..channels {
+            let a = x[i * channels + c]
+            let b = x[(keep + i) * channels + c]
+            x[i * channels + c] = a * std.f32.sin(t) + b * std.f32.cos(t)
+        }
+    }
+    x.truncate(keep * channels)
+}
+
+priv fn peak(x: [f32]) -> f32 {
+    let p: f32 = 0.000001
+    for v in x { p = std.f32.max(p, v.abs()) }
+    p
+}
+
+/// `rows` is the text of `clips.tsv`; `dir` holds `<name>.wav`.
+pub fn pack(rows: str, dir: str, out: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, audio.Error, std.Malformed } {
+    let w = sound.BankWriter.new()
+    for line in rows.lines() {
+        let f = line.split("\t")
+        if f.len() < 7 || f[0] == "name" { continue }
+        let .Some(id) = sound.clip_id(f[0]) else { fail std.Malformed { at: 0 } }
+        let channels: u64 = if f[4] == "1" { 1 } else { 2 }
+        let wav = audio.decode_wav(std.sys.Fs.read("$dir/${f[0]}.wav")?)?
+        let x: Vec<f32> = []
+        for i in 0..wav.samples.len() / 2 {
+            x.push(wav.samples[i * 2])
+            if channels == 2 { x.push(wav.samples[i * 2 + 1]) }
+        }
+        let looped = f[1] == "loop"
+        if looped { join(mut x, channels) }
+        let lufs = audio.measure_lufs(wav.samples, 48000).integrated_lufs
+        let scale = 0.89 / peak(x)
+        let gain = if f[1] == "shot" { 0.5 / 0.89 } else { audio.db_to_lin(-23.0 - lufs) / scale }
+        let s: Vec<i16> = Vec.with_capacity(x.len())
+        for v in x { s.push((v * scale * 32767.0).to_i16()) }
+        w.add(id, channels, s, gain, looped || f[0] == "menu")
+        std.sys.Stdio.write_out("${f[0]}\t${x.len() / channels}\tlufs ${audio.fmt_fixed(lufs, 1)}\tgain ${audio.fmt_fixed(gain, 3)}\n")?
+    }
+    let file = sound.BankWriter.finish(move w)
+    std.sys.Fs.write(out, file)?
+    std.sys.Stdio.write_out("$out ${file.len()} bytes\n")?
+}

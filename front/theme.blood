@@ -1,0 +1,114 @@
+/// Colours, type styles and motion constants of "Sotto i portici". Canvas: 1080 units high.
+namespace front
+
+/// sRGB with red in the low byte, as `UiVertex.rgba` wants it.
+priv fn hex(rgb: u32) -> u32 { 0xFF00_0000 | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | (rgb >> 16) }
+
+pub const NOTTE: u32 = hex(0x0E1318)
+pub const GHISA: u32 = hex(0x1C242B)
+pub const CALCE: u32 = hex(0xF3EFE6)
+pub const PIETRA: u32 = hex(0xC9C3B6)
+pub const MOLASSA: u32 = hex(0xE3A93C)
+pub const TORET: u32 = hex(0x1F6B4F)
+pub const TORET_LIGHT: u32 = hex(0x5DBB93)
+pub const MATTONE: u32 = hex(0xEE8A70)
+pub const PO: u32 = hex(0x7FB2C9)
+pub const BLACK: u32 = 0xFF00_0000
+
+pub const T_NUMERAL: Face = Face { font: FONT_NUMERAL, size: 84.0, tabular: true }
+pub const T_TITLE: Face = Face { font: FONT_TITLE, size: 56.0 }
+pub const T_CARD: Face = Face { font: FONT_CARD, size: 34.0 }
+pub const T_BODY: Face = Face { font: FONT_BODY, size: 26.0 }
+pub const T_LABEL: Face = Face { font: FONT_LABEL, size: 22.0 }
+pub const T_SUBTITLE: Face = Face { font: FONT_SUBTITLE, size: 32.0 }
+pub const T_WORDMARK: Face = Face { font: FONT_WORDMARK, size: 72.0, track: 0.12 }
+
+pub const MARGIN: f32 = 64.0
+/// Seconds.
+pub const FOCUS_TIME: f32 = 0.16
+pub const PANEL_TIME: f32 = 0.22
+pub const SCREEN_TIME: f32 = 0.32
+
+/// The colours that carry meaning, swapped as a set for colour vision.
+@derive(Copy)
+pub struct Palette { pub accent: u32, pub good: u32, pub bad: u32, pub info: u32 }
+
+pub fn palette(choice: i16) -> Palette {
+    match choice {
+        1 => Palette { accent: hex(0xF0C24B), good: hex(0x6FB7F2), bad: hex(0xF2A65E), info: hex(0xB9C6D8) }
+        2 => Palette { accent: hex(0xF2C230), good: hex(0x77B8FF), bad: hex(0xFF9A6B), info: hex(0xC7CBE6) }
+        3 => Palette { accent: hex(0xF4B5A0), good: hex(0x58C6B4), bad: hex(0xFF7F86), info: hex(0xA7D3D0) }
+        _ => Palette { accent: MOLASSA, good: TORET_LIGHT, bad: MATTONE, info: PO }
+    }
+}
+
+/// `c` with its alpha multiplied by `a`.
+pub fn fade(c: u32, a: f32) -> u32 {
+    let k = ((c >> 24).to_f32() * a.clamp(0.0, 1.0) + 0.5).to_u32()
+    (c & 0x00FF_FFFF) | (k << 24)
+}
+
+pub fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let k = t.clamp(0.0, 1.0)
+    let out: u32 = 0
+    for i in 0..4u32 {
+        let x = ((a >> (i * 8)) & 255).to_f32()
+        let y = ((b >> (i * 8)) & 255).to_f32()
+        out = out | ((x + (y - x) * k + 0.5).to_u32() << (i * 8))
+    }
+    out
+}
+
+/// WCAG relative luminance of an sRGB colour, alpha ignored.
+pub fn luminance(c: u32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..3u32 {
+        let v = ((c >> (i * 8)) & 255).to_f32() / 255.0
+        let l = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) }
+        sum += l * [0.2126f32, 0.7152, 0.0722][i.to_u64()]
+    }
+    sum
+}
+
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let x = luminance(a)
+    let y = luminance(b)
+    (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05)
+}
+
+/// The curve of every interface movement: cubic-bezier(0.2, 0, 0, 1).
+pub fn ease(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0)
+    // Solve bezier x(s) = x for s, then answer y(s). x(s) = 0.6 s (1-s)^2 + s^3 rises steadily.
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0..14u32 {
+        let s = (lo + hi) * 0.5
+        let v = 0.6 * s * (1.0 - s) * (1.0 - s) + s * s * s
+        if v < x { lo = s } else { hi = s }
+    }
+    let s = (lo + hi) * 0.5
+    s * s * (3.0 - 2.0 * s)
+}
+
+/// The share of the way to go after `dt`, for exponential decay with `half_life`. Both in seconds.
+pub fn decay(dt: f32, half_life: f32) -> f32 { if half_life <= 0.0 { 1.0 } else { 1.0 - (-dt * 0.693_147_2 / half_life).exp() } }
+
+/// A critically damped spring. It never overshoots from rest.
+@derive(Copy)
+pub struct Spring { pub x: f32 = 0.0, pub v: f32 = 0.0 }
+
+pub fn Spring.to(mut s: Spring, target: f32, half_life: f32, dt: f32) {
+    if half_life <= 0.0 {
+        s.x = target
+        s.v = 0.0
+        return
+    }
+    // 1.678 half-lives of the exponential part bring a critically damped spring half way.
+    let w = 1.678_35 / half_life
+    let e = (-w * dt).exp()
+    let d = s.x - target
+    let k = s.v + w * d
+    s.x = target + (d + k * dt) * e
+    s.v = (s.v - w * k * dt) * e
+}

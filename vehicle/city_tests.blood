@@ -1,0 +1,44 @@
+namespace vehicle.tests
+
+/// A flat map whose first `rows` rows of cells are also paved 0.12 m higher, with a wall across it.
+priv fn platform_map(rows: u32, wall_z: f32) -> world.World {
+    let m = world.Map.flat(10.0, 12, 12)
+    for r in 0..rows {
+        for c in 0..12u32 {
+            let n = m.verts.len().to_u32()
+            let x = world.MIN_X + 8.0 * c.to_f32()
+            let z = world.MIN_Z + 8.0 * r.to_f32()
+            for k in 0..4u32 { m.verts.push(math.Vec3 { x: x + 8.0 * (k / 2).to_f32(), y: 10.12, z: z + 8.0 * (k % 2).to_f32() }) }
+            m.tris.push(world.Tri { a: n, b: n + 1, c: n + 2, surface: contract.SURF_SLAB })
+            m.tris.push(world.Tri { a: n + 2, b: n + 1, c: n + 3, surface: contract.SURF_SLAB })
+        }
+    }
+    m.add_wall(world.Wall { ax: world.MIN_X + 1.0, az: wall_z, bx: world.MIN_X + 95.0, bz: wall_z, y0: 9.0, y1: 14.0 })
+    m.index()
+    world.World.of(move m)
+}
+
+test "on the real map: weight, a kerb, a wall" {
+    let x = world.MIN_X + 48.0
+    let w = platform_map(6, world.MIN_Z + 20.0)
+    for m in 0..4u16 {
+        let p = vehicle.car_params(m)
+        let cars: Vec<vehicle.Car> = [vehicle.Car { model: m }]
+        vehicle.place(mut cars[0], p, w, x, world.MIN_Z + 70.0, 11.0, 0.0, 8.0)
+        let s = vehicle.Scratch.new()
+        let ev: Vec<contract.SimEvent> = []
+        let high: f32 = 0.0
+        for i in 0..900u32 {
+            let ctl = vehicle.Controls { throttle: std.f32.clamp((8.0 - cars[0].speed()) * 0.5, 0.0, 1.0) }
+            vehicle.step(mut cars[0], p, w, ctl, vehicle.Road {})
+            vehicle.contacts(mut s, mut cars, params(), [], w, i, mut ev)
+            high = std.f32.max(high, cars[0].position().y - 10.0 - p.cg)
+        }
+        let at = cars[0].position()
+        // It climbed the kerb, stands on the slabs and did not pass the wall.
+        assert std.f32.abs(at.y - 10.12 - p.cg) < 0.03
+        assert high < 0.3
+        assert at.z > world.MIN_Z + 20.0 + p.hull.x + p.middle() - 0.1 && at.z < world.MIN_Z + 20.0 + p.hull.x + p.middle() + 0.5
+        assert cars[0].wheels[0].surface == contract.SURF_SLAB
+    }
+}

@@ -1,0 +1,185 @@
+/// The end of the chain: slow levelling towards -24 LUFS, then a true-peak limiter.
+namespace sound
+
+pub const TARGET_LUFS: f32 = -24.0
+/// Limiter ceiling, a little under the promised -1 dBTP.
+priv const CEILING: f32 = 0.8610
+priv const AHEAD: u64 = 64
+
+/// Dynamic range presets, `MixState.dynamic_range`: 0 Cinema, 1 Casa, 2 Notte.
+/// `pull` is the share of the distance to the target that levelling removes.
+@derive(Copy)
+priv struct RangeSpec { pull: f32, up: f32, down: f32, squash: f32, bass_db: f32 }
+priv const RANGES: [RangeSpec; 3] = [
+    RangeSpec { pull: 0.15, up: 3.0, down: 5.0, squash: 0.0, bass_db: 0.0 },
+    RangeSpec { pull: 0.50, up: 7.0, down: 10.0, squash: 0.25, bass_db: 0.0 },
+    RangeSpec { pull: 0.80, up: 12.0, down: 16.0, squash: 0.6, bass_db: -4.0 },
+]
+
+/// The two weighting filters of BS.1770 at 48 kHz.
+@derive(Copy)
+priv struct Weigh { a1: f64 = 0.0, a2: f64 = 0.0, b1: f64 = 0.0, b2: f64 = 0.0 }
+
+@inline
+pub fn Weigh.step(mut w: Weigh, x: f32) -> f64 {
+    let v = x.to_f64()
+    let s = v + 1.69065929318241 * w.a1 - 0.73248077421585 * w.a2
+    let y = 1.53512485958697 * s - 2.69169618940638 * w.a1 + 1.19839281085285 * w.a2
+    w.a2 = w.a1
+    w.a1 = s
+    let t = y + 1.99004745483398 * w.b1 - 0.99007225036621 * w.b2
+    let z = t - 2.0 * w.b1 + w.b2
+    w.b2 = w.b1
+    w.b1 = t
+    z
+}
+
+pub struct Master {
+    wl: Weigh
+    wr: Weigh
+    slow: f64
+    quick: f64
+    gain_db: f32
+    gain: Ramp
+    bass_l: Lp
+    bass_r: Lp
+    ring: Vec<f32>
+    need: Vec<f32>
+    held: Vec<f32>
+    head: u64
+    low: f32
+    low_at: u64
+    env: f32
+    fir: [[f32; 12]; 3]
+    /// Lowest limiter gain of the last block, for meters.
+    pub limited: f32
+}
+
+pub fn Master.new() -> Master {
+    let m = Master {
+        wl: Weigh {}, wr: Weigh {}, slow: 0.004, quick: 0.004, gain_db: 0.0, gain: Ramp { v: 1.0 }, bass_l: Lp { a: pole(120.0) }, bass_r: Lp { a: pole(120.0) }
+        ring: zeros(512), need: Vec.filled(256, 1.0), held: Vec.filled(256, 1.0), head: 256, low: 1.0, low_at: 256, env: 1.0, fir: [[0.0; 12]; 3], limited: 1.0
+    }
+    // Values a quarter, half and three quarters of the way between samples: a windowed sinc.
+    for p in 0..3u64 {
+        let sum: f32 = 0.0
+        for k in 0..12u64 {
+            let x = k.to_f32() - 5.0 - (p + 1).to_f32() * 0.25
+            let w = 0.5 + 0.5 * std.f32.cos(3.1415927 * x / 6.5)
+            let v = std.f32.sin(3.1415927 * x) / (3.1415927 * x) * w
+            m.fir[p][k] = v
+            sum += v
+        }
+        for k in 0..12u64 { m.fir[p][k] = m.fir[p][k] / sum }
+    }
+    m
+}
+
+/// Loudness of the last seconds before levelling, in LUFS.
+pub fn Master.loudness(m: Master) -> f32 { -0.691 + 4.3429448 * std.f32.ln((m.slow + 1.0e-10).to_f32()) }
+
+/// Writes the finished block, interleaved, into `out`.
+pub fn Master.block(mut m: Master, l: [f32], r: [f32], preset: u8, volume: f32, mut out: [f32]) {
+    let s = RANGES[if preset < 3 { preset.to_u64() } else { 1 }]
+    let sum: f64 = 0.0
+    for i in 0..BLOCK {
+        let a = m.wl.step(l[i])
+        let b = m.wr.step(r[i])
+        sum += a * a + b * b
+    }
+    let power = sum / 256.0
+    m.slow += (power - m.slow) * 0.0025
+    m.quick += (power - m.quick) * 0.035
+    // Silence should stay silent, so very quiet scenes are not lifted further.
+    let level = std.f32.max(m.loudness(), -52.0)
+    let sudden = std.f32.max(-0.691 + 4.3429448 * std.f32.ln((m.quick + 1.0e-10).to_f32()) - level - 4.0, 0.0)
+    let want = clamp((TARGET_LUFS - level) * s.pull, -s.down, s.up) - s.squash * sudden
+    m.gain_db += (want - m.gain_db) * (if want < m.gain_db { 0.03 } else { 0.0025 })
+    m.gain.to(db(m.gain_db) * volume)
+    let bass = db(s.bass_db) - 1.0
+    m.limited = 1.0
+    let box: f32 = 0.0
+    for k in 1..AHEAD { box += m.held[(m.head + 256 - k) & 255] }
+    for i in 0..BLOCK {
+        let g = m.gain.next()
+        let x = (l[i] + bass * m.bass_l.step(l[i])) * g
+        let y = (r[i] + bass * m.bass_r.step(r[i])) * g
+        let h = m.head
+        let at = (h & 255) * 2
+        m.ring[at] = x
+        m.ring[at + 1] = y
+        let peak = std.f32.max(x.abs(), y.abs())
+        for p in 0..3u64 {
+            let a: f32 = 0.0
+            let b: f32 = 0.0
+            for k in 0..12u64 {
+                let j = ((h - 11 + k) & 255) * 2
+                a += m.ring[j] * m.fir[p][k]
+                b += m.ring[j + 1] * m.fir[p][k]
+            }
+            peak = std.f32.max(peak, std.f32.max(a.abs(), b.abs()))
+        }
+        // Lowest gain needed in the window, eased back up, then averaged over the same window.
+        let need = if peak > CEILING { CEILING / peak } else { 1.0 }
+        m.need[h & 255] = need
+        if need <= m.low {
+            m.low = need
+            m.low_at = h
+        } else if h - m.low_at >= AHEAD + 12 {
+            m.low = 1.0
+            for k in 0..AHEAD + 12 {
+                if m.need[(h - k) & 255] < m.low {
+                    m.low = m.need[(h - k) & 255]
+                    m.low_at = h - k
+                }
+            }
+            if m.low == 1.0 { m.low_at = h }
+        }
+        m.env = std.f32.min(m.low, m.env + (1.0 - m.env) * 0.00025)
+        m.held[h & 255] = m.env
+        box += m.env
+        let gain = box / 64.0
+        box -= m.held[(h - (AHEAD - 1)) & 255]
+        let from = ((h - (AHEAD + 5)) & 255) * 2
+        let u = m.ring[from] * gain
+        let v = m.ring[from + 1] * gain
+        out[i * 2] = if std.f32.is_finite(u) { u } else { 0.0 }
+        out[i * 2 + 1] = if std.f32.is_finite(v) { v } else { 0.0 }
+        m.limited = std.f32.min(m.limited, gain)
+        m.head = h + 1
+    }
+}
+
+test "loud input comes out under the ceiling, quiet input is untouched" {
+    let m = Master.new()
+    let rng = seeded(8)
+    let out = zeros(BLOCK * 2)
+    let top: f32 = 0.0
+    for k in 0..200u64 {
+        let l = zeros(BLOCK)
+        let r = zeros(BLOCK)
+        for i in 0..BLOCK {
+            let loud: f32 = if k % 20 == 7 { 6.0 } else { 0.05 }
+            l[i] = rng.next() * loud
+            r[i] = rng.next() * loud
+        }
+        m.block(l, r, 0, 1.0, mut out)
+        for v in out { top = std.f32.max(top, v.abs()) }
+    }
+    assert top > 0.4 && top <= 0.8615
+}
+
+test "levelling pulls towards the target by its preset" {
+    let got: [f32; 3] = [0.0; 3]
+    for p in 0..3u64 {
+        let m = Master.new()
+        let out = zeros(BLOCK * 2)
+        let l = zeros(BLOCK)
+        for k in 0..4000u64 {
+            for i in 0..BLOCK { l[i] = 0.4 * sin1(audio.wrap01((k * BLOCK + i).to_f32() / 48.0)) }
+            m.block(l, l, p.to_u8(), 1.0, mut out)
+        }
+        got[p] = m.gain_db
+    }
+    assert got[0] < -1.0 && got[1] < got[0] - 3.0 && got[2] < got[1] - 3.0
+}

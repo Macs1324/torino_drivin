@@ -1,0 +1,175 @@
+/// Model 10: two road vehicles and three trams share one block through the shipped `block_step`.
+namespace traffic
+
+@derive(Eq, Copy)
+enum BlockFault { None, ReleaseEarly, EnterClosing, SkipTurn }
+
+@derive(Copy)
+struct BlockModel { fault: BlockFault }
+
+/// Places: 0 away, 1 waiting, 2 inside. `real_*` count what is truly inside, whatever the lock thinks.
+@derive(Eq, Copy, Hash)
+struct Yard { b: Block, car: [u8; 2], tram: [u8; 3], told: [bool; 3] }
+
+@derive(Eq, Copy, Hash)
+enum Move { CarCome(u8), CarEnter(u8), CarLeave(u8), TramCome(u8), TramAsk, TramEnter(u8), TramLeave(u8), Idle, Quit, Tell(u8) }
+
+priv fn faulty_block(m: BlockModel, b: Block, a: BlockAct) -> Option<Block> {
+    if m.fault is .EnterClosing && a is .RoadEnter && b.phase is .Closing { return .Some(Block { cars: b.cars + 1, ..b }) }
+    let .Some(n) = block_step(b, a) else { return .None }
+    if m.fault is .SkipTurn && n.phase is .Turn { return .Some(Block { phase: .Closing, passed: 0, ..n }) }
+    .Some(n)
+}
+
+impl verify.Named<Move> for BlockModel {
+    fn action_name(_m: Self, a: Move) -> str {
+        match a {
+            .CarCome(i) => "car$i comes"
+            .CarEnter(i) => "car$i enters"
+            .CarLeave(i) => "car$i leaves"
+            .TramCome(i) => "tram$i comes"
+            .TramAsk => "tram asks"
+            .TramEnter(i) => "tram$i enters"
+            .TramLeave(i) => "tram$i leaves"
+            .Idle => "road idle"
+            .Quit => "tram gives up"
+            .Tell(i) => "tram$i released early"
+        }
+    }
+}
+
+impl verify.Model<Yard, Move> for BlockModel {
+    fn init(_m: Self, mut out: Vec<Yard>) { out.push(Yard { b: Block {}, car: [0; 2], tram: [0; 3], told: [false; 3] }) }
+
+    fn actions(m: Self, s: Yard, mut out: Vec<Move>) {
+        for i in 0..2u8 { for a in [Move.CarCome(i), Move.CarEnter(i), Move.CarLeave(i)] { if verify.Model.step(m, s, a).is_some() { out.push(a) } } }
+        for i in 0..3u8 { for a in [Move.TramCome(i), Move.TramEnter(i), Move.TramLeave(i), Move.Tell(i)] { if verify.Model.step(m, s, a).is_some() { out.push(a) } } }
+        for a in [Move.TramAsk, Move.Idle, Move.Quit] { if verify.Model.step(m, s, a).is_some() { out.push(a) } }
+    }
+
+    fn step(m: Self, s: Yard, a: Move) -> Option<Yard> {
+        let n = s
+        match a {
+            .CarCome(i) => {
+                if s.car[i.to_u64()] != 0 { return .None }
+                n.car[i.to_u64()] = 1
+            }
+            .CarEnter(i) => {
+                if s.car[i.to_u64()] != 1 { return .None }
+                let .Some(b) = faulty_block(m, s.b, .RoadEnter) else { return .None }
+                n.b = b
+                n.car[i.to_u64()] = 2
+            }
+            .CarLeave(i) => {
+                if s.car[i.to_u64()] != 2 { return .None }
+                let .Some(b) = faulty_block(m, s.b, .RoadLeave) else { return .None }
+                n.b = b
+                n.car[i.to_u64()] = 0
+            }
+            .TramCome(i) => {
+                if s.tram[i.to_u64()] != 0 { return .None }
+                n.tram[i.to_u64()] = 1
+            }
+            .TramAsk => {
+                if s.tram[0] != 1 && s.tram[1] != 1 && s.tram[2] != 1 { return .None }
+                let .Some(b) = faulty_block(m, s.b, .TramAsk) else { return .None }
+                n.b = b
+            }
+            .TramEnter(i) => {
+                if s.tram[i.to_u64()] != 1 { return .None }
+                let .Some(b) = faulty_block(m, s.b, .TramEnter) else { return .None }
+                n.b = b
+                n.tram[i.to_u64()] = 2
+            }
+            // The planted fault: the front has passed, so the lock is told although the tail is inside.
+            .Tell(i) => {
+                if !(m.fault is .ReleaseEarly) || s.tram[i.to_u64()] != 2 || s.told[i.to_u64()] { return .None }
+                let .Some(b) = faulty_block(m, s.b, .TramLeave) else { return .None }
+                n.b = b
+                n.told[i.to_u64()] = true
+            }
+            .TramLeave(i) => {
+                if s.tram[i.to_u64()] != 2 { return .None }
+                if !s.told[i.to_u64()] {
+                    let .Some(b) = faulty_block(m, s.b, .TramLeave) else { return .None }
+                    n.b = b
+                }
+                n.told[i.to_u64()] = false
+                n.tram[i.to_u64()] = 0
+            }
+            .Idle => {
+                if s.car[0] == 1 || s.car[1] == 1 { return .None }
+                let .Some(b) = faulty_block(m, s.b, .RoadIdle) else { return .None }
+                n.b = b
+            }
+            .Quit => {
+                let .Some(b) = faulty_block(m, s.b, .TramQuit) else { return .None }
+                n.b = b
+            }
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: Yard, mut broken: Vec<verify.FailureId>) {
+        let car = s.car[0] == 2 || s.car[1] == 2
+        let tram = s.tram[0] == 2 || s.tram[1] == 2 || s.tram[2] == 2
+        if car && tram { broken.push(verify.FailureId.invariant("block", .Custom("tram and road inside together"))) }
+    }
+}
+
+@derive(Eq, Copy, Hash)
+enum Stand { CarWaits, CarIn, TramWaits, TramIn }
+
+/// Anything that may move does so in the end. Coming to the block is not promised.
+@derive(Eq, Copy, Hash)
+enum YardLaw { CarEnter, Leave, TramAsk, TramEnter, Idle }
+
+impl verify.Temporal<Yard, Move, Stand, YardLaw> for BlockModel {
+    fn law(_m: Self, a: Move) -> Option<YardLaw> {
+        match a {
+            .CarEnter(_) => .Some(YardLaw.CarEnter)
+            .CarLeave(_) => .Some(YardLaw.Leave)
+            .TramLeave(_) => .Some(YardLaw.Leave)
+            .TramAsk => .Some(YardLaw.TramAsk)
+            .TramEnter(_) => .Some(YardLaw.TramEnter)
+            .Idle => .Some(YardLaw.Idle)
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, l: YardLaw) -> u8 {
+        match l { .CarEnter => 0, .Leave => 1, .TramAsk => 2, .TramEnter => 3, .Idle => 4 }
+    }
+    fn holds(_m: Self, p: Stand, s: Yard) -> bool {
+        match p {
+            .CarWaits => s.car[0] == 1 || s.car[1] == 1
+            .CarIn => s.car[0] == 2 || s.car[1] == 2
+            .TramWaits => s.tram[0] == 1 || s.tram[1] == 1 || s.tram[2] == 1
+            .TramIn => s.tram[0] == 2 || s.tram[1] == 2 || s.tram[2] == 2
+        }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Stand>>, mut fair: Vec<verify.Fairness<YardLaw>>) {
+        props.push(.LeadsTo { trigger: Stand.CarWaits, response: Stand.CarIn })
+        props.push(.LeadsTo { trigger: Stand.TramWaits, response: Stand.TramIn })
+        for l in [YardLaw.CarEnter, YardLaw.Leave, YardLaw.TramAsk, YardLaw.TramEnter, YardLaw.Idle] { fair.push(.Strong { law: l }) }
+    }
+}
+
+test "model 10: tram and road are never in the block together, and both get through" {
+    let sp = verify.spec<BlockModel, Yard, Move>(BlockModel { fault: .None })
+    let found = sp.explore(.{ name: "block", deadlock: true })
+    sp.liveness(found, .{ name: "block" })
+}
+
+test "model 10: planted faults are caught" {
+    let early = verify.spec<BlockModel, Yard, Move>(BlockModel { fault: .ReleaseEarly })
+    let closing = verify.spec<BlockModel, Yard, Move>(BlockModel { fault: .EnterClosing })
+    let greedy = verify.spec<BlockModel, Yard, Move>(BlockModel { fault: .SkipTurn })
+    let starved = greedy.explore(.{ name: "block" })
+    verify.assert_all_break([
+        verify.breaks("release early", early.try_explore(.{ name: "block" }).verdict, .{ op: .Some("block") }),
+        verify.breaks("tram takes every turn", greedy.try_liveness(starved, .{ name: "block" }), .{ kind: .Some(verify.FailureKind.Liveness) }),
+    ])
+    // Entering while the block closes is safe but may starve the tram.
+    let late = closing.explore(.{ name: "block" })
+    closing.try_liveness(late, .{ name: "block" }).assert_violated()
+}

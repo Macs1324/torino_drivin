@@ -1,0 +1,177 @@
+/// The cars of the rules among other people's: they queue, stop at red lights, pass with the siren on, and never
+/// drive into anybody.
+namespace rules
+
+/// A straight two-lane road to the east, 600 m long, its right lane first.
+priv fn road_world() -> world.World {
+    let m = world.Map.flat(0.0, 64, 64)
+    let x = world.MIN_X + 60.0
+    let z = world.MIN_Z + 200.0
+    let _ = m.add_lane(world.Lane { speed: 13.9, flags: world.LANE_MAIN, left: 1 }, [math.Vec3 { x, y: 0.0, z }, math.Vec3 { x: x + 600.0, y: 0.0, z }])
+    let _ = m.add_lane(world.Lane { speed: 13.9, flags: world.LANE_MAIN, right: 0 }, [math.Vec3 { x, y: 0.0, z: z - 3.2 }, math.Vec3 { x: x + 600.0, y: 0.0, z: z - 3.2 }])
+    m.index()
+    world.World.of(m)
+}
+
+const EAST: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+
+priv fn spot(s: f32, side: f32) -> math.Vec3 { math.Vec3 { x: world.MIN_X + 60.0 + s, y: 0.0, z: world.MIN_Z + 200.0 + side } }
+
+/// Drive for `ticks` along lane 0 from its start among `around`. The deepest it was in anybody, and where it ended.
+priv fn drive(w: world.World, mut d: Driver, mut around: Vec<Body>, bold: bool, top: f32, ticks: u32) -> (f32, f32) {
+    let tops = lane_tops(w)
+    let deep: f32 = -100.0
+    for k in 0..ticks {
+        for i in 0..around.len() { around[i].pos = around[i].pos.add(around[i].vel.scale(TICK)) }
+        let was = d.body(9)
+        if k % 12 == 0 { d.mind(w, around, 9, bold, top) }
+        d.follow(w, tops, top)
+        d.keep_out(around, 9, was)
+        // Nobody else brakes here, so only what the driver did itself counts.
+        for b in around { if !b.red && depth(d.body(9), b) > depth(was, b) + 2.0e-4 { deep = std.f32.max(deep, depth(d.body(9), b)) } }
+        
+    }
+    (deep, d.pos.x - world.MIN_X - 60.0)
+}
+
+test "a patrol queues behind a standing car and follows a slow one" {
+    let w = road_world()
+    let d = Driver { way: Vec.with_capacity(16), ..Driver {} }
+    d.place(w, 0, 5.0)
+    let around: Vec<Body> = [Body { pos: spot(90.0, 0.0), dir: EAST }]
+    let (deep, at) = drive(w, mut d, mut around, false, 12.0, 1800)
+    assert deep < 0.0 && d.v < 0.3
+    // Its middle is a car's length and a gap behind the other's.
+    assert at > 80.0 && at < 86.0
+    d.place(w, 0, 5.0)
+    around[0].pos = spot(40.0, 0.0)
+    around[0].vel = EAST.scale(6.0)
+    let (deep, at) = drive(w, mut d, mut around, false, 12.0, 3600)
+    assert deep < 0.0 && (d.v - 6.0).abs() < 0.6 && at > 190.0
+}
+
+test "a siren passes the queue on the free side" (seed: u64) {
+    let w = road_world()
+    let d = Driver { way: Vec.with_capacity(16), ..Driver {} }
+    d.place(w, 0, 5.0)
+    // A queue of six in the right lane, and somebody slow in the left one.
+    let around: Vec<Body> = []
+    for k in 0..6u32 { around.push(Body { pos: spot(80.0 + 6.5 * k.to_f32(), 0.0), dir: EAST }) }
+    around.push(Body { pos: spot(20.0 + (seed % 8).to_f32() * 6.0, -3.2), dir: EAST, vel: EAST.scale(7.0) })
+    let (deep, at) = drive(w, mut d, mut around, true, 20.0, 7200)
+    assert deep < 0.02
+    assert at > 200.0
+}
+
+test "a red light stops a patrol but no siren, and one too near is driven through" {
+    let w = road_world()
+    let d = Driver { way: Vec.with_capacity(16), ..Driver {} }
+    d.place(w, 0, 5.0)
+    let line = Body { pos: spot(100.0, 0.0), dir: EAST, half_len: 0.1, half_width: 1.2, red: true }
+    let red: Vec<Body> = [line]
+    let none: Vec<Body> = []
+    let (_, at) = drive(w, mut d, mut red, false, 12.0, 2400)
+    assert d.v < 0.2 && at + HALF_LEN < 100.0 && at + HALF_LEN > 95.0
+    // Green: on it goes.
+    let (_, at) = drive(w, mut d, mut none, false, 12.0, 600)
+    assert at > 120.0
+    d.place(w, 0, 5.0)
+    let (_, at) = drive(w, mut d, mut red, true, 12.0, 2400)
+    assert at > 150.0
+    // The light changes when the nose is five metres from the line.
+    d.place(w, 0, 40.0)
+    let (_, at) = drive(w, mut d, mut none, false, 12.0, 420)
+    red[0].pos = spot(at + HALF_LEN + 5.0, 0.0)
+    let (_, on) = drive(w, mut d, mut red, false, 12.0, 240)
+    assert on > at + 15.0
+}
+
+test "a way that goes on in the next lane is driven without turning back" {
+    let w = road_world()
+    let d = Driver { way: Vec.with_capacity(16), ..Driver {} }
+    d.place(w, 0, 100.0)
+    let router = world.Router.for_world(w)
+    let scratch: Vec<u32> = []
+    d.go(w, mut router, mut scratch, world.LanePos { lane: 1, s: 400.0 })
+    let tops = lane_tops(w)
+    let most: f32 = 0.0
+    for _ in 0..3600u32 {
+        d.follow(w, tops, 14.0)
+        assert d.dir.x > 0.9
+        most = std.f32.max(most, (d.v * d.v * d.bend).abs())
+    }
+    // Smoothly over, and to a halt at the goal.
+    assert most < 4.0 && d.v < 0.3
+    assert (d.pos.x - spot(400.0, 0.0).x).abs() < 4.0 && (d.pos.z - spot(0.0, -3.2).z).abs() < 0.5
+}
+
+test "nobody drives into a crossing car or out of a gap that closes" (seed: u64) {
+    let w = road_world()
+    let rng = std.rand.seeded(seed)
+    let d = Driver { way: Vec.with_capacity(16), ..Driver {} }
+    for round in 0..8u32 {
+        d.place(w, 0, 5.0)
+        let around: Vec<Body> = []
+        for k in 0..5u32 {
+            // Across the road, one behind the other, too close for a car to slip through.
+            let v = 2.0 + 4.0 * rng.unit_f32()
+            around.push(Body { pos: spot(60.0 + 25.0 * k.to_f32(), -v * (4.0 + 6.0 * rng.unit_f32())), dir: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, vel: math.Vec3 { x: 0.0, y: 0.0, z: v } })
+        }
+        let (deep, at) = drive(w, mut d, mut around, round % 2 == 0, 14.0, 3000)
+        assert deep < 0.02 && at > 150.0
+    }
+}
+
+test "a mission meets the same patrols whatever the seed of the game" {
+    let w = road_world()
+    let places: Vec<f32> = []
+    for seed in [1u64, 77] {
+        let r = Rules.new(w, seed, Save { done: 0xfff })
+        let out: Vec<RulesCmd> = []
+        let i = RulesInput { player: contract.VehicleView { id: 1, pose: contract.Pose { pos: spot(300.0, 0.0), rot: math.Quat.IDENTITY } } }
+        for _ in 0..200 + seed.to_u32() { step(mut r, w, i, [], contract.TickInput {}, mut out) }
+        step(mut r, w, i, [], contract.TickInput { cmd: contract.CMD_MISSION, a: DO_START, b: 1 }, mut out)
+        r.tick = 0
+        for _ in 0..1200u32 { step(mut r, w, i, [], contract.TickInput {}, mut out) }
+        for u in r.police.units { places.push(if u.d.on { u.d.pos.x } else { 0.0 }) }
+    }
+    for k in 0..UNITS { assert places[k] == places[k + UNITS] }
+}
+
+test "whoever stops in sight is caught even when the police car is held up" {
+    let w = road_world()
+    let k = Police.new(w, 1)
+    k.units[0].d.place(w, 0, 100.0)
+    let caught = false
+    for step in 0..120u32 {
+        let x = k.look(w, spot(140.0, 0.0), math.Vec3 {}, true)
+        assert x.seen
+        // An officer needs some seconds for forty metres on foot.
+        if x.boxed { assert step > 60 }
+        caught = caught || x.boxed
+    }
+    assert caught
+    // Not whoever keeps rolling.
+    for _ in 0..120u32 { assert !k.look(w, spot(140.0, 0.0), EAST.scale(3.0), true).boxed }
+}
+
+test "a road block without a route stands across its lane" {
+    let w = road_world()
+    let k = Police.new(w, 1)
+    k.units[0].d.place(w, 0, 100.0)
+    k.units[0].d.way.clear()
+    k.known = spot(130.0, 0.0)
+    for _ in 0..1200u32 { k.block(w, 0, true) }
+    assert k.units[0].d.dir.z.abs() > 0.95 && k.units[0].d.v == 0.0
+}
+
+test "a patrol that comes back into the known traffic inside a parked car goes away unseen" {
+    let w = road_world()
+    let k = Police.new(w, 1)
+    k.units[0].d.place(w, 0, 300.0)
+    k.units[0].d.v = 0.0
+    k.around.push(Body { pos: spot(301.0, 0.5), dir: EAST })
+    assert k.wedged(0)
+    k.around[0].pos = spot(306.0, 0.0)
+    assert !k.wedged(0)
+}

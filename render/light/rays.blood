@@ -1,0 +1,422 @@
+/// The scene as rays see it: the city's shell tile by tile, landmarks, street furniture, trees and vehicles.
+/// Bottom levels are built and compacted once at load; the top level is built anew every frame from rows in the ring.
+namespace render
+
+const BUF_SHELL_V: u32 = 60
+const BUF_SHELL_I: u32 = 61
+const BUF_SHELL_INFO: u32 = 62
+const BUF_PROP_I: u32 = 63
+const BUF_PROP_INFO: u32 = 64
+const BUF_RAY_SCRATCH: u32 = 65
+
+const ACC_SCENE: u32 = 1
+const ACC_PARTS: u32 = 2
+/// Where structures stand until they are compacted.
+const ACC_RAW: u32 = 3400
+const RAY_SCRATCH: u64 = 67108864
+/// Rows of the top level.
+const MAX_ROWS: u32 = 8192
+const MAX_FIXED: u64 = 6000
+/// Metres around the eye within which things that are not shell can be hit.
+const FIXED_REACH: f32 = 230.0
+
+const ROW_BYTES: u64 = 64
+const RECORD_BYTES: u64 = 32
+
+const MASK_SHELL: u32 = 1
+const MASK_THING: u32 = 2
+const MASK_TREE: u32 = 4
+const MASK_MOVING: u32 = 8
+
+/// How a mesh of the raster scene looks to rays.
+@derive(Copy)
+struct RayShape { slot: u32 = 0, address: u64 = 0, first: u32 = 0, tree: bool = false, origin: [f32; 3] = [0.0; 3], size: f32 = 0.0 }
+
+/// A static instance that is not part of the shell.
+@derive(Copy)
+struct Fixed { m: [f32; 12], mesh: u32, tint: u32, seed: u32, flags: u32 }
+
+pub struct Rays {
+    /// Bytes of all bottom levels after compaction.
+    pub bytes: u64 = 0
+    pub triangles: u64 = 0
+    priv shapes: Vec<RayShape> = []
+    priv fixed: Vec<Fixed> = []
+    // Rows and records of what does not move: the shell, then the fixed things near `near_at`.
+    priv rows: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv records: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv shell_rows: u64 = 0
+    priv near_at: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }
+    priv scratch: u64 = 0
+    /// Rows of the frame being built.
+    pub count: u32 = 0
+}
+
+/// Whether rays should meet a mesh, and how many meshlets it may cost.
+fn ray_budget(name: str) -> u32 {
+    if name.starts_with("landmark/") { return 900 }
+    if name.starts_with("tree/") { return if name.ends_with("/bare") { 0 } else { 24 } }
+    if name.starts_with("tram/") { return 90 }
+    for p in ["horseman", "monument", "fountain", "tram_pole", "lamp/", "bench", "signal/", "newsstand", "stop/"] { if name.starts_with(p) { return 16 } }
+    if name.ends_with("_body") { return 150 }
+    if name.contains("_wheel_") || name.ends_with("_glass") { return 24 }
+    0
+}
+
+@derive(Copy)
+struct Job { slot: u32, kind: u32, triangles: u32, indices: u64, vertices: u64, max_vertex: u32 }
+
+/// Builds jobs a scratch buffer full at a time, then copies each group into structures of the right size.
+/// Returns the address of every job's structure.
+fn build_parts(jobs: [Job], scratch: u64, mut g: core.Graph, mut f: core.Frames, mut total: u64) -> Vec<u64> needs { native.Native } fails { core.Failed } {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < jobs.len() {
+        let from = i
+        let room: u64 = 0
+        let builds: Vec<gpuabi.AccelBuild> = []
+        while i < jobs.len() && builds.len() < 256 {
+            let j = jobs[i]
+            let info = gpuabi.AccelInfo {}
+            let raw = ACC_RAW + (i - from).to_u32()
+            core.must(native.Native.accel_create(raw, gpuabi.AccelDesc { kind: j.kind | native.ACCEL_ALLOW_COMPACT, count: j.triangles, max_vertex: j.max_vertex, stride: 16, vertices: j.vertices, indices: j.indices }, mut info), "ray mesh")?
+            let need = (info.scratch_bytes + 255) / 256 * 256
+            if !builds.is_empty() && room + need > RAY_SCRATCH {
+                core.must(native.Native.destroy(gpuabi.KIND_ACCEL, raw), "destroy")?
+                break
+            }
+            builds.push(gpuabi.AccelBuild { kind: native.ACCEL_BLAS, slot: raw, count: j.triangles, vertices: j.vertices, indices: j.indices, scratch: scratch + room, stride: 16, max_vertex: j.max_vertex })
+            room += need
+            i += 1
+        }
+        core.begin_waiting(mut f)?
+        g.reset(0)
+        g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+        g.begin(SCOPE_LOAD)
+        g.buffer(BUF_RAY_SCRATCH, gpuabi.STATE_ACCEL_BUILD)
+        g.accel_build(builds)
+        g.end()
+        core.submit(mut g, mut f)?
+        core.drain(mut f)?
+        let small: Vec<gpuabi.AccelBuild> = []
+        for k in from..i {
+            let raw = ACC_RAW + (k - from).to_u32()
+            let info = gpuabi.AccelInfo {}
+            core.must(native.Native.accel_create(jobs[k].slot, gpuabi.AccelDesc { kind: native.ACCEL_COMPACT, count: raw }, mut info), "compact")?
+            total += info.build_bytes
+            out.push(info.address)
+            small.push(gpuabi.AccelBuild { kind: native.ACCEL_COMPACT, slot: jobs[k].slot, count: raw })
+        }
+        core.begin_waiting(mut f)?
+        g.reset(0)
+        g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+        g.begin(SCOPE_LOAD)
+        g.accel_build(small)
+        g.end()
+        core.submit(mut g, mut f)?
+        core.drain(mut f)?
+        for k in from..i {
+            let raw = ACC_RAW + (k - from).to_u32()
+            core.must(native.Native.destroy(gpuabi.KIND_ACCEL, raw), "destroy")?
+            g.forget(gpuabi.KIND_ACCEL, raw)
+        }
+    }
+    out
+}
+
+fn send(slot: u32, b: [u8], mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) needs { native.Native } fails { core.Failed } {
+    let at: u64 = 0
+    while at < b.len() {
+        let n = std.num.min(b.len() - at, 8_388_608u64)
+        l.reserve(mut g, mut f, n)?
+        l.staging.push_bytes(b[at..at + n])
+        l.to_buffer(slot, at, n)
+        at += n
+    }
+}
+
+/// Bay width, height of the ground floor and of a storey for each `facade/NAME`, as cook/mesh/town.blood draws them.
+fn rhythm(name: str) -> [f32; 3] {
+    match name {
+        "facade/A" => [4.7, 7.4, 3.4]
+        "facade/B" => [4.6, 6.95, 3.5]
+        "facade/C" => [2.9, 7.75, 4.8]
+        "facade/D1" => [3.1, 7.85, 4.07]
+        "facade/E" => [2.5, 8.7, 3.4]
+        "facade/F" => [3.8, 7.1, 3.8]
+        "facade/H" => [3.4, 4.2, 3.28]
+        "facade/N" => [3.4, 3.9, 3.15]
+        "facade/M" => [4.0, 5.0, 4.03]
+        "facade/P" | "facade/court" => [4.6, 4.6, 3.3]
+        _ => [3.15, 4.2, 3.28]
+    }
+}
+
+fn half(u: u32) -> f32 { std.f16.from_bits((u & 0xffff).to_u16()).to_f32() }
+
+fn to_half(u: f32, v: f32) -> u32 { u.to_f16().to_bits().to_u32() | v.to_f16().to_bits().to_u32() << 16 }
+
+fn corner(vertices: [u8], i: u64) -> math.Vec3 {
+    let (a, b) = (contract.pak.u32_at(vertices, i * 16), contract.pak.u32_at(vertices, i * 16 + 4))
+    math.Vec3 { x: signed(a), y: signed(a >> 16), z: signed(b) }
+}
+fn signed(u: u32) -> f32 { let k = (u & 0xffff).to_i32(); (if k > 32767 { k - 65536 } else { k }).to_f32() / 32767.0 }
+
+/// Turns every triangle so that its front is the side its normals point to. Rays tell inside from outside by it.
+fn turn_out(vertices: [u8], mut indices: [u8]) -> u64 {
+    let turned: u64 = 0
+    for t in 0..indices.len() / 12 {
+        let q = t * 12
+        let (i, j, k) = (contract.pak.u32_at(indices, q), contract.pak.u32_at(indices, q + 4), contract.pak.u32_at(indices, q + 8))
+        let a = corner(vertices, i.to_u64())
+        let n = corner(vertices, j.to_u64()).sub(a).cross(corner(vertices, k.to_u64()).sub(a))
+        // The shell's normals are octahedral about y.
+        let w = contract.pak.u32_at(vertices, i.to_u64() * 16 + 8)
+        let (u, v) = (signed(w), signed(w >> 16))
+        let y = 1.0 - u.abs() - v.abs()
+        let (x, z) = if y >= 0.0 { (u, v) } else { ((1.0 - v.abs()) * (if u < 0.0 { -1.0 } else { 1.0 }), (1.0 - u.abs()) * (if v < 0.0 { -1.0 } else { 1.0 })) }
+        if n.x * x + n.y * y + n.z * z < 0.0 { put(mut indices, q + 4, k); put(mut indices, q + 8, j); turned += 1 }
+    }
+    turned
+}
+
+/// The shell's walls carry metres; the windows they draw count bays and storeys.
+fn count_bays(mut vertices: [u8], indices: [u8], info: [u8], materials: [str]) {
+    let walls: Vec<bool> = []
+    let beats: Vec<[f32; 3]> = []
+    for m in materials { walls.push(m.starts_with("facade/")); beats.push(rhythm(m)) }
+    // By owner: length, top, and where its storeys begin.
+    let size: Vec<[f32; 3]> = []
+    let n = info.len() / 4
+    for t in 0..n {
+        let w = contract.pak.u32_at(info, t * 4)
+        let owner = (w >> 8).to_u64()
+        let m = (w & 255).to_u64()
+        if m >= walls.len() || !walls[m] { continue }
+        while size.len() <= owner { size.push([0.0, 0.0, 1.0e9]) }
+        for k in 0..3u64 {
+            let uv = contract.pak.u32_at(vertices, contract.pak.u32_at(indices, (t * 3 + k) * 4).to_u64() * 16 + 12)
+            let (u, v) = (half(uv), half(uv >> 16))
+            size[owner] = [size[owner][0].max(u), size[owner][1].max(v), size[owner][2].min(v)]
+        }
+    }
+    let done: Vec<bool> = Vec.filled(vertices.len() / 16, false)
+    for t in 0..n {
+        let w = contract.pak.u32_at(info, t * 4)
+        let m = (w & 255).to_u64()
+        if m >= walls.len() || !walls[m] { continue }
+        let s = size[(w >> 8).to_u64()]
+        let b = beats[m]
+        let foot = if s[2] > 2.0 { s[2] } else { b[1] }
+        let bays = (s[0] / b[0]).round().max(1.0)
+        let floors = ((s[1] - foot - 0.6) / b[2]).round().max(1.0)
+        for k in 0..3u64 {
+            let i = contract.pak.u32_at(indices, (t * 3 + k) * 4).to_u64()
+            if done[i] { continue }
+            done[i] = true
+            let uv = contract.pak.u32_at(vertices, i * 16 + 12)
+            let y = half(uv >> 16) - foot
+            put(mut vertices, i * 16 + 12, to_half(half(uv) / s[0].max(0.1) * bays, if y < 0.0 { y / foot } else { y * floors / (s[1] - foot).max(1.0) }))
+        }
+    }
+}
+
+/// After `load_geo`, from the same files.
+fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Rays needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+    let r = Rays { shapes: Vec.filled(geo.meshes.len(), RayShape {}) }
+    r.scratch = (core.make_buffer(BUF_RAY_SCRATCH, RAY_SCRATCH + 256, 0, "ray scratch")? + 255) / 256 * 256
+    let jobs: Vec<Job> = []
+    let owner: Vec<u64> = []
+    let prop_i = std.bytes.Bytes.new()
+    let prop_info = std.bytes.Bytes.new()
+    let shell: Vec<[f32; 3]> = []
+    let base: [u32; 7] = [0; 7]
+    let have_shell = false
+    // A scene without a shell, made for a test, is met by rays as it is drawn.
+    let bare = true
+    for s in sources { let o = open_source(s, GEO_MAGIC)?; if section_of(o, 15, 32)?.len() != 0 { bare = false } }
+    for s in sources {
+        let o = open_source(s, GEO_MAGIC)?
+        let names = text_of(o, 8)?
+        let tiles = section_of(o, 15, 32)?
+        if tiles.len() != 0 && !have_shell {
+            have_shell = true
+            let v = section_of(o, 12, 16)?
+            let i = section_of(o, 13, 4)?
+            let info = section_of(o, 14, 4)?
+            turn_out(v, mut i.slice_mut(0, i.len()))
+            count_bays(mut v.slice_mut(0, v.len()), i, info, text_of(o, 9)?)
+            let av = core.make_buffer(BUF_SHELL_V, v.len(), 0, "shell vertices")?
+            let ai = core.make_buffer(BUF_SHELL_I, i.len(), 0, "shell indices")?
+            core.make_buffer(BUF_SHELL_INFO, info.len(), 0, "shell info")?
+            send(BUF_SHELL_V, v, mut l, mut g, mut f)?
+            send(BUF_SHELL_I, i, mut l, mut g, mut f)?
+            send(BUF_SHELL_INFO, info, mut l, mut g, mut f)?
+            for t in 0..tiles.len() / 32 {
+                let q = t * 32
+                let first = contract.pak.u32_at(tiles, q + 20)
+                let triangles = contract.pak.u32_at(tiles, q + 24) / 3
+                if triangles == 0 { continue }
+                jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16, triangles, indices: ai + first.to_u64() * 4, vertices: av, max_vertex: contract.pak.u32_at(tiles, q + 12) + contract.pak.u32_at(tiles, q + 16) - 1 })
+                owner.push(std.u64.MAX)
+                shell.push([contract.pak.f32_at(tiles, q), contract.pak.f32_at(tiles, q + 4), contract.pak.f32_at(tiles, q + 8)])
+                r.triangles += triangles.to_u64()
+                // The record says where the tile's triangles begin.
+                ray_record(mut r.records, first / 3, 0, 0, 0xff_ffff, t.to_u32(), 0)
+            }
+        }
+        let meshes = section_of(o, 4, 48)?
+        let lets = section_of(o, 3, 32)?
+        let tris = section_of(o, 2, 4)?
+        for k in 0..names.len() {
+            let budget = if bare { 900u32 } else { ray_budget(names[k]) }
+            if budget == 0 { continue }
+            let q = k * 48
+            let level: u64 = 0
+            while level < 3 && level_count(meshes, q, level) > budget && level_count(meshes, q, level + 1) != 0 { level += 1 }
+            let first = prop_info.len() / 4
+            let from = contract.pak.u32_at(meshes, q + 16 + level * 4)
+            for m in from..from + level_count(meshes, q, level) {
+                let at = m.to_u64() * 32
+                let vertex = contract.pak.u32_at(lets, at) + base[0]
+                let tri = contract.pak.u32_at(lets, at + 4)
+                let counts = contract.pak.u32_at(lets, at + 8)
+                for t in 0..(counts >> 8 & 255) {
+                    let w = contract.pak.u32_at(tris, (tri + t).to_u64() * 4)
+                    for c in 0..3u32 { prop_i.push_u32_le(vertex + (w >> (8 * c) & 255)) }
+                    prop_info.push_u32_le((counts >> 16) + base[6])
+                }
+            }
+            let n = (prop_info.len() / 4 - first).to_u32()
+            if n == 0 { continue }
+            let id = base[3].to_u64() + k
+            let tree = names[k].starts_with("tree/")
+            r.shapes[id] = RayShape { first: first.to_u32(), tree, origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 }
+            // The index address is not known yet; `indices` holds the first triangle.
+            jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16 | (if tree { native.ACCEL_ALPHA } else { 0 }), triangles: n, indices: first, vertices: geo.at[BUF_VERTICES.to_u64()], max_vertex: 0 })
+            owner.push(id)
+        }
+        let placed = section_of(o, 5, 64)?
+        for i in 0..placed.len() / 64 {
+            let q = i * 64
+            let mesh = contract.pak.u32_at(placed, q + 48) + base[3]
+            if r.shapes[mesh.to_u64()].size == 0.0 { continue }
+            let x = Fixed { m: [0.0; 12], mesh, tint: contract.pak.u32_at(placed, q + 52), seed: contract.pak.u32_at(placed, q + 56), flags: contract.pak.u32_at(placed, q + 60) }
+            for c in 0..12u64 { x.m[c] = contract.pak.f32_at(placed, q + c * 4) }
+            r.fixed.push(x)
+        }
+        for i in 0..7u64 { base[i] += count_of(o, PARTS[i].0, PARTS[i].1)?.to_u32() }
+    }
+    if !have_shell { for (b, name) in [(BUF_SHELL_V, "shell vertices"), (BUF_SHELL_I, "shell indices"), (BUF_SHELL_INFO, "shell info")] { core.make_buffer(b, 64, 0, name)? } }
+    let ap = core.make_buffer(BUF_PROP_I, prop_i.len(), 0, "ray indices")?
+    core.make_buffer(BUF_PROP_INFO, prop_info.len(), 0, "ray info")?
+    send(BUF_PROP_I, prop_i, mut l, mut g, mut f)?
+    send(BUF_PROP_INFO, prop_info, mut l, mut g, mut f)?
+    l.flush(mut g, mut f)?
+    for i in 0..jobs.len() { if owner[i] != std.u64.MAX {
+        jobs[i].indices = ap + jobs[i].indices * 12
+        jobs[i].max_vertex = base[0] - 1
+        r.triangles += jobs[i].triangles.to_u64()
+    } }
+    // Settled for every later build and read.
+    core.begin_waiting(mut f)?
+    g.reset(0)
+    g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+    g.begin(SCOPE_LOAD)
+    for b in [BUF_VERTICES, BUF_SHELL_V, BUF_SHELL_I, BUF_PROP_I] { if g.state(gpuabi.KIND_BUFFER, b) != gpuabi.STATE_NONE { g.buffer(b, gpuabi.STATE_ACCEL_BUILD) } }
+    g.dispatch(0, 0, [], 0, 0, 0)
+    g.end()
+    core.submit(mut g, mut f)?
+    let at = build_parts(jobs, r.scratch, mut g, mut f, mut r.bytes)?
+    let tile: u64 = 0
+    for i in 0..jobs.len() {
+        if owner[i] == std.u64.MAX {
+            let k: f32 = 32767.0 / 128.0
+            let o = shell[tile]
+            scene_row(mut r.rows, [k, 0.0, 0.0, o[0], 0.0, k, 0.0, o[1], 0.0, 0.0, k, o[2]], tile.to_u32(), MASK_SHELL, false, at[i])
+            tile += 1
+        } else {
+            r.shapes[owner[i]].slot = jobs[i].slot
+            r.shapes[owner[i]].address = at[i]
+        }
+    }
+    r.shell_rows = tile
+    let info = gpuabi.AccelInfo {}
+    core.must(native.Native.accel_create(ACC_SCENE, gpuabi.AccelDesc { kind: native.ACCEL_TLAS, count: MAX_ROWS }, mut info), "ray scene")?
+    if info.scratch_bytes > RAY_SCRATCH { fail core.Failed { what: "the ray scene needs ${info.scratch_bytes} bytes of scratch" } }
+    r
+}
+
+fn level_count(meshes: [u8], q: u64, level: u64) -> u32 { contract.pak.u32_at(meshes, q + 32 + level / 2 * 4) >> (level.to_u32() % 2 * 16) & 0xffff }
+
+fn scene_row(mut b: std.bytes.Bytes, m: [f32; 12], id: u32, mask: u32, both: bool, address: u64) {
+    for x in m { b.push_u32_le(x.to_bits()) }
+    b.push_u32_le(id | mask << 24)
+    // Leaves have no back.
+    b.push_u32_le(if both { 0x0100_0000 } else { 0 })
+    b.push_u64_le(address)
+}
+
+/// What a hit needs to know: shaders/light/data.slang, RayRec.
+fn ray_record(mut b: std.bytes.Bytes, first: u32, kind: u32, material: u32, tint: u32, seed: u32, flags: u32) { for x in [first, kind, material, tint, seed, flags, 0u32, 0] { b.push_u32_le(x) } }
+
+/// Mesh space to the unit cube of its packed vertices.
+fn packed(m: [f32; 12], s: RayShape) -> [f32; 12] {
+    let o = m
+    for i in 0..3u64 {
+        o[i * 4 + 3] = m[i * 4] * s.origin[0] + m[i * 4 + 1] * s.origin[1] + m[i * 4 + 2] * s.origin[2] + m[i * 4 + 3]
+        for k in 0..3u64 { o[i * 4 + k] = m[i * 4 + k] * s.size }
+    }
+    o
+}
+
+/// Writes the frame's rows and records into the ring. Returns their offsets.
+fn Rays.place(mut y: Rays, eye: math.Vec3, moving: [contract.DynInstance], mut ring: std.bytes.Bytes) -> (u64, u64) {
+    let d = eye.sub(y.near_at)
+    if d.length_sq() > 400.0 {
+        y.near_at = eye
+        y.rows.truncate(y.shell_rows * ROW_BYTES)
+        y.records.truncate(y.shell_rows * RECORD_BYTES)
+        let n: u64 = 0
+        for q in y.fixed {
+            let (dx, dz) = (q.m[3] - eye.x, q.m[11] - eye.z)
+            let s = y.shapes[q.mesh.to_u64()]
+            let reach = FIXED_REACH + s.size * 12.0
+            if dx * dx + dz * dz > reach * reach || n >= MAX_FIXED { continue }
+            scene_row(mut y.rows, packed(q.m, s), (y.shell_rows + n).to_u32(), if s.tree { MASK_TREE } else { MASK_THING }, s.tree, s.address)
+            ray_record(mut y.records, s.first, 1, 0, q.tint, q.seed, q.flags)
+            n += 1
+        }
+    }
+    align(mut ring)
+    let rows = ring.len()
+    ring.push_bytes(y.rows)
+    let n = (y.rows.len() / ROW_BYTES).to_u32()
+    for q in moving {
+        let s = y.shapes[q.mesh.to_u64()]
+        if s.size == 0.0 || n >= MAX_ROWS { continue }
+        let t = q.now
+        scene_row(mut ring, packed([t.x_axis.x, t.y_axis.x, t.z_axis.x, t.translation.x, t.x_axis.y, t.y_axis.y, t.z_axis.y, t.translation.y, t.x_axis.z, t.y_axis.z, t.z_axis.z, t.translation.z], s), n, MASK_MOVING, false, s.address)
+        n += 1
+    }
+    y.count = n
+    align(mut ring)
+    let records = ring.len()
+    ring.push_bytes(y.records)
+    let k = (y.rows.len() / ROW_BYTES).to_u32()
+    for q in moving {
+        let s = y.shapes[q.mesh.to_u64()]
+        if s.size == 0.0 || k >= MAX_ROWS { continue }
+        ray_record(mut ring, s.first, 1, if q.material >> 31 != 0 { 0 } else { q.material }, if q.material >> 31 != 0 { q.material & 0xff_ffff } else { 0xff_ffff }, q.seed, q.flags)
+        k += 1
+    }
+    (rows, records)
+}
+
+test "a packed vertex lands where its mesh puts it" {
+    let s = RayShape { origin: [1.0, 2.0, 3.0], size: 2.0 }
+    let m = packed([0.0, -1.0, 0.0, 10.0, 1.0, 0.0, 0.0, 20.0, 0.0, 0.0, 1.0, 30.0], s)
+    // The packed corner (0.5, 0, -0.5) is (2, 2, 2) in the mesh.
+    let want: [f32; 3] = [8.0, 22.0, 32.0]
+    for i in 0..3u64 { assert (m[i * 4] * 0.5 + m[i * 4 + 2] * -0.5 + m[i * 4 + 3] - want[i]).abs() < 1.0e-4 }
+}

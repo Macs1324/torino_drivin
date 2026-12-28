@@ -1,0 +1,380 @@
+/// Ground, walls, rays, spheres and the shape of the space around a point.
+namespace world
+
+/// The ground under a point. `flags` are `TRI_*`; `found` is false outside the map.
+@derive(Copy)
+pub struct GroundHit {
+    pub y: f32 = 0.0
+    pub normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub surface: u8 = 0
+    pub flags: u8 = 0
+    pub mat: u8 = 0
+    /// Height of the ceiling, or `SKY`.
+    pub roof: f32 = 1.0e9
+    pub found: bool = false
+}
+
+/// A point this far above the hint still counts as below it: wheels and feet sink in a little.
+pub const STEP: f32 = 0.35
+
+priv fn col_of(x: f32) -> i32 { std.f32.floor((x - MIN_X) / CELL).to_i32() }
+
+priv fn row_of(z: f32) -> i32 { std.f32.floor((z - MIN_Z) / CELL).to_i32() }
+
+priv fn cell_at(w: World, c: i32, r: i32) -> Cell {
+    if c < 0 || r < 0 || c >= w.map.cols.to_i32() || r >= w.map.rows.to_i32() { return Cell {} }
+    w.map.cells[(r.to_u32() * w.map.cols + c.to_u32()).to_u64()]
+}
+
+/// The highest surface at or below `y_hint + STEP`, or the lowest one if all are above.
+/// Water counts as ground: look at `flags`.
+pub fn ground(w: World, x: f32, z: f32, y_hint: f32) -> GroundHit {
+    let cell = cell_at(w, col_of(x), row_of(z))
+    let best: f32 = -1.0e9
+    let above: f32 = 1.0e9
+    let pick = NONE
+    let pick_above = NONE
+    let slack: f32 = -1.0e-3
+    for i in cell.tri..cell.tri + cell.tris {
+        let t = w.map.tris[i.to_u64()]
+        let a = w.map.verts[t.a.to_u64()]
+        let b = w.map.verts[t.b.to_u64()]
+        let c = w.map.verts[t.c.to_u64()]
+        // Twice the signed areas of the three parts; all have one sign inside.
+        let ax = a.x - x
+        let az = a.z - z
+        let bx = b.x - x
+        let bz = b.z - z
+        let cx = c.x - x
+        let cz = c.z - z
+        let ea = bz * cx - bx * cz
+        let eb = cz * ax - cx * az
+        let ec = az * bx - ax * bz
+        if ea < slack || eb < slack || ec < slack { continue }
+        let sum = ea + eb + ec
+        if sum <= 0.0 { continue }
+        let y = (ea * a.y + eb * b.y + ec * c.y) / sum
+        if y <= y_hint + STEP {
+            if y > best {
+                best = y
+                pick = i
+            }
+        } else if y < above {
+            above = y
+            pick_above = i
+        }
+    }
+    if pick == NONE {
+        if pick_above == NONE { return GroundHit { y: y_hint } }
+        pick = pick_above
+        best = above
+    }
+    let t = w.map.tris[pick.to_u64()]
+    GroundHit { y: best, normal: normal_of(w, t), surface: t.surface, flags: t.flags, mat: t.mat, roof: t.roof, found: true }
+}
+
+priv fn normal_of(w: World, t: Tri) -> math.Vec3 {
+    let a = w.map.verts[t.a.to_u64()]
+    let n = (w.map.verts[t.b.to_u64()].sub(a)).cross(w.map.verts[t.c.to_u64()].sub(a))
+    n.scale(1.0 / std.f32.sqrt(n.dot(n)))
+}
+
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// Append every wall that touches the box. Each wall appears once.
+pub fn walls(w: World, area: math.Aabb, mut out: Vec<Wall>) {
+    let c0 = std.num.max(col_of(area.min.x), 0)
+    let c1 = std.num.min(col_of(area.max.x), w.map.cols.to_i32() - 1)
+    let r0 = std.num.max(row_of(area.min.z), 0)
+    let r1 = std.num.min(row_of(area.max.z), w.map.rows.to_i32() - 1)
+    for r in r0..r1 + 1 {
+        for c in c0..c1 + 1 {
+            let cell = cell_at(w, c, r)
+            for i in cell.wall..cell.wall + cell.walls {
+                let s = w.map.walls[i.to_u64()]
+                if s.y1 < area.min.y || s.y0 > area.max.y { continue }
+                if touches(s, area) { out.push(s) }
+            }
+        }
+    }
+}
+
+/// Whether the segment of `s`, seen from above, touches the box.
+priv fn touches(s: Wall, b: math.Aabb) -> bool {
+    if high(s.ax, s.bx) < b.min.x || low(s.ax, s.bx) > b.max.x || high(s.az, s.bz) < b.min.z || low(s.az, s.bz) > b.max.z { return false }
+    let nx = s.bz - s.az
+    let nz = s.ax - s.bx
+    let cx = (b.min.x + b.max.x) * 0.5
+    let cz = (b.min.z + b.max.z) * 0.5
+    let reach = std.f32.abs(nx) * (b.max.x - b.min.x) * 0.5 + std.f32.abs(nz) * (b.max.z - b.min.z) * 0.5
+    std.f32.abs(nx * (cx - s.ax) + nz * (cz - s.az)) <= reach
+}
+
+/// Where the segment `from`..`to` first meets ground, a ceiling or a wall, as a fraction 0 to 1.
+pub fn ray(w: World, from: math.Vec3, to: math.Vec3) -> Option<f32> {
+    let d = to.sub(from)
+    let c = col_of(from.x)
+    let r = row_of(from.z)
+    let sc: i32 = if d.x > 0.0 { 1 } else { -1 }
+    let sr: i32 = if d.z > 0.0 { 1 } else { -1 }
+    // Fraction at which the ray leaves the current column and row.
+    let tx = if d.x == 0.0 { 2.0 } else { (MIN_X + CELL * (c + (if sc > 0 { 1 } else { 0 })).to_f32() - from.x) / d.x }
+    let tz = if d.z == 0.0 { 2.0 } else { (MIN_Z + CELL * (r + (if sr > 0 { 1 } else { 0 })).to_f32() - from.z) / d.z }
+    let dx = if d.x == 0.0 { 2.0 } else { std.f32.abs(CELL / d.x) }
+    let dz = if d.z == 0.0 { 2.0 } else { std.f32.abs(CELL / d.z) }
+    let best: f32 = 2.0
+    let enter: f32 = 0.0
+    while enter <= 1.0 {
+        let leave = low(low(tx, tz), 1.0)
+        let y0 = from.y + d.y * enter
+        let y1 = from.y + d.y * leave
+        let cell = cell_at(w, c, r)
+        if cell.tris + cell.walls > 0 { best = low(best, ray_cell(w, cell, from, d, low(y0, y1) - 0.01, high(y0, y1) + 0.01)) }
+        // A hit inside this cell cannot be beaten by a later cell.
+        if best <= leave + 1.0e-5 { return .Some(best) }
+        if leave >= 1.0 { break }
+        if tx < tz {
+            c += sc
+            enter = tx
+            tx += dx
+        } else {
+            r += sr
+            enter = tz
+            tz += dz
+        }
+    }
+    if best <= 1.0 { .Some(best) } else { .None }
+}
+
+priv fn ray_cell(w: World, cell: Cell, o: math.Vec3, d: math.Vec3, y0: f32, y1: f32) -> f32 {
+    let best: f32 = 2.0
+    for i in cell.wall..cell.wall + cell.walls {
+        let s = w.map.walls[i.to_u64()]
+        if s.y1 < y0 || s.y0 > y1 { continue }
+        let ex = s.bx - s.ax
+        let ez = s.bz - s.az
+        let den = d.x * ez - d.z * ex
+        if den == 0.0 { continue }
+        let px = s.ax - o.x
+        let pz = s.az - o.z
+        let t = (px * ez - pz * ex) / den
+        let u = (px * d.z - pz * d.x) / den
+        if t < 0.0 || t >= best || u < -1.0e-5 || u > 1.00001 { continue }
+        let y = o.y + d.y * t
+        if y >= s.y0 && y <= s.y1 { best = t }
+    }
+    for i in cell.tri..cell.tri + cell.tris {
+        let t = w.map.tris[i.to_u64()]
+        let a = w.map.verts[t.a.to_u64()]
+        let b = w.map.verts[t.b.to_u64()]
+        let c = w.map.verts[t.c.to_u64()]
+        let floor = low(low(a.y, b.y), c.y)
+        let top = high(high(a.y, b.y), c.y)
+        if top >= y0 && floor <= y1 { best = low(best, ray_tri(o, d, a, b, c)) }
+        if t.roof < SKY && t.roof >= y0 && t.roof <= y1 {
+            best = low(best, ray_tri(o, d, math.Vec3 { x: a.x, y: t.roof, z: a.z }, math.Vec3 { x: b.x, y: t.roof, z: b.z }, math.Vec3 { x: c.x, y: t.roof, z: c.z }))
+        }
+    }
+    best
+}
+
+/// Fraction along `d` at which the ray meets the triangle from either side, or 2.
+priv fn ray_tri(o: math.Vec3, d: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let e1 = b.sub(a)
+    let e2 = c.sub(a)
+    let p = d.cross(e2)
+    let det = e1.dot(p)
+    if det == 0.0 { return 2.0 }
+    let s = o.sub(a)
+    let u = s.dot(p) / det
+    if u < -1.0e-5 || u > 1.00001 { return 2.0 }
+    let q = s.cross(e1)
+    let v = d.dot(q) / det
+    if v < -1.0e-5 || u + v > 1.00001 { return 2.0 }
+    let t = e2.dot(q) / det
+    if t < 0.0 { 2.0 } else { t }
+}
+
+/// How far a sphere gets from `from` towards `to` before it touches anything, as a fraction 0 to 1.
+/// It walks by the distance to the nearest thing, so it never passes through.
+pub fn sphere_sweep(w: World, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+    let d = to.sub(from)
+    let len = std.f32.sqrt(d.dot(d))
+    let t: f32 = 0.0
+    if len < 1.0e-6 { return if clearance(w, from, r + 0.01) <= r { 0.0 } else { 1.0 } }
+    for _ in 0..96u32 {
+        let gap = clearance(w, from.add(d.scale(t)), r + 4.0) - r
+        if gap <= 2.0e-3 { return t }
+        t += gap / len
+        if t >= 1.0 { return 1.0 }
+    }
+    t
+}
+
+/// Distance from `p` to the nearest wall, ground or ceiling, no more than `most`.
+pub fn clearance(w: World, p: math.Vec3, most: f32) -> f32 {
+    let best = most * most
+    for r in row_of(p.z - most)..row_of(p.z + most) + 1 {
+        for c in col_of(p.x - most)..col_of(p.x + most) + 1 {
+            let cell = cell_at(w, c, r)
+            for i in cell.wall..cell.wall + cell.walls {
+                let s = w.map.walls[i.to_u64()]
+                let v = if p.y < s.y0 { s.y0 - p.y } else if p.y > s.y1 { p.y - s.y1 } else { 0.0 }
+                if v * v >= best { continue }
+                best = low(best, v * v + flat_sq(s.ax, s.az, s.bx, s.bz, p.x, p.z))
+            }
+            for i in cell.tri..cell.tri + cell.tris {
+                let t = w.map.tris[i.to_u64()]
+                let a = w.map.verts[t.a.to_u64()].sub(p)
+                let b = w.map.verts[t.b.to_u64()].sub(p)
+                let q = w.map.verts[t.c.to_u64()].sub(p)
+                if !beyond(a.y, b.y, q.y, best) { best = low(best, tri_sq(a, b, q)) }
+                if t.roof < SKY {
+                    let y = t.roof - p.y
+                    if y * y < best { best = low(best, tri_sq(math.Vec3 { x: a.x, y, z: a.z }, math.Vec3 { x: b.x, y, z: b.z }, math.Vec3 { x: q.x, y, z: q.z })) }
+                }
+            }
+        }
+    }
+    std.f32.sqrt(best)
+}
+
+/// All three heights lie on one side of zero and farther than the square root of `best`.
+priv fn beyond(a: f32, b: f32, c: f32, best: f32) -> bool {
+    let lo = low(low(a, b), c)
+    let hi = high(high(a, b), c)
+    (lo > 0.0 && lo * lo > best) || (hi < 0.0 && hi * hi > best)
+}
+
+/// Squared distance from `p` to the segment `a`..`b` in the plane.
+priv fn flat_sq(ax: f32, az: f32, bx: f32, bz: f32, x: f32, z: f32) -> f32 {
+    let ex = bx - ax
+    let ez = bz - az
+    let l = ex * ex + ez * ez
+    let u = if l > 0.0 { std.f32.clamp(((x - ax) * ex + (z - az) * ez) / l, 0.0, 1.0) } else { 0.0 }
+    let dx = ax + ex * u - x
+    let dz = az + ez * u - z
+    dx * dx + dz * dz
+}
+
+/// Squared distance from the origin to a segment in space.
+priv fn seg_sq(a: math.Vec3, b: math.Vec3) -> f32 {
+    let e = b.sub(a)
+    let l = e.dot(e)
+    let u = if l > 0.0 { std.f32.clamp(-a.dot(e) / l, 0.0, 1.0) } else { 0.0 }
+    let q = a.add(e.scale(u))
+    q.dot(q)
+}
+
+/// Squared distance from the origin to a triangle.
+priv fn tri_sq(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let n = b.sub(a).cross(c.sub(a))
+    let nn = n.dot(n)
+    if nn > 0.0 {
+        let s1 = n.dot(a.cross(b))
+        let s2 = n.dot(b.cross(c))
+        let s3 = n.dot(c.cross(a))
+        if s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0 {
+            let h = n.dot(a)
+            return h * h / nn
+        }
+    }
+    low(low(seg_sq(a, b), seg_sq(b, c)), seg_sq(c, a))
+}
+
+const LOOK: f32 = 60.0
+const DIRS: u32 = 8
+
+/// The nearest building wall from `x, z` along the unit direction, at height `y`: distance and top of the wall.
+priv fn look(w: World, x: f32, z: f32, y: f32, dx: f32, dz: f32) -> (f32, f32) {
+    let c = col_of(x)
+    let r = row_of(z)
+    let sc: i32 = if dx > 0.0 { 1 } else { -1 }
+    let sr: i32 = if dz > 0.0 { 1 } else { -1 }
+    let ax = std.f32.abs(dx)
+    let az = std.f32.abs(dz)
+    let tx = if ax < 1.0e-6 { 1.0e9 } else { (MIN_X + CELL * (c + (if sc > 0 { 1 } else { 0 })).to_f32() - x) / dx }
+    let tz = if az < 1.0e-6 { 1.0e9 } else { (MIN_Z + CELL * (r + (if sr > 0 { 1 } else { 0 })).to_f32() - z) / dz }
+    let enter: f32 = 0.0
+    while enter < LOOK {
+        let cell = cell_at(w, c, r)
+        let best = LOOK
+        let top = y
+        for i in cell.wall..cell.wall + cell.walls {
+            let s = w.map.walls[i.to_u64()]
+            if s.kind != WALL_BUILDING || s.y1 < y || s.y0 > y + 6.0 { continue }
+            let ex = s.bx - s.ax
+            let ez = s.bz - s.az
+            let den = dx * ez - dz * ex
+            if den == 0.0 { continue }
+            let px = s.ax - x
+            let pz = s.az - z
+            let t = (px * ez - pz * ex) / den
+            let u = (px * dz - pz * dx) / den
+            if t >= 0.0 && t < best && u >= -1.0e-5 && u <= 1.00001 {
+                best = t
+                top = s.y1
+            }
+        }
+        if best < LOOK { return (best, top) }
+        if tx < tz {
+            c += sc
+            enter = tx
+            tx += CELL / ax
+        } else {
+            r += sr
+            enter = tz
+            tz += CELL / az
+        }
+    }
+    (LOOK, y)
+}
+
+/// The space around `pos` for reverb: the narrowest cross-section, how high its walls are, how much is open.
+/// Left and right are the two sides of that cross-section, in no fixed order.
+pub fn acoustics(w: World, pos: math.Vec3) -> contract.Acoustics {
+    let g = ground(w, pos.x, pos.z, pos.y)
+    let y = g.y + 1.5
+    let covered = g.found && g.roof < SKY
+    let dist: [f32; 16] = [60.0; 16]
+    let hits: u32 = 0
+    let tall: f32 = 0.0
+    for k in 0..DIRS * 2 {
+        let a = std.f32.PI * k.to_f32() / DIRS.to_f32()
+        let h = look(w, pos.x, pos.z, y, std.f32.cos(a), std.f32.sin(a))
+        dist[k.to_u64()] = h.0
+        if h.0 < LOOK {
+            hits += 1
+            tall += h.1 - g.y
+        }
+    }
+    let side: u64 = 0
+    for k in 1..DIRS.to_u64() { if dist[k] + dist[k + 8] < dist[side] + dist[side + 8] { side = k } }
+    let gate: f32 = 1.0
+    if covered { gate = std.f32.clamp((pier_near(w, pos, 2.5) - 0.35) / 1.4, 0.0, 1.0) }
+    contract.Acoustics {
+        width_l: dist[side]
+        width_r: dist[side + 8]
+        height: if covered { g.roof - g.y } else if hits > 0 { tall / hits.to_f32() } else { 0.0 }
+        open: 1.0 - hits.to_f32() / 16.0
+        covered
+        column_gate: gate
+    }
+}
+
+/// Distance in the plane to the nearest arcade pier, no more than `most`.
+priv fn pier_near(w: World, p: math.Vec3, most: f32) -> f32 {
+    let best = most * most
+    for r in row_of(p.z - most)..row_of(p.z + most) + 1 {
+        for c in col_of(p.x - most)..col_of(p.x + most) + 1 {
+            let cell = cell_at(w, c, r)
+            for i in cell.wall..cell.wall + cell.walls {
+                let s = w.map.walls[i.to_u64()]
+                if s.kind == WALL_PIER { best = low(best, flat_sq(s.ax, s.az, s.bx, s.bz, p.x, p.z)) }
+            }
+        }
+    }
+    std.f32.sqrt(best)
+}

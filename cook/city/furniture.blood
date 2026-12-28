@@ -1,0 +1,146 @@
+/// Things that stand in the street and follow from the city's own data: trees, monuments, lamps, place names.
+namespace cook.city
+
+/// Yaw that faces along `d`: 0 is -Z, positive turns left.
+pub fn yaw_of(d: math.Vec2) -> f32 { std.f32.atan2(-d.x, -d.y) }
+
+/// Whether a point lies on any lane, whichever way it runs, or less than `more` beside it.
+pub fn on_a_lane(w: world.World, p: math.Vec2, more: f32) -> bool {
+    let at = at3(p, road_y(w, p))
+    for k in 0..8u32 {
+        let a = k.to_f32() * std.f32.PI * 0.25
+        if world.lane_near(w, at, math.Vec3 { x: std.f32.cos(a), y: 0.0, z: std.f32.sin(a) }) is .Some(l) {
+            if std.f32.hypot(l.pos.x - p.x, l.pos.z - p.y) < w.map.lanes[l.lane.to_u64()].width * 0.5 + more { return true }
+        }
+    }
+    false
+}
+
+pub fn place_trees(raw: Raw, w: world.World, mut m: world.Map) -> u32 {
+    let dropped: u32 = 0
+    for i in 0..raw.trees.len() {
+        let t = raw.trees[i]
+        let p = at3(t.at, HIGH)
+        // The register has trees that a rebuilt street has since lost.
+        if on_a_lane(w, t.at, 0.35) {
+            dropped += 1
+            continue
+        }
+        let g = world.ground(w, p.x, p.z, HIGH)
+        if !g.found || g.flags & (world.TRI_WATER | world.TRI_DECK) != 0 { continue }
+        let id = m.trees.len().to_u32()
+        m.trees.push(world.Tree { x: p.x, y: g.y, z: p.z, height: t.height, crown: t.crown, stem: t.stem, species: t.species.to_u16(), seed: mix(id, 77) })
+        m.add_post(p.x, g.y, p.z, std.f32.clamp(t.height * 0.014, 0.08, 0.4), t.stem, world.POST_TREE | id)
+    }
+    dropped
+}
+
+pub fn place_monuments(raw: Raw, w: world.World, mut m: world.Map) {
+    for q in raw.monuments {
+        let y = road_y(w, q.at)
+        if q.radius < 6.0 && on_a_lane(w, q.at, 0.3) { continue }
+        let id = m.props.len().to_u32()
+        m.props.push(world.Prop { x: q.at.x, y, z: q.at.y, size: q.radius, kind: if q.kind == 1 { world.PROP_FOUNTAIN } else { world.PROP_MONUMENT }, link: q.name.to_u32() })
+        m.add_post(q.at.x, y, q.at.y, std.f32.clamp(q.radius * 0.8, 0.3, 8.0), if q.kind == 1 { 0.8 } else { 4.0 }, world.POST_PROP | id)
+        if q.name != 0 { m.places.push(world.Place { pos: at3(q.at, y), radius: q.radius + 4.0, name: q.name.to_u32() }) }
+    }
+}
+
+/// Squares are places: the middle and reach of all roads that carry the name.
+pub fn name_squares(raw: Raw, w: world.World, mut m: world.Map) {
+    for n in 1..raw.names.len() {
+        if !raw.names[n].starts_with("PIAZZA") && !raw.names[n].starts_with("LARGO") && !raw.names[n].starts_with("PONTE") { continue }
+        let sum = math.Vec2 {}
+        let count: f32 = 0.0
+        for r in raw.roads { if r.name == n { for k in r.first..r.first + r.count {
+            sum = sum.add(raw.road_points[k.to_u64()])
+            count += 1.0
+        } } }
+        if count == 0.0 { continue }
+        let mid = sum.scale(1.0 / count)
+        let far: f32 = 15.0
+        for r in raw.roads { if r.name == n { for k in r.first..r.first + r.count { far = std.f32.max(far, mid.distance(raw.road_points[k.to_u64()])) } } }
+        m.places.push(world.Place { pos: at3(mid, road_y(w, mid)), radius: far, name: n.to_u32() })
+    }
+}
+
+pub fn lamp_kind(street: str, class: u8) -> u16 {
+    for s in ["PIAZZA VITTORIO", "PIAZZA CASTELLO", "PIAZZA CARLO ALBERTO", "PIAZZA CARIGNANO", "PIAZZA CARLO EMANUELE", "PIAZZA S. CARLO", "PIAZZA SAN CARLO", "PIAZZA GRAN MADRE", "PIAZZA CARLO FELICE", "PIAZZETTA REALE"] {
+        if street.starts_with(s) { return world.PROP_LAMP_IMPERO }
+    }
+    if street.starts_with("CORSO") || class == 0 { return world.PROP_LAMP_AVENUE }
+    world.PROP_LAMP_TERESA
+}
+
+/// Lamps by the city's lighting rules (torino-look.md section 8), since no register of them is public.
+pub fn place_lamps(raw: Raw, w: world.World, g: Graph, mut m: world.Map) {
+    for c in g.chains {
+        let r = raw.roads[c.road.to_u64()]
+        let kind = lamp_kind(raw.names[r.name.to_u64()], r.class)
+        let step: f32 = if kind == world.PROP_LAMP_TERESA { 22.0 } else { 28.0 }
+        let len = line_length(c.pts)
+        let n = (len / step).to_u32()
+        for k in 0..n {
+            let s = (k.to_f32() + 0.5) * len / n.to_f32()
+            let q = cut_line(c.pts, s - 0.5, s + 0.5)
+            if q.len() < 2 { continue }
+            let d = q[q.len() - 1].sub(q[0]).normalize_or_zero()
+            let mid = q[0].lerp(q[q.len() - 1], 0.5)
+            for side in 0..2u32 {
+                // Side streets have them on alternate sides.
+                if kind == world.PROP_LAMP_TERESA && side != k % 2 { continue }
+                let e = if side == 0 { math.Vec2 { x: -d.y, y: d.x } } else { math.Vec2 { x: d.y, y: -d.x } }
+                lamp_at(w, mid, e, kind, mut m)
+            }
+        }
+    }
+    let faces = m.facades.len()
+    for i in 0..faces {
+        let f = m.facades[i]
+        if f.kind != world.FACE_ARCADE || f.kit == world.KIT_PLAIN { continue }
+        let bays = std.num.max(f.bays.to_u32(), 1)
+        let a = math.Vec2 { x: f.ax, y: f.az }
+        let b = math.Vec2 { x: f.bx, y: f.bz }
+        let d = b.sub(a).normalize_or_zero()
+        for k in 0..bays {
+            if k % 2 == 1 { continue }
+            let p = a.lerp(b, (k.to_f32() + 0.5) / bays.to_f32()).add(math.Vec2 { x: -d.y * 2.2, y: d.x * 2.2 })
+            let variant: u16 = if f.kit == world.KIT_ROMA_SOUTH { 2 } else if f.kit == world.KIT_ECLECTIC { 1 } else { 0 }
+            m.props.push(world.Prop { x: p.x, y: f.soffit, z: p.y, yaw: yaw_of(d), kind: world.PROP_LAMP_ARCADE, variant })
+        }
+    }
+}
+
+/// From the middle of the road outwards: past the kerb, then a pole on the footway or an arm on a wall that is close.
+pub fn lamp_at(w: world.World, from: math.Vec2, e: math.Vec2, kind: u16, mut m: world.Map) {
+    let x: f32 = 1.5
+    while x < 16.0 && drivable(w, from.add(e.scale(x))) { x += 0.4 }
+    if x >= 16.0 { return }
+    let kerb = from.add(e.scale(x))
+    let y = road_y(w, kerb)
+    let eye = at3(from.add(e.scale(std.f32.max(x - 0.4, 0.0))), y + 5.0)
+    let far = eye.add(math.Vec3 { x: e.x * 4.5, y: 0.0, z: e.y * 4.5 })
+    let back = yaw_of(e.scale(-1.0))
+    if kind == world.PROP_LAMP_TERESA {
+        if world.ray(w, eye, far) is .Some(f) {
+            let p = eye.lerp(far, f)
+            m.props.push(world.Prop { x: p.x, y: y + 5.6, z: p.z, yaw: back, kind, variant: 0 })
+            return
+        }
+    }
+    let p = kerb.add(e.scale(0.6))
+    let g = world.ground(w, p.x, p.y, HIGH)
+    if !g.found || g.flags & (world.TRI_VEHICLE | world.TRI_WATER | world.TRI_COVERED | world.TRI_PRIVATE) != 0 { return }
+    if on_a_lane(w, p, 0.4) { return }
+    // Two roads side by side would each put one here.
+    for q in m.props { if q.kind == kind && std.f32.hypot(q.x - p.x, q.z - p.y) < 9.0 { return } }
+    let id = m.props.len().to_u32()
+    m.props.push(world.Prop { x: p.x, y: g.y, z: p.y, yaw: back, kind, variant: 1 })
+    m.add_post(p.x, g.y, p.y, if kind == world.PROP_LAMP_IMPERO { 0.2 } else { 0.1 }, 4.0, world.POST_PROP | id)
+}
+
+/// The city ends in an invisible wall.
+pub fn fence(mut m: world.Map) {
+    let c: [f32; 10] = [-1600.0, -700.0, 1450.0, -700.0, 1450.0, 1800.0, -1600.0, 1800.0, -1600.0, -700.0]
+    for k in 0..4u64 { m.add_wall(world.Wall { ax: c[k * 2], az: c[k * 2 + 1], bx: c[k * 2 + 2], bz: c[k * 2 + 3], y0: -60.0, y1: 400.0, kind: world.WALL_BOUNDS }) }
+}

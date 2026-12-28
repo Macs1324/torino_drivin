@@ -1,0 +1,512 @@
+/// Everything taken from OpenStreetMap, for the second file only: tram tracks and wires, signals, crossings, stops,
+/// speed limits, small street furniture.
+namespace cook.city
+
+const N_SIGNALS: u32 = 1
+const N_CROSSING: u32 = 2
+const N_BUS: u32 = 3
+const N_TRAM_STOP: u32 = 5
+
+pub fn build_osm(raw: Raw, w: world.World, g: Graph, mut m: world.Map) {
+    build_tracks(raw, w, mut m)
+    build_stops(raw, mut m)
+    build_signals(raw, w, g, mut m)
+    clear_heads(w, mut m)
+    build_crossings(raw, g, mut m)
+    build_wires(w, mut m)
+    let kinds: Vec<(u32, u16)> = [(6, world.PROP_BENCH), (7, world.PROP_BIN), (8, world.PROP_TORET), (9, world.PROP_BIKES), (N_BUS, world.PROP_BUS_STOP), (14, world.PROP_SUBWAY)]
+    for n in raw.nodes { for k in kinds {
+        if k.0 != n.kind { continue }
+        let q = world.ground(w, n.at.x, n.at.y, HIGH)
+        if !q.found || q.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || on_a_lane(w, n.at, 0.3) { continue }
+        let yaw: f32 = 0.0
+        if world.lane_near(w, at3(n.at, q.y), math.Vec3 {}) is .Some(l) { yaw = yaw_of(math.Vec2 { x: l.pos.x - n.at.x, y: l.pos.z - n.at.y }.normalize_or_zero()) }
+        m.street_props.push(world.Prop { x: n.at.x, y: q.y, z: n.at.y, yaw, kind: k.1 })
+    } }
+}
+
+/// Cut the tram ways where they meet and smooth each piece.
+pub fn build_tracks(raw: Raw, w: world.World, mut m: world.Map) {
+    let uses: Map<u64, u32> = Map.new()
+    let ways: Vec<Way> = []
+    for v in raw.ways { if v.tram {
+        ways.push(v)
+        if !v.oneway { ways.push(Way { turns: 1, ..v }) }
+    } }
+    for v in ways { for k in 0..v.count {
+        let key = node_key(raw.way_points[(v.first + k).to_u64()])
+        let add: u32 = if k == 0 || k + 1 == v.count { 2 } else { 1 }
+        uses.insert(key, (uses.lookup(key) ?? 0) + add)
+    } }
+    let start: Map<u64, Vec<u32>> = Map.new()
+    let ends: Vec<u64> = []
+    let keys: Vec<(u64, u64, bool)> = []
+    let lines: Vec<Vec<math.Vec2>> = []
+    for v in ways {
+        let part: Vec<math.Vec2> = []
+        for j in 0..v.count {
+            let k = if v.turns == 1 && !v.oneway { v.count - 1 - j } else { j }
+            let p = raw.way_points[(v.first + k).to_u64()]
+            part.push(p)
+            if part.len() < 2 || (j + 1 < v.count && (uses.lookup(node_key(p)) ?? 0) < 2) { continue }
+            lines.push(smooth(part))
+            keys.push((node_key(part[0]), node_key(p), v.siding))
+            part = [p]
+        }
+    }
+    spread(mut lines, keys)
+    // Moving points sideways leaves small kinks.
+    for i in 0..lines.len() { relax(mut lines[i]) }
+    for i in 0..lines.len() {
+        let first = m.track_points.len().to_u32()
+        let len = world.add_line(mut m.track_points, drape(w, lines[i], 3.0, 0.0))
+        m.tracks.push(world.Track { first, count: m.track_points.len().to_u32() - first, len, flags: if keys[i].2 { 1 } else { 0 } })
+        let list = start.lookup(keys[i].0) ?? []
+        list.push(i.to_u32())
+        start.insert(keys[i].0, list)
+        ends.push(keys[i].1)
+    }
+    for i in 0..m.tracks.len() {
+        let t = m.tracks[i]
+        m.tracks[i].next = m.track_nexts.len().to_u32()
+        let d = track_dir(m, i.to_u32(), true)
+        for k in start.lookup(ends[i]) ?? [] { if d.dot(track_dir(m, k, false)) > 0.6 { m.track_nexts.push(k) } }
+        m.tracks[i].nexts = m.track_nexts.len().to_u32() - m.tracks[i].next
+        assert t.count > 1
+    }
+}
+
+/// Distance between the middles of the two tracks of a street.
+const TRACK_GAP: f32 = 3.0
+
+/// Moves opposite tracks that the map draws too close together apart, half the missing distance each. `keys` holds the
+/// nodes at both ends of every line: lines that join there stay joined.
+pub fn spread(mut lines: Vec<Vec<math.Vec2>>, keys: Vec<(u64, u64, bool)>) {
+    let moves: Vec<Vec<math.Vec2>> = []
+    let at_node: Map<u64, (math.Vec2, f32)> = Map.new()
+    for i in 0..lines.len() {
+        let n = lines[i].len()
+        let own: Vec<math.Vec2> = Vec.filled(n, math.Vec2 {})
+        for k in 0..n {
+            let p = lines[i][k]
+            let d = (if k + 1 < n { lines[i][k + 1].sub(p) } else { p.sub(lines[i][k - 1]) }).normalize_or_zero()
+            let best = TRACK_GAP
+            for j in 0..lines.len() {
+                if j == i { continue }
+                for q in 1..lines[j].len() {
+                    let a = lines[j][q - 1]
+                    if std.f32.abs(a.x - p.x) > 9.0 || std.f32.abs(a.y - p.y) > 9.0 { continue }
+                    let b = lines[j][q]
+                    let x = seg_distance(p, a, b)
+                    if x < 0.35 || x >= best || b.sub(a).normalize_or_zero().dot(d) > -0.95 { continue }
+                    // Only beside, not beyond an end.
+                    let u = p.sub(a).dot(b.sub(a)) / std.f32.max(b.sub(a).length_sq(), 1.0e-6)
+                    if u < -0.2 || u > 1.2 { continue }
+                    best = x
+                    let e = p.sub(a.add(b.sub(a).scale(u))).normalize_or_zero()
+                    own[k] = e.scale((TRACK_GAP - x) * 0.5)
+                }
+            }
+        }
+        // Even out over about 12 m, so that no kink appears where the other track begins.
+        for _ in 0..4 {
+            let soft = own.clone()
+            for k in 0..n { soft[k] = own[if k > 0 { k - 1 } else { k }].add(own[k].scale(2.0)).add(own[if k + 1 < n { k + 1 } else { k }]).scale(0.25) }
+            own = move soft
+        }
+        for e in [(keys[i].0, own[0]), (keys[i].1, own[n - 1])] {
+            let was = at_node.lookup(e.0) ?? (math.Vec2 {}, 0.0)
+            at_node.insert(e.0, (was.0.add(e.1), was.1 + 1.0))
+        }
+        moves.push(move own)
+    }
+    for i in 0..lines.len() {
+        let n = lines[i].len()
+        let a = at_node.lookup(keys[i].0) ?? (math.Vec2 {}, 1.0)
+        let b = at_node.lookup(keys[i].1) ?? (math.Vec2 {}, 1.0)
+        let da = a.0.scale(1.0 / a.1).sub(moves[i][0])
+        let db = b.0.scale(1.0 / b.1).sub(moves[i][n - 1])
+        let len = line_length(lines[i])
+        let s: f32 = 0.0
+        let out: Vec<math.Vec2> = []
+        for k in 0..n {
+            if k > 0 { s += lines[i][k].distance(lines[i][k - 1]) }
+            let reach = std.f32.min(len, 14.0)
+            let u = std.f32.clamp(1.0 - s / reach, 0.0, 1.0)
+            let v = std.f32.clamp(1.0 - (len - s) / reach, 0.0, 1.0)
+            out.push(lines[i][k].add(moves[i][k]).add(da.scale(u)).add(db.scale(v)))
+        }
+        lines[i] = move out
+    }
+}
+
+pub fn track_dir(m: world.Map, i: u32, end: bool) -> math.Vec2 {
+    let t = m.tracks[i.to_u64()]
+    let k = (if end { t.first + t.count - 2 } else { t.first }).to_u64()
+    let a = m.track_points[k]
+    let b = m.track_points[k + 1]
+    math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero()
+}
+
+/// A centripetal Catmull-Rom curve through the points; straight where neighbours are far apart.
+pub fn smooth(p: Vec<math.Vec2>) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [p[0]]
+    let n = p.len()
+    for i in 0..n - 1 {
+        let l = p[i].distance(p[i + 1])
+        if l < 1.0e-3 { continue }
+        let ta = tangent(p, i)
+        let tb = tangent(p, i + 1)
+        let k = std.num.max((l / 2.5).to_u32(), 1)
+        for j in 1..k + 1 {
+            let t = j.to_f32() / k.to_f32()
+            let t2 = t * t
+            let t3 = t2 * t
+            out.push(p[i].scale(2.0 * t3 - 3.0 * t2 + 1.0).add(ta.scale(l * (t3 - 2.0 * t2 + t))).add(p[i + 1].scale(3.0 * t2 - 2.0 * t3)).add(tb.scale(l * (t3 - t2))))
+        }
+    }
+    out
+}
+
+/// Evens a line out over about 15 m. Its ends stay where they are.
+priv fn relax(mut p: Vec<math.Vec2>) {
+    let n = p.len()
+    if n < 4 { return }
+    for _ in 0..24 {
+        let q = p.clone()
+        for k in 1..n - 1 {
+            let mid = q[k - 1].add(q[k + 1]).scale(0.5)
+            p[k] = q[k].lerp(mid, 0.5)
+        }
+    }
+}
+
+/// Unit tangent at point `i`; the shorter neighbour counts more.
+pub fn tangent(p: Vec<math.Vec2>, i: u64) -> math.Vec2 {
+    let d = if i > 0 { p[i].sub(p[i - 1]) } else { p[1].sub(p[0]) }
+    let e = if i + 1 < p.len() { p[i + 1].sub(p[i]) } else { d }
+    let ld = std.f32.max(d.length(), 1.0e-3)
+    let le = std.f32.max(e.length(), 1.0e-3)
+    d.scale(le / ld).add(e.scale(ld / le)).normalize_or_zero()
+}
+
+/// Nearest point on any track: track, distance along it, distance from it.
+pub fn track_near(m: world.Map, p: math.Vec2, reach: f32) -> Option<(u32, f32, f32)> {
+    let best = reach
+    let pick: Option<(u32, f32, f32)> = .None
+    for i in 0..m.tracks.len() {
+        let t = m.tracks[i]
+        for k in t.first..t.first + t.count - 1 {
+            let a = m.track_points[k.to_u64()]
+            let b = m.track_points[(k + 1).to_u64()]
+            let q = math.Vec2 { x: a.x, y: a.z }
+            let r = math.Vec2 { x: b.x, y: b.z }
+            let d = seg_distance(p, q, r)
+            if d < best {
+                best = d
+                let e = r.sub(q)
+                let u = std.f32.clamp(p.sub(q).dot(e) / std.f32.max(e.length_sq(), 1.0e-6), 0.0, 1.0)
+                pick = .Some((i.to_u32(), a.w + (b.w - a.w) * u, d))
+            }
+        }
+    }
+    pick
+}
+
+pub fn build_stops(raw: Raw, mut m: world.Map) {
+    let streets = streets_of(raw)
+    for n in raw.nodes {
+        if n.kind != N_TRAM_STOP { continue }
+        let .Some(t) = track_near(m, n.at, 8.0) else { continue }
+        let r = streets.nearest(raw, n.at)
+        let y = m.track_points[m.tracks[t.0.to_u64()].first.to_u64()].y
+        m.stops.push(world.Stop { pos: at3(n.at, y), track: t.0, s: t.1, name: if r == world.NONE { 0 } else { raw.roads[r.to_u64()].name.to_u32() } })
+    }
+}
+
+/// A group for each direction that meets at a junction, the busiest road first; both ways of a road share one.
+pub fn build_signals(raw: Raw, w: world.World, g: Graph, mut m: world.Map) {
+    let lit: Vec<bool> = Vec.filled(g.arms.len(), false)
+    for n in raw.nodes {
+        if n.kind != N_SIGNALS { continue }
+        let best: f32 = 14.0
+        let pick = world.NONE
+        for c in 0..g.arms.len() {
+            if g.junction_of[c] == world.NONE { continue }
+            let j = m.junctions[g.junction_of[c].to_u64()]
+            let d = std.f32.max(std.f32.hypot(j.pos.x - n.at.x, j.pos.z - n.at.y) - j.radius, 0.0)
+            if d < best {
+                best = d
+                pick = c.to_u32()
+            }
+        }
+        if pick != world.NONE { lit[pick.to_u64()] = true }
+    }
+    let groups: Vec<u16> = Vec.filled(m.lanes.len(), 0xffff)
+    for c in 0..g.arms.len() {
+        if !lit[c] { continue }
+        // Approaches that face each other share a group, every other direction has its own.
+        let axes: Vec<math.Vec2> = []
+        let order: Vec<(u32, u64)> = [(g.arms[c][k].in_n, k) for k in 0..g.arms[c].len()]
+        order.sort_by { p, q => if p.0 > q.0 { .Less } else if p.0 < q.0 { .Greater } else if p.1 < q.1 { .Less } else { .Greater } }
+        for o in order {
+            let a = g.arms[c][o.1]
+            if a.in_n == 0 || a.closed { continue }
+            let d = lane_end(m, a.ins).1
+            let known = false
+            for x in axes { if std.f32.abs(d.dot(x)) >= 0.7 { known = true } }
+            if !known && axes.len() < 4 { axes.push(d) }
+        }
+        // One road alone needs no signal of its own here; the pedestrians' request is not in the data.
+        if axes.len() < 2 { continue }
+        let first = group_count(m)
+        m.signals.push(world.Signals { junction: g.junction_of[c], first, groups: axes.len().to_u32() })
+        for a in g.arms[c] {
+            if a.in_n == 0 { continue }
+            let e = lane_end(m, a.ins + a.in_n - 1)
+            let group = first
+            let close: f32 = -1.0
+            for k in 0..axes.len() { let x = std.f32.abs(e.1.dot(axes[k])); if x > close + 1.0e-4 { close = x; group = first + k.to_u32() } }
+            for k in 0..a.in_n { groups[(a.ins + k).to_u64()] = group.to_u16() }
+            let right = math.Vec2 { x: -e.1.y, y: e.1.x }
+            let x = m.lanes[a.ins.to_u64()].width * 0.5 + 0.4
+            while x < 9.0 && (drivable(w, e.0.add(right.scale(x))) || on_a_lane(w, e.0.add(right.scale(x + 0.4)), 0.15)) { x += 0.3 }
+            let p = e.0.add(right.scale(if x < 9.0 { x + 0.4 } else { m.lanes[a.ins.to_u64()].width * 0.5 + 0.5 }))
+            m.heads.push(world.Head { pos: at3(p, road_y(w, p)), yaw: yaw_of(e.1.scale(-1.0)), group, kind: 0 })
+            // Wide approaches get a second head over the lanes.
+            if a.in_n > 1 { m.heads.push(world.Head { pos: at3(e.0, road_y(w, e.0) + 5.4), yaw: yaw_of(e.1.scale(-1.0)), group, kind: 1 }) }
+        }
+    }
+    for i in 0..m.lanes.len() {
+        if m.lanes[i].flags & world.LANE_LINK != 0 { continue }
+        let t = way_beside(raw, m, i.to_u32())
+        let speed: f32 = 0.0
+        let turns: u16 = 0
+        if t != world.NONE {
+            let v = raw.ways[t.to_u64()]
+            if v.speed >= 10 && m.lanes[i].flags & world.LANE_CLOSED == 0 { speed = v.speed.to_f32() / 3.6 }
+            // Four bits a lane from the left; a lane of ours is the same number from the left.
+            let k: u32 = 0
+            let l = m.lanes[i].left
+            while l != world.NONE {
+                k += 1
+                l = m.lanes[l.to_u64()].left
+            }
+            let back = !v.oneway && lane_against(raw, m, i.to_u32(), v)
+            if k < 4 {
+                if !back { turns = ((v.turns >> (4 * k)) & 7).to_u16() }
+                if (if back { v.bus_back } else { v.bus }) >> k & 1 != 0 { turns = turns | 8 }
+            }
+        }
+        if speed > 0.0 || turns != 0 || groups[i] != 0xffff { m.tags.push(world.LaneTag { lane: i.to_u32(), speed, group: groups[i], turns }) }
+    }
+}
+
+/// Signal poles stand beside every lane, also those of the street they do not serve.
+priv fn clear_heads(w: world.World, mut m: world.Map) {
+    for i in 0..m.heads.len() {
+        let h = m.heads[i]
+        let p = math.Vec2 { x: h.pos.x, y: h.pos.z }
+        if h.kind != 0 || !on_a_lane(w, p, 0.15) { continue }
+        let e = math.Vec2 { x: std.f32.cos(h.yaw), y: -std.f32.sin(h.yaw) }
+        let d = math.Vec2 { x: -std.f32.sin(h.yaw), y: -std.f32.cos(h.yaw) }
+        let found = false
+        for k in 1..18u32 { for q in [e.scale(-1.0), d, e, d.scale(-1.0)] {
+            let c = p.add(q.scale(k.to_f32() * 0.35))
+            if found || on_a_lane(w, c, 0.15) { continue }
+            m.heads[i].pos = at3(c, road_y(w, c))
+            found = true
+        } }
+    }
+}
+
+pub fn group_count(m: world.Map) -> u32 { if m.signals.is_empty() { 0 } else { m.signals[m.signals.len() - 1].first + m.signals[m.signals.len() - 1].groups } }
+
+/// The street that runs with lane `i`, at most 9 m and 20 degrees off at its middle.
+pub fn way_beside(raw: Raw, m: world.Map, i: u32) -> u32 {
+    let l = m.lanes[i.to_u64()]
+    let k = (l.first + (l.count - 1) / 2).to_u64()
+    let a = m.lane_points[k]
+    let b = m.lane_points[k + 1]
+    let p = math.Vec2 { x: (a.x + b.x) * 0.5, y: (a.z + b.z) * 0.5 }
+    let d = math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero()
+    let best: f32 = 9.0
+    let pick = world.NONE
+    for j in 0..raw.ways.len() {
+        let v = raw.ways[j]
+        if v.tram || (v.speed == 0 && v.turns == 0 && v.bus == 0 && v.bus_back == 0) { continue }
+        for q in v.first..v.first + v.count - 1 {
+            let e = raw.way_points[q.to_u64()]
+            let f = raw.way_points[(q + 1).to_u64()]
+            let c = f.sub(e).normalize_or_zero().dot(d)
+            if (if v.oneway { c } else { std.f32.abs(c) }) < 0.94 { continue }
+            let x = seg_distance(p, e, f)
+            if x < best {
+                best = x
+                pick = j.to_u32()
+            }
+        }
+    }
+    pick
+}
+
+/// Whether lane `i` runs against the drawn direction of `v`.
+priv fn lane_against(raw: Raw, m: world.Map, i: u32, v: Way) -> bool {
+    let l = m.lanes[i.to_u64()]
+    let k = (l.first + (l.count - 1) / 2).to_u64()
+    let a = m.lane_points[k]
+    let b = m.lane_points[k + 1]
+    let p = math.Vec2 { x: a.x, y: a.z }
+    let best: f32 = 1.0e9
+    let dot: f32 = 1.0
+    for q in v.first..v.first + v.count - 1 {
+        let e = raw.way_points[q.to_u64()]
+        let f = raw.way_points[(q + 1).to_u64()]
+        let x = seg_distance(p, e, f)
+        if x < best {
+            best = x
+            dot = f.sub(e).dot(math.Vec2 { x: b.x - a.x, y: b.z - a.z })
+        }
+    }
+    dot < 0.0
+}
+
+/// A crossing node covers every lane of the road it lies on.
+pub fn build_crossings(raw: Raw, g: Graph, mut m: world.Map) {
+    let seen: Vec<(u32, f32)> = []
+    for n in raw.nodes {
+        if n.kind != N_CROSSING { continue }
+        let best: f32 = 9.0
+        let chain = world.NONE
+        for i in 0..m.lanes.len() {
+            if g.chain_of[i] == world.NONE { continue }
+            let h = lane_project(m, i.to_u32(), n.at)
+            if h.1 < best {
+                best = h.1
+                chain = g.chain_of[i]
+            }
+        }
+        if chain == world.NONE { continue }
+        for i in 0..m.lanes.len() {
+            if g.chain_of[i] != chain { continue }
+            let h = lane_project(m, i.to_u32(), n.at)
+            if h.1 > 14.0 { continue }
+            // A crossing inside the junction moves to the stop line.
+            let s = std.f32.clamp(h.0, std.f32.min(2.0, m.lanes[i].len * 0.5), std.f32.max(m.lanes[i].len - 2.0, m.lanes[i].len * 0.5))
+            let twice = false
+            for o in seen { if o.0 == i && std.f32.abs(o.1 - s) < 6.0 { twice = true } }
+            if twice { continue }
+            seen.push((i.to_u32(), s))
+            m.crossings.push(world.Crossing { lane: i.to_u32(), s, signalled: n.extra })
+        }
+    }
+}
+
+/// Distance along lane `i` of the point nearest to `p`, and how far that is.
+pub fn lane_project(m: world.Map, i: u32, p: math.Vec2) -> (f32, f32) {
+    let l = m.lanes[i.to_u64()]
+    let best: f32 = 1.0e9
+    let at: f32 = 0.0
+    // Lanes are short; one that starts far away is skipped at once.
+    let o = m.lane_points[l.first.to_u64()]
+    if std.f32.hypot(o.x - p.x, o.z - p.y) > l.len + 20.0 { return (0.0, best) }
+    for k in l.first..l.first + l.count - 1 {
+        let a = m.lane_points[k.to_u64()]
+        let b = m.lane_points[(k + 1).to_u64()]
+        let q = math.Vec2 { x: a.x, y: a.z }
+        let r = math.Vec2 { x: b.x, y: b.z }
+        let d = seg_distance(p, q, r)
+        if d < best {
+            best = d
+            let e = r.sub(q)
+            at = a.w + (b.w - a.w) * std.f32.clamp(p.sub(q).dot(e) / std.f32.max(e.length_sq(), 1.0e-6), 0.0, 1.0)
+        }
+    }
+    (at, best)
+}
+
+const WIRE_H: f32 = 5.5
+const SPAN: f32 = 26.0
+
+/// The contact wire above each track, and cross wires to house walls or poles every 26 m.
+pub fn build_wires(w: world.World, mut m: world.Map) {
+    for i in 0..m.tracks.len() {
+        let t = m.tracks[i]
+        let from = m.track_points[t.first.to_u64()]
+        let up = math.Vec3 { x: 0.0, y: WIRE_H, z: 0.0 }
+        let at = math.Vec3 { x: from.x, y: from.y, z: from.z }.add(up)
+        let since: f32 = 0.0
+        let hung: f32 = SPAN * 0.5
+        for k in 1..t.count {
+            let a = m.track_points[(t.first + k - 1).to_u64()]
+            let b = m.track_points[(t.first + k).to_u64()]
+            let p = math.Vec3 { x: b.x, y: b.y, z: b.z }.add(up)
+            let d = math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero()
+            let e = math.Vec2 { x: at.x - a.x, y: at.z - a.z }.normalize_or_zero()
+            since += b.w - a.w
+            hung += b.w - a.w
+            // Straight wire until the track has bent away or the span is full.
+            let bent = seg_distance(math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: at.x, y: at.z }, math.Vec2 { x: p.x, y: p.z }) > 0.2
+            if !bent && since < SPAN && k + 1 < t.count { continue }
+            m.wires.push(world.Wire { a: at, b: p, sag: 0.0, kind: world.WIRE_CONTACT })
+            if hung >= SPAN * 0.8 && e.length_sq() < 2.0 {
+                hang(w, p, d, i.to_u32(), mut m)
+                hung = 0.0
+            }
+            at = p
+            since = 0.0
+        }
+    }
+}
+
+pub fn hang(w: world.World, p: math.Vec3, d: math.Vec2, me: u32, mut m: world.Map) {
+    for side in 0..2u32 {
+        let e = if side == 0 { math.Vec2 { x: -d.y, y: d.x } } else { math.Vec2 { x: d.y, y: -d.x } }
+        // The other track of a pair: tie the two wires together.
+        let mate = false
+        for i in 0..m.tracks.len() {
+            if i == me || mate { continue }
+            let t = m.tracks[i]
+            for k in t.first..t.first + t.count {
+                let q = m.track_points[k.to_u64()]
+                let x = (q.x - p.x) * e.x + (q.z - p.z) * e.y
+                if x > 1.5 && x < 5.0 && std.f32.abs((q.x - p.x) * d.x + (q.z - p.z) * d.y) < 1.6 {
+                    if me < i { m.wires.push(world.Wire { a: p, b: math.Vec3 { x: q.x, y: q.y + WIRE_H, z: q.z }, sag: 0.02, kind: world.WIRE_SPAN }) }
+                    mate = true
+                    break
+                }
+            }
+        }
+        if mate { continue }
+        let far = math.Vec3 { x: p.x + e.x * 14.0, y: p.y + 1.6, z: p.z + e.y * 14.0 }
+        if world.ray(w, p, far) is .Some(f) {
+            m.wires.push(world.Wire { a: p, b: p.lerp(far, f), sag: 0.06, kind: world.WIRE_SPAN })
+            continue
+        }
+        let x: f32 = 2.2
+        while x < 13.0 {
+            let q = math.Vec2 { x: p.x + e.x * x, y: p.z + e.y * x }
+            let g = world.ground(w, q.x, q.y, HIGH)
+            // One pole carries the wires of every track around it.
+            let shared = false
+            for o in m.street_props { if o.kind == world.PROP_WIRE_POLE && std.f32.hypot(o.x - q.x, o.z - q.y) < 7.0 {
+                m.wires.push(world.Wire { a: p, b: math.Vec3 { x: o.x, y: o.y + 7.0, z: o.z }, sag: 0.06, kind: world.WIRE_SPAN })
+                shared = true
+                break
+            } }
+            if shared { break }
+            if g.found && g.flags & (world.TRI_VEHICLE | world.TRI_WATER) == 0 && !on_a_lane(w, q, 0.5) && clear_of_tracks(m, q) {
+                m.street_props.push(world.Prop { x: q.x, y: g.y, z: q.y, yaw: yaw_of(e.scale(-1.0)), kind: world.PROP_WIRE_POLE })
+                m.wires.push(world.Wire { a: p, b: math.Vec3 { x: q.x, y: g.y + 7.0, z: q.y }, sag: 0.06, kind: world.WIRE_SPAN })
+                break
+            }
+            x += 0.3
+        }
+    }
+}
+
+/// Trams are 2.4 m wide.
+priv fn clear_of_tracks(m: world.Map, p: math.Vec2) -> bool {
+    for q in m.track_points { if std.f32.hypot(q.x - p.x, q.z - p.y) < 2.1 { return false } }
+    true
+}

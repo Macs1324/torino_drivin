@@ -1,0 +1,187 @@
+/// Checks on a running town that know nothing of how it works: they look at the boxes only.
+namespace traffic
+
+@derive(Copy)
+pub struct Footprint { pub pos: math.Vec3, pub dir: math.Vec3, pub hl: f32, pub hw: f32, pub who: u32, pub model: u16 = 0 }
+
+/// Footprints of everything on the road, tram sections apart, and of the parked cars near any of it, in
+/// order of their western edge.
+pub fn footprints(t: Traffic, net: Net, mut out: Vec<Footprint>) {
+    out.clear()
+    for i in 0..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        let b = body_of(t.cars.model[i])
+        let tram = t.cars.kind[i] == LANE_TRAM
+        for part in 0..(if tram { TRAM_SECTIONS } else { 1 }) {
+            let x = t.box_of(net, i, part)
+            out.push(Footprint { pos: x.pos, dir: x.dir, hl: if tram { b.len / 6.0 } else { b.len * 0.5 }, hw: b.width * 0.5, who: i.to_u32(), model: t.cars.model[i] })
+        }
+    }
+    let moving = out.len()
+    for m in 0..moving {
+        let p = out[m].pos
+        let (x0, x1, z0, z1) = squares_near(net.slot_cells, p, 9.0)
+        for z in z0..z1 + 1 { for x in x0..x1 + 1 {
+            let c = (z * net.slot_cells.nx + x).to_u64()
+            for q in net.slot_cells.at[c]..net.slot_cells.at[c + 1] {
+                let k = net.slot_cells.rows[q.to_u64()].to_u64()
+                if t.slots[k] != 1 || flat(net.slot_spots[k].pos, p) > 9.0 { continue }
+                let who = OBSTACLE + 100 + k.to_u32()
+                let known = false
+                for h in moving..out.len() { if out[h].who == who { known = true } }
+                if known { continue }
+                let model = (t.slot_look[k] & 0xffff).to_u16()
+                let b = body_of(model)
+                let at = net.slot_spots[k]
+                out.push(Footprint { pos: at.pos.sub(at.dir.scale(b.len * 0.5)), dir: at.dir, hl: b.len * 0.5, hw: b.width * 0.5, who, model })
+            }
+        } }
+    }
+    by_west(mut out)
+}
+
+/// The order that `worst_clash` needs.
+pub fn by_west(mut out: Vec<Footprint>) {
+    out.sort_by { (a: Footprint, b: Footprint) -> Ordering => if a.pos.x - a.hl < b.pos.x - b.hl { .Less } else { .Greater } }
+}
+
+/// Separating axes in the plane. Positive when the boxes overlap.
+priv fn depth(a: Footprint, b: Footprint) -> f32 {
+    let best: f32 = 100.0
+    let dx = b.pos.x - a.pos.x
+    let dz = b.pos.z - a.pos.z
+    for u in [a.dir, right_of(a.dir), b.dir, right_of(b.dir)] {
+        let d = (dx * u.x + dz * u.z).abs()
+        let ra = a.hl * (a.dir.x * u.x + a.dir.z * u.z).abs() + a.hw * (a.dir.z * u.x - a.dir.x * u.z).abs()
+        let rb = b.hl * (b.dir.x * u.x + b.dir.z * u.z).abs() + b.hw * (b.dir.z * u.x - b.dir.x * u.z).abs()
+        best = std.f32.min(best, ra + rb - d)
+    }
+    best
+}
+
+@derive(Copy)
+pub struct Clash { pub depth: f32, pub a: u32, pub b: u32 }
+
+/// The pair that overlaps most, in a list as `footprints` leaves it. A negative depth is the clear distance along the best axis.
+pub fn worst_clash(xs: Vec<Footprint>) -> Clash {
+    let w = Clash { depth: -100.0, a: 0, b: 0 }
+    for i in 0..xs.len() {
+        for j in i + 1..xs.len() {
+            if xs[i].who == xs[j].who || (xs[i].who >= OBSTACLE && xs[j].who >= OBSTACLE) { continue }
+            let dx = xs[j].pos.x - xs[i].pos.x
+            // Everything further on begins east of here.
+            if xs[j].pos.x - xs[j].hl > xs[i].pos.x + xs[i].hl + 1.0 { break }
+            let dz = xs[j].pos.z - xs[i].pos.z
+            if dx * dx + dz * dz > 170.0 { continue }
+            let d = depth(xs[i], xs[j])
+            if d > w.depth { w = Clash { depth: d, a: xs[i].who, b: xs[j].who } }
+        }
+    }
+    w
+}
+
+/// One line about a vehicle, for logs.
+pub fn describe(t: Traffic, net: Net, who: u32) -> str {
+    if who >= OBSTACLE { return "parked ${who - OBSTACLE - 100}" }
+    let i = who.to_u64()
+    let l = net.lanes[t.cars.lane[i].to_u64()]
+    let p = t.box_of(net, i, 0).pos
+    "car $who kind ${t.cars.kind[i]} mode ${t.cars.mode[i]} model ${t.cars.model[i]} lane ${t.cars.lane[i]} flags ${l.flags} j ${l.junction} s ${t.cars.s[i]}/${l.len} v ${t.cars.v[i]} a ${t.cars.a[i]} held ${t.cars.held[i]} wait ${t.cars.wait[i]} why ${t.cars.why[i]} still ${t.cars.still[i]} next ${t.cars.route[i * AHEAD.to_u64()]} at ${p.x},${p.z}"
+}
+
+/// Which test keeps vehicle `who` at its line, for logs.
+priv fn busy_with(t: Traffic, net: Net, who: u32) -> str {
+    let i = who.to_u64()
+    let own = t.cars.lane[i]
+    if !brush_clear(t, net, who, own, t.cars.s[i]) { return "own lane swept" }
+    if !rails_free(t, net, own, t.cars.s[i], 1000.0) { return "own rails" }
+    for k in 0..AHEAD.to_u64() {
+        let n = t.cars.route[i * AHEAD.to_u64() + k]
+        if n == NONE { break }
+        let l = net.lanes[n.to_u64()]
+        if !l.is_link() {
+            if !brush_clear(t, net, who, n, 0.0) { return "lane $n swept" }
+            if !rails_free(t, net, n, 0.0, TIGHT) { return "rails on $n" }
+            return "nothing up to $n"
+        }
+        if !way_clear(t, net, who, n, t.cars.wait[i]) {
+            for q in l.rel_at..l.rel_at + l.rel_n {
+                let r = net.rels[q.to_u64()]
+                if r.kind & REL_CROSS == 0 { continue }
+                let o = net.lanes[r.other.to_u64()]
+                let e = t.head[r.other.to_u64()]
+                while e != NONE {
+                    let x = t.entries[e.to_u64()]
+                    e = x.next
+                    if x.who == who || x.rear >= r.b1 + 1.0 || (r.kind & REL_ALONG != 0 && x.rear >= r.b0) { continue }
+                    if !o.is_link() && r.kind & REL_ALONG == 0 && x.front + x.v * x.v / (2.0 * SOFT_STOP) < r.b0 && !(x.who < OBSTACLE && t.cars.held[x.who.to_u64()] > 0) { continue }
+                    if x.who >= OBSTACLE && (x.v.abs() < 0.5 || x.front < r.b0) { continue }
+                    return "link $n meets ${r.other} kind ${r.kind} [${r.b0} ${r.b1}] front ${x.front} rear ${x.rear} by ${x.who}"
+                }
+                if o.prio > l.prio && !gives_way(t, net, who, r.other, t.cars.wait[i]) { return "link $n yields to ${r.other}" }
+            }
+            return "link $n favour"
+        }
+    }
+    "nothing"
+}
+
+/// Who is in the way of vehicle `who` at its next link.
+pub fn blockers(t: Traffic, net: Net, who: u32) -> str {
+    let link = t.cars.route[who.to_u64() * AHEAD.to_u64()]
+    let l = net.lanes[link.to_u64()]
+    let out: str = "link $link prio ${l.prio}"
+    if l.junction != NONE {
+        let f = t.favours[l.junction.to_u64()]
+        if net.blocked[l.junction.to_u64()] {
+            let b = t.blocks[l.junction.to_u64()]
+            out.push(" lock j ${l.junction} ${b.phase} cars ${b.cars} trams ${b.trams} turn ${t.turn_time[l.junction.to_u64()]} asked ${t.road_asked[l.junction.to_u64()]}")
+        }
+        out.push(" favour ${f.who} link ${f.link} left ${f.left} full ${f.full}")
+    }
+    let own = net.lanes[t.cars.lane[who.to_u64()].to_u64()]
+    let off = -t.cars.s[who.to_u64()]
+    let lead = lead_on(t, net, who, link, off + own.len, lead_on(t, net, who, t.cars.lane[who.to_u64()], off, NO_LEAD))
+    out.push(" hold ${own.hold} lead ${lead.who} gap ${lead.gap}")
+    if lead.who < OBSTACLE { out.push(" ${describe(t, net, lead.who)}") }
+    if t.cars.why[who.to_u64()] == 2 { out.push(" BUSY ${busy_with(t, net, who)}") }
+    if t.cars.why[who.to_u64()] == 3 { for k in 0..AHEAD.to_u64() {
+        let n = t.cars.route[who.to_u64() * AHEAD.to_u64() + k]
+        if n == NONE { break }
+        out.push(" -> $n len ${net.lanes[n.to_u64()].len} room ${room_on(t, net, who, n)} rails ${rails_first(net, n)}")
+        if t.head[n.to_u64()] != NONE { out.push(" (${describe(t, net, t.entries[t.head[n.to_u64()].to_u64()].who)})") }
+        if !net.lanes[n.to_u64()].is_link() { break }
+    } }
+    for x in [own, l] { for z in x.zebra_at..x.zebra_at + x.zebra_n { out.push(" zebra at ${net.zebras[z.to_u64()].s} on ${t.people.on[net.zebras[z.to_u64()].index.to_u64()]}") } }
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind & REL_CROSS == 0 { continue }
+        let e = t.head[r.other.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            if x.who == who || x.rear >= r.b1 { continue }
+            out.push(" ; ${r.other} [${r.b0} ${r.b1}] rear ${x.rear} ${describe(t, net, x.who)}")
+        }
+    }
+    out
+}
+
+/// The vehicle at the head of the queue that `who` stands in, itself if nobody stands before it.
+pub fn queue_head(t: Traffic, net: Net, who: u32) -> u32 {
+    let at = who
+    for _ in 0..40u32 {
+        let i = at.to_u64()
+        let lead = lead_on(t, net, at, t.cars.lane[i], -t.cars.s[i], NO_LEAD)
+        let off = net.lanes[t.cars.lane[i].to_u64()].len - t.cars.s[i]
+        for k in 0..4u64 {
+            let n = t.cars.route[i * AHEAD.to_u64() + k]
+            if n == NONE { break }
+            lead = lead_on(t, net, at, n, off, lead)
+            off += net.lanes[n.to_u64()].len
+        }
+        if lead.who >= OBSTACLE || lead.gap > 6.0 || t.cars.v[lead.who.to_u64()] > 1.0 { return at }
+        at = lead.who
+    }
+    at
+}

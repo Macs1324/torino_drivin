@@ -1,0 +1,202 @@
+/// The twelve story missions, the side activities and the garage, as data. Places are metres in the
+/// world frame and lie on drivable lanes; `tests/run/TM` checks that against the cooked city.
+namespace rules
+
+pub const STORY: u8 = 12
+pub const TAXI: u8 = 13
+pub const DELIVERY: u8 = 14
+/// Time trials are missions `TRIAL` to `LAST`.
+pub const TRIAL: u8 = 15
+pub const LAST: u8 = 17
+
+@derive(Eq, Copy, Show)
+pub enum Goal {
+    /// Drive through.
+    Pass
+    /// Stand still inside for a second.
+    Stop
+    /// Get close behind or beside tram line `line`.
+    CatchTram
+    /// Stand still inside before that tram arrives.
+    BeatTram
+    /// Drive through before any rival does.
+    Race
+    /// Shake off everybody who follows.
+    Lose
+}
+
+@derive(Copy)
+pub struct Objective {
+    pub goal: Goal = .Pass
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub r: f32 = 14.0
+    /// Which text of the mission shows: 0 is its first objective.
+    pub text: u8 = 0
+    pub mark: bool = false
+}
+
+// `RulesCmd.Weather` presets, in the order of the settings menu.
+pub const SKY_CLEAR: u8 = 0
+pub const SKY_CLOUDY: u8 = 1
+pub const SKY_RAIN: u8 = 2
+pub const SKY_FOG: u8 = 3
+
+/// What makes a mission fail besides the clock. Zero or false means it does not matter.
+@derive(Copy)
+pub struct Terms {
+    /// Damage of the car, 0 to 1.
+    pub damage: f32 = 0.0
+    /// Rough driving fills a meter; full is lost.
+    pub gentle: bool = false
+    pub lawful: bool = false
+    pub no_cameras: bool = false
+    /// Seconds in view of the police.
+    pub hidden_s: f32 = 0.0
+}
+
+pub struct Mission {
+    pub id: u8 = 0
+    pub start: math.Vec2 = math.Vec2 {}
+    /// Direction to face, as a vector; it picks the lane.
+    pub face: math.Vec2 = math.Vec2 { x: 0.0, y: -1.0 }
+    pub objectives: Vec<Objective> = []
+    pub terms: Terms = Terms {}
+    /// Seconds: 0 for no limit, and the author's time for medals.
+    pub limit_s: u16 = 0
+    pub author_s: u16 = 0
+    pub pay: u32 = 0
+    /// Minutes after midnight; negative keeps the current time and weather.
+    pub minute: i32 = -1
+    pub sky: u8 = 0
+    /// Car lent for the mission, or -1.
+    pub car: i32 = -1
+    pub rivals: u8 = 0
+    /// Someone follows the player from the start.
+    pub tailed: bool = false
+    /// The pedestrian streets are open to the player.
+    pub open_streets: bool = false
+    pub tram_line: u16 = 0
+    /// Share of the usual traffic.
+    pub traffic: f32 = 1.0
+}
+
+/// Where cars are bought, painted and repaired: Piazza Santa Giulia, Vanchiglia.
+pub const GARAGE: math.Vec2 = math.Vec2 { x: 1109.7, y: 170.6 }
+
+priv fn at(x: f32, z: f32) -> math.Vec2 { math.Vec2 { x, y: z } }
+
+priv fn pass(x: f32, z: f32, text: u8) -> Objective { Objective { x, z, text } }
+
+priv fn stop(x: f32, z: f32, text: u8) -> Objective { Objective { goal: .Stop, x, z, r: 9.0, text } }
+
+/// The story in order, then the time trials. Index with `find`.
+pub fn missions() -> Vec<Mission> {
+    [
+        // 1 Prima corsa: Piazza Castello, Via Po, Piazza Vittorio, the bridge.
+        Mission {
+            id: 1, start: at(57.9, 116.7), face: at(0.91, 0.41), pay: 200, author_s: 145, minute: 1000
+            objectives: [pass(407.2, 361.0, 0), Objective { mark: true, r: 25.0, ..pass(787.8, 719.7, 0) }, Objective { r: 16.0, ..stop(1064.1, 1015.2, 1) }]
+        }
+        // 2 Il caffe delle sette: trays from Via Po to three cafes.
+        Mission {
+            id: 2, start: at(699.3, 640.7), face: at(-0.69, 0.73), pay: 260, author_s: 400, limit_s: 900, minute: 410, terms: Terms { gentle: true }
+            objectives: [Objective { mark: true, ..stop(407.2, 361.0, 0) }, stop(763.0, 691.8, 1), Objective { mark: true, ..stop(424.6, 240.2, 1) }, stop(57.9, 116.7, 1)]
+        }
+        // 3 Senza sbagliare una luce: Gran Madre to Porta Nuova by the avenues, no offence.
+        Mission {
+            id: 3, start: at(992.9, 908.7), face: at(-0.73, -0.69), pay: 320, author_s: 260, minute: 1050, terms: Terms { lawful: true }
+            objectives: [Objective { r: 25.0, ..pass(763.0, 691.8, 0) }, Objective { mark: true, r: 26.0, ..pass(-79.0, 1156.6, 0) }, Objective { r: 16.0, ..stop(-503.6, 930.9, 0) }]
+        }
+        // 4 Pioggia in Piazza Vittorio: down to the Murazzi on wet stone.
+        Mission {
+            id: 4, start: at(-581.4, 197.0), face: at(0.45, -0.89), pay: 380, author_s: 180, limit_s: 400, minute: 1290, sky: SKY_RAIN, traffic: 0.7, terms: Terms { damage: 0.12 }
+            objectives: [pass(113.5, 115.2, 1), Objective { mark: true, r: 25.0, ..pass(787.8, 719.7, 1) }, stop(707.2, 1006.2, 0)]
+        }
+        // 5 L'ultimo tram: catch line 13 and be at the stop first.
+        Mission {
+            id: 5, start: at(-581.4, 197.0), face: at(0.45, -0.89), pay: 420, author_s: 190, limit_s: 480, minute: 1420, traffic: 0.5, tram_line: 13
+            objectives: [Objective { goal: .CatchTram, r: 22.0, text: 0, mark: true }, Objective { goal: .BeatTram, r: 14.0, x: 763.0, z: 691.8, text: 1 }]
+        }
+        // 6 Carrozzieri: a prototype from the Valentino to the workshop, unseen.
+        Mission {
+            id: 6, start: at(383.7, 1079.0), face: at(-0.88, -0.47), pay: 520, author_s: 250, minute: 1380, traffic: 0.5, car: 1, terms: Terms { hidden_s: 8.0, damage: 0.25 }
+            objectives: [Objective { mark: true, ..stop(112.1, 1470.0, 0) }, stop(GARAGE.x, GARAGE.y, 1)]
+        }
+        // 7 Luci sulla collina: three rivals along the avenues to the Gran Madre.
+        Mission {
+            id: 7, start: at(-1187.3, -581.9), face: at(0.89, 0.46), pay: 700, author_s: 300, minute: 60, rivals: 3, traffic: 0.35
+            objectives: [Objective { r: 26.0, ..pass(146.4, -488.6, 0) }, Objective { r: 26.0, ..pass(528.6, -130.4, 0) }, Objective { goal: .Race, r: 18.0, x: 1064.1, z: 1015.2, text: 0 }]
+        }
+        // 8 Zona a traffico limitato: through the Quadrilatero without a camera.
+        Mission {
+            id: 8, start: at(-188.3, -464.6), face: at(-0.43, 0.9), pay: 480, author_s: 210, limit_s: 540, minute: 540, terms: Terms { no_cameras: true }
+            objectives: [Objective { r: 18.0, ..pass(-463.5, -557.2, 0) }, stop(-604.5, -420.9, 0)]
+        }
+        // 9 Il violoncello: a cello that feels every bump.
+        Mission {
+            id: 9, start: at(-1102.8, 632.6), face: at(0.99, -0.14), pay: 620, author_s: 320, limit_s: 660, minute: 1140, terms: Terms { gentle: true, damage: 0.05 }
+            objectives: [Objective { mark: true, ..pass(-510.3, 941.5, 1) }, stop(33.6, 304.1, 0)]
+        }
+        // 10 Fumo sul Po: someone follows in the mist.
+        Mission {
+            id: 10, start: at(931.0, 1050.9), face: at(-0.65, 0.76), pay: 800, author_s: 230, minute: 380, sky: SKY_FOG, traffic: 0.5, tailed: true
+            objectives: [Objective { goal: .Lose, text: 0, mark: true }, stop(GARAGE.x, GARAGE.y, 1)]
+        }
+        // 11 Otto cilindri: one lap of the avenues before dawn in the Sangone 8.
+        Mission {
+            id: 11, start: at(545.9, -142.6), face: at(-0.56, -0.83), pay: 1000, author_s: 540, limit_s: 720, minute: 270, car: 2, traffic: 0.2
+            objectives: [
+                Objective { r: 26.0, ..pass(153.9, -505.5, 0) }, Objective { r: 22.0, ..pass(-1195.0, -617.8, 0) }, Objective { mark: true, r: 22.0, ..pass(-1102.8, 632.6, 0) }, Objective { r: 26.0, ..pass(-80.5, 1159.5, 0) }
+                Objective { mark: true, ..pass(1001.3, 700.4, 0) }, pass(1000.1, 560.9, 0), Objective { r: 26.0, ..pass(545.9, -142.6, 0) }
+            ]
+        }
+        // 12 Sotto i portici: the station, San Carlo, Castello, the river, the Mole.
+        Mission {
+            id: 12, start: at(-510.3, 941.5), face: at(0.89, 0.46), pay: 2500, author_s: 300, limit_s: 600, minute: 300, open_streets: true, traffic: 0.4
+            objectives: [
+                pass(-402.9, 1003.6, 0), Objective { r: 22.0, ..pass(-262.5, 481.6, 1) }, Objective { r: 45.0, ..pass(-228.9, 371.0, 1) }, pass(-158.6, 287.2, 1), Objective { mark: true, r: 22.0, ..pass(113.5, 115.2, 1) }, Objective { r: 25.0, ..pass(787.8, 719.7, 2) }
+                stop(647.3, 222.2, 2)
+            ]
+        }
+        // Time trials.
+        Mission {
+            id: 15, start: at(57.9, 116.7), face: at(0.91, 0.41), pay: 150, author_s: 80, traffic: 0.5
+            objectives: [pass(407.2, 361.0, 0), Objective { r: 25.0, ..pass(787.8, 719.7, 0) }, Objective { r: 16.0, ..pass(1064.1, 1015.2, 0) }]
+        }
+        Mission {
+            id: 16, start: at(-1187.3, -581.9), face: at(0.89, 0.46), pay: 200, author_s: 270, traffic: 0.5
+            objectives: [Objective { r: 26.0, ..pass(146.4, -488.6, 0) }, Objective { r: 26.0, ..pass(528.6, -130.4, 0) }, Objective { r: 20.0, ..pass(997.5, 562.9, 0) }]
+        }
+        Mission {
+            id: 17, start: at(997.5, 562.9), face: at(0.63, 0.78), pay: 200, author_s: 250, traffic: 0.5
+            objectives: [Objective { r: 22.0, ..pass(909.0, 1106.4, 0) }, Objective { r: 26.0, ..pass(-79.0, 1156.6, 0) }, Objective { r: 22.0, ..pass(-1086.4, 619.4, 0) }]
+        }
+    ]
+}
+
+/// A mission by id, or `None` for free roam and for the side activities made up on the spot.
+pub fn find(all: [Mission], id: u8) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Where fares wait and parcels go, all on drivable lanes.
+pub const PLACES: [math.Vec2; 16] = [
+    math.Vec2 { x: 57.9, y: 116.7 }, math.Vec2 { x: 407.2, y: 361.0 }, math.Vec2 { x: 763.0, y: 691.8 }, math.Vec2 { x: 1064.1, y: 1015.2 }
+    math.Vec2 { x: -510.3, y: 941.5 }, math.Vec2 { x: -581.4, y: 197.0 }, math.Vec2 { x: -1187.3, y: -581.9 }, math.Vec2 { x: -188.3, y: -464.6 }
+    math.Vec2 { x: 33.6, y: 304.1 }, math.Vec2 { x: -146.8, y: 1380.5 }, math.Vec2 { x: 112.1, y: 1470.0 }, math.Vec2 { x: 1109.7, y: 170.6 }
+    math.Vec2 { x: -1102.8, y: 632.6 }, math.Vec2 { x: -556.0, y: 1415.0 }, math.Vec2 { x: 840.0, y: 1629.3 }, math.Vec2 { x: 724.6, y: -302.0 }
+]
+
+/// Ids in the string table of front/data/strings.txt: 16 per story mission from 1000 on, then the
+/// side activities.
+pub fn text_title(id: u8) -> u16 {
+    if id == 0 { 0 } else if id <= STORY { 1000 + (id.to_u16() - 1) * 16 } else if id == TAXI { 1200 } else if id == DELIVERY { 1201 } else { 1202 }
+}
+
+pub fn text_summary(id: u8) -> u16 { if id > 0 && id <= STORY { text_title(id) + 1 } else { 0 } }
+
+pub fn text_objective(id: u8, text: u8) -> u16 {
+    if id == 0 { 0 } else if id <= STORY { text_title(id) + 2 + text.to_u16() } else { text_title(id) + 3 }
+}

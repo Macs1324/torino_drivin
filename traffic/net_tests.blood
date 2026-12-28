@@ -1,0 +1,65 @@
+namespace traffic
+
+priv fn v(x: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y: 0.0, z } }
+
+/// Two roads crossing at the origin, one lane each way, straight links only.
+priv fn cross_net() -> Net {
+    let b = NetBuilder {}
+    let west = b.lane(Lane {}, [v(-60.0, 0.0), v(-8.0, 0.0)])
+    let east = b.lane(Lane { flags: LANE_END }, [v(8.0, 0.0), v(60.0, 0.0)])
+    let north = b.lane(Lane {}, [v(0.0, -60.0), v(0.0, -8.0)])
+    let south = b.lane(Lane { flags: LANE_END }, [v(0.0, 8.0), v(0.0, 60.0)])
+    b.link(west, east, Lane { junction: 0, prio: 2 })
+    b.link(north, south, Lane { junction: 0, prio: 1 })
+    b.link(west, south, Lane { junction: 0, prio: 1 })
+    b.finish()
+}
+
+test "links know what they cross, merge with and part from" {
+    let net = cross_net()
+    let ew = net.lanes[4]
+    assert ew.rel_n == 2 && (ew.len - 16.0).abs() < 0.05
+    let crossing = net.rels[ew.rel_at.to_u64()]
+    let parting = net.rels[ew.rel_at.to_u64() + 1]
+    assert crossing.other == 5 && crossing.kind == REL_CROSS
+    assert (crossing.a0 - 6.0).abs() < 0.6 && (crossing.a1 - 10.0).abs() < 0.6
+    assert parting.other == 6 && parting.kind == REL_ALONG && parting.a0 == 0.0 && parting.b0 == 0.0
+    let merging = net.rels[net.lanes[5].rel_at.to_u64() + 1]
+    assert merging.other == 6 && merging.kind == REL_ALONG | REL_CROSS && merging.a1 > 15.9
+    // The turn has a radius of 8 m, so it is slower than the straight.
+    assert net.lanes[6].speed < 5.0 && ew.speed > 13.0
+}
+
+test "points project to the right side" {
+    let net = cross_net()
+    let hits: Vec<Hit> = []
+    let .Some(h) = net.nearest(v(-30.0, 1.5), 5.0, LANE_CAR, mut hits) else { assert false; return }
+    assert h.lane == 0 && (h.s - 30.0).abs() < 0.01 && (h.side - 1.5).abs() < 0.01
+    let .Some(g) = net.nearest(v(-30.0, -1.5), 5.0, LANE_CAR, mut hits) else { assert false; return }
+    assert (g.side + 1.5).abs() < 0.01
+    assert net.nearest(v(-30.0, 20.0), 5.0, LANE_CAR, mut hits).is_none()
+    assert net.nearest(v(-3000.0, 20.0), 5.0, LANE_CAR, mut hits).is_none()
+}
+
+test "a sound net has no faults and unsound ones are named" {
+    assert cross_net().faults().is_empty()
+    let b = NetBuilder {}
+    let a = b.lane(Lane {}, [v(0.0, 0.0), v(50.0, 0.0)])
+    let c = b.lane(Lane {}, [v(55.0, 0.0), v(90.0, 0.0)])
+    b.join(a, c)
+    let bad = b.finish().faults()
+    assert bad.len() == 2 && bad[0].fault is .Gap && bad[1].fault is .DeadEnd
+}
+
+test "crossings find the lanes they pass" {
+    let b = NetBuilder {}
+    b.lane(Lane { flags: LANE_END }, [v(0.0, 1.6), v(50.0, 1.6)])
+    b.lane(Lane { flags: LANE_END }, [v(50.0, -1.6), v(0.0, -1.6)])
+    let near = b.lane(Lane { kind: LANE_FOOT, width: 3.0 }, [v(0.0, 5.0), v(20.0, 5.0)])
+    let over = b.lane(Lane { kind: LANE_FOOT, flags: LANE_LINK }, [v(20.0, 5.0), v(20.0, -5.0)])
+    b.join(near, over)
+    let net = b.finish()
+    assert net.crossings.len() == 1 && net.crossings[0].count == 2 && net.crossings[0].foot == over
+    assert (net.zebras[0].s - 20.0).abs() < 0.01 && (net.zebras[1].s - 30.0).abs() < 0.01
+    assert net.lanes[near.to_u64()].next_n == 1 && net.lanes[over.to_u64()].prev_n == 1 && net.lanes[over.to_u64()].next_n == 0
+}

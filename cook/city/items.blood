@@ -1,0 +1,416 @@
+/// Things people put in the street: cafe tables, kiosks, planters, containers, shelters, signs and name plates.
+/// No register has them, so each follows a rule from the walls, kerbs and lanes around it and stands only where nothing
+/// else needs the room. They go into the second file because the rules read its tracks.
+namespace cook.city
+
+/// Places taken so far, by 8 m cell.
+struct Taken { cells: Map<u64, Vec<[f32; 3]>> = Map.new() }
+
+priv fn cell8(x: f32, z: f32) -> u64 { std.f32.max((x + 4096.0) / 8.0, 0.0).to_u64() << 32 | std.f32.max((z + 4096.0) / 8.0, 0.0).to_u64() }
+
+priv fn Taken.add(mut t: Taken, p: math.Vec2, r: f32) {
+    let k = cell8(p.x, p.y)
+    let list = t.cells.lookup(k) ?? []
+    list.push([p.x, p.y, r])
+    t.cells.insert(k, list)
+}
+
+priv fn Taken.free(t: Taken, p: math.Vec2, r: f32) -> bool {
+    for i in 0..3 { for j in 0..3 {
+        for q in t.cells.lookup(cell8(p.x + (i.to_f32() - 1.0) * 8.0, p.y + (j.to_f32() - 1.0) * 8.0)) ?? [] {
+            if std.f32.hypot(q[0] - p.x, q[1] - p.y) < q[2] + r { return false }
+        }
+    } }
+    true
+}
+
+/// Whether a round thing of radius `r` can stand at `p` with people walking past.
+priv fn room_for(w: world.World, t: Taken, p: math.Vec2, r: f32) -> bool { stands(w, t, p, r, world.TRI_VEHICLE | world.TRI_WATER | world.TRI_PRIVATE | world.TRI_STAIRS | world.TRI_COVERED) }
+
+/// The same under an arcade.
+priv fn room_under(w: world.World, t: Taken, p: math.Vec2, r: f32) -> bool { world.ground(w, p.x, p.y, HIGH).flags & world.TRI_COVERED != 0 && stands(w, t, p, r, world.TRI_VEHICLE | world.TRI_WATER | world.TRI_PRIVATE | world.TRI_STAIRS) }
+
+priv fn stands(w: world.World, t: Taken, p: math.Vec2, r: f32, banned: u8) -> bool {
+    for k in 0..5u32 {
+        let a = k.to_f32() * std.f32.PI * 0.5
+        let q = if k == 4 { p } else { p.add(math.Vec2 { x: r * std.f32.cos(a), y: r * std.f32.sin(a) }) }
+        let g = world.ground(w, q.x, q.y, HIGH)
+        if !g.found || g.flags & banned != 0 { return false }
+        if g.mat == world.MAT_GRASS { return false }
+    }
+    if on_a_lane(w, p, r + 0.35) || !t.free(p, r) { return false }
+    // No wall nearer than the thing is wide.
+    let at = at3(p, road_y(w, p) + 0.8)
+    for k in 0..4u32 {
+        let a = k.to_f32() * std.f32.PI * 0.5
+        if world.ray(w, at, at.add(math.Vec3 { x: r * std.f32.cos(a), y: 0.0, z: r * std.f32.sin(a) })).is_some() { return false }
+    }
+    true
+}
+
+priv fn put(w: world.World, p: math.Vec2, face: math.Vec2, kind: u16, variant: u16, mut m: world.Map) {
+    m.street_props.push(world.Prop { x: p.x, y: road_y(w, p), z: p.y, yaw: yaw_of(face), kind, variant })
+}
+
+pub fn place_items(raw: Raw, w: world.World, g: Graph, mut m: world.Map) -> str {
+    let t = Taken {}
+    for p in m.props { if p.kind != world.PROP_LAMP_ARCADE { t.add(math.Vec2 { x: p.x, y: p.z }, if p.kind == world.PROP_MONUMENT { p.size + 1.5 } else if p.kind == world.PROP_FOUNTAIN { p.size + 1.0 } else { 0.7 }) } }
+    for p in m.street_props { t.add(math.Vec2 { x: p.x, y: p.z }, 0.9) }
+    for p in m.trees { t.add(math.Vec2 { x: p.x, y: p.z }, 0.7) }
+    for p in m.heads { t.add(math.Vec2 { x: p.pos.x, y: p.pos.z }, 0.6) }
+    for c in m.crossings {
+        let (p, _) = spot(w, c.lane, c.s, 0.0)
+        t.add(p, 5.0)
+    }
+    // Trams are 2.4 m wide and swing out in bends.
+    for i in 0..m.track_points.len() { let q = m.track_points[i]; t.add(math.Vec2 { x: q.x, y: q.z }, 2.1) }
+    let from = m.street_props.len()
+    tram_stops(w, mut t, mut m)
+    shelters(w, mut t, mut m)
+    signs(w, g, mut t, mut m)
+    along_kerbs(raw, w, g, mut t, mut m)
+    cafes(w, mut t, mut m)
+    arcades(w, mut t, mut m)
+    stalls(w, mut t, mut m)
+    plates(w, mut m)
+    let count: [u32; 16] = [0; 16]
+    for i in from..m.street_props.len() { let k = m.street_props[i].kind; if k >= world.PROP_SHELTER { count[(k - world.PROP_SHELTER).to_u64()] += 1 } }
+    "items: ${count[0]} shelters, ${count[1]} tables, ${count[2]} parasols, ${count[3]} planters, ${count[4]} kiosks, ${count[5]} container rows, ${count[6]} post boxes, ${count[7]} meters, ${count[8]} bollards, ${count[9]} signs, ${count[10]} name plates, ${count[11]} book stalls, ${count[12]} lemon trees, ${count[13] + count[14]} flower and greens stalls, ${count[15]} tram stop poles"
+}
+
+/// A roof behind every stop pole with 2 m of footway to spare.
+priv fn shelters(w: world.World, mut t: Taken, mut m: world.Map) {
+    for i in 0..m.street_props.len() {
+        let s = m.street_props[i]
+        if s.kind != world.PROP_BUS_STOP && s.kind != world.PROP_TRAM_STOP { continue }
+        let face = math.Vec2 { x: -std.f32.sin(s.yaw), y: -std.f32.cos(s.yaw) }
+        let along = math.Vec2 { x: -face.y, y: face.x }
+        let at = math.Vec2 { x: s.x, y: s.z }
+        for side in [3.4f32, -3.4] {
+            let p = at.add(along.scale(side)).sub(face.scale(0.9))
+            if !room_for(w, t, p, 1.0) || !room_for(w, t, p.add(along.scale(1.5)), 0.8) || !room_for(w, t, p.sub(along.scale(1.5)), 0.8) { continue }
+            put(w, p, face, world.PROP_SHELTER, 0, mut m)
+            t.add(p, 2.6)
+            break
+        }
+    }
+}
+
+/// A pole beside the track where the survey has a stop: on the nearest platform or footway, never on the track bed.
+priv fn tram_stops(w: world.World, mut t: Taken, mut m: world.Map) {
+    let n = m.stops.len()
+    for i in 0..n {
+        let s = m.stops[i]
+        let q = m.tracks[s.track.to_u64()]
+        let k = q.first
+        while k + 2 < q.first + q.count && m.track_points[(k + 1).to_u64()].w < s.s { k += 1 }
+        let (a, b) = (m.track_points[k.to_u64()], m.track_points[(k + 1).to_u64()])
+        let d = math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero()
+        let at = math.Vec2 { x: s.pos.x, y: s.pos.z }
+        let x: f32 = 1.9
+        let done = false
+        while x < 13.0 && !done {
+            for e in [math.Vec2 { x: -d.y, y: d.x }, math.Vec2 { x: d.y, y: -d.x }] {
+                let p = at.add(e.scale(x))
+                if done || !room_for(w, t, p, 0.2) || !room_for(w, t, p.add(e.scale(0.35)), 0.2) { continue }
+                let near = false
+                for o in m.street_props { if (o.kind == world.PROP_TRAM_STOP || o.kind == world.PROP_BUS_STOP) && std.f32.hypot(o.x - p.x, o.z - p.y) < 14.0 { near = true } }
+                done = true
+                if near { continue }
+                put(w, p.add(e.scale(0.25)), e.scale(-1.0), world.PROP_TRAM_STOP, 0, mut m)
+                t.add(p, 0.5)
+            }
+            x += 0.25
+        }
+    }
+}
+
+/// The first place past the kerb on side `e` of `p`, `more` metres in.
+priv fn past_kerb(w: world.World, p: math.Vec2, e: math.Vec2, more: f32) -> Option<math.Vec2> {
+    let x: f32 = 1.2
+    while x < 12.0 && drivable(w, p.add(e.scale(x))) { x += 0.3 }
+    if x >= 12.0 { return .None }
+    .Some(p.add(e.scale(x + more)))
+}
+
+/// 0 no entry, 1 pass right, 2 no stopping, 3 give way, 4 one way, 5 parking, 6 limited traffic zone.
+priv fn signs(w: world.World, g: Graph, mut t: Taken, mut m: world.Map) {
+    let lit: Vec<bool> = Vec.filled(m.lanes.len(), false)
+    for q in m.tags { if q.group != 0xffff { lit[q.lane.to_u64()] = true } }
+    for i in 0..m.lanes.len() {
+        // The outermost lane of each direction of an open street.
+        let l = m.lanes[i]
+        if g.chain_of[i] == world.NONE || l.right != world.NONE || l.flags & (world.LANE_CLOSED | world.LANE_LINK) != 0 || l.len < 18.0 { continue }
+        let c = g.chains[g.chain_of[i].to_u64()]
+        let id = i.to_u32()
+        // (distance along the lane, kind, faces the traffic that comes)
+        let want: Vec<(f32, u16, bool)> = []
+        if !c.two_way { want.push((l.len - 2.0, 0, false)) }
+        if l.junction != world.NONE && !lit[id.to_u64()] && gives_way(m, g, id.to_u64()) { want.push((l.len - 2.5, 3, true)) }
+        if l.flags & world.LANE_ZTL != 0 && l.len > 50.0 { want.push((9.0, 6, true)) } else if !c.two_way && l.len > 40.0 { want.push((6.0, 4, true)) }
+        let s: f32 = 34.0
+        while s < l.len - 24.0 { want.push((s, if l.class <= 1 { 2 } else { 5 }, true)); s += if l.class <= 1 { 85.0 } else { 110.0 } }
+        for q in want {
+            let (p, d) = spot(w, id, q.0, 0.0)
+            let right = math.Vec2 { x: -d.y, y: d.x }
+            let .Some(at) = past_kerb(w, p, right, 0.45) else { continue }
+            if !room_for(w, t, at, 0.25) { continue }
+            put(w, at, if q.2 { d.scale(-1.0) } else { d }, world.PROP_SIGN, q.1, mut m)
+            t.add(at, 0.5)
+        }
+    }
+}
+
+/// Containers, meters, post boxes and kiosks at the kerb of ordinary streets.
+priv fn along_kerbs(raw: Raw, w: world.World, g: Graph, mut t: Taken, mut m: world.Map) {
+    for i in 0..g.chains.len() {
+        let c = g.chains[i]
+        if c.closed { continue }
+        let name = raw.names[raw.roads[c.road.to_u64()].name.to_u64()]
+        let fine = name.starts_with("PIAZZA") || name.starts_with("VIA PO") || name.starts_with("VIA ROMA")
+        let len = line_length(c.pts)
+        let s: f32 = 22.0
+        let k = mix(i.to_u32(), 91)
+        while s < len - 18.0 {
+            let q = cut_line(c.pts, s - 0.5, s + 0.5)
+            k = mix(k, 3)
+            if q.len() > 1 {
+                let d = q[q.len() - 1].sub(q[0]).normalize_or_zero()
+                let e = if k & 1 == 0 { math.Vec2 { x: -d.y, y: d.x } } else { math.Vec2 { x: d.y, y: -d.x } }
+                let r = (k >> 4) % 100
+                let (kind, wide, more): (u16, f32, f32) = if r < 12 && !fine { (world.PROP_CONTAINERS, 1.0, 1.15) } else if r < 34 { (world.PROP_METER, 0.3, 0.6) } else if r < 42 { (world.PROP_POST_BOX, 0.35, 0.7) } else if r < 52 { (world.PROP_KIOSK, 2.5, 3.0) } else { (0, 0.0, 0.0) }
+                if kind != 0 { if past_kerb(w, q[0], e, more) is .Some(p) {
+                    let wide_ok = kind != world.PROP_CONTAINERS || room_for(w, t, p.add(d.scale(1.4)), 0.8) && room_for(w, t, p.sub(d.scale(1.4)), 0.8)
+                    if wide_ok && room_for(w, t, p, wide) {
+                        put(w, p, e.scale(-1.0), kind, 0, mut m)
+                        t.add(p, wide + 0.8)
+                    }
+                } }
+            }
+            s += 27.0
+        }
+    }
+}
+
+/// Tables under parasols before the arcades and in streets without traffic, with planters at the ends of each group.
+priv fn cafes(w: world.World, mut t: Taken, mut m: world.Map) {
+    for i in 0..m.facades.len() {
+        let f = m.facades[i]
+        let arcade = f.kind == world.FACE_ARCADE
+        if !arcade && f.kind != world.FACE_STREET || f.kit == world.KIT_PLAIN || f.kit == world.KIT_MONUMENT || f.kit == world.KIT_MODERN { continue }
+        let v = m.volumes[f.volume.to_u64()]
+        // The palaces around Piazza San Carlo are monuments with cafes before them.
+        if v.flags & world.VOL_CHURCH != 0 || !arcade && v.flags & world.VOL_MONUMENT != 0 || v.landmark != 0xffff { continue }
+        let square = arcade && m.names[f.street.to_u64()].starts_with("PIAZZA")
+        let a = math.Vec2 { x: f.ax, y: f.az }
+        let b = math.Vec2 { x: f.bx, y: f.bz }
+        let len = a.distance(b)
+        if len < 9.0 { continue }
+        let d = b.sub(a).scale(1.0 / len)
+        let out = math.Vec2 { x: d.y, y: -d.x }
+        let s: f32 = 3.0
+        let k = mix(f.seed, 17)
+        while s < len - 8.0 {
+            k = mix(k, 5)
+            if k % 100 >= (if square { 84 } else if arcade { 62 } else { 22 }) { s += 7.0; continue }
+            let n = 2 + (k >> 9) % 4
+            let set: u32 = 0
+            let second: Vec<math.Vec2> = []
+            let first = math.Vec2 {}
+            let last = math.Vec2 {}
+            for j in 0..n {
+                if s + j.to_f32() * 3.15 > len - 1.5 { break }
+                let p = a.add(d.scale(s + j.to_f32() * 3.15)).add(out.scale(if arcade { 2.6 } else { 2.3 }))
+                // Two metres stay free on the far side too.
+                if !room_for(w, t, p, 1.45) || !room_for(w, t, p.add(out.scale(2.9)), 0.8) { break }
+                put(w, p, out, world.PROP_PARASOL, 0, mut m)
+                put(w, p.add(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
+                put(w, p.sub(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
+                // A second row on the great squares.
+                let p2 = p.add(out.scale(3.15))
+                if square && room_for(w, t, p2, 1.45) && room_for(w, t, p2.add(out.scale(2.9)), 0.8) {
+                    put(w, p2, out, world.PROP_PARASOL, 0, mut m)
+                    put(w, p2.add(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
+                    put(w, p2.sub(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
+                    second.push(p2)
+                }
+                if set == 0 { first = p }
+                last = p
+                set += 1
+            }
+            if set > 0 {
+                for q in [first.sub(d.scale(2.2)), last.add(d.scale(2.2))] { if room_for(w, t, q, 0.7) { put(w, q, out, if square && k & 0x10000 != 0 { world.PROP_LEMON } else { world.PROP_PLANTER }, 0, mut m); t.add(q, 0.8) } }
+                for q in second { t.add(q, 1.6) }
+                for j in 0..set { t.add(first.add(d.scale(j.to_f32() * 3.15)), 1.6) }
+            }
+            s += n.to_f32() * 3.15 + 12.0
+        }
+    }
+}
+
+/// Under the arcades, along the inner side of the piers so that the walk by the shops stays clear: book stalls on Via Po,
+/// cafe tables, bicycles, bins and pots.
+priv fn arcades(w: world.World, mut t: Taken, mut m: world.Map) {
+    for i in 0..m.facades.len() {
+        let f = m.facades[i]
+        if f.kind != world.FACE_ARCADE || f.bays < 2 || f.kit == world.KIT_PLAIN { continue }
+        let a = math.Vec2 { x: f.ax, y: f.az }
+        let b = math.Vec2 { x: f.bx, y: f.bz }
+        let len = a.distance(b)
+        let d = b.sub(a).scale(1.0 / len)
+        let back = math.Vec2 { x: -d.y, y: d.x }
+        let po = m.names[f.street.to_u64()].starts_with("VIA PO")
+        let step = len / f.bays.to_f32()
+        let k = mix(f.seed, 29)
+        let j: u32 = 1
+        while j < f.bays.to_u32() {
+            k = mix(k, 7)
+            let r = k % 100
+            let pier = a.add(d.scale(step * j.to_f32()))
+            // Four metres of walk must stay between the row and the shops.
+            if !room_under(w, t, pier.add(back.scale(3.9)), 1.2) { j += 1; continue }
+            if r < (if po { 26 } else { 4 }) {
+                // Two or three stalls in a row.
+                for n in 0..2 + (k >> 8 & 1) {
+                    if j + n >= f.bays.to_u32() { break }
+                    let p = a.add(d.scale(step * (j + n).to_f32())).add(back.scale(1.62))
+                    if !room_under(w, t, p, 0.55) || !room_under(w, t, p.add(d.scale(0.8)), 0.5) || !room_under(w, t, p.sub(d.scale(0.8)), 0.5) { continue }
+                    put(w, p, back, world.PROP_BOOKS, 0, mut m)
+                    t.add(p, 1.4)
+                }
+                j += 4
+            } else if r < 50 {
+                let e = a.add(d.scale(step * j.to_f32() - 2.1)).add(back.scale(1.5))
+                if room_under(w, t, e, 0.5) { put(w, e, back, world.PROP_LEMON, 0, mut m); t.add(e, 0.7) }
+                for n in 0..2 + (k >> 8 & 3) {
+                    if j + n >= f.bays.to_u32() { break }
+                    let c = a.add(d.scale(step * (j + n).to_f32())).add(back.scale(1.75))
+                    for s in [-0.95f32, 0.95] {
+                        let p = c.add(d.scale(s))
+                        if !room_under(w, t, p, 0.62) { continue }
+                        put(w, p, d, world.PROP_TABLE, 0, mut m)
+                        t.add(p, 0.8)
+                    }
+                }
+                j += 6
+            } else if r < 64 {
+                let p = pier.add(back.scale(1.35))
+                if room_under(w, t, p, 0.35) { put(w, p, back, world.PROP_BIN, 0, mut m); t.add(p, 0.5) }
+                j += 3
+            } else if r < 76 {
+                let p = pier.add(back.scale(1.75))
+                if room_under(w, t, p, 0.8) { put(w, p, d, world.PROP_BIKES, 0, mut m); t.add(p, 1.1) }
+                j += 3
+            } else { j += 2 }
+        }
+    }
+}
+
+/// Flowers and vegetables, one stall in a few squares: their models are heavy. Bicycles and bins fill what is left.
+priv fn stalls(w: world.World, mut t: Taken, mut m: world.Map) {
+    let sold: Vec<math.Vec2> = []
+    let n = m.facades.len()
+    for i in 0..n {
+        let f = m.facades[i]
+        if f.kind != world.FACE_STREET && f.kind != world.FACE_ARCADE { continue }
+        let street = m.names[f.street.to_u64()]
+        let square = street.starts_with("PIAZZA")
+        let a = math.Vec2 { x: f.ax, y: f.az }
+        let b = math.Vec2 { x: f.bx, y: f.bz }
+        let len = a.distance(b)
+        if len < 8.0 { continue }
+        let d = b.sub(a).scale(1.0 / len)
+        let out = math.Vec2 { x: d.y, y: -d.x }
+        let k = mix(f.seed, 37)
+        let s: f32 = 4.0
+        while s < len - 4.0 {
+            k = mix(k, 11)
+            let p = a.add(d.scale(s)).add(out.scale(1.55))
+            let r = k % 100
+            if square && r < 40 {
+                let far = true
+                for q in sold { if q.distance(p) < 110.0 { far = false } }
+                let c = p.add(out.scale(1.4))
+                if far && room_for(w, t, c, 1.5) && room_for(w, t, c.add(out.scale(2.6)), 0.8) {
+                    put(w, c, out, if k & 0x1000 != 0 { world.PROP_FLOWERS } else { world.PROP_GREENS }, 0, mut m)
+                    t.add(c, 1.9)
+                    sold.push(c)
+                }
+            } else if r < 46 && r >= 40 {
+                if room_for(w, t, p, 0.9) && room_for(w, t, p.add(out.scale(1.5)), 0.6) { put(w, p, d, world.PROP_BIKES, 0, mut m); t.add(p, 1.1) }
+            } else if r < 50 && r >= 46 {
+                let c = a.add(d.scale(s)).add(out.scale(0.55))
+                if room_for(w, t, c, 0.32) { put(w, c, out, world.PROP_BIN, 0, mut m); t.add(c, 0.5) }
+            }
+            s += 9.0
+        }
+    }
+}
+
+/// Streets on the marble plates of the atlas, in its order.
+const PLATES: [str; 60] = [
+    "VIA PO", "VIA ROMA", "VIA GIUSEPPE GARIBALDI", "VIA PIETRO MICCA", "VIA CERNAIA", "VIA LAGRANGE", "VIA CARLO ALBERTO", "VIA ACCADEMIA ALBERTINA", "VIA MARIA VITTORIA", "VIA DELLA ROCCA"
+    "VIA GIUSEPPE VERDI", "VIA MONTEBELLO", "VIA GIOACCHINO ROSSINI", "VIA S. MASSIMO", "VIA GIAMBATTISTA BOGINO", "VIA PRINCIPE AMEDEO", "VIA GIOVANNI GIOLITTI", "VIA CONTE DI CAVOUR", "VIA DEI MILLE", "VIA GIUSEPPE MAZZINI"
+    "VIA ANDREA DORIA", "VIA BARBAROUX", "VIA MONTE DI PIETA'", "VIA SANTA TERESA", "VIA VITTORIO ALFIERI", "VIA ARSENALE", "-", "VIA VENTI SETTEMBRE", "VIA ANTONIO GIUSEPPE BERTOLA", "VIA ANTONIO GRAMSCI"
+    "VIA PLANA", "VIA BONAFOUS", "VIA NAPIONE", "VIA VANCHIGLIA", "VIA GIULIA DI BAROLO", "VIA GAUDENZIO FERRARI", "VIA PAOLO SACCHI", "VIA NIZZA", "PIAZZA CASTELLO", "PIAZZA S. CARLO"
+    "PIAZZA VITTORIO VENETO", "PIAZZA CARIGNANO", "PIAZZA CARLO ALBERTO", "PIAZZA CARLO FELICE", "PIAZZA SOLFERINO", "PIAZZA CARLO EMANUELE II", "PIAZZA GRAN MADRE DI DIO", "PIAZZA MARIA TERESA", "PIAZZA PALAZZO DI CITTA'", "PIAZZA (COMITATO"
+    "CORSO VITTORIO EMANUELE II", "CORSO CAIROLI", "CORSO S. MAURIZIO", "CORSO GIACOMO MATTEOTTI", "CORSO RE UMBERTO", "CORSO MONCALIERI", "CORSO CASALE", "LUNGO PO ARMANDO DIAZ", "LUNGO PO LUIGI CADORNA", "CORSO CASTELFIDARDO"
+]
+
+/// The plate that carries a street's name. The register writes first names in full, the plates only the last word.
+pub fn plate_of(street: str) -> Option<u16> {
+    if street == "" { return .None }
+    for i in 0..60u64 { if street == PLATES[i] || i == 49 && street.starts_with(PLATES[i]) { return .Some(i.to_u16()) } }
+    let last = street.split(" ")
+    if last.len() < 2 { return .None }
+    let tail = last[last.len() - 1]
+    if tail.len() < 5 { return .None }
+    for i in 0..60u64 {
+        let p = PLATES[i].split(" ")
+        if p[0] == last[0] && p[p.len() - 1] == tail { return .Some(i.to_u16()) }
+    }
+    .None
+}
+
+/// A name plate at every street corner of a house, 4 m up.
+priv fn plates(w: world.World, mut m: world.Map) {
+    let known: Vec<Option<u16>> = [plate_of(n) for n in m.names]
+    let used = Taken {}
+    for i in 0..m.facades.len() {
+        let f = m.facades[i]
+        if f.kind != world.FACE_ARCADE && f.kind != world.FACE_STREET { continue }
+        let v = m.volumes[f.volume.to_u64()]
+        if v.flags & world.VOL_MINOR != 0 || v.landmark != 0xffff || f.high - f.ya < 7.0 || f.kit == world.KIT_ROMA_SOUTH || f.kit == world.KIT_ROMA_NORTH { continue }
+        let .Some(plate) = known[f.street.to_u64()] else { continue }
+        let a = math.Vec2 { x: f.ax, y: f.az }
+        let b = math.Vec2 { x: f.bx, y: f.bz }
+        let len = a.distance(b)
+        if len < 6.0 { continue }
+        let d = b.sub(a).scale(1.0 / len)
+        let out = math.Vec2 { x: d.y, y: -d.x }
+        for end in 0..2u32 {
+            let (p, on) = if end == 0 { (a, d.scale(-1.0)) } else { (b, d) }
+            // A corner has nothing behind the wall's line two metres further on.
+            let y = f.ya + 4.2
+            let q = p.add(on.scale(2.0)).add(out.scale(0.5))
+            if world.ray(w, at3(q, y), at3(q.sub(out.scale(4.0)), y)).is_some() { continue }
+            if world.ray(w, at3(p.sub(on.scale(1.0)).add(out.scale(0.5)), y), at3(q, y)).is_some() { continue }
+            let at = p.sub(on.scale(if f.kind == world.FACE_ARCADE { 0.62 } else { 1.05 })).add(out.scale(0.03))
+            if !used.free(at, 7.0) { continue }
+            used.add(at, 1.0)
+            m.street_props.push(world.Prop { x: at.x, y, z: at.y, yaw: yaw_of(out), kind: world.PROP_PLATE, variant: plate })
+        }
+    }
+}
+
+/// The iron gates before Palazzo Reale: 43 m to each side of their middle, open for 12 m.
+pub fn close_gates(mut m: world.Map) {
+    let mid = math.Vec2 { x: 34.0, y: -80.5 }
+    let turn: f32 = -27.7 * std.f32.PI / 180.0
+    let d = math.Vec2 { x: std.f32.cos(turn), y: -std.f32.sin(turn) }
+    for s in [-1.0f32, 1.0] {
+        let a = mid.add(d.scale(6.2 * s))
+        let b = mid.add(d.scale(43.0 * s))
+        for q in [(a, b), (b, a)] { m.add_wall(world.Wall { ax: q.0.x, az: q.0.y, bx: q.1.x, bz: q.1.y, y0: -1.0, y1: 3.4, kind: world.WALL_PARAPET }) }
+    }
+}

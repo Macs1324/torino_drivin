@@ -1,0 +1,301 @@
+/// `TGEO` files: every mesh of the city or of the actors in one set of flat arrays.
+/// Section kinds, units and packing are described in `docs/formats-geo.md`.
+namespace cook.mesh
+
+pub const GEO_MAGIC: [u8; 4] = ['T', 'G', 'E', 'O']
+pub const GEO_VERSION: u32 = 1
+
+pub const SEC_VERTEX: u32 = 1
+pub const SEC_TRIANGLE: u32 = 2
+pub const SEC_MESHLET: u32 = 3
+pub const SEC_MESH: u32 = 4
+pub const SEC_INSTANCE: u32 = 5
+pub const SEC_CELL: u32 = 6
+pub const SEC_MATERIAL: u32 = 7
+/// UTF-8 text, one name a line, in index order.
+pub const SEC_MESH_NAMES: u32 = 8
+pub const SEC_MATERIAL_NAMES: u32 = 9
+pub const SEC_TEXTURE_NAMES: u32 = 10
+pub const SEC_LIGHT: u32 = 11
+/// Shell geometry for ray queries and far views.
+pub const SEC_SHELL_VERTEX: u32 = 12
+pub const SEC_SHELL_INDEX: u32 = 13
+pub const SEC_SHELL_INFO: u32 = 14
+pub const SEC_SHELL_TILE: u32 = 15
+/// Kinds from here on belong to other writers (skeletons, weights) and are carried through untouched.
+pub const SEC_EXTRA: u32 = 64
+
+pub const NO_TEXTURE: u32 = 0
+
+// `GpuMaterial.model`: low byte is the shading model, the rest are flags.
+pub const MODEL_STANDARD: u32 = 0
+pub const MODEL_CAR_PAINT: u32 = 1
+pub const MODEL_WINDOW: u32 = 2
+pub const MODEL_FOLIAGE: u32 = 3
+/// Multiply by the instance tint.
+pub const MODEL_TINT: u32 = 256
+pub const MODEL_TWO_SIDED: u32 = 512
+pub const MODEL_ALPHA_TEST: u32 = 1024
+/// Glows at night with `params.xyz` as colour and `params.w` as cd/m2.
+pub const MODEL_GLOW: u32 = 2048
+/// Project the texture along the dominant axis in instance space, `uv_scale` repeats a metre.
+pub const MODEL_WORLD_UV: u32 = 8192
+pub const MODEL_FACADE: u32 = 16384
+pub const MODEL_BOX_UV: u32 = 4096
+
+/// A lamp that never moves. 32 bytes: position, lumens, direction, kelvin.
+@repr(C) @derive(Copy)
+pub struct GeoLight {
+    pub pos: [f32; 3] = [0.0; 3]
+    pub lumens: f32 = 0.0
+    pub dir: [f32; 3] = [0.0, -1.0, 0.0]
+    pub kelvin: f32 = 3000.0
+}
+
+/// A 128 m piece of the shell. Vertices use scale 1/128 around `origin`.
+@repr(C) @derive(Copy)
+pub struct ShellTile {
+    pub origin: [f32; 3] = [0.0; 3]
+    pub first_vertex: u32 = 0
+    pub vertex_count: u32 = 0
+    pub first_index: u32 = 0
+    pub index_count: u32 = 0
+    pub pad: u32 = 0
+}
+
+pub struct Extra { pub kind: u32, pub elem_size: u32, pub data: Vec<u8> }
+
+pub struct Geo {
+    pub vertices: Vec<gpuabi.GpuVertex> = []
+    pub triangles: Vec<u32> = []
+    pub meshlets: Vec<gpuabi.GpuMeshlet> = []
+    pub meshes: Vec<gpuabi.GpuMesh> = []
+    pub instances: Vec<gpuabi.GpuInstance> = []
+    pub cells: Vec<gpuabi.GpuCell> = []
+    pub materials: Vec<gpuabi.GpuMaterial> = []
+    pub mesh_names: Vec<str> = []
+    pub material_names: Vec<str> = []
+    /// Index 0 is unused, so a material's texture field of 0 means none.
+    pub texture_names: Vec<str> = []
+    pub lights: Vec<GeoLight> = []
+    pub shell_vertices: Vec<gpuabi.GpuVertex> = []
+    pub shell_indices: Vec<u32> = []
+    /// One word a triangle: material 8 bits, then the number of its facade or volume in the world file.
+    pub shell_info: Vec<u32> = []
+    pub shell_tiles: Vec<ShellTile> = []
+    pub extra: Vec<Extra> = []
+}
+
+pub fn Geo.new() -> Geo { Geo { texture_names: ["-"] } }
+
+/// Appends a mesh and returns its index. `material_base` is added to every meshlet's material.
+pub fn Geo.add(mut g: Geo, name: str, p: Packed, material_base: u32) -> u32 {
+    assert !name.contains("\n")
+    let at = g.meshes.len().to_u32()
+    let v = g.vertices.len().to_u32()
+    let t = g.triangles.len().to_u32()
+    let m = g.meshlets.len().to_u32()
+    for x in p.vertices { g.vertices.push(x) }
+    for x in p.triangles { g.triangles.push(x) }
+    for x in p.meshlets {
+        assert (x.counts >> 16) + material_base < 65536
+        g.meshlets.push(gpuabi.GpuMeshlet { vertex_off: x.vertex_off + v, tri_off: x.tri_off + t, counts: x.counts + (material_base << 16), mesh: at, ..x })
+    }
+    let mesh = p.mesh
+    for i in 0..4 { mesh.first_meshlet[i] += m }
+    g.meshes.push(mesh)
+    g.mesh_names.push(name.clone())
+    at
+}
+
+pub fn Geo.find(g: Geo, name: str) -> Option<u32> {
+    for i in 0..g.mesh_names.len() { if g.mesh_names[i] == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// The index of a texture set by name, adding it when new. "" gives `NO_TEXTURE`.
+pub fn Geo.texture(mut g: Geo, name: str) -> u32 {
+    if name.is_empty() { return NO_TEXTURE }
+    for i in 1..g.texture_names.len() { if g.texture_names[i] == name { return i.to_u32() } }
+    g.texture_names.push(name.clone())
+    g.texture_names.len().to_u32() - 1
+}
+
+/// Meshlets of one level: first index and count.
+pub fn lod_range(m: gpuabi.GpuMesh, lod: u64) -> (u64, u64) {
+    let word = m.meshlet_count[lod / 2]
+    (m.first_meshlet[lod].to_u64(), (if lod % 2 == 0 { word & 0xffff } else { word >> 16 }).to_u64())
+}
+
+/// Radius of the sphere around `mesh.origin` that holds every vertex.
+pub fn mesh_radius(m: gpuabi.GpuMesh) -> f32 { m.scale * 32767.0 }
+
+priv fn words(xs: [u32], mut out: std.bytes.Bytes) { for x in xs { out.push_u32_le(x) } }
+
+priv fn floats(xs: [f32], mut out: std.bytes.Bytes) { for x in xs { out.push_u32_le(x.to_bits()) } }
+
+priv fn lines(xs: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for x in xs { out.push_str(x); out.push_byte('\n') }
+    out
+}
+
+pub fn Geo.write(g: Geo) -> Vec<u8> {
+    let w = contract.pak.Writer.new()
+    let b = std.bytes.Bytes.with_capacity(g.vertices.len() * 16)
+    vertices_out(g.vertices, mut b)
+    w.add(SEC_VERTEX, 16, b)
+    b.clear()
+    words(g.triangles, mut b)
+    w.add(SEC_TRIANGLE, 4, b)
+    b.clear()
+    for m in g.meshlets { words([m.vertex_off, m.tri_off, m.counts, m.centre_xy, m.centre_z_radius, m.cone, m.mesh, m.pad], mut b) }
+    w.add(SEC_MESHLET, 32, b)
+    b.clear()
+    for m in g.meshes {
+        floats(m.origin, mut b); b.push_u32_le(m.scale.to_bits())
+        words(m.first_meshlet, mut b); words(m.meshlet_count, mut b); floats(m.lod_error, mut b)
+    }
+    w.add(SEC_MESH, 48, b)
+    b.clear()
+    for i in g.instances { floats(i.transform, mut b); words([i.mesh, i.tint, i.seed, i.flags], mut b) }
+    w.add(SEC_INSTANCE, 64, b)
+    b.clear()
+    for c in g.cells { floats(c.centre, mut b); b.push_u32_le(c.radius.to_bits()); words([c.first_instance, c.count, c.flags, c.pad], mut b) }
+    w.add(SEC_CELL, 32, b)
+    b.clear()
+    for m in g.materials {
+        words([m.albedo, m.normal, m.arm, m.height], mut b); floats(m.tint, mut b)
+        floats([m.uv_scale, m.porosity, m.puddle], mut b); b.push_u32_le(m.model); floats(m.params, mut b)
+    }
+    w.add(SEC_MATERIAL, 64, b)
+    w.add(SEC_MESH_NAMES, 1, lines(g.mesh_names))
+    w.add(SEC_MATERIAL_NAMES, 1, lines(g.material_names))
+    w.add(SEC_TEXTURE_NAMES, 1, lines(g.texture_names))
+    b.clear()
+    for l in g.lights { floats(l.pos, mut b); b.push_u32_le(l.lumens.to_bits()); floats(l.dir, mut b); b.push_u32_le(l.kelvin.to_bits()) }
+    w.add(SEC_LIGHT, 32, b)
+    b.clear()
+    vertices_out(g.shell_vertices, mut b)
+    w.add(SEC_SHELL_VERTEX, 16, b)
+    b.clear()
+    words(g.shell_indices, mut b)
+    w.add(SEC_SHELL_INDEX, 4, b)
+    b.clear()
+    words(g.shell_info, mut b)
+    w.add(SEC_SHELL_INFO, 4, b)
+    b.clear()
+    for t in g.shell_tiles { floats(t.origin, mut b); words([t.first_vertex, t.vertex_count, t.first_index, t.index_count, t.pad], mut b) }
+    w.add(SEC_SHELL_TILE, 32, b)
+    for e in g.extra {
+        assert e.kind >= SEC_EXTRA
+        w.add(e.kind, e.elem_size, e.data)
+    }
+    w.finish(GEO_MAGIC, GEO_VERSION, 0)
+}
+
+priv fn vertices_out(xs: [gpuabi.GpuVertex], mut b: std.bytes.Bytes) {
+    for v in xs { words([v.pos_xy, v.pos_z_tangent, v.normal, v.uv], mut b) }
+}
+
+priv struct Reader { at: u64 = 0 }
+
+priv fn Reader.u(mut r: Reader, b: [u8]) -> u32 { r.at += 4; contract.pak.u32_at(b, r.at - 4) }
+
+priv fn Reader.f(mut r: Reader, b: [u8]) -> f32 { std.f32.from_bits(r.u(b)) }
+
+priv fn Reader.f3(mut r: Reader, b: [u8]) -> [f32; 3] { [r.f(b), r.f(b), r.f(b)] }
+
+priv fn vertices_in(b: [u8]) -> Vec<gpuabi.GpuVertex> {
+    let r = Reader {}
+    [gpuabi.GpuVertex { pos_xy: r.u(b), pos_z_tangent: r.u(b), normal: r.u(b), uv: r.u(b) } for _ in 0..b.len() / 16]
+}
+
+priv fn words_in(b: [u8]) -> Vec<u32> { [contract.pak.u32_at(b, i * 4) for i in 0..b.len() / 4] }
+
+priv fn lines_in(b: [u8]) -> Vec<str> fails { std.Malformed } {
+    let s = std.bytes.to_str(b)?
+    let out: Vec<str> = []
+    for l in s.lines() { out.push(l.clone()) }
+    out
+}
+
+/// Reads and checks a whole file, including every offset inside it.
+pub fn Geo.read(b: [u8]) -> Geo fails { contract.pak.Bad, std.Malformed } {
+    let t = contract.pak.open(b, GEO_MAGIC, GEO_VERSION)?
+    let g = Geo.new()
+    g.vertices = vertices_in(t.section(b, SEC_VERTEX, 16)?)
+    g.triangles = words_in(t.section(b, SEC_TRIANGLE, 4)?)
+    let s = t.section(b, SEC_MESHLET, 32)?
+    let r = Reader {}
+    for _ in 0..s.len() / 32 {
+        g.meshlets.push(gpuabi.GpuMeshlet { vertex_off: r.u(s), tri_off: r.u(s), counts: r.u(s), centre_xy: r.u(s), centre_z_radius: r.u(s), cone: r.u(s), mesh: r.u(s), pad: r.u(s) })
+    }
+    s = t.section(b, SEC_MESH, 48)?
+    r = Reader {}
+    for _ in 0..s.len() / 48 {
+        g.meshes.push(gpuabi.GpuMesh { origin: r.f3(s), scale: r.f(s), first_meshlet: [r.u(s), r.u(s), r.u(s), r.u(s)], meshlet_count: [r.u(s), r.u(s)], lod_error: [r.f(s), r.f(s)] })
+    }
+    s = t.section(b, SEC_INSTANCE, 64)?
+    r = Reader {}
+    for _ in 0..s.len() / 64 {
+        let m: [f32; 12] = [0.0; 12]
+        for k in 0..12 { m[k] = r.f(s) }
+        g.instances.push(gpuabi.GpuInstance { transform: m, mesh: r.u(s), tint: r.u(s), seed: r.u(s), flags: r.u(s) })
+    }
+    s = t.section(b, SEC_CELL, 32)?
+    r = Reader {}
+    for _ in 0..s.len() / 32 {
+        g.cells.push(gpuabi.GpuCell { centre: r.f3(s), radius: r.f(s), first_instance: r.u(s), count: r.u(s), flags: r.u(s), pad: r.u(s) })
+    }
+    s = t.section(b, SEC_MATERIAL, 64)?
+    r = Reader {}
+    for _ in 0..s.len() / 64 {
+        g.materials.push(gpuabi.GpuMaterial {
+            albedo: r.u(s), normal: r.u(s), arm: r.u(s), height: r.u(s), tint: [r.f(s), r.f(s), r.f(s), r.f(s)]
+            uv_scale: r.f(s), porosity: r.f(s), puddle: r.f(s), model: r.u(s), params: [r.f(s), r.f(s), r.f(s), r.f(s)]
+        })
+    }
+    g.mesh_names = lines_in(t.section(b, SEC_MESH_NAMES, 1)?)?
+    g.material_names = lines_in(t.section(b, SEC_MATERIAL_NAMES, 1)?)?
+    g.texture_names = lines_in(t.section(b, SEC_TEXTURE_NAMES, 1)?)?
+    s = t.section(b, SEC_LIGHT, 32)?
+    r = Reader {}
+    for _ in 0..s.len() / 32 { g.lights.push(GeoLight { pos: r.f3(s), lumens: r.f(s), dir: r.f3(s), kelvin: r.f(s) }) }
+    g.shell_vertices = vertices_in(t.section(b, SEC_SHELL_VERTEX, 16)?)
+    g.shell_indices = words_in(t.section(b, SEC_SHELL_INDEX, 4)?)
+    g.shell_info = words_in(t.section(b, SEC_SHELL_INFO, 4)?)
+    s = t.section(b, SEC_SHELL_TILE, 32)?
+    r = Reader {}
+    for _ in 0..s.len() / 32 {
+        g.shell_tiles.push(ShellTile { origin: r.f3(s), first_vertex: r.u(s), vertex_count: r.u(s), first_index: r.u(s), index_count: r.u(s), pad: r.u(s) })
+    }
+    for e in t.sections {
+        if e.kind >= SEC_EXTRA { g.extra.push(Extra { kind: e.kind, elem_size: e.elem_size, data: t.section(b, e.kind, e.elem_size)?.to_vec() }) }
+    }
+    let bad = g.first_fault()
+    if bad != 0 { fail contract.pak.Bad { fault: .Range, kind: bad } }
+    g
+}
+
+/// The section holding the first record that points outside the file, or 0.
+pub fn Geo.first_fault(g: Geo) -> u32 {
+    for m in g.meshlets {
+        let nv = m.counts & 255
+        let nt = m.counts >> 8 & 255
+        if m.vertex_off.to_u64() + nv.to_u64() > g.vertices.len() || m.tri_off.to_u64() + nt.to_u64() > g.triangles.len() { return SEC_MESHLET }
+        if m.mesh.to_u64() >= g.meshes.len() { return SEC_MESHLET }
+        if g.materials.len() > 0 && (m.counts >> 16).to_u64() >= g.materials.len() { return SEC_MESHLET }
+        for i in m.tri_off.to_u64()..m.tri_off.to_u64() + nt.to_u64() {
+            let t = g.triangles[i]
+            if (t & 255) >= nv || (t >> 8 & 255) >= nv || (t >> 16) >= nv { return SEC_TRIANGLE }
+        }
+    }
+    for m in g.meshes { for l in 0..4 { let (a, n) = lod_range(m, l); if a + n > g.meshlets.len() { return SEC_MESH } } }
+    for i in g.instances { if i.mesh.to_u64() >= g.meshes.len() { return SEC_INSTANCE } }
+    for c in g.cells { if c.first_instance.to_u64() + c.count.to_u64() > g.instances.len() { return SEC_CELL } }
+    for m in g.materials { for t in [m.albedo, m.normal, m.arm, m.height] { if t.to_u64() >= g.texture_names.len() { return SEC_MATERIAL } } }
+    for i in g.shell_indices { if i.to_u64() >= g.shell_vertices.len() { return SEC_SHELL_INDEX } }
+    if g.shell_info.len() * 3 != g.shell_indices.len() { return SEC_SHELL_INFO }
+    0
+}

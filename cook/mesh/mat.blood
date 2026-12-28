@@ -1,0 +1,291 @@
+/// Every material the procedural kits use. A material's index in `city.geo` is its constant here.
+namespace cook.mesh
+
+/// Colours are sRGB from the colour sheet in `docs/research/torino-look.md`, section 4.
+pub struct MatDef {
+    pub name: str
+    pub rgb: [u8; 3]
+    pub rough: f32
+    pub metal: f32
+    /// Texture set name, "" for a plain colour.
+    pub set: str
+    /// Texture repeats a metre.
+    pub repeat: f32
+    pub porosity: f32
+    pub model: u32
+    pub params: [f32; 4]
+    /// Multiplies `rgb`, for parts lighter than the wall tint they share.
+    pub gain: f32 = 1.0
+}
+
+pub const M_PLASTER: u16 = 0
+pub const M_TRIM: u16 = 1
+pub const M_PANEL: u16 = 2
+pub const M_VAULT: u16 = 3
+pub const M_BACK: u16 = 4
+pub const M_STONE: u16 = 5
+pub const M_GRANITE: u16 = 6
+pub const M_GRANITE_DARK: u16 = 7
+pub const M_ROMA: u16 = 8
+pub const M_MARBLE: u16 = 9
+pub const M_BRICK: u16 = 10
+pub const M_SHUTTER: u16 = 11
+pub const M_SHUTTER_GREEN: u16 = 12
+pub const M_FRAME: u16 = 13
+pub const M_FRAME_DARK: u16 = 14
+pub const M_GLASS: u16 = 15
+pub const M_SHOP_GLASS: u16 = 16
+pub const M_SHOP_WOOD: u16 = 17
+pub const M_SHOP_BLACK: u16 = 18
+pub const M_BRASS: u16 = 19
+pub const M_SIGN_GLOW: u16 = 20
+pub const M_ROLLER: u16 = 21
+pub const M_IRON: u16 = 22
+pub const M_GREEN: u16 = 23
+pub const M_GATE: u16 = 24
+pub const M_LAMP_GLASS: u16 = 25
+pub const M_BULB: u16 = 26
+pub const M_ROOF: u16 = 27
+pub const M_ZINC: u16 = 28
+pub const M_PIPE: u16 = 29
+pub const M_SLATE: u16 = 30
+pub const M_MOLE: u16 = 31
+pub const M_GOLD: u16 = 32
+pub const M_BRONZE: u16 = 33
+pub const M_RUBBER: u16 = 34
+pub const M_STEEL: u16 = 35
+pub const M_WHITE: u16 = 36
+pub const M_RED: u16 = 37
+pub const M_BLUE: u16 = 38
+pub const M_YELLOW: u16 = 39
+pub const M_TRAM_IVORY: u16 = 40
+pub const M_TRAM_BLUE: u16 = 41
+pub const M_TRAM_GLASS: u16 = 42
+pub const M_LED: u16 = 43
+pub const M_HEADLIGHT: u16 = 44
+pub const M_LIGHT_RED: u16 = 45
+pub const M_LIGHT_AMBER: u16 = 46
+pub const M_LIGHT_GREEN: u16 = 47
+pub const M_BARK_PLANE: u16 = 48
+pub const M_BARK_DARK: u16 = 49
+pub const M_LEAF_PLANE: u16 = 50
+pub const M_LEAF_CHESTNUT: u16 = 51
+pub const M_LEAF_LIME: u16 = 52
+pub const M_LEAF_SMALL: u16 = 53
+pub const M_SHRUB: u16 = 54
+pub const M_WATER: u16 = 55
+pub const M_SLAT: u16 = 56
+pub const M_CONCRETE: u16 = 57
+pub const M_AWNING: u16 = 58
+pub const M_ROAD: u16 = 59
+pub const M_FLOOR: u16 = 60
+pub const M_RAIL: u16 = 61
+pub const M_POSTER: u16 = 62
+// Ground and shell of the city, in the order of `world.MAT_*` 0..17.
+pub const M_GROUND: u16 = 63
+pub const M_SHELL_PLASTER: u16 = 80
+pub const M_SHELL_ROOF: u16 = 81
+pub const M_EMBANKMENT: u16 = 82
+/// Far walls that draw their own windows, one for every kit, then six for the colours of kit G and one for courtyards.
+pub const M_FACADE: u16 = 83
+pub const M_FACADE_SIDE: u16 = 94
+pub const M_FACADE_COURT: u16 = 100
+// Flat pieces on the ground, in the order of `world.MAT_MARK` 44..49.
+pub const M_MARK: u16 = 101
+pub const M_RAILS: u16 = 102
+pub const M_MANHOLE: u16 = 103
+pub const M_DRAIN: u16 = 104
+pub const M_PATCH: u16 = 105
+pub const M_KERB_TOP: u16 = 106
+/// Plaster under a sill, 4 m by 1 m.
+pub const M_STAIN: u16 = 107
+pub const M_SIGNS: u16 = 108
+pub const M_PLATES: u16 = 109
+pub const M_SHOPSIGN: u16 = 110
+/// White marble and pale stone of the great fronts.
+pub const M_WHITE_STONE: u16 = 111
+
+/// Far walls of the kits in `HOUSE_KITS` in the four other colours a house of that kit may have.
+pub const M_FACADE_HOUSE: u16 = 112
+const HOUSE_KITS: [u64; 6] = [0, 1, 2, 7, 8, 9]
+
+/// Wall colour `i` (0..6) of a house of kit `k`. Kit G and its courtyard sisters have six of their own, the great fronts
+/// four that stay close to each other, and churches and single monuments one.
+pub fn house_colour(k: u64, i: u64) -> [u8; 3] {
+    if k == 6 { return side_colour(i) }
+    let c: [[u8; 3]; 4] = match k {
+        0 => [[212, 205, 186], [217, 202, 166], [203, 198, 184], [214, 194, 160]]
+        1 => [[214, 203, 176], [210, 190, 146], [206, 200, 184], [211, 184, 154]]
+        2 => [[214, 200, 168], [209, 188, 148], [216, 206, 184], [205, 186, 158]]
+        7 => [[198, 186, 160], [204, 158, 112], [188, 188, 170], [202, 172, 150]]
+        8 => [[190, 184, 172], [204, 192, 160], [176, 158, 140], [208, 204, 196]]
+        9 => [[204, 190, 162], [198, 164, 118], [186, 178, 164], [194, 150, 122]]
+        _ => return [0, 0, 0]
+    }
+    c[i % 4]
+}
+
+/// Far material of a house wall.
+pub fn far_facade(k: u64, i: u64) -> u16 {
+    if k == 6 { return M_FACADE_SIDE + i.to_u16() }
+    for j in 0..6u64 { if HOUSE_KITS[j] == k { return M_FACADE_HOUSE + (j * 4 + i % 4).to_u16() } }
+    M_FACADE + k.to_u16()
+}
+
+pub fn materials() -> Vec<MatDef> {
+    let all = base_materials()
+    for j in 0..6u64 { for i in 0..4u64 {
+        let m = all[M_FACADE.to_u64() + HOUSE_KITS[j]]
+        all.push(MatDef { name: "${m.name}/$i", rgb: house_colour(HOUSE_KITS[j], i), rough: m.rough, metal: m.metal, set: m.set.clone(), repeat: m.repeat, porosity: m.porosity, model: m.model, params: m.params })
+    } }
+    all
+}
+
+priv fn base_materials() -> Vec<MatDef> {
+    [
+        MatDef { name: "plaster", rgb: [245, 243, 240], rough: 0.9, metal: 0.0, set: "Plaster001", repeat: 0.5, porosity: 0.8, model: MODEL_TINT | MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "plaster_trim", rgb: [250, 250, 250], rough: 0.86, metal: 0.0, set: "plastered_wall_02", repeat: 0.5, porosity: 0.7, model: MODEL_TINT | MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "plaster_panel", rgb: [250, 249, 247], rough: 0.9, metal: 0.0, set: "Plaster003", repeat: 0.5, porosity: 0.8, model: MODEL_TINT | MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "arcade_plaster", rgb: [214, 203, 176], rough: 0.9, metal: 0.0, set: "plastered_wall", repeat: 0.5, porosity: 0.8, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "arcade_back", rgb: [208, 196, 168], rough: 0.88, metal: 0.0, set: "plaster_fine", repeat: 0.5, porosity: 0.8, model: MODEL_TINT | MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "arcade_stone", rgb: [172, 165, 156], rough: 0.7, metal: 0.0, set: "large_sandstone_blocks_01", repeat: 0.4, porosity: 0.5, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "granite_pale", rgb: [178, 172, 164], rough: 0.55, metal: 0.0, set: "Granite001A", repeat: 0.7, porosity: 0.2, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "granite_dark", rgb: [74, 73, 74], rough: 0.3, metal: 0.0, set: "Granite005A", repeat: 0.7, porosity: 0.1, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "roma_stone", rgb: [205, 184, 160], rough: 0.8, metal: 0.0, set: "Travertine009", repeat: 0.4, porosity: 0.5, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "marble_plate", rgb: [215, 212, 206], rough: 0.4, metal: 0.0, set: "Marble012", repeat: 0.6, porosity: 0.2, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "brick", rgb: [136, 106, 86], rough: 0.88, metal: 0.0, set: "brick_roman", repeat: 0.5, porosity: 0.8, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shutter_beige", rgb: [150, 145, 132], rough: 0.6, metal: 0.0, set: "PaintedWood009C", repeat: 0.8, porosity: 0.3, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shutter_green", rgb: [92, 104, 90], rough: 0.6, metal: 0.0, set: "PaintedWood009C", repeat: 0.8, porosity: 0.3, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "window_frame", rgb: [196, 192, 182], rough: 0.5, metal: 0.0, set: "PaintedWood009C", repeat: 0.8, porosity: 0.2, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "window_frame_dark", rgb: [74, 56, 42], rough: 0.5, metal: 0.0, set: "PaintedWood009C", repeat: 0.8, porosity: 0.2, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "window_glass", rgb: [30, 36, 40], rough: 0.05, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_WINDOW, params: [1.0, 0.78, 0.52, 120.0] }
+        MatDef { name: "shop_glass", rgb: [46, 48, 50], rough: 0.04, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_WINDOW | MODEL_GLOW, params: [1.0, 0.86, 0.68, 350.0] }
+        MatDef { name: "shop_wood", rgb: [70, 42, 28], rough: 0.4, metal: 0.0, set: "PaintedWood009C", repeat: 0.8, porosity: 0.2, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shop_black", rgb: [22, 22, 24], rough: 0.15, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shop_brass", rgb: [176, 138, 72], rough: 0.28, metal: 1.0, set: "Metal032", repeat: 1.0, porosity: 0.0, model: MODEL_BOX_UV, params: [1.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shop_sign", rgb: [230, 224, 206], rough: 0.3, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.92, 0.76, 400.0] }
+        MatDef { name: "roller_shutter", rgb: [120, 120, 118], rough: 0.55, metal: 0.3, set: "PaintedMetal004", repeat: 1.0, porosity: 0.1, model: MODEL_BOX_UV, params: [0.3, 0.0, 0.0, 0.0] }
+        MatDef { name: "iron", rgb: [34, 34, 35], rough: 0.55, metal: 0.0, set: "PaintedMetal004", repeat: 1.0, porosity: 0.1, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "city_green", rgb: [38, 55, 46], rough: 0.45, metal: 0.0, set: "PaintedMetal004", repeat: 1.0, porosity: 0.1, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "gate_green", rgb: [45, 66, 56], rough: 0.5, metal: 0.0, set: "PaintedMetal004", repeat: 1.0, porosity: 0.1, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "lamp_glass", rgb: [236, 228, 208], rough: 0.35, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.71, 0.42, 9000.0] }
+        MatDef { name: "lamp_bulb", rgb: [255, 244, 220], rough: 0.35, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.71, 0.42, 60000.0] }
+        MatDef { name: "roof_tile", rgb: [122, 82, 64], rough: 0.9, metal: 0.0, set: "clay_roof_tiles_02", repeat: 0.5, porosity: 0.8, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "zinc", rgb: [128, 131, 132], rough: 0.7, metal: 0.0, set: "Metal032", repeat: 0.7, porosity: 0.0, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "downpipe", rgb: [250, 250, 250], rough: 0.5, metal: 0.0, set: "PaintedMetal004", repeat: 1.0, porosity: 0.1, model: MODEL_TINT | MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "mole_slate", rgb: [98, 104, 98], rough: 0.7, metal: 0.0, set: "roof_slates_03", repeat: 0.4, porosity: 0.4, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "mole_stone", rgb: [98, 104, 98], rough: 0.78, metal: 0.0, set: "large_sandstone_blocks_01", repeat: 0.3, porosity: 0.5, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "gold", rgb: [212, 170, 84], rough: 0.22, metal: 1.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [1.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "bronze", rgb: [70, 88, 74], rough: 0.55, metal: 0.4, set: "Metal049A", repeat: 1.0, porosity: 0.1, model: MODEL_BOX_UV, params: [0.4, 0.0, 0.0, 0.0] }
+        MatDef { name: "rubber", rgb: [28, 28, 29], rough: 0.85, metal: 0.0, set: "", repeat: 1.0, porosity: 0.1, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "steel", rgb: [150, 152, 155], rough: 0.35, metal: 1.0, set: "Metal032", repeat: 1.0, porosity: 0.0, model: MODEL_BOX_UV, params: [1.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "paint_white", rgb: [226, 226, 222], rough: 0.4, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "paint_red", rgb: [176, 24, 26], rough: 0.4, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "paint_blue", rgb: [24, 72, 146], rough: 0.4, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "paint_yellow", rgb: [230, 178, 30], rough: 0.4, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "tram_ivory", rgb: [226, 220, 200], rough: 0.25, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_CAR_PAINT, params: [0.0, 1.0, 0.0, 0.0] }
+        MatDef { name: "tram_blue", rgb: [28, 62, 112], rough: 0.25, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_CAR_PAINT, params: [0.0, 1.0, 0.0, 0.0] }
+        MatDef { name: "tram_glass", rgb: [24, 28, 32], rough: 0.05, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_WINDOW, params: [1.0, 0.95, 0.86, 180.0] }
+        MatDef { name: "led_amber", rgb: [40, 24, 8], rough: 0.4, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.55, 0.08, 1500.0] }
+        MatDef { name: "light_head", rgb: [240, 240, 236], rough: 0.2, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.96, 0.9, 8000.0] }
+        MatDef { name: "light_red", rgb: [150, 18, 16], rough: 0.25, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.05, 0.03, 2500.0] }
+        MatDef { name: "light_amber", rgb: [170, 96, 12], rough: 0.25, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [1.0, 0.55, 0.05, 2500.0] }
+        MatDef { name: "light_green", rgb: [20, 120, 84], rough: 0.25, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: [0.05, 1.0, 0.62, 2500.0] }
+        MatDef { name: "bark_plane", rgb: [150, 146, 122], rough: 0.9, metal: 0.0, set: "Bark012", repeat: 0.7, porosity: 0.6, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "bark_dark", rgb: [92, 80, 68], rough: 0.95, metal: 0.0, set: "Bark012", repeat: 0.7, porosity: 0.7, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "leaf_plane", rgb: [112, 130, 62], rough: 0.8, metal: 0.0, set: "LeafSet010", repeat: 1.0, porosity: 0.1, model: MODEL_FOLIAGE | MODEL_TINT | MODEL_TWO_SIDED | MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "leaf_chestnut", rgb: [94, 114, 54], rough: 0.8, metal: 0.0, set: "LeafSet005", repeat: 1.0, porosity: 0.1, model: MODEL_FOLIAGE | MODEL_TINT | MODEL_TWO_SIDED | MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "leaf_lime", rgb: [108, 132, 64], rough: 0.8, metal: 0.0, set: "LeafSet023", repeat: 1.0, porosity: 0.1, model: MODEL_FOLIAGE | MODEL_TINT | MODEL_TWO_SIDED | MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "leaf_small", rgb: [100, 124, 62], rough: 0.8, metal: 0.0, set: "LeafSet014", repeat: 1.0, porosity: 0.1, model: MODEL_FOLIAGE | MODEL_TINT | MODEL_TWO_SIDED | MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shrub", rgb: [46, 66, 34], rough: 0.6, metal: 0.0, set: "LeafSet014", repeat: 1.0, porosity: 0.1, model: MODEL_FOLIAGE | MODEL_TWO_SIDED | MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "water", rgb: [120, 130, 132], rough: 0.05, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "wood_slat", rgb: [118, 78, 48], rough: 0.6, metal: 0.0, set: "PaintedWood009C", repeat: 0.8, porosity: 0.4, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "concrete", rgb: [140, 137, 130], rough: 0.85, metal: 0.0, set: "Concrete034", repeat: 0.5, porosity: 0.7, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "fabric_cream", rgb: [214, 204, 180], rough: 0.9, metal: 0.0, set: "Fabric061", repeat: 1.0, porosity: 0.7, model: MODEL_BOX_UV | MODEL_TWO_SIDED, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "road_slab", rgb: [122, 121, 115], rough: 0.55, metal: 0.0, set: "PavingStones128", repeat: 0.29, porosity: 0.4, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "arcade_floor", rgb: [138, 136, 133], rough: 0.45, metal: 0.0, set: "granite_tile", repeat: 0.5, porosity: 0.3, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "rail", rgb: [160, 160, 162], rough: 0.22, metal: 1.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [1.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "poster", rgb: [168, 150, 120], rough: 0.5, metal: 0.0, set: "", repeat: 1.0, porosity: 0.1, model: 0, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/asphalt", rgb: [92, 91, 90], rough: 0.85, metal: 0.0, set: "asphalt", repeat: 0.25, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/slab", rgb: [122, 121, 115], rough: 0.85, metal: 0.0, set: "slab_road", repeat: 0.29, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/sett", rgb: [118, 104, 98], rough: 0.85, metal: 0.0, set: "sett_porphyry", repeat: 0.5, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/pave", rgb: [138, 135, 128], rough: 0.85, metal: 0.0, set: "slab_walk", repeat: 0.4, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/pave_asphalt", rgb: [104, 102, 99], rough: 0.85, metal: 0.0, set: "asphalt_worn", repeat: 0.3, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/marble", rgb: [138, 136, 133], rough: 0.85, metal: 0.0, set: "slab_arcade", repeat: 0.5, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/grass", rgb: [92, 104, 58], rough: 0.85, metal: 0.0, set: "grass", repeat: 0.4, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/earth", rgb: [128, 112, 92], rough: 0.85, metal: 0.0, set: "park_dirt", repeat: 0.4, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/court", rgb: [130, 126, 118], rough: 0.85, metal: 0.0, set: "cobble_river", repeat: 0.5, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/water", rgb: [70, 84, 78], rough: 0.05, metal: 0.0, set: "", repeat: 1.0, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/trackbed", rgb: [108, 106, 102], rough: 0.85, metal: 0.0, set: "slab_dark", repeat: 0.35, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/wall_top", rgb: [168, 162, 152], rough: 0.85, metal: 0.0, set: "stone_ashlar", repeat: 0.4, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/stairs", rgb: [162, 157, 148], rough: 0.85, metal: 0.0, set: "granite", repeat: 0.6, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/kerb", rgb: [150, 146, 139], rough: 0.7, metal: 0.0, set: "kerb", repeat: 0.5, porosity: 0.4, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/sand", rgb: [190, 176, 148], rough: 0.85, metal: 0.0, set: "gravel", repeat: 0.5, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/sport", rgb: [150, 82, 66], rough: 0.85, metal: 0.0, set: "asphalt", repeat: 0.3, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "ground/deck", rgb: [140, 137, 130], rough: 0.85, metal: 0.0, set: "concrete", repeat: 0.4, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shell_plaster", rgb: [190, 180, 158], rough: 0.9, metal: 0.0, set: "plaster_rough", repeat: 0.5, porosity: 0.8, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "shell_roof", rgb: [130, 92, 74], rough: 0.85, metal: 0.0, set: "roof_coppi", repeat: 0.5, porosity: 0.7, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "embankment", rgb: [150, 144, 132], rough: 0.85, metal: 0.0, set: "quay_wall", repeat: 0.125, porosity: 0.6, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "facade/A", rgb: [212, 205, 186], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.24, 0.6, 0.12, 0.0] }
+        MatDef { name: "facade/B", rgb: [214, 203, 176], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.25, 0.57, 0.13, 0.0] }
+        MatDef { name: "facade/C", rgb: [214, 200, 168], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.4, 0.49, 0.16, 0.0] }
+        MatDef { name: "facade/D1", rgb: [205, 184, 160], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.42, 0.55, 0.15, 0.0] }
+        MatDef { name: "facade/E", rgb: [205, 186, 164], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.54, 0.57, 0.24, 0.0] }
+        MatDef { name: "facade/F", rgb: [172, 130, 108], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.3, 0.57, 0.13, 0.0] }
+        MatDef { name: "facade/G", rgb: [206, 190, 158], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/H", rgb: [198, 186, 160], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.32, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/N", rgb: [190, 184, 172], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.45, 0.49, 0.3, 0.0] }
+        MatDef { name: "facade/M", rgb: [204, 190, 162], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.33, 0.54, 0.17, 0.0] }
+        MatDef { name: "facade/P", rgb: [198, 190, 172], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.4, 0.5, 0.2, 0.0] }
+        MatDef { name: "facade/G0", rgb: [206, 190, 158], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/G1", rgb: [196, 154, 104], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/G2", rgb: [198, 190, 172], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/G3", rgb: [196, 160, 138], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/G4", rgb: [210, 182, 124], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/G5", rgb: [176, 176, 154], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.57, 0.17, 0.0] }
+        MatDef { name: "facade/court", rgb: [196, 184, 158], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.34, 0.5, 0.25, 0.0] }
+        MatDef { name: "street/mark", rgb: [214, 212, 205], rough: 0.6, metal: 0.0, set: "markings", repeat: 1.0, porosity: 0.3, model: MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "street/rail", rgb: [255, 255, 255], rough: 0.5, metal: 0.0, set: "rail", repeat: 1.0, porosity: 0.3, model: MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "street/manhole", rgb: [190, 186, 180], rough: 0.6, metal: 0.0, set: "manhole", repeat: 1.0, porosity: 0.3, model: MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "street/drain", rgb: [170, 168, 164], rough: 0.6, metal: 0.0, set: "drain", repeat: 1.0, porosity: 0.3, model: MODEL_STANDARD, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "street/patch", rgb: [74, 74, 75], rough: 0.88, metal: 0.0, set: "asphalt_patch", repeat: 0.35, porosity: 0.6, model: MODEL_WORLD_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "street/kerb_top", rgb: [158, 154, 146], rough: 0.65, metal: 0.0, set: "kerb", repeat: 0.5, porosity: 0.4, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "plaster_stain", rgb: [245, 243, 240], rough: 0.9, metal: 0.0, set: "stain", repeat: 1.0, porosity: 0.8, model: MODEL_TINT, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "atlas/signs", rgb: [255, 255, 255], rough: 0.45, metal: 0.0, set: "signs", repeat: 1.0, porosity: 0.3, model: MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "atlas/plates", rgb: [255, 255, 255], rough: 0.4, metal: 0.0, set: "streets", repeat: 1.0, porosity: 0.3, model: MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "atlas/shopsigns", rgb: [255, 255, 255], rough: 0.4, metal: 0.0, set: "shopsigns", repeat: 1.0, porosity: 0.3, model: MODEL_ALPHA_TEST, params: [0.0, 0.0, 0.0, 0.0] }
+        MatDef { name: "white_stone", rgb: [208, 198, 178], rough: 0.6, metal: 0.0, set: "large_sandstone_blocks_01", repeat: 0.4, porosity: 0.4, model: MODEL_BOX_UV, params: [0.0, 0.0, 0.0, 0.0] }
+    ]
+}
+
+/// Wall colours of side streets; a building keeps one.
+pub fn side_colour(i: u64) -> [u8; 3] { let c: Vec<[u8; 3]> = [[206, 190, 158], [196, 154, 104], [198, 190, 172], [196, 160, 138], [210, 182, 124], [176, 176, 154]]; c[i] }
+
+pub fn linear(c: u8) -> f32 {
+    let x = c.to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+}
+
+pub fn unorm(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0).round().to_u32() }
+
+/// An sRGB colour as an instance tint: linear RGB in 8 bits, alpha 255.
+pub fn tint(r: u8, g: u8, b: u8) -> u32 {
+    unorm(linear(r)) | unorm(linear(g)) << 8 | unorm(linear(b)) << 16 | 0xff00_0000
+}
+
+/// Fills the material and texture tables of a new file.
+pub fn Geo.add_materials(mut g: Geo) -> u32 { g.add_defs(materials()) }
+
+pub fn Geo.add_defs(mut g: Geo, defs: [MatDef]) -> u32 {
+    let base = g.materials.len().to_u32()
+    for m in defs {
+        let t = g.texture(m.set)
+        g.material_names.push(m.name.clone())
+        g.materials.push(gpuabi.GpuMaterial {
+            albedo: t, normal: t, arm: t, height: NO_TEXTURE
+            tint: [linear(m.rgb[0]) * m.gain, linear(m.rgb[1]) * m.gain, linear(m.rgb[2]) * m.gain, m.rough]
+            uv_scale: m.repeat, porosity: m.porosity, puddle: 0.0, model: m.model, params: m.params
+        })
+    }
+    base
+}

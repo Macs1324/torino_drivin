@@ -1,0 +1,336 @@
+/// Whole-town runs: nothing overlaps, nobody waits for ever, nothing pops, nothing allocates.
+namespace traffic
+
+struct Report { still: f32, clash: f32, moved: f64, breaches: u32, cars: u32, turns: u32, crossed: u32 }
+
+priv fn run_town(c: Town, net: Net, seed: u64, ticks: u32, people: u32, verbose: bool) -> Report {
+    let mid = math.Vec3 { x: c.block * (c.nx - 1).to_f32() * 0.5, y: 0.0, z: c.block * (c.nz - 1).to_f32() * 0.5 }
+    let t = Traffic.new(net, seed, 210, 4, people)
+    let f = Focus { pos: mid, eye: mid }
+    populate(mut t, net, f, 3)
+    let ev: Vec<contract.SimEvent> = []
+    let boxes: Vec<Footprint> = []
+    let r = Report { still: 0.0, clash: -10.0, moved: 0.0, breaches: 0, cars: 0, turns: 0, crossed: 0 }
+    for tick in 0..ticks {
+        ev.clear()
+        step(mut t, net, f, [], Clock { tick }, mut ev)
+        for i in 0..t.cars.mode.len() { if t.cars.mode[i] != MODE_FREE {
+            r.moved += (t.cars.v[i] * DT).to_f64()
+            if t.cars.still[i] > r.still && t.cars.kind[i] == LANE_CAR {
+                r.still = t.cars.still[i]
+                if verbose && r.still > 150.0 && r.still < 150.15 { dbg(describe(t, net, i.to_u32())) }
+            }
+        } }
+        if tick % 6 == 0 {
+            footprints(t, net, mut boxes)
+            let w = worst_clash(boxes)
+            if w.depth > r.clash {
+                r.clash = w.depth
+                if verbose && w.depth > 0.0 { dbg("tick $tick depth ${w.depth}: ${describe(t, net, w.a)} | ${describe(t, net, w.b)}") }
+            }
+        }
+        for n in t.people.on { r.crossed += n.to_u32() }
+    }
+    r.breaches = t.breaches
+    r.cars = t.live
+    r
+}
+
+test "the made-up town is a sound net" {
+    let net = town(Town {})
+    let bad = net.faults()
+    for b in bad { dbg("${b.fault} ${b.a} ${b.b}") }
+    assert bad.is_empty()
+    assert net.lines.len() == 1 && net.lines[0].count > 20
+    for i in 0..net.lines[0].count { assert net.line_lanes[i.to_u64()] != NONE }
+}
+
+/// The tests that run with eight seeds share one net: building it takes longer than driving on it.
+const SEEDS: u64 = 8
+
+/// Forty seconds here; ten minutes over the same eight seeds, with the same limits, in tests/run/TM/soak.sh.
+test "town traffic: no overlap, no standstill" {
+    let net = town(Town {})
+    for seed in 0..SEEDS {
+        let r = run_town(Town {}, net, seed, 4800, 120, true)
+        dbg("seed $seed still ${r.still} clash ${r.clash} moved ${r.moved} breaches ${r.breaches} cars ${r.cars} crossed ${r.crossed}")
+        assert r.clash < 0.0
+        // All stages at their longest take about 100 s, and a left turn may miss one green.
+        assert r.still < 150.0
+        assert r.breaches == 0
+    }
+}
+
+struct Scene { net: Net, t: Traffic, f: Focus, ev: Vec<contract.SimEvent>, boxes: Vec<Footprint> }
+
+priv fn scene(c: Town, seed: u64, cars: u32, people: u32) -> Scene {
+    let net = town(c)
+    let mid = math.Vec3 { x: c.block * (c.nx - 1).to_f32() * 0.5, y: 0.0, z: c.block * (c.nz - 1).to_f32() * 0.5 }
+    let f = Focus { pos: mid, eye: mid }
+    let t = Traffic.new(net, seed, cars, 4, people)
+    populate(mut t, net, f, 3)
+    Scene { net, t, f, ev: Vec.with_capacity(256), boxes: [] }
+}
+
+/// Begin again on the same streets.
+priv fn Scene.again(mut s: Scene, seed: u64, cars: u32, people: u32) {
+    s.t = Traffic.new(s.net, seed, cars, 4, people)
+    s.f = Focus { pos: s.f.eye, eye: s.f.eye }
+    populate(mut s.t, s.net, s.f, 3)
+}
+
+priv fn Scene.run(mut s: Scene, tick: u32, obstacles: [Obstacle], night: bool) {
+    s.ev.clear()
+    step(mut s.t, s.net, s.f, obstacles, Clock { tick, night }, mut s.ev)
+}
+
+/// How far person `i` is inside the box of `o`: negative is outside.
+priv fn inside(p: math.Vec3, o: Obstacle) -> f32 {
+    let x = p.x - o.pos.x
+    let z = p.z - o.pos.z
+    std.f32.min(o.half_len - (x * o.dir.x + z * o.dir.z).abs(), o.half_width - (z * o.dir.x - x * o.dir.z).abs())
+}
+
+test "traffic stops for a car that blocks the lane" {
+    let s = scene(Town {}, 0, 210, 60)
+    for seed in 0..SEEDS {
+        dbg("seed $seed")
+        s.again(seed, 210, 60)
+        // A street with one lane each way, well inside the block.
+        let o = Obstacle { pos: math.Vec3 { x: 300.0, y: 0.0, z: 241.75 }, dir: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
+        // Take away whoever is there now.
+        for i in 0..210u64 { if s.t.cars.mode[i] != MODE_FREE && flat(s.t.point_at(s.net, i, 2.0).pos, o.pos) < 25.0 { drop_car(mut s.t, i) } }
+        let horns: u32 = 0
+        for tick in 0..7200u32 {
+            s.run(tick, [o], false)
+            for e in s.ev { if e.kind == contract.EVT_HORN { horns += 1 } }
+            if tick % 6 != 0 { continue }
+            footprints(s.t, s.net, mut s.boxes)
+            s.boxes.push(Footprint { pos: o.pos, dir: o.dir, hl: o.half_len, hw: o.half_width, who: NONE })
+            by_west(mut s.boxes)
+            let w = worst_clash(s.boxes)
+            if w.depth > 0.0 { dbg("tick $tick depth ${w.depth} ${w.a} ${w.b}") }
+            assert w.depth <= 0.0
+            // Long enough for a queue, and for somebody in it to lose patience.
+            if tick >= 2400 && horns > 0 { break }
+        }
+        assert horns > 0
+    }
+}
+
+test "nobody is ever inside the player's car, on the road or on the pavement" {
+    let s = scene(Town {}, 0, 60, 200)
+    for seed in 0..SEEDS {
+        dbg("seed $seed")
+        s.again(seed, 60, 200)
+        let near: u32 = 0
+        let dodged: u32 = 0
+        // Up and down the pavement and the street beside it at 20 m/s, swerving.
+        let from = math.Vec3 { x: 150.0, y: 0.0, z: 247.0 }
+        let x: f32 = 0.0
+        let dir: f32 = 1.0
+        for tick in 0..3600u32 {
+            let v: f32 = 20.0
+            x += dir * v * DT
+            if x > 300.0 { dir = -1.0 }
+            if x < 0.0 { dir = 1.0 }
+            let side = (x * 0.05).sin() * 5.0
+            let slope = (x * 0.05).cos() * 0.25
+            let d = math.Vec3 { x: dir, y: 0.0, z: slope * dir }.normalize_or_zero()
+            let o = Obstacle { pos: math.Vec3 { x: from.x + x, y: 0.0, z: from.z + side }, dir: d, vel: d.scale(v) }
+            s.run(tick, [o], false)
+            for e in s.ev { if e.kind == contract.EVT_NEAR_MISS { dodged += 1 } }
+            for i in 0..200u64 {
+                if s.t.people.state[i] == WALK_GONE { continue }
+                let p = s.t.person_at(s.net, i).pos
+                if flat(p, o.pos) < 6.0 { near += 1 }
+                assert inside(p, o) < -0.4
+            }
+        }
+        assert near > 50 && dodged > 5
+    }
+}
+
+test "cars come and go only out of sight" {
+    let s = scene(Town {}, 0, 210, 0)
+    for seed in 0..SEEDS {
+        dbg("seed $seed")
+        s.again(seed, 210, 0)
+        let ids: Vec<u32> = Vec.filled(210, 0)
+        let modes: Vec<u8> = Vec.filled(210, MODE_FREE)
+        let at: Vec<math.Vec3> = Vec.filled(210, math.Vec3 {})
+        let came: u32 = 0
+        let went: u32 = 0
+        let parked: u32 = 0
+        let left: u32 = 0
+        for tick in 0..7200u32 {
+            // Drive round and look round.
+            let turn = tick.to_f32() * 0.0009
+            s.f.pos = math.Vec3 { x: 300.0 + 170.0 * turn.cos(), y: 0.0, z: 300.0 + 170.0 * turn.sin() }
+            s.f.eye = s.f.pos
+            s.f.look = math.Vec3 { x: (turn * 4.0).sin(), y: 0.0, z: (turn * 4.0).cos() }
+            s.run(tick, [], false)
+            for i in 0..210u64 {
+                let mode = s.t.cars.mode[i]
+                let id = s.t.cars.id[i]
+                let same = mode != MODE_FREE && modes[i] != MODE_FREE && ids[i] == id
+                if !same && modes[i] != MODE_FREE && tick > 0 {
+                    if modes[i] == MODE_PARK_IN { parked += 1 } else {
+                        went += 1
+                        assert !sees(s.f, at[i]) || flat(at[i], s.f.pos) > UNSEEN
+                    }
+                }
+                if mode != MODE_FREE {
+                    let p = s.t.point_at(s.net, i, 0.0).pos
+                    if !same && tick > 0 {
+                        if mode == MODE_PARK_OUT { left += 1 } else {
+                            came += 1
+                            assert !sees(s.f, p) || flat(p, s.f.pos) > UNSEEN - 1.0
+                        }
+                    }
+                    // Nobody jumps either.
+                    if same { assert flat(p, at[i]) < 0.5 }
+                    at[i] = p
+                }
+                modes[i] = mode
+                ids[i] = id
+            }
+        }
+        dbg("came $came went $went parked $parked left $left")
+        assert came > 8 && went > 8 && parked + left > 0
+    }
+}
+
+test "without signals, trams and cars share the junctions" {
+    let s = scene(Town { signals: false }, 0, 150, 80)
+    for seed in 0..SEEDS {
+        dbg("seed $seed")
+        s.again(seed, 150, 80)
+        let gone: f32 = 0.0
+        let dwell: u32 = 0
+        let still: f32 = 0.0
+        for tick in 0..3600u32 {
+            s.run(tick, [], false)
+            for i in 150..153u64 {
+                gone += s.t.cars.v[i] * DT
+                if s.t.cars.mode[i] == MODE_DWELL { dwell += 1 }
+            }
+            for i in 0..150u64 { if s.t.cars.mode[i] != MODE_FREE && s.t.cars.still[i] > still { still = s.t.cars.still[i] } }
+            if tick % 6 != 0 { continue }
+            footprints(s.t, s.net, mut s.boxes)
+            let w = worst_clash(s.boxes)
+            if w.depth > 0.0 { dbg("tick $tick depth ${w.depth}: ${describe(s.t, s.net, w.a)} | ${describe(s.t, s.net, w.b)}") }
+            assert w.depth <= 0.0
+        }
+        dbg("tram metres $gone dwell $dwell still $still")
+        assert gone > 100.0 && dwell > 300 && s.t.breaches == 0 && still < 90.0
+    }
+}
+
+test "at night signals flash and traffic still sorts itself out" {
+    let s = scene(Town { trams: false }, 5, 80, 20)
+    let off = false
+    for tick in 0..7200u32 {
+        s.run(tick, [], true)
+        if tick % 6 != 0 { continue }
+        footprints(s.t, s.net, mut s.boxes)
+        assert worst_clash(s.boxes).depth <= 0.0
+        for c in s.t.colours { if c == contract.SIG_OFF { off = true } }
+    }
+    assert off && s.t.breaches == 0
+}
+
+test "same seed, same traffic" {
+    let a = scene(Town {}, 9, 120, 60)
+    let b = scene(Town {}, 9, 120, 60)
+    let c = scene(Town {}, 10, 120, 60)
+    for tick in 0..2400u32 {
+        a.run(tick, [], false)
+        b.run(tick, [], false)
+        c.run(tick, [], false)
+        assert a.t.hash() == b.t.hash()
+    }
+    assert a.t.hash() != c.t.hash()
+}
+
+test "a car can be taken out of traffic and put back" {
+    let s = scene(Town {}, 3, 100, 0)
+    for tick in 0..240u32 { s.run(tick, [], false) }
+    let tried: u32 = 0
+    for i in 0..100u64 {
+        let on = s.t.cars.lane[i]
+        if s.t.cars.mode[i] != MODE_DRIVE || s.net.lanes[on.to_u64()].is_link() || (s.t.cars.lat0[i] != s.t.cars.lat1[i]) || s.t.cars.s[i] < 8.0 || s.t.cars.s[i] > 50.0 { continue }
+        let id = s.t.cars.id[i]
+        let at = s.t.cars.s[i]
+        let .Some(x) = s.t.detach(s.net, id) else { assert false
+            return }
+        assert s.t.detach(s.net, id).is_none()
+        fill_lists(mut s.t, s.net, [])
+        if s.t.attach(s.net, x) is .Some(n) {
+            let k = (n & 0xffff).to_u64()
+            assert n != id && s.t.cars.lane[k] == on && (s.t.cars.s[k] - at).abs() < 0.3 && s.t.cars.model[k] == x.model
+            tried += 1
+        }
+        fill_lists(mut s.t, s.net, [])
+    }
+    assert tried > 5
+}
+
+test "the police see red lights, wrong-way driving and speed limits" {
+    let s = scene(Town {}, 3, 60, 0)
+    let east = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let p = math.Vec3 { x: 300.0, y: 0.0, z: 121.75 }
+    let ok = s.t.fix(s.net, p, east)
+    assert ok.lane != NONE && ok.along > 0.99 && ok.limit == 13.9 && !ok.closed
+    assert s.t.fix(s.net, p, east.scale(-1.0)).along < -0.9
+    let red: u32 = 0
+    let green: u32 = 0
+    for tick in 0..12_000u32 {
+        s.run(tick, [], false)
+        let a = math.Vec3 { x: 341.9, y: 0.0, z: 121.75 }
+        let b = math.Vec3 { x: 342.1, y: 0.0, z: 121.75 }
+        if s.t.ran_red(s.net, a, b) { red += 1 } else { green += 1 }
+        assert !s.t.ran_red(s.net, b, a)
+    }
+    assert red > 1000 && green > 1000
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet_minute(mut s: Scene) { for tick in 0..7200u32 { s.run(tick, [Obstacle { pos: s.f.pos }], false) } }
+
+test "a minute of full traffic allocates nothing" {
+    let s = scene(Town {}, 1, 210, 200)
+    quiet_minute(mut s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet_views(s: Scene, mut cars: Vec<contract.VehicleView>, mut actors: Vec<contract.ActorView>) {
+    s.t.views(s.net, true, mut cars)
+    s.t.parked_views(s.net, s.f.pos, 100.0, mut cars)
+    s.t.tram_views(s.net, mut actors)
+    s.t.people_views(s.net, mut actors)
+}
+
+test "views show every car, on the ground, and allocate nothing" {
+    let s = scene(Town {}, 1, 210, 200)
+    let cars: Vec<contract.VehicleView> = Vec.with_capacity(600)
+    let actors: Vec<contract.ActorView> = Vec.with_capacity(300)
+    quiet_views(s, mut cars, mut actors)
+    assert cars.len() > 210
+    for v in cars {
+        assert v.pose.pos.y == 0.0
+        let ahead = v.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+        if v.vel.length() > 0.5 { assert ahead.dot(v.vel.normalize_or_zero()) > 0.99 }
+    }
+}
+
+/// One tick with 210 cars (at most 60 of them near), 3 trams and 200 pedestrians.
+pub fn bench_step(mut b: std.perf.Bencher) -> u64 {
+    let s = scene(Town {}, 1, 210, 200)
+    let tick: u32 = 0
+    while b.step() {
+        s.run(tick, [], false)
+        tick += 1
+    }
+    s.t.hash()
+}

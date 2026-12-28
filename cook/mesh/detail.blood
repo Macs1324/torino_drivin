@@ -1,0 +1,61 @@
+/// Small things on walls and pavements that carry a picture from an atlas, and pieces made for the city's own layout.
+namespace cook.mesh
+
+pub const DETAILS: u64 = 64
+
+pub fn detail_name(i: u64) -> str { if i >= 4 { "plate/${i - 4}" } else { (["terrace", "plinth", "backing", "gable_window"][i]).clone() } }
+
+pub fn detail(i: u64, d: u64) -> Build { if i == 0 { terrace(d) } else if i == 1 { plinth() } else if i == 2 { backing() } else if i == 3 { gable_window(d) } else { plate(i - 4) } }
+
+/// A dark sheet 1 m by 1 m from the origin, to be stretched behind a facade: what shows through a hairline between two
+/// modules is then a shadow, never the sky.
+priv fn backing() -> Build { let b = Build {}; b.quad(M_RUBBER, v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0)); b }
+
+/// A small stair window for blind gables, standing on the wall; the origin is its sill.
+priv fn gable_window(d: u64) -> Build {
+    let b = Build {}
+    let r = Rect { x0: -0.42, x1: 0.42, y0: 0.0, y1: 1.25 }
+    b.surround(M_STONE, Hole { x0: r.x0, x1: r.x1, y0: r.y0, spring: r.y1 }, 0.0, 1, band(0.13, 0.05))
+    b.casement(M_FRAME, r, 0.03, 2, d)
+    b.cuboid(M_STONE, v3(-0.6, -0.1, 0.0), v3(0.6, 0.0, 0.11), F_BACK)
+    b
+}
+
+/// Marble plate `i` of the atlas of street names, 1 m wide, on a wall behind it; the front faces -z.
+priv fn plate(i: u64) -> Build {
+    let b = Build {}
+    let (u, v) = ((4 + i % 5 * 400).to_f32() / 2048.0, (4 + i / 5 * 160).to_f32() / 2048.0)
+    let (u1, v1) = (u + 392.0 / 2048.0, v + 156.0 / 2048.0)
+    let k = b.part(M_PLATES)
+    let n = v3(0.0, 0.0, -1.0)
+    let a = b.vertex(k, v3(0.5, -0.2, 0.0), n, v2(u, v1))
+    b.vertex(k, v3(-0.5, -0.2, 0.0), n, v2(u1, v1))
+    b.vertex(k, v3(-0.5, 0.2, 0.0), n, v2(u1, v))
+    b.vertex(k, v3(0.5, 0.2, 0.0), n, v2(u, v))
+    b.tri(k, a, a + 1, a + 2)
+    b.tri(k, a, a + 2, a + 3)
+    b.cuboid(M_STONE, v3(-0.5, -0.2, 0.002), v3(0.5, 0.2, 0.03), F_BACK)
+    b
+}
+
+/// Stone foot of a church wall, 4.6 m long and 1.2 m high, that also reaches below sloping ground.
+priv fn plinth() -> Build {
+    let b = Build {}
+    b.moulding(M_STONE, -2.3, 2.3, 0.0, 0.0, [v2(0.18, -1.5), v2(0.18, 0.95), v2(0.12, 1.05), v2(0.1, 1.14), v2(0.0, 1.2)])
+    b
+}
+
+/// The edge of a terrace on a portico that has no rooms above it, 4.6 m long: frieze, cornice and balusters.
+/// The origin lies on the wall at the height of the terrace.
+priv fn terrace(d: u64) -> Build {
+    let b = Build {}
+    let half: f32 = 2.3
+    b.quad(M_PLASTER, v3(-half, -0.75, 0.03), v3(half, -0.75, 0.03), v3(half, 0.0, 0.03), v3(-half, 0.0, 0.03))
+    let q: Vec<math.Vec2> = if d < 2 { [v2(0.03, -0.34), v2(0.1, -0.3), v2(0.12, -0.24), v2(0.3, -0.2), v2(0.3, -0.1), v2(0.36, -0.06), v2(0.4, 0.0), v2(0.4, 0.05), v2(-0.3, 0.09)] } else { [v2(0.03, -0.34), v2(0.3, -0.2), v2(0.4, 0.0), v2(0.4, 0.05), v2(-0.3, 0.09)] }
+    b.moulding(M_TRIM, -half, half, 0.0, 0.0, q)
+    b.moulding(M_TRIM, -half, half, -0.72, 0.03, [v2(0.0, 0.0), v2(0.05, 0.02), v2(0.07, 0.07), v2(0.0, 0.1)])
+    b.xf = move_to(0.0, 0.06, -0.02)
+    b.balustrade(M_TRIM, [v3(-half, 0.0, 0.0), v3(half, 0.0, 0.0)], 1.02, d)
+    b.xf = math.Transform.IDENTITY
+    b
+}

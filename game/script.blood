@@ -1,0 +1,330 @@
+/// The automation language of docs/ARCHITECTURE.md 9.2: JSON lines, run one after another.
+namespace game
+
+pub struct Bad { pub why: str }
+
+pub enum Deed {
+    Shot { name: str, aov: Vec<str>, warmup: u32 }
+    Burst { name: str, frames: u32 }
+    Camera(Option<contract.Camera>)
+    World(WorldEdit)
+    View(u32)
+    /// Finish of the picture and quality levels to hold from now on; missing fields stay as the settings have them.
+    Finish(Finish)
+    PerfStart
+    PerfStop(str)
+    /// With a claim: until it holds, or `ticks` have gone by and the script fails.
+    Wait { ticks: u32, frames: u32, until: Option<Claim> }
+    /// A device event now and, for things that are held, the one that lets go `hold` ticks later.
+    Press { events: Vec<gpuabi.InputEvent>, release: Vec<gpuabi.InputEvent>, hold: u32 }
+    /// Driving input given directly, for `hold` ticks.
+    Axis { input: contract.TickInput, hold: u32 }
+    Assert(Claim)
+    Dump(str)
+    /// Drive this route; no file lets go of the wheel.
+    Pilot(str)
+    /// Show the interface over a camera that a script holds.
+    Ui(bool)
+    /// Change the window, as the player's hand would.
+    Resize { width: u32, height: u32 }
+    Quit
+}
+
+/// What a `look` command holds; -1 leaves the settings alone.
+@derive(Copy)
+pub struct Finish { pub grade: f32 = -1.0, pub strength: f32 = 1.0, pub sharpness: f32 = -1.0, pub lens: f32 = -1.0, pub wet_lens: f32 = -1.0, pub detail: f32 = -1.0, pub gi: f32 = -1.0, pub reflections: f32 = -1.0, pub shadows: f32 = -1.0, pub clouds: f32 = -1.0 }
+
+/// Lays what a script holds over what the settings say.
+fn Finish.apply(f: Finish, mut k: render.Look, mut q: contract.Quality) {
+    if f.grade >= 0.0 { k.grade = f.grade.to_u8(); k.strength = f.strength }
+    if f.sharpness >= 0.0 { k.sharpness = f.sharpness }
+    if f.lens >= 0.0 { k.lens = f.lens }
+    if f.wet_lens >= 0.0 { k.wet_lens = f.wet_lens > 0.0 }
+    if f.detail >= 0.0 { k.detail = f.detail.to_u8() }
+    if f.gi >= 0.0 { q.gi = f.gi.to_u8() }
+    if f.reflections >= 0.0 { q.reflections = f.reflections.to_u8() }
+    if f.shadows >= 0.0 { q.shadows = f.shadows.to_u8() }
+    if f.clouds >= 0.0 { q.clouds = f.clouds.to_u8() }
+}
+
+/// What a sidecar or a `world` command changes; missing fields stay.
+pub struct WorldEdit {
+    pub minute: Option<f32> = .None
+    pub day: Option<u16> = .None
+    pub weather: Option<str> = .None
+    pub car: Option<str> = .None
+    /// x, z, heading in degrees.
+    pub teleport: Option<[f32; 3]> = .None
+    /// Share of the usual traffic, 0 to 1.
+    pub traffic: Option<f32> = .None
+    /// Story mission to start, from 1.
+    pub mission: Option<u32> = .None
+    /// Police heat, 0 to 5.
+    pub heat: Option<u32> = .None
+    pub paint: Option<u32> = .None
+    /// Metres a second to start with after a teleport.
+    pub speed: Option<f32> = .None
+    pub money: Option<u32> = .None
+}
+
+pub struct Command {
+    pub id: u32 = 0
+    pub at_tick: u32 = 0
+    pub wait_frames: u32 = 0
+    /// Applied before the deed: a camera may bring its sidecar's time and weather.
+    pub world: WorldEdit = WorldEdit {}
+    /// Heights in the camera count from the ground.
+    pub over_ground: bool = false
+    /// Metres a second the camera glides, for motion tests.
+    pub glide: math.Vec3 = math.Vec3 {}
+    pub deed: Deed = .Quit
+}
+
+fn script_text(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(q) = v.get_view(key) else { return .None }
+    q.as_str()
+}
+
+fn script_real(v: std.json.Value, key: str) -> Option<f32> {
+    let .Some(q) = v.get_view(key) else { return .None }
+    let .Some(x) = q.as_f64() else { return .None }
+    .Some(x.to_f32())
+}
+
+fn count(v: std.json.Value, key: str) -> Option<u32> {
+    let .Some(q) = v.get_view(key) else { return .None }
+    let .Some(x) = q.as_u64() else { return .None }
+    .Some(std.num.min(x, 0xffff_ffffu64).to_u32())
+}
+
+fn reals(v: std.json.Value, key: str, n: u64) -> Option<Vec<f32>> {
+    let .Some(q) = v.get_view(key) else { return .None }
+    if q.len() != n { return .None }
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let .Some(e) = q.at_view(i) else { return .None }
+        let .Some(x) = e.as_f64() else { return .None }
+        out.push(x.to_f32())
+    }
+    .Some(out)
+}
+
+fn point(v: std.json.Value, key: str) -> Option<math.Vec3> {
+    let .Some(q) = reals(v, key, 3) else { return .None }
+    .Some(math.Vec3.new(q[0], q[1], q[2]))
+}
+
+/// The turn that looks along `dir` with the horizon level.
+pub fn look(dir: math.Vec3) -> math.Quat {
+    let d = dir.normalize_or_zero()
+    let yaw = (-d.x).atan2(-d.z)
+    math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(d.y.asin())).normalize_or_identity()
+}
+
+/// `{pos, rot}` as in a sidecar, or `{pos, at}`.
+pub fn camera(v: std.json.Value) -> contract.Camera fails { Bad } {
+    let .Some(pos) = point(v, "pos") else { fail Bad { why: "a camera needs pos [x, y, z]" } }
+    let c = contract.Camera { pose: contract.Pose { pos }, vfov: script_real(v, "vfov") ?? 45.0, ev_bias: script_real(v, "ev_bias") ?? 0.0, focus_m: script_real(v, "focus") ?? 10.0, aperture: script_real(v, "aperture") ?? 0.0, cut: true }
+    if reals(v, "rot", 4) is .Some(q) { c.pose.rot = math.Quat.from_xyzw(q[0], q[1], q[2], q[3]).normalize_or_identity() }
+    else if point(v, "at") is .Some(at) { c.pose.rot = look(at.sub(pos)) }
+    else { fail Bad { why: "a camera needs rot [x, y, z, w] or at [x, y, z]" } }
+    if !(c.vfov > 1.0 && c.vfov < 170.0) { fail Bad { why: "vfov is in degrees" } }
+    c
+}
+
+fn edit(v: std.json.Value) -> WorldEdit fails { Bad } {
+    let e = WorldEdit { minute: script_real(v, "minute"), weather: script_text(v, "weather"), car: script_text(v, "car"), traffic: script_real(v, "traffic"), mission: count(v, "mission"), heat: count(v, "heat"), paint: count(v, "paint"), speed: script_real(v, "speed"), money: count(v, "money") }
+    if count(v, "day") is .Some(d) { if d < 1 || d > 366 { fail Bad { why: "day runs from 1 to 366" } } else { e.day = .Some(d.to_u16()) } }
+    if e.weather is .Some(w) { if weather(w).is_none() { fail Bad { why: "no weather $w" } } }
+    let .Some(p) = reals(v, if v.get_view("pose") is .Some(_) { "pose" } else { "teleport" }, 3) else { return e }
+    e.teleport = .Some([p[0], p[1], p[2]])
+    e
+}
+
+/// One line. A `camera` command may name a sidecar file.
+pub fn command(line: str) -> Command needs { std.sys.Fs } fails { Bad } {
+    let v = std.json.Value.parse(line) catch { e => fail Bad { why: "not JSON: $line" } }
+    let .Some(what) = script_text(v, "do") else { fail Bad { why: "no \"do\" in $line" } }
+    let c = Command { id: count(v, "id") ?? 0, wait_frames: count(v, "wait_frames") ?? 0 }
+    if v.get_view("at") is .Some(a) { c.at_tick = count(a, "tick") ?? 0 }
+    let name = script_text(v, "name") ?? what.clone()
+    if name.contains("/") || name.contains("..") { fail Bad { why: "a name is not a path: $name" } }
+    match what {
+        "shot" => {
+            let aov: Vec<str> = []
+            if v.get_view("aov") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(q) { if q.as_str() is .Some(s) {
+                if render.debug_view(s).is_none() { fail Bad { why: "no view $s" } }
+                aov.push(s.clone())
+            } } } }
+            if aov.is_empty() { aov.push("final") }
+            c.deed = .Shot { name, aov, warmup: count(v, "warmup") ?? 64 }
+        }
+        "burst" => c.deed = .Burst { name, frames: count(v, "frames") ?? 8 }
+        "camera" => {
+            if script_text(v, "file") is .Some(f) {
+                let t = std.sys.Fs.read_text(f) catch { _ => fail Bad { why: "cannot read $f" } }
+                let side = std.json.Value.parse(t) catch { _ => fail Bad { why: "$f is not JSON" } }
+                let .Some(cam) = side.get_view("camera") else { fail Bad { why: "$f has no camera" } }
+                c.deed = .Camera(.Some(camera(cam)?))
+                c.over_ground = flag(cam, "over_ground")
+                c.world = edit(side)?
+            } else if v.get_view("pos").is_none() { c.deed = .Camera(.None) }
+            else {
+                c.deed = .Camera(.Some(camera(v)?))
+                c.over_ground = flag(v, "over_ground")
+                c.glide = point(v, "glide") ?? math.Vec3.ZERO
+            }
+        }
+        "world" => c.deed = .World(edit(v)?)
+        "view" => {
+            let .Some(k) = render.debug_view(name) else { fail Bad { why: "no view $name" } }
+            c.deed = .View(k)
+        }
+        "look" => {
+            c.deed = .Finish(Finish { grade: script_real(v, "grade") ?? -1.0, strength: script_real(v, "strength") ?? 1.0, sharpness: script_real(v, "sharpness") ?? -1.0, lens: script_real(v, "lens") ?? -1.0, wet_lens: script_real(v, "wet_lens") ?? -1.0, detail: script_real(v, "detail") ?? -1.0, gi: script_real(v, "gi") ?? -1.0, reflections: script_real(v, "reflections") ?? -1.0, shadows: script_real(v, "shadows") ?? -1.0, clouds: script_real(v, "clouds") ?? -1.0 })
+        }
+        "perf" => {
+            if flag(v, "start") { c.deed = .PerfStart }
+            else { c.deed = .PerfStop(script_text(v, "stop") ?? name) }
+        }
+        "wait" => {
+            let until: Option<Claim> = .None
+            if script_text(v, "until") is .Some(t) {
+                until = claim(t)
+                if until.is_none() { fail Bad { why: "\"until\" wants \"name op value\", not $t" } }
+            }
+            c.deed = .Wait { ticks: count(v, "ticks") ?? count(v, "timeout_ticks") ?? (if until.is_some() { 3600 } else { 0 }), frames: count(v, "frames") ?? 0, until: move until }
+        }
+        "key" => {
+            let n = script_text(v, "key") ?? ""
+            let k = key_code(n) ?? fail Bad { why: "no key $n" }
+            c.deed = press(v, gpuabi.EV_KEY, k)
+        }
+        "pad" => {
+            if script_text(v, "axis") is .Some(n) {
+                let k = index_of(PAD_AXES, n) ?? fail Bad { why: "no pad axis $n" }
+                let e = gpuabi.InputEvent { kind: gpuabi.EV_PAD_AXIS, code: k, value: script_real(v, "value") ?? 1.0 }
+                let hold = count(v, "hold_ticks") ?? 0
+                c.deed = .Press { events: [e], release: if hold > 0 { [gpuabi.InputEvent { value: 0.0, ..e }] } else { [] }, hold }
+            } else {
+                let n = script_text(v, "button") ?? ""
+                let k = index_of(PAD_BUTTONS, n) ?? fail Bad { why: "no pad button $n" }
+                c.deed = press(v, gpuabi.EV_PAD_BUTTON, k)
+            }
+        }
+        "mouse" => {
+            let list: Vec<gpuabi.InputEvent> = []
+            for (key, code) in [("dx", 0i32), ("dy", 1), ("x", 2), ("y", 3)] { if script_real(v, key) is .Some(x) { list.push(gpuabi.InputEvent { kind: gpuabi.EV_MOUSE_MOVE, code, value: x }) } }
+            if script_real(v, "wheel") is .Some(x) { list.push(gpuabi.InputEvent { kind: gpuabi.EV_WHEEL, code: 1, value: x }) }
+            let hold = count(v, "hold_ticks") ?? 8
+            let up: Vec<gpuabi.InputEvent> = []
+            if count(v, "button") is .Some(b) {
+                list.push(gpuabi.InputEvent { kind: gpuabi.EV_MOUSE_BUTTON, code: b.to_i32(), value: 1.0 })
+                up.push(gpuabi.InputEvent { kind: gpuabi.EV_MOUSE_BUTTON, code: b.to_i32(), value: 0.0 })
+            }
+            if list.is_empty() { fail Bad { why: "a mouse command needs x, y, dx, dy, wheel or button" } }
+            c.deed = .Press { events: move list, release: move up, hold }
+        }
+        "text" => {
+            let list: Vec<gpuabi.InputEvent> = []
+            let t = script_text(v, "text") ?? ""
+            for i in 0..t.len() { list.push(gpuabi.InputEvent { kind: gpuabi.EV_TEXT, code: t.byte(i).to_i32(), value: 1.0 }) }
+            c.deed = .Press { events: move list, release: [], hold: 0 }
+        }
+        "axis" => {
+            let i = contract.TickInput { steer: (unit(script_real(v, "steer") ?? 0.0) * 32767.0).to_i16(), throttle: (unit(script_real(v, "throttle") ?? 0.0).abs() * 65535.0).to_u16(), brake: (unit(script_real(v, "brake") ?? 0.0).abs() * 65535.0).to_u16() }
+            i.look_x = (unit(script_real(v, "look") ?? 0.0) * 32767.0).to_i16()
+            if flag(v, "handbrake") { i.buttons = contract.BTN_HANDBRAKE }
+            if flag(v, "horn") { i.buttons = i.buttons | contract.BTN_HORN }
+            c.deed = .Axis { input: i, hold: count(v, "hold_ticks") ?? 120 }
+        }
+        "assert" => {
+            let t = script_text(v, "that") ?? "${script_text(v, "path") ?? ""} ${script_text(v, "op") ?? ""} ${plain_value(v, "value")}"
+            c.deed = .Assert(claim(t) ?? fail Bad { why: "an assert wants \"path op value\", not $t" })
+        }
+        "dump" => c.deed = .Dump(name)
+        "autopilot" => c.deed = .Pilot(script_text(v, "file") ?? "")
+        "ui" => c.deed = .Ui(flag(v, "on"))
+        "window" => c.deed = .Resize { width: count(v, "width") ?? 1280, height: count(v, "height") ?? 720 }
+        "quit" => c.deed = .Quit
+        _ => fail Bad { why: "\"$what\" is not known here" }
+    }
+    c
+}
+
+fn unit(x: f32) -> f32 { x.clamp(-1.0, 1.0) }
+
+/// A number or a text of the line, as the text of a claim.
+fn plain_value(v: std.json.Value, key: str) -> str {
+    if script_text(v, key) is .Some(t) { return t }
+    if v.get_view(key) is .Some(q) { if q.as_bool() is .Some(b) { return "$b" } }
+    if script_real(v, key) is .Some(x) { std.text.fmt_f32_fixed(x, 4) } else { "" }
+}
+
+fn press(v: std.json.Value, kind: u32, code: i32) -> Deed {
+    .Press { events: [gpuabi.InputEvent { kind, code, value: 1.0 }], release: [gpuabi.InputEvent { kind, code, value: 0.0 }], hold: count(v, "hold_ticks") ?? 8 }
+}
+
+const PAD_BUTTONS: [str; 15] = ["A", "B", "X", "Y", "View", "Guide", "Menu", "LS", "RS", "LB", "RB", "Up", "Down", "Left", "Right"]
+const PAD_AXES: [str; 6] = ["LX", "LY", "RX", "RY", "LT", "RT"]
+/// SDL scancodes from 40 on, then a few beyond.
+const KEYS_40: [str; 5] = ["Return", "Escape", "Backspace", "Tab", "Space"]
+const KEYS_79: [str; 4] = ["Right", "Left", "Down", "Up"]
+const KEYS_224: [str; 8] = ["LCtrl", "LShift", "LAlt", "LGui", "RCtrl", "RShift", "RAlt", "RGui"]
+
+fn index_of(list: [str], name: str) -> Option<i32> {
+    for i in 0..list.len() { if list[i] == name { return .Some(i.to_i32()) } }
+    .None
+}
+
+/// SDL scancode of a key by its name: letters, digits, F1 to F12 and the names above.
+fn key_code(name: str) -> Option<i32> {
+    if name.len() == 1 {
+        let b = name.byte(0).to_i32()
+        if b >= 65 && b <= 90 { return .Some(b - 61) }
+        if b >= 97 && b <= 122 { return .Some(b - 93) }
+        if b >= 49 && b <= 57 { return .Some(b - 19) }
+        if b == 48 { return .Some(39) }
+        return match name { "," => .Some(54), "." => .Some(55), "-" => .Some(45), "=" => .Some(46), _ => .None }
+    }
+    if name.len() > 1 && name.byte(0) == 70 { let n = std.num.parse_u32(name[1..]) ?? 0; if n >= 1 && n <= 12 { return .Some(57 + n.to_i32()) } }
+    if index_of(KEYS_40, name) is .Some(i) { return .Some(40 + i) }
+    if index_of(KEYS_79, name) is .Some(i) { return .Some(79 + i) }
+    if index_of(KEYS_224, name) is .Some(i) { return .Some(224 + i) }
+    if name == "Delete" { .Some(76) } else { .None }
+}
+
+fn flag(v: std.json.Value, key: str) -> bool {
+    let .Some(q) = v.get_view(key) else { return false }
+    q.as_bool() ?? false
+}
+
+/// Quotes text for JSON.
+pub fn quoted(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 || b == 92 { out.push("\\") }
+        if b >= 32 && b < 127 { out.push(std.text.from_utf8_lossy([b])) } else { out.push(" ") }
+    }
+    out.push("\"")
+    out
+}
+
+test "commands" { provide { std.sys.SystemFs } {
+    let c = command("{\"id\":3,\"after\":2,\"wait_frames\":8,\"do\":\"shot\",\"name\":\"pause\",\"aov\":[\"final\",\"depth\"]}")?
+    assert c.id == 3 && c.wait_frames == 8
+    let .Shot { name, aov, warmup } = c.deed else { assert false; return }
+    assert name == "pause" && aov.len() == 2 && warmup == 64
+    assert key_code("W") == .Some(26) && key_code("Escape") == .Some(41) && key_code("F5") == .Some(62) && key_code("1") == .Some(30) && key_code("Up") == .Some(82)
+    for bad in ["{", "{\"do\":\"fly\"}", "{\"do\":\"shot\",\"aov\":[\"x\"]}", "{\"do\":\"shot\",\"name\":\"../x\"}", "{\"do\":\"view\",\"name\":\"x\"}", "{\"do\":\"camera\",\"pos\":[1,2,3]}", "{\"do\":\"world\",\"weather\":\"hail\"}", "{\"do\":\"key\",\"key\":\"Any\"}", "{\"do\":\"assert\",\"that\":\"x\"}"] {
+        assert (try { command(bad)?; true } catch { _ => false }) == false
+    }
+} }
+
+test "a camera looks where it is told" {
+    for to in [math.Vec3.new(1.0, 0.2, 0.0), math.Vec3.new(-0.3, -0.5, 1.0), math.Vec3.new(0.0, 0.0, -1.0)] {
+        let d = look(to).mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+        assert d.sub(to.normalize_or_zero()).length() < 1.0e-4
+    }
+}

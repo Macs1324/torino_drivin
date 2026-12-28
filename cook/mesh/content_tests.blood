@@ -1,0 +1,222 @@
+namespace cook.mesh
+
+/// Nothing when fine, so that a failed assert prints the reason.
+priv fn wrong(ok: bool, what: str) -> str { if ok { "" } else { what.clone() } }
+
+priv fn sizes(m: Model) -> math.Vec3 { let b = m.bounds(); b.max.sub(b.min) }
+
+/// Finite, in range, normals of length one that agree with the winding for nearly every triangle.
+priv fn sound(m: Model) -> str {
+    let total: u64 = 0
+    let against: u64 = 0
+    let defs = all_materials()
+    for p in m.parts {
+        // Leaf cards are seen from both sides and borrow the normals of the crown.
+        let card = defs[p.material.to_u64()].model & MODEL_TWO_SIDED != 0
+        if p.normals.len() != p.positions.len() || p.uvs.len() != p.positions.len() || p.indices.len() % 3 != 0 { return "bad numbers" }
+        for i in 0..p.positions.len() {
+            if !p.positions[i].x.is_finite() || !p.positions[i].y.is_finite() || !p.positions[i].z.is_finite() || (p.normals[i].length() - 1.0).abs() > 0.02 { return "bad numbers" }
+        }
+        for t in 0..p.indices.len() / 3 {
+            let (a, b, c) = (p.indices[t * 3].to_u64(), p.indices[t * 3 + 1].to_u64(), p.indices[t * 3 + 2].to_u64())
+            if a >= p.positions.len() || b >= p.positions.len() || c >= p.positions.len() { return "bad numbers" }
+            let f = p.positions[b].sub(p.positions[a]).cross(p.positions[c].sub(p.positions[a]))
+            if card || f.length() < 1.0e-7 { continue }
+            total += 1
+            // The small caps of tubes share the normals of their sides, at right angles.
+            if f.normalize_or_zero().dot(p.normals[a].add(p.normals[b]).add(p.normals[c])) < -0.3 { against += 1 }
+        }
+    }
+    if against * 200 <= total { "" } else { "$against of $total triangles face the wrong way" }
+}
+
+test "every part of the catalogue is sound at every level" {
+    provide { Meshopt } {
+        let ks = kits()
+        let faults: str = ""
+        let all = catalogue(ks)
+        all.append_move(land_parts())
+        for p in all {
+            for d in 0..4 {
+                let m = p.build(ks, d).done()
+                let r: str = if m.triangles() > 0 { sound(m) } else if d == 0 { "empty" } else { "" }
+                if r != "" && faults.len() < 1500 { faults = "$faults${p.name(ks)}@$d: $r\n" }
+            }
+        }
+        assert faults == ""
+    }
+}
+
+test "arcades have the measured proportions" {
+    provide { Meshopt } {
+        let ks = kits()
+        // Via Po: bay 4.6, ceiling 6.8. Piazza Vittorio: 4.7, 7.2. San Carlo 5.8. Via Roma 6.2 and 5.0.
+        let want: [(f32, f32); 5] = [(4.7, 7.4), (4.6, 6.95), (5.8, 7.75), (6.2, 7.85), (5.0, 8.7)]
+        for i in 0..5 {
+            assert (ks[i].pitch - want[i].0).abs() < 0.01 && (ks[i].base - want[i].1).abs() < 0.01
+            let s = sizes((Part.Arcade(i)).build(ks, 0).done())
+            assert wrong((s.x - ks[i].pitch).abs() < 0.8, "${ks[i].name} is ${s.x} wide") == ""
+            let v = (Part.Vault(i)).build(ks, 0).done().bounds()
+            assert wrong(v.max.z < 0.05 && (v.min.z + ks[i].depth).abs() < 0.45, "${ks[i].name} vault ends at ${v.min.z}") == ""
+        }
+    }
+}
+
+test "trees and landmarks have their real size" {
+    provide { Meshopt } {
+        let all = species()
+        for i in 0..all.len() {
+            let s = sizes(tree(all[i], false, 0).done())
+            assert wrong((s.y - all[i].height).abs() < all[i].height * 0.3, "${all[i].name} is ${s.y} high") == ""
+            assert tree(all[i], false, 3).done().triangles() < 900
+        }
+        // The Mole is 167.5 m high.
+        let m = landmark(0, 0).done().bounds()
+        assert wrong((m.max.y - 167.5).abs() < 1.5, "the Mole ends at ${m.max.y}") == ""
+        let t = sizes(tram(3, 0).done())
+        assert wrong((t.z - 28.0).abs() < 0.8 && (t.x - 2.4).abs() < 0.6, "tram ${t.x} x ${t.z}") == ""
+    }
+}
+
+/// The kits with a flat panel of the right size in place of everything that comes from `extras.geo`.
+priv fn stand_in() -> Library needs { Meshopt, std.tasks.Tasks } {
+    let l = Library.build(catalogue(kits()))
+    let b = Build {}
+    b.card(M_SHOP_WOOD, v3(-2.0, 0.0, -0.4), v3(2.0, 0.0, -0.4), v3(2.0, 3.6, -0.4), v3(-2.0, 3.6, -0.4), math.Vec3.Z)
+    let i = l.geo.add("stand_in", pack_single(b.done(), PackOptions {}), 0)
+    for n in borrowed() { l.index.insert(n.clone(), i) }
+    l
+}
+
+test "no ray from the street passes a joint of a facade" {
+    provide { Meshopt, std.tasks.PoolTasks } {
+        let l = stand_in()
+        for kit in 0..14u64 {
+            let k = l.kits[kit]
+            // P is a portico only.
+            if k.storeys.is_empty() { continue }
+            for under in [NO_ARCADE, kit] {
+                if under != NO_ARCADE && k.arcade == ARCADE_NONE { continue }
+                for shape in [(13.0f32, 21.0f32, 4.6f32), (22.3, 15.4, 5.7), (2.1, 18.0, 5.0)] {
+                    let p = Placer {}
+                    let (length, eaves, soffit) = shape
+                    if under != NO_ARCADE && length < 5.0 { continue }
+                    p.front(l, Front { at: math.Transform.IDENTITY, length, kit, eaves, soffit: if under == NO_ARCADE { 0.0 } else { soffit }, arcade: under, seed: 5, roof: false })
+                    let sheet = l.mesh("backing")
+                    l.geo.instances = [i for i in p.instances if i.mesh != sheet]
+                    let t = Tracer.new(l.geo, 0)
+                    let bays = (length / k.pitch).round().max(1.0)
+                    let low: f32 = if under == NO_ARCADE { 0.06 } else { soffit + 0.02 }
+                    for a in [(0.0f32, 0.0f32), (0.0, 0.45), (0.35, 0.2)] {
+                        let d = v3(a.0, a.1, -1.0).normalize_or_zero()
+                        let y = low
+                        let row: u32 = 0
+                        while y < eaves - 0.12 - a.1 * 1.2 {
+                            let marks: Vec<f32> = [(dice(kit.to_u32(), row, 3) % 1000).to_f32() * 0.001 * (length - 0.3) + 0.15]
+                            for b in 1..bays.to_u64() { for e in [-0.004f32, 0.003] { marks.push(length * b.to_f32() / bays + e) } }
+                            for x in marks {
+                                let o = v3(x, y, 0.0).sub(d.scale(3.0))
+                                let z = 3.0 * -d.z + d.z * t.reach(l.geo, o, d, 9.0)
+                                // Along the very edge of two triangles a ray may slip through; a hole also lets its neighbour pass.
+                                if z <= -1.1 { z = 3.0 * -d.z + d.z * t.reach(l.geo, o.add(v3(0.0009, 0.0011, 0.0)), d, 9.0) }
+                                assert wrong(z > -1.1, "${k.name} arcade ${under == kit} ${length} m: through at $x, $y, slant ${a.0} ${a.1}, to $z") == ""
+                            }
+                            y += 0.037
+                            row += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "every arcade stands on piers and carries arches" {
+    provide { Meshopt, std.tasks.PoolTasks } {
+        let l = stand_in()
+        for kit in 0..14u64 {
+            let k = l.kits[kit]
+            if k.arcade == ARCADE_NONE { continue }
+            for bays in [1u64, 2, 7] {
+                let p = Placer {}
+                let length = k.pitch * bays.to_f32() * 1.04
+                p.front(l, Front { at: math.Transform.IDENTITY, length, kit: if k.storeys.is_empty() { 7 } else { kit }, arcade: kit, bays, eaves: 20.0, soffit: k.base, seed: 3, roof: false })
+                let arch = l.mesh("${k.name}/arcade")
+                let n: u64 = 0
+                for i in p.instances { if i.mesh == arch { n += 1 } }
+                assert n == bays
+                l.geo.instances = p.instances.clone()
+                let t = Tracer.new(l.geo, 0)
+                for b in 0..bays + 1 {
+                    // Something solid at each end of each bay, and a free way between.
+                    let stands = false
+                    for e in 0..13 {
+                        let x = length * b.to_f32() / bays.to_f32() + (e.to_f32() - 6.0) * 0.23
+                        if t.reach(l.geo, v3(x, 1.5, 3.0), v3(0.0, 0.0, -1.0), 9.0) < 5.0 { stands = true }
+                    }
+                    assert wrong(stands, "${k.name}: no pier at $b of $bays") == ""
+                    if b < bays { assert wrong(t.reach(l.geo, v3(length * (b.to_f32() + 0.5) / bays.to_f32(), 1.5, 3.0), v3(0.0, 0.0, -1.0), 4.0) >= 4.0, "${k.name}: bay $b is shut") == "" }
+                }
+            }
+        }
+    }
+}
+
+test "a facade fills its wall exactly" {
+    provide { Meshopt, std.tasks.PoolTasks } {
+        let l = stand_in()
+        let ks = kits()
+        for kit in 0..10 {
+            for length in [12.0f32, 27.5, 61.0] {
+                let p = Placer {}
+                p.front(l, Front { at: math.Transform.IDENTITY, length, kit, eaves: 21.0, seed: 5, roof: false })
+                let (lo, hi, top): (f32, f32, f32) = (1.0e9, -1.0e9, 0.0)
+                let crown = l.mesh("${ks[kit].name}/cornice")
+                for i in p.instances {
+                    if i.mesh != crown && i.mesh != l.mesh("${ks[kit].name}/crown") { continue }
+                    let half = i.transform[0] * ks[kit].pitch * 0.5
+                    lo = lo.min(i.transform[3] - half)
+                    hi = hi.max(i.transform[3] + half)
+                    top = i.transform[7] + ks[kit].cornice_h
+                }
+                assert wrong(lo.abs() < 0.01 && (hi - length).abs() < 0.01, "kit $kit covers $lo to $hi of $length") == ""
+                assert wrong((top - 21.0).abs() < 0.02, "kit $kit ends at $top") == ""
+            }
+        }
+    }
+}
+
+test "cells hold at most 64 instances and enclose them" {
+    provide { Meshopt } {
+        let g = Geo.new()
+        g.add_materials()
+        g.add("box", pack_single(prop(10, 0).done(), PackOptions {}), 0)
+        let list: Vec<gpuabi.GpuInstance> = []
+        for i in 0..900u32 { list.push(instance(0, move_to((dice(1, i, 0) % 3000).to_f32() * 0.1, 0.0, (dice(2, i, 0) % 900).to_f32() * 0.1), 0xffff_ffff, i, if i % 3 == 0 { INST_MODULE } else { 0 })) }
+        g.fill_cells(list)
+        assert g.instances.len() == 900
+        let next: u32 = 0
+        for c in g.cells {
+            assert c.first_instance == next && c.count > 0 && c.count <= 64
+            for i in c.first_instance..c.first_instance + c.count {
+                let q = g.instances[i.to_u64()]
+                assert q.flags == c.flags
+                let (at, r) = instance_sphere(g, q)
+                assert at.distance(v3(c.centre[0], c.centre[1], c.centre[2])) + r < c.radius + 0.01
+            }
+            next += c.count
+        }
+        assert next == 900 && g.first_fault() == 0
+    }
+}
+
+test "walls look away from their building" {
+    // Walking from a to b with the outside on the left: a wall along +x looks to -z.
+    let w = Wall { a: v2(0.0, 0.0), b: v2(10.0, 0.0), ya: 0.0, yb: 0.0, low: 0.0, high: 20.0, soffit: 0.0, volume: 0, seed: 0, kind: FACE_STREET, kit: 0, bays: 0 }
+    let t = wall_frame(w, 3.0)
+    assert t.z_axis.distance(v3(0.0, 0.0, -1.0)) < 0.001
+    assert t.transform_point3(v3(10.0, 1.0, 0.0)).distance(v3(0.0, 4.0, 0.0)) < 0.001
+    assert t.x_axis.cross(t.y_axis).dot(t.z_axis) > 0.99
+    assert (hit(v2(5.0, 4.0), v2(0.0, -1.0), w) - 4.0).abs() < 0.001
+    assert hit(v2(15.0, 4.0), v2(0.0, -1.0), w) > 1.0e8
+}

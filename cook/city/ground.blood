@@ -1,0 +1,322 @@
+/// The ground: one height per corner, kerbs and quay walls wherever two neighbours disagree, bridge decks on top.
+namespace cook.city
+
+const KERB_H: f32 = 0.14
+const PARAPET_H: f32 = 1.05
+
+pub struct Terrain { pub city: Field, pub low: Field, pub wet: Field, pub slopes: Vec<[f32; 2]> }
+
+/// Edges of one layer by their two corners in order, so a neighbour is found under the reversed pair.
+pub struct Edges { keys: Vec<u64>, tris: Vec<u32>, mask: u64 }
+
+const EMPTY: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn edges_for(n: u64) -> Edges {
+    let size: u64 = 1024
+    while size < n * 2 { size *= 2 }
+    Edges { keys: Vec.filled(size, EMPTY), tris: Vec.filled(size, 0), mask: size - 1 }
+}
+
+@overflow(wrap)
+priv fn slot(k: u64, mask: u64) -> u64 {
+    let x = (k ^ (k >> 31)) * 0x9e3779b97f4a7c15
+    (x ^ (x >> 29)) & mask
+}
+
+pub fn Edges.put(mut e: Edges, a: u32, b: u32, t: u32) {
+    let k = (a.to_u64() << 32) | b.to_u64()
+    let i = slot(k, e.mask)
+    while e.keys[i] != EMPTY { i = (i + 1) & e.mask }
+    e.keys[i] = k
+    e.tris[i] = t
+}
+
+pub fn Edges.find(e: Edges, a: u32, b: u32) -> u32 {
+    let k = (a.to_u64() << 32) | b.to_u64()
+    let i = slot(k, e.mask)
+    while e.keys[i] != EMPTY {
+        if e.keys[i] == k { return e.tris[i] }
+        i = (i + 1) & e.mask
+    }
+    world.NONE
+}
+
+/// What touches a corner of the plan: one bit per level and per zone, bridges left out.
+@derive(Copy)
+pub struct Touch { levels: u8 = 0, zones: u8 = 0 }
+
+/// One surface triangle before it goes into the map: corners in the plan, their heights, polygon and layer.
+@derive(Copy)
+pub struct Piece { v: [u32; 3], h: [f32; 3], poly: u32, deck: bool }
+
+/// The same colour of ground for grip: `contract.SURF_*` of a material.
+priv fn surface_of(mat: u8) -> u8 {
+    match mat {
+        world.MAT_SLAB | world.MAT_PAVE | world.MAT_STAIRS | world.MAT_WALL_TOP | world.MAT_TRACKBED => contract.SURF_SLAB
+        world.MAT_SETT | world.MAT_COURT => contract.SURF_SETT
+        world.MAT_MARBLE => contract.SURF_MARBLE
+        world.MAT_GRASS => contract.SURF_GRASS
+        world.MAT_EARTH | world.MAT_SAND => contract.SURF_GRAVEL
+        _ => contract.SURF_ASPHALT
+    }
+}
+
+priv fn flags_of(p: Poly, deck: bool) -> u8 {
+    let f: u8 = if deck { world.TRI_DECK } else { 0 }
+    if deck { return f | (if p.deck_level == LV_RAISED { world.TRI_FOOT } else { world.TRI_VEHICLE }) }
+    if p.kind == K_VEHICLE || (p.kind == K_RAIL && p.level == LV_ROAD) || p.kind == K_CYCLE { f = f | world.TRI_VEHICLE }
+    if p.kind == K_FOOT || p.kind == K_ARCADE || p.kind == K_PASSAGE || p.kind == K_SQUARE || p.kind == K_ISLAND { f = f | world.TRI_FOOT }
+    if p.level == LV_WATER { f = f | world.TRI_WATER }
+    if p.level == LV_STAIRS { f = f | world.TRI_STAIRS }
+    if p.cover != world.NONE { f = f | world.TRI_COVERED }
+    if p.kind == K_COURT || p.kind == K_OTHER { f = f | world.TRI_PRIVATE }
+    f
+}
+
+/// Height of the terrain zone of `p` at a point, before any kerb.
+pub fn Terrain.under(t: Terrain, raw: Raw, p: Poly, x: f32, z: f32) -> f32 {
+    if p.zone == Z_WET { return t.wet.at(x, z) }
+    if p.zone == Z_LOW { return std.f32.max(t.low.at(x, z), t.wet.at(x, z) + 0.5) }
+    if p.zone == Z_SLOPE {
+        let i = p.slope.to_u64()
+        let u = along(raw.slopes[i].top, raw.slopes[i].foot, x, z)
+        return t.slopes[i][0] + (t.slopes[i][1] - t.slopes[i][0]) * u
+    }
+    t.city.at(x, z)
+}
+
+priv fn along(a: math.Vec2, b: math.Vec2, x: f32, z: f32) -> f32 {
+    let d = b.sub(a)
+    std.f32.clamp(((x - a.x) * d.x + (z - a.y) * d.y) / d.length_sq(), 0.0, 1.0)
+}
+
+priv fn step_of(level: u8, touch: Touch) -> f32 {
+    match level {
+        LV_RAISED => KERB_H
+        LV_GREEN => 0.04
+        LV_WATER => -0.25
+        LV_RAMP => if touch.levels & (1 << LV_RAISED) != 0 { KERB_H } else if touch.levels & ((1 << LV_ROAD) | (1 << LV_FLUSH)) != 0 { 0.02 } else { 0.08 }
+        _ => 0.0
+    }
+}
+
+/// Fill `map.verts`, `map.tris` and the kerb walls, and draw the same into the shell. `soffits` is per volume.
+pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut shell: Shell) {
+    let touch: Vec<Touch> = Vec.filled(raw.verts.len(), Touch {})
+    // Stairs that join a quay to the street take each end from the polygon they meet there.
+    let meets: Vec<u8> = Vec.filled(raw.polys.len(), 0)
+    for q in raw.tris {
+        let p = raw.polys[q[3].to_u64()]
+        for k in 0..3u64 {
+            if p.bridge == world.NONE && p.level != LV_STAIRS {
+                touch[q[k].to_u64()].levels |= 1u8 << p.level
+                touch[q[k].to_u64()].zones |= 1u8 << p.zone
+            }
+        }
+    }
+    for q in raw.tris { for k in 0..3u64 { meets[q[3].to_u64()] |= touch[q[k].to_u64()].zones } }
+    let pieces: Vec<Piece> = Vec.with_capacity(raw.tris.len() + 4000)
+    for q in raw.tris {
+        let p = raw.polys[q[3].to_u64()]
+        let h: [f32; 3] = [0.0; 3]
+        for k in 0..3u64 { h[k] = ground_corner(raw, t, p, meets[q[3].to_u64()], touch[q[k].to_u64()], raw.verts[q[k].to_u64()]) }
+        let top: [f32; 3] = [h[0], h[1], h[2]]
+        if p.bridge != world.NONE && p.deck_mat != 255 {
+            for k in 0..3u64 {
+                top[k] = deck_corner(raw, t, p, touch[q[k].to_u64()], raw.verts[q[k].to_u64()])
+                h[k] = std.f32.min(h[k], top[k] - 1.5)
+            }
+        }
+        pieces.push(Piece { v: [q[0], q[1], q[2]], h, poly: q[3], deck: false })
+        if p.bridge != world.NONE && p.deck_mat != 255 {
+            h = [top[0], top[1], top[2]]
+            pieces.push(Piece { v: [q[0], q[1], q[2]], h, poly: q[3], deck: true })
+        }
+    }
+    // Shared corners: a plan point has one map vertex per distinct height.
+    let first: Vec<u32> = Vec.filled(raw.verts.len(), world.NONE)
+    let after: Vec<u32> = []
+    // Shell corner of each map vertex: ceilings take corners of their own in between.
+    let drawn: Vec<u32> = []
+    for i in 0..pieces.len() {
+        let c = pieces[i]
+        let p = raw.polys[c.poly.to_u64()]
+        let id: [u32; 3] = [0; 3]
+        for k in 0..3u64 {
+            let at = c.v[k].to_u64()
+            let v = first[at]
+            while v != world.NONE && m.verts[v.to_u64()].y != c.h[k] { v = after[v.to_u64()] }
+            if v == world.NONE {
+                v = m.verts.len().to_u32()
+                m.verts.push(at3(raw.verts[at], c.h[k]))
+                after.push(first[at])
+                first[at] = v
+                drawn.push(shell.corner(Corner { p: at3(raw.verts[at], c.h[k]), n: slope_normal(raw, t, p, c.deck, raw.verts[at]), u: raw.verts[at].x, v: raw.verts[at].y }))
+            }
+            id[k] = v
+        }
+        let mat = if c.deck { p.deck_mat } else { p.mat }
+        let roof = if p.cover != world.NONE { soffits[p.cover.to_u64()] } else if !c.deck && p.bridge != world.NONE { min3(c.h[0], c.h[1], c.h[2]) + 3.0 } else { world.SKY }
+        if !c.deck && p.bridge != world.NONE && i + 1 < pieces.len() && pieces[i + 1].deck { roof = min3(pieces[i + 1].h[0], pieces[i + 1].h[1], pieces[i + 1].h[2]) - 1.0 }
+        m.tris.push(world.Tri { a: id[0], b: id[1], c: id[2], roof, surface: surface_of(mat), flags: flags_of(p, c.deck), mat })
+        let a = raw.verts[c.v[0].to_u64()]
+        let b = raw.verts[c.v[1].to_u64()]
+        let e = raw.verts[c.v[2].to_u64()]
+        let tile = tile_of((a.x + b.x + e.x) / 3.0, (a.y + b.y + e.y) / 3.0)
+        shell.face(drawn[id[0].to_u64()], drawn[id[1].to_u64()], drawn[id[2].to_u64()], tag(mat, NO_ID), tile)
+        if c.deck {
+            let y: [f32; 3] = [vault(raw, t, p, a, c.h[0]), vault(raw, t, p, b, c.h[1]), vault(raw, t, p, e, c.h[2])]
+            let n = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+            let i = shell.corner(Corner { p: at3(a, y[0]), n, u: a.x, v: a.y })
+            let _ = shell.corner(Corner { p: at3(e, y[2]), n, u: e.x, v: e.y })
+            let _ = shell.corner(Corner { p: at3(b, y[1]), n, u: b.x, v: b.y })
+            shell.face(i, i + 1, i + 2, tag(world.MAT_BRIDGE, NO_ID), tile)
+        }
+        if p.cover != world.NONE { shell.flat([a, e, b], roof, false, tag(world.MAT_CEILING, p.cover), tile) }
+    }
+    join(raw, t, pieces, mut m, mut shell)
+}
+
+priv fn ground_corner(raw: Raw, t: Terrain, p: Poly, meets: u8, touch: Touch, at: math.Vec2) -> f32 {
+    let q = p
+    if p.zone == Z_SLOPE {
+        let i = p.slope.to_u64()
+        let u = along(raw.slopes[i].top, raw.slopes[i].foot, at.x, at.y)
+        if u < 0.06 && touch.zones & (1 << Z_CITY) != 0 { q.zone = Z_CITY }
+        if u > 0.94 && touch.zones & (1 << Z_LOW) != 0 { q.zone = Z_LOW }
+    }
+    if p.level == LV_STAIRS && p.zone == Z_CITY && meets & (1 << Z_LOW) != 0 {
+        if touch.zones & (1 << Z_LOW) != 0 { q.zone = Z_LOW }
+        else if touch.zones & (1 << Z_CITY) == 0 { return (t.city.at(at.x, at.y) + t.low.at(at.x, at.y)) * 0.5 }
+    }
+    t.under(raw, q, at.x, at.y) + (if p.zone == Z_WET { 0.0 } else { step_of(p.level, touch) })
+}
+
+/// Bridges run straight between their two banks and meet the street exactly.
+priv fn deck_corner(raw: Raw, t: Terrain, p: Poly, touch: Touch, at: math.Vec2) -> f32 {
+    let step = if p.deck_level == LV_RAISED { KERB_H } else { 0.0 }
+    let b = raw.bridges[p.bridge.to_u64()]
+    let street = t.city.at(at.x, at.y)
+    if touch.zones & (1 << Z_CITY) != 0 { return street + step }
+    let d = b.b.sub(b.a)
+    let u = along(b.a, b.b, at.x, at.y)
+    // Bank heights are read a little inland, where the river no longer pulls on the field; the deck leaves the
+    // street over 16 m.
+    let back = d.normalize_or_zero().scale(4.0)
+    let ha = t.city.at(b.a.x - back.x, b.a.y - back.y)
+    let hb = t.city.at(b.b.x + back.x, b.b.y + back.y)
+    let k = std.f32.clamp(std.f32.min(u, 1.0 - u) * d.length() / 16.0, 0.0, 1.0)
+    street + (ha * (1.0 - u) + hb * u - street) * k * k * (3.0 - 2.0 * k) + step
+}
+
+/// Underside of a bridge deck of height `h`: flat arches from bank to bank, 1 m thick at the crown.
+priv fn vault(raw: Raw, t: Terrain, p: Poly, at: math.Vec2, h: f32) -> f32 {
+    let b = raw.bridges[p.bridge.to_u64()]
+    let name = raw.names[b.name.to_u64()]
+    let len = b.a.distance(b.b)
+    let count: f32 = if name == "PONTE VITTORIO EMANUELE I" { 5.0 } else if name == "PONTE UMBERTO I" { 3.0 } else { std.f32.max(std.f32.round(len / 25.0), 1.0) }
+    let x = along(b.a, b.b, at.x, at.y) * count
+    let k = (x - std.f32.floor(x)) * 2.0 - 1.0
+    let rise = std.f32.clamp(h - 2.0 - t.wet.at(at.x, at.y), 0.5, 5.0)
+    h - 1.0 - rise * (1.0 - std.f32.sqrt(std.f32.max(1.0 - k * k, 0.0)))
+}
+
+priv fn slope_normal(raw: Raw, t: Terrain, p: Poly, deck: bool, at: math.Vec2) -> math.Vec3 {
+    if deck || p.level == LV_WATER { return math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+    let dx = t.under(raw, p, at.x + 0.5, at.y) - t.under(raw, p, at.x - 0.5, at.y)
+    let dz = t.under(raw, p, at.x, at.y + 0.5) - t.under(raw, p, at.x, at.y - 0.5)
+    math.Vec3 { x: -dx, y: 1.0, z: -dz }.normalize_or_zero()
+}
+
+/// Close every step between neighbours with a vertical face, and rail off the high ones.
+priv fn join(raw: Raw, t: Terrain, pieces: Vec<Piece>, mut m: world.Map, mut shell: Shell) {
+    let base = edges_for(raw.tris.len() * 3)
+    let deck = edges_for(30000)
+    for i in 0..pieces.len() {
+        let c = pieces[i]
+        for k in 0..3u64 { if c.deck { deck.put(c.v[k], c.v[(k + 1) % 3], i.to_u32()) } else { base.put(c.v[k], c.v[(k + 1) % 3], i.to_u32()) } }
+    }
+    for i in 0..pieces.len() {
+        let c = pieces[i]
+        let p = raw.polys[c.poly.to_u64()]
+        for k in 0..3u64 {
+            let va = c.v[k]
+            let vb = c.v[(k + 1) % 3]
+            let other = if c.deck { deck.find(vb, va) } else { base.find(vb, va) }
+            let a = raw.verts[va.to_u64()]
+            let b = raw.verts[vb.to_u64()]
+            let ha = c.h[k]
+            let hb = c.h[(k + 1) % 3]
+            let tile = tile_of((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+            if other == world.NONE && c.deck {
+                // The end of a bridge joins the street; its sides get a parapet and a face.
+                let land = base.find(vb, va)
+                if land != world.NONE && raw.polys[pieces[land.to_u64()].poly.to_u64()].bridge == world.NONE && raw.polys[pieces[land.to_u64()].poly.to_u64()].zone == Z_CITY {
+                    other = land
+                } else {
+                    rail(a, b, ha, hb, world.MAT_BRIDGE, tile, mut m, mut shell)
+                    let n = std.num.max(std.f32.ceil(a.distance(b)).to_u32(), 1)
+                    for j in 0..n {
+                        let u = j.to_f32() / n.to_f32()
+                        let v = (j + 1).to_f32() / n.to_f32()
+                        let e = a.lerp(b, u)
+                        let f = a.lerp(b, v)
+                        let he = ha + (hb - ha) * u
+                        let hf = ha + (hb - ha) * v
+                        shell.wall(f, e, vault(raw, t, p, f, hf), vault(raw, t, p, e, he), hf, he, 0.0, ha, tag(world.MAT_BRIDGE, NO_ID), tile)
+                    }
+                    continue
+                }
+            }
+            if other == world.NONE { continue }
+            let q = pieces[other.to_u64()]
+            if q.poly == c.poly && q.deck == c.deck { continue }
+            let to: [f32; 2] = [ha, hb]
+            for j in 0..3u64 {
+                if q.v[j] == va { to[0] = q.h[j] }
+                if q.v[j] == vb { to[1] = q.h[j] }
+            }
+            let drop = ((ha - to[0]) + (hb - to[1])) * 0.5
+            if ha - to[0] < 0.01 && hb - to[1] < 0.01 { continue }
+            // Our side is higher, so the face looks to the neighbour, which lies on the right of a..b seen from above.
+            let lo_a = std.f32.min(ha, to[0])
+            let lo_b = std.f32.min(hb, to[1])
+            let kerb = drop < 0.25
+            shell.wall(b, a, lo_b, lo_a, hb, ha, 0.0, ha, tag(if kerb { world.MAT_KERB } else { world.MAT_EMBANKMENT }, NO_ID), tile)
+            if kerb && drop > 0.08 && q.level_road(raw) && (p.kind == K_FOOT || p.kind == K_ISLAND || p.kind == K_ARCADE || p.kind == K_SQUARE) { kerbstone(a, b, ha, hb, tile, mut shell) }
+            if drop < 0.02 { continue }
+            // Under the end of a bridge the bank is only a bank: the deck carries on above it.
+            let bridged = !c.deck && !q.deck && deck.find(vb, va) != world.NONE
+            m.add_wall(world.Wall { ax: a.x, az: a.y, bx: b.x, bz: b.y, y0: (to[0] + to[1]) * 0.5, y1: (ha + hb) * 0.5 - (if bridged { 0.4 } else { 0.0 }), kind: if kerb { world.WALL_KERB } else { world.WALL_RETAIN } })
+            if drop > 1.0 && !bridged && p.kind != K_PARK && p.level != LV_WATER { rail(a, b, ha, hb, world.MAT_EMBANKMENT, tile, mut m, mut shell) }
+        }
+    }
+}
+
+priv fn Piece.level_road(q: Piece, raw: Raw) -> bool { raw.polys[q.poly.to_u64()].level == LV_ROAD }
+
+/// The upper face of the kerbstones along `a`..`b`: a band 0.25 m wide on the higher side.
+priv fn kerbstone(a: math.Vec2, b: math.Vec2, ha: f32, hb: f32, tile: u32, mut shell: Shell) {
+    let d = b.sub(a)
+    let l = d.length()
+    if l < 0.05 { return }
+    let in_ = math.Vec2 { x: d.y * 0.25 / l, y: -d.x * 0.25 / l }
+    let y: f32 = 0.008
+    shell.quad(at3(a, ha + y), at3(b, hb + y), at3(b.add(in_), hb + y), at3(a.add(in_), ha + y), math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.0, l, [0.0, 0.0, 0.25, 0.25], tag(world.MAT_KERB_TOP, NO_ID), tile)
+}
+
+/// A solid parapet 0.3 m thick along `a`..`b`, on the side of the triangle the edge belongs to.
+priv fn rail(a: math.Vec2, b: math.Vec2, ha: f32, hb: f32, mat: u8, tile: u32, mut m: world.Map, mut shell: Shell) {
+    let d = b.sub(a)
+    let l = d.length()
+    if l < 1.0e-3 { return }
+    // Map triangles run counter-clockwise from above, so their inside is on the left: x = dz, z = -dx.
+    let in_ = math.Vec2 { x: d.y * 0.3 / l, y: -d.x * 0.3 / l }
+    let ai = a.add(in_)
+    let bi = b.add(in_)
+    let g = tag(mat, NO_ID)
+    shell.wall(b, a, hb, ha, hb + PARAPET_H, ha + PARAPET_H, 0.0, ha, g, tile)
+    shell.wall(ai, bi, ha, hb, ha + PARAPET_H, hb + PARAPET_H, 0.0, ha, g, tile)
+    shell.quad(at3(a, ha + PARAPET_H), at3(b, hb + PARAPET_H), at3(bi, hb + PARAPET_H), at3(ai, ha + PARAPET_H), math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.0, l, [0.0, 0.0, 0.3, 0.3], g, tile)
+    m.add_wall(world.Wall { ax: ai.x, az: ai.y, bx: bi.x, bz: bi.y, y0: std.f32.min(ha, hb) - 0.2, y1: std.f32.max(ha, hb) + PARAPET_H, kind: world.WALL_PARAPET })
+}

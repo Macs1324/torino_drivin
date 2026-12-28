@@ -1,0 +1,117 @@
+/// The gearbox as a pure step over small integers. The game and the model checker run the same function.
+namespace vehicle
+
+pub const NEUTRAL: i8 = 0
+pub const REVERSE: i8 = -1
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    /// The clutch may carry torque.
+    Engaged
+    /// The clutch is opening, the old gear still selected.
+    Open
+    /// No gear selected; waits until `target` fits the road speed.
+    Sync
+    /// `gear` is selected, the clutch is closing.
+    Close
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Gearbox {
+    pub gear: i8 = 1
+    pub target: i8 = 1
+    pub phase: Phase = Phase.Engaged
+    pub timer: u8 = 0
+}
+
+/// What the box may know about the car. `speed` is signed, in any unit; `ratio[g]` turns it into engine
+/// speed in the units of `limit`. `ratio[0]` is reverse.
+@derive(Copy)
+pub struct Shafts {
+    pub speed: i64 = 0
+    pub ratio: [i64; 9] = [0; 9]
+    pub top: i8 = 1
+    /// The most engine speed a gear may be engaged at.
+    pub limit: i64 = 0
+    /// The most forward speed reverse may be engaged at.
+    pub still: i64 = 0
+    /// Ticks spent opening, synchronising and closing.
+    pub ticks: [u8; 3] = [1, 1, 1]
+}
+
+/// The guards. The game never turns one off; the mutation gate does.
+@derive(Copy)
+pub struct Guards {
+    pub request: bool = true
+    pub sync: bool = true
+    pub reverse: bool = true
+    pub single: bool = true
+}
+
+/// Whether gear `g` may turn with the wheels at this speed.
+pub fn Shafts.fits(s: Shafts, g: i8, k: Guards) -> bool {
+    if g == NEUTRAL { return true }
+    if g < 0 {
+        if k.reverse && s.speed > s.still { return false }
+        return -s.speed * s.ratio[0] <= s.limit
+    }
+    s.speed * s.ratio[g.to_u64()] <= s.limit
+}
+
+/// The lowest gear at or above `from` that fits, or neutral.
+priv fn Shafts.above(s: Shafts, from: i8, k: Guards) -> i8 {
+    let g = if from < 1 { s.top + 1 } else { from }
+    while g <= s.top {
+        if s.fits(g, k) { return g }
+        g += 1
+    }
+    NEUTRAL
+}
+
+/// One tick. `want` is the gear asked for; asking for the current gear asks for nothing.
+pub fn gear_step(b: Gearbox, want: i8, s: Shafts, k: Guards) -> Gearbox {
+    let legal = want >= REVERSE && want <= s.top
+    if b.phase is .Engaged {
+        // A push downhill can over-rev an engaged gear: leave it at once.
+        if !s.fits(b.gear, k) {
+            return Gearbox { gear: b.gear, target: s.above(b.gear + 1, k), phase: Phase.Open, timer: s.ticks[0] }
+        }
+        if legal && want != b.gear && (s.fits(want, k) || !k.request) {
+            return Gearbox { gear: b.gear, target: want, phase: Phase.Open, timer: s.ticks[0] }
+        }
+        return b
+    }
+    if b.phase is .Open {
+        if b.timer > 0 { return Gearbox { timer: b.timer - 1, ..b } }
+        return Gearbox { gear: NEUTRAL, target: b.target, phase: Phase.Sync, timer: s.ticks[1] }
+    }
+    if b.phase is .Sync {
+        let target = b.target
+        if legal && want != target && s.fits(want, k) { target = want }
+        if b.timer > 0 { return Gearbox { target, timer: b.timer - 1, ..b } }
+        if k.sync && !s.fits(target, k) { return Gearbox { target: s.above(target, k), ..b } }
+        return Gearbox { gear: target, target, phase: Phase.Close, timer: s.ticks[2] }
+    }
+    if k.sync && !s.fits(b.gear, k) {
+        return Gearbox { gear: b.gear, target: s.above(b.gear, k), phase: Phase.Open, timer: 0 }
+    }
+    if !k.single && legal && want != b.gear && s.fits(want, k) { return Gearbox { gear: want, target: want, ..b } }
+    if b.timer > 0 { return Gearbox { timer: b.timer - 1, ..b } }
+    Gearbox { phase: Phase.Engaged, ..b }
+}
+
+/// The gear an automatic box asks for. `wheel` and `road` are engine speeds in the current gear, from
+/// the driven wheels and from the road, as shares of the redline. `next` and `prev` are the ratios
+/// of the neighbouring gears to this one.
+pub fn auto_gear(gear: i8, top: i8, wheel: f32, road: f32, next: f32, prev: f32, throttle: f32) -> i8 {
+    if gear < 1 { return gear }
+    let push = lim((throttle - 0.2) / 0.7, 0.0, 1.0)
+    // Off the throttle the gear is held for the corner.
+    let up = if throttle < 0.05 { 0.96 } else { 0.42 + 0.54 * push }
+    let down = if throttle > 0.9 { 0.55 } else { 0.20 + 0.15 * push }
+    // Road speed must agree, or wheelspin shifts through the whole box. The new gear must not ask to come back.
+    let settles = road >= 0.85 || road * next > down * 1.1
+    if gear < top && wheel > up && road > up * 0.833 && settles { return gear + 1 }
+    if gear > 1 && wheel < down && road * prev < 0.85 { return gear - 1 }
+    gear
+}

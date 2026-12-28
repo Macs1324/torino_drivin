@@ -1,0 +1,507 @@
+/// The few tables of `torino.world`, `torino_osm.world` and `shell.bin` that placing meshes needs.
+/// The layouts are those of `world/codec.blood` and `cook/city/shell.blood`.
+namespace cook.mesh
+
+const FACE_STREET: u8 = 0
+const FACE_PARTY: u8 = 2
+const FACE_ARCADE: u8 = 3
+const FACE_GATE: u8 = 5
+const FACE_BACK: u8 = 4
+const FACE_COURT: u8 = 1
+
+@derive(Copy)
+pub struct Wall {
+    pub a: math.Vec2
+    pub b: math.Vec2
+    /// Ground at each end, then the height of the eaves and of an arcade's ceiling.
+    pub ya: f32
+    pub yb: f32
+    pub low: f32
+    pub high: f32
+    pub soffit: f32
+    pub volume: u32
+    /// The volume on the other side of a party wall.
+    pub other: u32 = 0xffff_ffff
+    pub seed: u32
+    pub kind: u8
+    pub kit: u8
+    pub bays: u64
+}
+
+@derive(Copy)
+pub struct Body { pub ring: u32, pub eaves: f32, pub area: f32, pub building: u32, pub landmark: u16, pub flags: u16, pub seed: u32, pub mid: math.Vec2 = math.Vec2 {} }
+
+@derive(Copy)
+pub struct Plant { pub at: math.Vec3, pub height: f32, pub crown: f32, pub species: u16, pub seed: u32 }
+
+@derive(Copy)
+pub struct Thing { pub at: math.Vec3, pub yaw: f32, pub size: f32, pub kind: u16, pub variant: u16 }
+
+@derive(Copy)
+pub struct Line { pub a: math.Vec3, pub b: math.Vec3, pub sag: f32 }
+
+@derive(Copy)
+pub struct Lamp { pub at: math.Vec3, pub yaw: f32, pub group: u32, pub kind: u32 }
+
+pub struct Town {
+    pub walls: Vec<Wall> = []
+    pub bodies: Vec<Body> = []
+    pub trees: Vec<Plant> = []
+    pub things: Vec<Thing> = []
+    pub wires: Vec<Line> = []
+    pub signals: Vec<Lamp> = []
+    pub stops: Vec<math.Vec3> = []
+}
+
+priv fn f(b: [u8], at: u64) -> f32 { contract.pak.f32_at(b, at) }
+
+priv fn p2(b: [u8], at: u64) -> math.Vec2 { v2(f(b, at), f(b, at + 4)) }
+
+priv fn p3(b: [u8], at: u64) -> math.Vec3 { v3(f(b, at), f(b, at + 4), f(b, at + 8)) }
+
+pub fn Town.read(city: [u8], osm: [u8]) -> Town fails { contract.pak.Bad } {
+    let t = contract.pak.open(city, b"TOWR", 1)?
+    let o = contract.pak.open(osm, b"TOWR", 1)?
+    let w = Town {}
+    let s = t.section(city, 8, 56)?
+    for i in 0..s.len() / 56 {
+        let q = i * 56
+        w.walls.push(Wall { a: p2(s, q), b: p2(s, q + 8), ya: f(s, q + 16), yb: f(s, q + 20), low: f(s, q + 24), high: f(s, q + 28), soffit: f(s, q + 32), volume: contract.pak.u32_at(s, q + 36), other: contract.pak.u32_at(s, q + 40), seed: contract.pak.u32_at(s, q + 44), kind: s[q + 48], kit: s[q + 49], bays: contract.pak.u16_at(s, q + 52).to_u64() })
+    }
+    s = t.section(city, 5, 48)?
+    let rings = t.section(city, 6, 8)?
+    let points = t.section(city, 7, 8)?
+    for i in 0..s.len() / 48 {
+        let q = i * 48
+        let v = Body { ring: contract.pak.u32_at(s, q), eaves: f(s, q + 16), area: f(s, q + 20), building: contract.pak.u32_at(s, q + 24), landmark: contract.pak.u16_at(s, q + 32), flags: contract.pak.u16_at(s, q + 34), seed: contract.pak.u32_at(s, q + 40) }
+        // Middle of the outline's bounds.
+        let (first, count) = (contract.pak.u32_at(rings, v.ring.to_u64() * 8).to_u64(), contract.pak.u32_at(rings, v.ring.to_u64() * 8 + 4).to_u64())
+        let (lo, hi) = (v2(1.0e9, 1.0e9), v2(-1.0e9, -1.0e9))
+        for k in first..first + count { let c = p2(points, k * 8); lo = lo.min(c); hi = hi.max(c) }
+        v.mid = lo.add(hi).scale(0.5)
+        w.bodies.push(v)
+    }
+    s = t.section(city, 9, 32)?
+    for i in 0..s.len() / 32 { let q = i * 32; w.trees.push(Plant { at: p3(s, q), height: f(s, q + 12), crown: f(s, q + 16), species: contract.pak.u16_at(s, q + 24), seed: contract.pak.u32_at(s, q + 28) }) }
+    for part in 0..2 {
+        s = if part == 0 { t.section(city, 10, 28)? } else { o.section(osm, 40, 28)? }
+        for i in 0..s.len() / 28 { let q = i * 28; w.things.push(Thing { at: p3(s, q), yaw: f(s, q + 12), size: f(s, q + 16), kind: contract.pak.u16_at(s, q + 20), variant: contract.pak.u16_at(s, q + 22) }) }
+    }
+    s = o.section(osm, 41, 32)?
+    for i in 0..s.len() / 32 { let q = i * 32; w.wires.push(Line { a: p3(s, q), b: p3(s, q + 12), sag: f(s, q + 24) }) }
+    s = o.section(osm, 36, 24)?
+    for i in 0..s.len() / 24 { let q = i * 24; w.signals.push(Lamp { at: p3(s, q), yaw: f(s, q + 12), group: contract.pak.u32_at(s, q + 16), kind: contract.pak.u32_at(s, q + 20) }) }
+    s = o.section(osm, 37, 24)?
+    for i in 0..s.len() / 24 { w.stops.push(p3(s, i * 24)) }
+    w
+}
+
+/// The mesh that stands for a volume, if one does. Of the station only the front is modelled.
+pub fn Town.landmark(w: Town, volume: u32) -> Option<u64> {
+    let v = w.bodies[volume.to_u64()]
+    // The porch of the Gran Madre and the bell tower of the Duomo are tagged as nothing special.
+    if v.mid.distance(v2(1084.3, 997.9)) < 26.0 { return .Some(4) }
+    if v.mid.distance(v2(940.0, 1322.0)) < 45.0 { return .Some(12) }
+    if v.mid.distance(v2(17.6, -275.6)) < 3.0 { return .Some(7) }
+    if v.flags & 64 != 0 && v.mid.distance(v2(-26.0, -102.6)) < 1.5 && v.eaves > 30.0 { return .Some(8) }
+    if v.landmark == 8 && v.eaves > 40.0 { return .Some(9) }
+    let i: u64 = match v.landmark { 0 => 0, 1 => 1, 3 => 4, 4 => 2, 5 => 3, 6 => 5, _ => return .None }
+    if i == 5 {
+        let q = site(5).inverse().transform_point3(v3(v.mid.x, 0.0, v.mid.y))
+        if q.x.abs() > 66.0 || q.z < -9.0 { return .None }
+    }
+    .Some(i)
+}
+
+/// From a facade's kit in the world file to ours.
+priv fn kit_index(k: u8) -> u64 {
+    match k { 0 => 0, 1 => 1, 2 => 2, 3 | 4 => 3, 5 => 4, 6 => 5, 7 | 10 => 6, 8 => 7, 9 => 8, _ => 9 }
+}
+
+/// Kits of single great buildings.
+priv fn own_kit(v: Body, kit: u64) -> u64 {
+    if v.flags & 64 != 0 { return 13 }
+    if v.landmark == 9 { return 12 }
+    if v.flags & 16 != 0 && v.eaves > 25.0 && v.mid.distance(v2(95.0, -190.0)) < 75.0 { return 11 }
+    kit
+}
+
+/// Kits without an arcade of their own stand on the plain portico; monuments use the arches of Via Po.
+priv fn arcade_index(kit: u64) -> u64 { if kit < 6 { kit } else if kit == 9 || kit == 11 || kit == 13 { 1 } else { 10 } }
+
+/// What stands in for each facade of the world file.
+pub struct Plan {
+    pub kit: Vec<u8>
+    /// Modules cover the wall, so the shell shows it only from afar.
+    pub covered: Vec<bool>
+    /// Which of the six side street colours.
+    pub colour: Vec<u8>
+    /// Part of a landmark: not drawn at all.
+    pub gone: Vec<bool>
+}
+
+/// Puts x at the left end as seen from outside. Facades have the outside on the left walking from a to b.
+priv fn wall_frame(w: Wall, y: f32) -> math.Transform {
+    let d = w.a.sub(w.b)
+    let e = d.scale(1.0 / d.length())
+    math.Transform { x_axis: v3(e.x, 0.0, e.y), y_axis: math.Vec3.Y, z_axis: v3(-e.y, 0.0, e.x), translation: v3(w.b.x, y, w.b.y) }
+}
+
+priv fn spot_key(p: math.Vec2) -> u64 { ((p.x + 4096.0) * 4.0).round().to_u64() << 32 | ((p.y + 4096.0) * 4.0).round().to_u64() }
+
+priv fn at_corner(s: Wall, fronts: Map<u64, u32>) -> bool { fronts.lookup(spot_key(s.a)) is .Some(_) || fronts.lookup(spot_key(s.b)) is .Some(_) }
+
+/// Distance along `dir` from `p` to the segment, or a big number.
+priv fn hit(p: math.Vec2, dir: math.Vec2, w: Wall) -> f32 {
+    let e = w.b.sub(w.a)
+    let den = dir.x * e.y - dir.y * e.x
+    if den.abs() < 1.0e-5 { return 1.0e9 }
+    let q = w.a.sub(p)
+    let t = (q.x * e.y - q.y * e.x) / den
+    let s = (q.x * dir.y - q.y * dir.x) / den
+    if s < -0.01 || s > 1.01 || t < 0.3 { 1.0e9 } else { t }
+}
+
+/// Facades, trees, props, lamps and wires of the whole city.
+pub fn Placer.city(mut p: Placer, l: Library, w: Town) -> Plan {
+    let n = w.walls.len()
+    let plan = Plan { kit: Vec.filled(n, 0), covered: Vec.filled(n, false), colour: Vec.filled(n, 0), gone: Vec.filled(n, false) }
+    let backs: Vec<u64> = []
+    let shop_kit: Vec<u64> = Vec.filled(n, NO_ARCADE)
+    for i in 0..n {
+        let s = w.walls[i]
+        plan.kit[i] = own_kit(w.bodies[s.volume.to_u64()], kit_index(s.kit)).to_u8()
+        plan.colour[i] = (dice(w.bodies[s.volume.to_u64()].building, 3, 1) % 12).to_u8() % (if plan.kit[i] == 6 { 6 } else { 4 })
+        plan.gone[i] = w.landmark(s.volume) is .Some(_)
+        if s.kind == FACE_BACK { backs.push(i) }
+    }
+    // Ends of the walls that look at a street: a wall that starts at one is seen from there.
+    let fronts: Map<u64, u32> = Map.new()
+    for s in w.walls { if (s.kind == FACE_STREET || s.kind == FACE_ARCADE || s.kind == FACE_GATE) && s.high - s.ya > 6.0 { fronts.insert(spot_key(s.a), 1); fronts.insert(spot_key(s.b), 1) } }
+    for i in 0..n {
+        let s = w.walls[i]
+        if s.kind != FACE_STREET && s.kind != FACE_ARCADE && s.kind != FACE_PARTY && s.kind != FACE_GATE && (s.kind != FACE_COURT || s.high - s.ya < 6.0 || !at_corner(s, fronts)) || plan.gone[i] { continue }
+        let v = w.bodies[s.volume.to_u64()]
+        // Sheds have no storeys to show, church towers no windows.
+        if v.flags & 128 != 0 && v.area < 60.0 && s.kind != FACE_ARCADE && s.kind != FACE_GATE || v.flags & 64 != 0 && v.area < 30.0 { continue }
+        let kit = plan.kit[i].to_u64()
+        let k = l.kits[kit]
+        let ground = s.ya.max(s.yb)
+        let len = s.a.distance(s.b)
+        let arcaded = s.kind == FACE_ARCADE
+        // Over a portico, or where a house rises behind its own lower part, a wall has windows. Others stay blind.
+        let hung = s.kind == FACE_GATE || s.kind == FACE_PARTY && s.other.to_u64() < w.bodies.len() && (w.bodies[s.other.to_u64()].flags & 1 != 0 || w.bodies[s.other.to_u64()].building == v.building || v.landmark != 0xffff || at_corner(s, fronts))
+        if s.kind == FACE_PARTY && !hung { p.gable(l, s); continue }
+        let y0 = if arcaded || s.kind == FACE_GATE { s.soffit } else if hung { s.low.max(ground + 0.1).max(if v.flags & 1 != 0 { s.soffit } else { -1.0e9 }) } else { ground + k.base }
+        let terrace = (arcaded || s.kind == FACE_GATE) && v.flags & 3 != 0 && len > (if s.kind == FACE_GATE { 0.4 } else { 2.0 }) && s.high - y0 < k.cornice_h + 1.9
+        if !terrace && !fits(k, len, s.high, y0) { continue }
+        plan.covered[i] = true
+        let c = house_colour(kit, plan.colour[i].to_u64())
+        let fr = Front { at: wall_frame(s, ground), length: len, kit, eaves: s.high - ground, seed: s.seed, house: v.building, tint: if c[0] > 0 { tint(c[0], c[1], c[2]) } else { 0 }, roof: v.flags & 8 == 0 && v.area > 90.0 }
+        if hung { fr.hang = y0 - ground; fr.roof = false }
+        if arcaded {
+            // The plain portico is 4.6 m high. Its posts would end below a higher ceiling, so that one gets arches.
+            let own = arcade_index(kit)
+            fr.arcade = if own == 10 && s.soffit - ground > 5.5 { 1 } else { own }
+            fr.bays = std.num.max(s.bays, 1)
+            fr.soffit = s.soffit - ground
+            let step = len / fr.bays.to_f32()
+            let d = s.a.sub(s.b).scale(1.0 / len)
+            let inward = v2(d.y, -d.x)
+            for j in 0..fr.bays {
+                let from = s.b.add(d.scale(step * (j.to_f32() + 0.5)))
+                let near: f32 = 14.0
+                for q in backs {
+                    if w.walls[q].a.distance_sq(from) > 3600.0 { continue }
+                    let t = hit(from, inward, w.walls[q])
+                    if t < near { near = t; shop_kit[q] = fr.arcade }
+                }
+                // An arcade that is open on both sides has no wall to reach.
+                fr.depth.push(if near > 13.0 { 0.0 } else { near })
+            }
+        }
+        if terrace { p.terrace(l, fr) } else { p.front(l, fr) }
+    }
+    for q in backs {
+        let s = w.walls[q]
+        let ground = s.ya.max(s.yb)
+        let len = s.a.distance(s.b)
+        let room = s.high - ground
+        if plan.gone[q] || shop_kit[q] == NO_ARCADE || room < 3.2 || len < 0.3 { continue }
+        plan.covered[q] = true
+        p.shop_row(l, wall_frame(s, ground), len, shop_kit[q], room, s.seed, w.bodies[s.volume.to_u64()].building)
+    }
+    p.furniture(l, w)
+    plan
+}
+
+/// A blind wall over a lower neighbour: stair windows, or old painted advertising.
+priv fn Placer.gable(mut p: Placer, l: Library, s: Wall) {
+    let low = s.low.max(s.ya.max(s.yb))
+    let (h, len) = (s.high - low, s.a.distance(s.b))
+    if h < 3.4 || len < 4.5 { return }
+    let at = wall_frame(s, low)
+    let r = dice(s.seed, 5, 6)
+    if h > 5.0 && len > 6.0 && chance(r, 34) {
+        let size = (h * 0.68).min(len * 0.6).min(8.0) / 3.2
+        p.put(l.mesh("wall/ghost_${GHOSTS[(r >> 8).to_u64() % 4]}"), at.mul(math.Transform { x_axis: v3(size, 0.0, 0.0), y_axis: v3(0.0, size, 0.0), z_axis: v3(0.0, 0.0, 1.0), translation: v3(len * 0.5, (h - size * 3.2) * 0.62, 0.02) }), 0xffff_ffff, r, INST_MODULE)
+        return
+    }
+    if chance(r >> 4, 35) { return }
+    let columns: u64 = if len > 9.0 && chance(r >> 12, 60) { 2 } else { 1 }
+    let first = ((h - 0.4) / 3.3).to_u64()
+    for c in 0..columns { for i in 0..first {
+        let q = dice(s.seed, c.to_u32() + 40, i.to_u32())
+        if chance(q, 18) { continue }
+        p.put(l.mesh("gable_window"), at.mul(move_to(len * (c.to_f32() + 1.0) / (columns.to_f32() + 1.0), h - 2.3 - 3.3 * i.to_f32(), 0.0)), 0xffff_ffff, q, INST_MODULE)
+    } }
+}
+
+priv fn Placer.light(mut p: Placer, at: math.Transform, q: math.Vec3, lumens: f32) {
+    let w = at.transform_point3(q)
+    p.lights.push(GeoLight { pos: [w.x, w.y, w.z], lumens, dir: [0.0; 3] })
+}
+
+priv fn Placer.furniture(mut p: Placer, l: Library, w: Town) {
+    for t in w.things {
+        let at = turn_to(t.at.x, t.at.y, t.at.z, t.yaw)
+        let h = dice((t.at.x * 8.0).to_i32().to_u32(), (t.at.z * 8.0).to_i32().to_u32(), 1)
+        let name: str = match t.kind {
+            1 => if flush(t.at) { continue } else { "fountain" }
+            2 => if t.variant == 0 { "lamp/teresa_wall" } else { "lamp/teresa_pole" }
+            3 => if t.variant == 0 { "lantern/700" } else if t.variant == 1 { "lamp/casanova" } else { "lamp/piacentini" }
+            4 => "lamp/impero"
+            5 => "lamp/teresa_pole"
+            64 => "bench"
+            65 => "bin"
+            66 => "prop/toret"
+            67 => "bikes"
+            68 => "stop/pole"
+            70 => "tram_pole"
+            71 => "stop/shelter"
+            72 => "table"
+            73 => "parasol"
+            74 => "planter"
+            75 => "newsstand"
+            76 => "recycling"
+            77 => "post_box"
+            78 => "meter"
+            79 => "bollard"
+            80 => prop_name(20 + std.num.min(t.variant.to_u64(), 6))
+            81 => "plate/${t.variant}"
+            82 => "book_stall"
+            83 => "prop/lemon"
+            84 => "prop/flowers"
+            85 => "prop/greens"
+            86 => "stop/pole"
+            _ => continue
+        }
+        if t.kind == 1 { let s = (t.size / 2.75).clamp(0.4, 2.5); p.put(l.mesh(name), at.mul(math.Transform.from_scale(v3(s, s.min(1.3), s))), 0xffff_ffff, h, 0); continue }
+        p.put(l.mesh(name), at, 0xffff_ffff, h, 0)
+        // Advertising at the end of a shelter, on both sides of the panel.
+        if t.kind == 71 { for s in [-1.0f32, 1.0] { p.put(l.mesh("poster/${LARGE_PRINTS[(h >> (if s > 0.0 { 3u32 } else { 9u32 })).to_u64() % 6]}"), at.mul(turn_to(2.06 + 0.07 * s, 0.33, -0.02, s * std.f32.HALF_PI)).mul(math.Transform.from_scale(v3(0.86, 0.9, 0.5))), 0xffff_ffff, h, 0) } }
+        match t.kind {
+            2 | 5 => p.light(at, v3(0.0, if t.kind == 2 && t.variant == 0 { -0.65 } else { 6.35 }, -1.35), 6000.0)
+            3 => p.light(at, v3(0.0, -1.85, 0.0), 3000.0)
+            4 => p.light(at, v3(0.0, 7.6, 0.0), 28000.0)
+            _ => {}
+        }
+    }
+    let wire = l.mesh("wire")
+    for q in w.wires {
+        let n: u64 = if q.sag > 0.03 { 2 } else { 1 }
+        for i in 0..n {
+            let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+            let a = q.a.lerp(q.b, t0).sub(v3(0.0, 4.0 * q.sag * t0 * (1.0 - t0), 0.0))
+            let b = q.a.lerp(q.b, t1).sub(v3(0.0, 4.0 * q.sag * t1 * (1.0 - t1), 0.0))
+            let d = b.sub(a)
+            if d.length_sq() < 0.01 { continue }
+            let (u, v) = basis(d.normalize_or_zero())
+            p.put(wire, math.Transform { x_axis: d, y_axis: u, z_axis: v, translation: a }, 0xffff_ffff, 0, INST_NO_SHADOW)
+        }
+    }
+    for s in w.signals { p.put(l.mesh("signal/pole"), turn_to(s.at.x, s.at.y, s.at.z, s.yaw), 0xffff_ffff, s.group, INST_SIGNAL) }
+}
+
+/// Material of a shell triangle: `(material, only from afar)`, or none for what a landmark replaces.
+priv fn skin(tag: u32, w: Town, plan: Plan) -> Option<(u16, bool)> {
+    let (mat, id) = (tag >> 24, (tag & 0xff_ffff).to_u64())
+    if mat < 32 { return .Some((M_GROUND + mat.to_u16(), false)) }
+    if mat >= 44 && mat <= 49 { return .Some((M_MARK + mat.to_u16() - 44, false)) }
+    if mat == 50 { return if id < w.bodies.len() && w.landmark(id.to_u32()) is .Some(_) { .None } else { .Some((M_SHELL_PLASTER, false)) } }
+    if mat <= 36 {
+        if plan.gone[id] { return .None }
+        let far = plan.covered[id]
+        if mat == 34 { return .Some((M_SHELL_PLASTER, far)) }
+        if mat == 33 { return .Some((M_FACADE_COURT, far)) }
+        if mat == 36 { return .Some((M_SHELL_PLASTER, far)) }
+        let k = plan.kit[id].to_u16()
+        if mat == 35 { return .Some((if k == 4 { M_ROMA } else { M_SHELL_PLASTER }, far)) }
+        let v = w.bodies[w.walls[id].volume.to_u64()]
+        if k == 13 { return .Some((M_SHELL_PLASTER, far)) }
+        if k == 12 { return .Some((M_BRICK, far)) }
+        if k == 11 { return .Some((M_FACADE + 9, far)) }
+        // So does the strip of wall above an arcade without rooms.
+        if v.flags & 1 != 0 && w.walls[id].high - w.walls[id].soffit < 2.6 { return .Some((M_SHELL_PLASTER, false)) }
+        // A low or very narrow piece near by has no room for drawn windows.
+        if !far && (w.walls[id].a.distance(w.walls[id].b) < 1.6 || w.walls[id].high - w.walls[id].ya < 3.0) { return .Some((M_SHELL_PLASTER, false)) }
+        return .Some((far_facade(k.to_u64(), plan.colour[id].to_u64()), far))
+    }
+    if mat == 38 || mat == 39 || mat == 40 || mat == 37 { if id < w.bodies.len() && w.landmark(id.to_u32()) is .Some(_) { return .None } }
+    .Some((if mat == 37 { M_VAULT } else if mat == 38 { M_SHELL_ROOF } else if mat == 39 { M_CONCRETE } else if mat == 40 { M_TRIM } else if mat == 41 { M_EMBANKMENT } else if mat == 42 { M_STONE } else { M_STEEL }, false))
+}
+
+pub struct ShellFile { pub head: Vec<u8>, pub vertices: Vec<u8>, pub triangles: Vec<u8> }
+
+pub fn ShellFile.read(b: [u8]) -> ShellFile fails { contract.pak.Bad } {
+    let t = contract.pak.open(b, b"TSHL", 1)?
+    ShellFile { head: t.section(b, 1, 32)?.to_vec(), vertices: t.section(b, 2, 20)?.to_vec(), triangles: t.section(b, 3, 16)?.to_vec() }
+}
+
+pub fn ShellFile.tiles(s: ShellFile) -> u64 { s.head.len() / 32 }
+
+/// Bay width, ground floor and mean storey of each kit, for the windows that far walls draw.
+priv fn rhythm(kit: u64) -> [f32; 3] {
+    let all: [[f32; 3]; 14] = [[4.7, 7.4, 3.4], [4.6, 6.95, 3.5], [2.9, 7.75, 4.8], [3.1, 7.85, 4.07], [2.5, 8.7, 3.4], [3.8, 7.1, 3.8], [3.15, 4.2, 3.28], [3.4, 4.2, 3.28], [3.4, 3.9, 3.15], [4.0, 5.0, 4.03], [4.6, 4.6, 3.3], [5.0, 6.4, 6.4], [2.7, 5.0, 3.4], [5.2, 1.2, 7.5]]
+    all[kit]
+}
+
+/// One tile as raw meshes, `near` always drawn and `far` for beyond 250 m, then its middle.
+priv fn ShellFile.tile(s: ShellFile, i: u64, w: Town, plan: Plan) -> (Build, Build, math.Vec3) {
+    let q = i * 32
+    let mid = p3(s.head, q)
+    let first_v = contract.pak.u32_at(s.head, q + 12).to_u64()
+    let first_t = contract.pak.u32_at(s.head, q + 20).to_u64()
+    let count = contract.pak.u32_at(s.head, q + 24).to_u64()
+    let (near, far) = (Build {}, Build {})
+    for t in first_t..first_t + count {
+        let r = t * 16
+        let tag = contract.pak.u32_at(s.triangles, r + 12)
+        let .Some((m, distant)) = skin(tag, w, plan) else { continue }
+        let c: [math.Vec3; 3] = [math.Vec3 {}; 3]
+        let n: [math.Vec3; 3] = [math.Vec3 {}; 3]
+        let uv: [math.Vec2; 3] = [math.Vec2 {}; 3]
+        for k in 0..3u64 {
+            let at = (first_v + contract.pak.u32_at(s.triangles, r + k * 4).to_u64()) * 20
+            c[k] = v3(contract.pak.i16_at(s.vertices, at).to_f32(), contract.pak.i16_at(s.vertices, at + 2).to_f32(), contract.pak.i16_at(s.vertices, at + 4).to_f32()).scale(1.0 / 128.0).add(mid)
+            // The shell folds its normals about y, `oct_decode` about z.
+            let f = oct_decode(contract.pak.u32_at(s.vertices, at + 8))
+            n[k] = v3(f.x, f.z, f.y)
+            uv[k] = p2(s.vertices, at + 12)
+        }
+        let mat = tag >> 24
+        let id = (tag & 0xff_ffff).to_u64()
+        for k in 0..3u64 {
+            if m >= M_FACADE && m <= M_FACADE_COURT || m >= M_FACADE_HOUSE && m < M_FACADE_HOUSE + 24 {
+                // Bays along, storeys up; the ground floor is below 0.
+                let g = w.walls[id]
+                let kit = plan.kit[id].to_u64()
+                let len = g.a.distance(g.b).max(0.1)
+                let r3 = rhythm(if mat == 33 { 10 } else { kit })
+                let (pitch, base, storey) = (r3[0], r3[1], r3[2])
+                let ground = g.ya.min(g.yb)
+                let foot = if g.kind == FACE_ARCADE { g.soffit - ground } else { base }
+                let bays = (len / pitch).round().max(1.0)
+                let floors = ((g.high - ground - foot - 0.6) / storey).round().max(1.0)
+                let y = uv[k].y - foot
+                uv[k] = v2(uv[k].x / len * bays, if y < 0.0 { y / foot } else { y * floors / (g.high - ground - foot).max(1.0) })
+            } else if mat == 13 || mat >= 44 && mat <= 49 { continue }
+            else if mat < 32 { uv[k] = v2(c[k].x - mid.x, c[k].z - mid.z) }
+            else if mat == 38 || mat == 39 {
+                // Tiles run down the slope.
+                let d = v2(n[k].x, n[k].z)
+                let e = if d.length() < 0.02 { v2(0.0, 1.0) } else { d.normalize_or_zero() }
+                let h = v2(c[k].x - mid.x, c[k].z - mid.z)
+                uv[k] = v2(h.x * e.y - h.y * e.x, h.dot(e) / n[k].y.max(0.2))
+            } else { uv[k] = v2(uv[k].x, -uv[k].y) }
+        }
+        if distant { far.triangle(m, c, n, uv) } else { near.triangle(m, c, n, uv) }
+    }
+    (move near, move far, mid)
+}
+
+/// Appends the shell of the whole city to `g`, its meshes and instances and the plain copy for rays.
+pub fn Geo.add_shell(mut g: Geo, mut p: Placer, s: ShellFile, w: Town, plan: Plan) needs { Meshopt, std.tasks.Tasks } {
+    let tiles = s.tiles()
+    let from: u64 = 0
+    while from < tiles {
+        let batch: Vec<u64> = [i for i in from..std.num.min(from + 24, tiles)]
+        let ready = std.tasks.par_map_dynamic(batch, 1) { i =>
+            let (near, far, mid) = s.tile(i, w, plan)
+            let o = PackOptions { scale: 1.0 / 128.0, origin: mid, ratio: [1.0, 1.0, 1.0] }
+            let n: Option<Packed> = if near.parts.is_empty() { .None } else { .Some(pack_single(near.done(), o)) }
+            let f: Option<Packed> = if far.parts.is_empty() { .None } else { .Some(pack_single(far.done(), o)) }
+            (n, f)
+        }
+        for j in 0..batch.len() {
+            if ready[j].0 is .Some(n) { let m = g.add("tile/${batch[j]}", n, 0); p.put(m, math.Transform.IDENTITY, 0xffff_ffff, batch[j].to_u32(), 0) }
+            if ready[j].1 is .Some(n) { let m = g.add("tile/${batch[j]}/far", n, 0); p.put(m, math.Transform.IDENTITY, 0xffff_ffff, batch[j].to_u32(), INST_FAR) }
+        }
+        from += 24
+    }
+    // Rays see every wall, also where modules stand in front.
+    for i in 0..tiles {
+        let q = i * 32
+        let mid = p3(s.head, q)
+        let (v0, nv) = (contract.pak.u32_at(s.head, q + 12), contract.pak.u32_at(s.head, q + 16))
+        let (t0, nt) = (contract.pak.u32_at(s.head, q + 20).to_u64(), contract.pak.u32_at(s.head, q + 24).to_u64())
+        g.shell_tiles.push(ShellTile { origin: [mid.x, mid.y, mid.z], first_vertex: v0, vertex_count: nv, first_index: g.shell_indices.len().to_u32(), index_count: 0 })
+        for t in t0..t0 + nt {
+            let tag = contract.pak.u32_at(s.triangles, t * 16 + 12)
+            let .Some((m, _)) = skin(tag, w, plan) else { continue }
+            for k in 0..3u64 { g.shell_indices.push(v0 + contract.pak.u32_at(s.triangles, t * 16 + k * 4)) }
+            g.shell_info.push(m.to_u32() | (tag & 0xff_ffff) << 8)
+        }
+        let last = g.shell_tiles.len() - 1
+        g.shell_tiles[last].index_count = g.shell_indices.len().to_u32() - g.shell_tiles[last].first_index
+    }
+    for i in 0..s.vertices.len() / 20 {
+        let at = i * 20
+        let (u, v) = (f(s.vertices, at + 12), f(s.vertices, at + 16))
+        g.shell_vertices.push(gpuabi.GpuVertex { pos_xy: contract.pak.u32_at(s.vertices, at), pos_z_tangent: contract.pak.u16_at(s.vertices, at + 4).to_u32(), normal: contract.pak.u32_at(s.vertices, at + 8), uv: u.to_f16().to_bits().to_u32() | v.to_f16().to_bits().to_u32() << 16 })
+    }
+}
+
+/// Interleaves the bits of two numbers under 2^15.
+priv fn morton(x: u32, y: u32) -> u32 {
+    let out: u32 = 0
+    for i in 0..15u32 { out = out | (x >> i & 1) << i * 2 | (y >> i & 1) << i * 2 + 1 }
+    out
+}
+
+/// Sorts instances into cells of at most 64 that lie close together and share their flags.
+pub fn Geo.fill_cells(mut g: Geo, list: [gpuabi.GpuInstance]) {
+    let keys: Vec<(u64, u64)> = []
+    for i in 0..list.len() {
+        let t = list[i].transform
+        let (x, z) = (((t[3] + 2048.0) * 0.25).clamp(0.0, 32767.0).to_u32(), ((t[11] + 2048.0) * 0.25).clamp(0.0, 32767.0).to_u32())
+        keys.push((list[i].flags.to_u64() << 32 | morton(x, z).to_u64(), i))
+    }
+    keys.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater } }
+    g.instances = [list[k.1] for k in keys]
+    g.cells = []
+    let from: u64 = 0
+    while from < keys.len() {
+        // Whole 32 m squares where they fit, so that cells stay round.
+        let to = from + 1
+        while to < keys.len() && to - from < 64 && keys[to].0 >> 32 == keys[from].0 >> 32 && (keys[to].0 & 0xffff_ffff) >> 6 == (keys[from].0 & 0xffff_ffff) >> 6 { to += 1 }
+        let box = math.Aabb.EMPTY
+        for i in from..to { let (c, r) = instance_sphere(g, g.instances[i]); box = box.expand(c.sub(v3(r, r, r))).expand(c.add(v3(r, r, r))) }
+        let mid = box.min.add(box.max).scale(0.5)
+        let radius: f32 = 0.0
+        for i in from..to { let (c, r) = instance_sphere(g, g.instances[i]); radius = radius.max(c.distance(mid) + r) }
+        g.cells.push(gpuabi.GpuCell { centre: [mid.x, mid.y, mid.z], radius, first_instance: from.to_u32(), count: (to - from).to_u32(), flags: g.instances[from].flags })
+        from = to
+    }
+}
+
+/// World sphere around an instance.
+pub fn instance_sphere(g: Geo, i: gpuabi.GpuInstance) -> (math.Vec3, f32) {
+    let m = g.meshes[i.mesh.to_u64()]
+    let t = i.transform
+    let o = v3(m.origin[0], m.origin[1], m.origin[2])
+    let c = v3(t[0] * o.x + t[1] * o.y + t[2] * o.z + t[3], t[4] * o.x + t[5] * o.y + t[6] * o.z + t[7], t[8] * o.x + t[9] * o.y + t[10] * o.z + t[11])
+    let big: f32 = 0.0
+    for k in 0..3u64 { big = big.max((t[k] * t[k] + t[4 + k] * t[4 + k] + t[8 + k] * t[8 + k]).sqrt()) }
+    (c, mesh_radius(m) * big)
+}

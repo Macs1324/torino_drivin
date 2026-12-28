@@ -1,0 +1,497 @@
+/// Hulls against walls, the ground, each other and moving things. Sequential impulses at 120 Hz with contacts
+/// found before they touch, so nothing passes through a wall in one tick.
+namespace vehicle
+
+/// A box that moves and never yields: a tram section, or a traffic car still on its rail. To make a
+/// traffic car yield, turn it into a `Car` before it is hit.
+@derive(Copy)
+pub struct Mover {
+    pub id: u32 = 0
+    /// World axes: the middle of the box, and half its length, height and width. `heading` is clockwise from north.
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub half: math.Vec3 = math.Vec3 { x: 2.0, y: 0.7, z: 0.9 }
+    pub heading: f32 = 0.0
+    pub vel: math.Vec3 = math.Vec3 {}
+}
+
+/// One point where two bodies meet or are about to.
+@derive(Copy)
+priv struct Touch {
+    a: u32 = 0
+    /// The other car, or `NOBODY`.
+    b: u32 = 0
+    /// What an event names: a car, a mover, or `NOBODY`.
+    other: u32 = 0
+    ra: math.Vec3 = math.Vec3 {}
+    rb: math.Vec3 = math.Vec3 {}
+    /// Pushes `a`.
+    n: math.Vec3 = math.Vec3 {}
+    t: math.Vec3 = math.Vec3 {}
+    /// Velocity of the other side when it is no car.
+    drag: math.Vec3 = math.Vec3 {}
+    gap: f32 = 0.0
+    bounce: f32 = 0.0
+    mu: f32 = 0.0
+    /// Share of the spin the blow may give.
+    twist: f32 = 1.0
+    mass_n: f32 = 0.0
+    mass_t: f32 = 0.0
+    goal: f32 = 0.0
+    before: f32 = 0.0
+    rub: f32 = 0.0
+    jn: f32 = 0.0
+    jt: f32 = 0.0
+}
+
+/// Buffers kept by the caller, so that a warm tick allocates nothing.
+pub struct Scratch {
+    priv touches: Vec<Touch>
+    priv walls: Vec<world.Wall>
+    /// The most speed and spin each car may leave this tick with.
+    priv caps: Vec<(f32, f32)>
+}
+
+pub fn Scratch.new() -> Scratch { Scratch { touches: Vec.with_capacity(512), walls: Vec.with_capacity(512), caps: Vec.with_capacity(64) } }
+
+/// A hull seen from above: middle, unit axis along its length, half length and width, and its height range.
+@derive(Copy)
+priv struct Slab {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    ux: f32 = 1.0
+    uy: f32 = 0.0
+    long: f32 = 1.0
+    wide: f32 = 1.0
+    z0: f32 = 0.0
+    z1: f32 = 1.0
+}
+
+/// Up to two points on the axis that keeps two outlines apart.
+@derive(Copy)
+priv struct Meet {
+    count: u32 = 0
+    /// Unit normal, away from the other shape.
+    nx: f32 = 0.0
+    ny: f32 = 0.0
+    x: [f32; 2] = [0.0; 2]
+    y: [f32; 2] = [0.0; 2]
+    gap: [f32; 2] = [0.0; 2]
+}
+
+/// Height of the middle of the hull above the centre of mass.
+@inline
+priv fn belly(p: CarParams) -> f32 { p.clearance + p.hull.z - p.cg }
+
+/// The box around the hull of `c`, relative to `o`. It grows as the car rolls over.
+priv fn slab(c: Car, p: CarParams, o: Place) -> Slab {
+    let flat = c.fore.x * c.fore.x + c.fore.y * c.fore.y > 0.04
+    let u = if flat { unit(v3(c.fore.x, c.fore.y, 0.0)) } else { unit(v3(c.up.x, c.up.y, 0.0)) }
+    let v = v3(-u.y, u.x, 0.0)
+    let up = v3(0.0, 0.0, 1.0)
+    let mid = v3((c.at.x - o.x).to_f32(), (c.at.y - o.y).to_f32(), (c.at.z - o.z).to_f32())
+    mid = along(along(mid, c.fore, p.middle()), c.up, belly(p))
+    let tall = reach_of(c, p, up)
+    Slab { x: mid.x, y: mid.y, ux: u.x, uy: u.y, long: reach_of(c, p, u), wide: reach_of(c, p, v), z0: mid.z - tall, z1: mid.z + tall }
+}
+
+/// Half the extent of the hull along `d`.
+@inline
+priv fn reach_of(c: Car, p: CarParams, d: math.Vec3) -> f32 {
+    mag(dot(c.fore, d)) * p.hull.x + mag(dot(c.left, d)) * p.hull.y + mag(dot(c.up, d)) * p.hull.z
+}
+
+priv fn mover_slab(m: Mover, o: Place) -> Slab {
+    let (s, k) = std.f32.sin_cos(m.heading)
+    let z = (m.pos.y.to_f64() - o.z).to_f32()
+    Slab {
+        x: (-m.pos.z.to_f64() - o.x).to_f32(), y: (-m.pos.x.to_f64() - o.y).to_f32(), ux: k, uy: -s
+        long: m.half.x, wide: m.half.z, z0: z - m.half.y, z1: z + m.half.y
+    }
+}
+
+/// Half the extent of a slab along the unit vector `nx, ny`.
+@inline
+priv fn Slab.reach(s: Slab, nx: f32, ny: f32) -> f32 {
+    mag(s.ux * nx + s.uy * ny) * s.long + mag(s.ux * ny - s.uy * nx) * s.wide
+}
+
+/// The side of `s` that faces along `nx, ny`, as two ends.
+priv fn Slab.side(s: Slab, nx: f32, ny: f32) -> (f32, f32, f32, f32) {
+    let a = s.ux * nx + s.uy * ny
+    let b = -s.uy * nx + s.ux * ny
+    if mag(a) > mag(b) {
+        let k = if a > 0.0 { s.long } else { -s.long }
+        let mx = s.x + s.ux * k
+        let my = s.y + s.uy * k
+        (mx - s.uy * s.wide, my + s.ux * s.wide, mx + s.uy * s.wide, my - s.ux * s.wide)
+    } else {
+        let k = if b > 0.0 { s.wide } else { -s.wide }
+        let mx = s.x - s.uy * k
+        let my = s.y + s.ux * k
+        (mx + s.ux * s.long, my + s.uy * s.long, mx - s.ux * s.long, my - s.uy * s.long)
+    }
+}
+
+/// Keep the part of the segment `x1..y2` that lies beside the reference face: its plane passes through `cx, cy`
+/// with outward normal `nx, ny`, and it spans `half` to each side. Gaps are measured from that plane.
+priv fn clip(x1: f32, y1: f32, x2: f32, y2: f32, cx: f32, cy: f32, nx: f32, ny: f32, half: f32, margin: f32) -> Meet {
+    let out = Meet {}
+    let t1 = -(x1 - cx) * ny + (y1 - cy) * nx
+    let t2 = -(x2 - cx) * ny + (y2 - cy) * nx
+    let g1 = (x1 - cx) * nx + (y1 - cy) * ny
+    let g2 = (x2 - cx) * nx + (y2 - cy) * ny
+    let least: f32 = 0.0
+    let most: f32 = 1.0
+    let d = t2 - t1
+    if mag(d) < 1.0e-5 {
+        if mag(t1) > half { return out }
+    } else {
+        let p = (-half - t1) / d
+        let q = (half - t1) / d
+        least = hi(0.0, lo(p, q))
+        most = lo(1.0, hi(p, q))
+        if least > most { return out }
+    }
+    for k in 0..2u64 {
+        let f = if k == 0 { least } else { most }
+        let g = g1 + (g2 - g1) * f
+        if g < margin && (k == 0 || (most - least) * (mag(x2 - x1) + mag(y2 - y1)) > 0.02) {
+            let i = out.count.to_u64()
+            out.x[i] = x1 + (x2 - x1) * f
+            out.y[i] = y1 + (y2 - y1) * f
+            out.gap[i] = g
+            out.count += 1
+        }
+    }
+    out
+}
+
+/// A hull against a wall segment.
+priv fn meet_wall(s: Slab, ax: f32, ay: f32, bx: f32, by: f32, margin: f32) -> Meet {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    let ex = (ax - s.x) * s.ux + (ay - s.y) * s.uy
+    let fx = (bx - s.x) * s.ux + (by - s.y) * s.uy
+    let ey = -(ax - s.x) * s.uy + (ay - s.y) * s.ux
+    let fy = -(bx - s.x) * s.uy + (by - s.y) * s.ux
+    let sx = hi(lo(ex, fx), -hi(ex, fx)) - s.long
+    let sy = hi(lo(ey, fy), -hi(ey, fy)) - s.wide
+    if sx > margin || sy > margin { return Meet {} }
+    if len > 1.0e-3 {
+        let nx = -dy / len
+        let ny = dx / len
+        let off = (s.x - ax) * nx + (s.y - ay) * ny
+        if off < 0.0 {
+            nx = -nx
+            ny = -ny
+        }
+        let sw = mag(off) - s.reach(nx, ny)
+        if sw > margin { return Meet {} }
+        // The wall's own face wins near touching, so that a car sliding along a row of segments never
+        // catches the end of the next one.
+        if sw > -0.1 || (sw >= sx && sw >= sy) {
+            let (x1, y1, x2, y2) = s.side(-nx, -ny)
+            let m = clip(x1, y1, x2, y2, (ax + bx) * 0.5, (ay + by) * 0.5, nx, ny, len * 0.5, margin)
+            return Meet { nx, ny, ..m }
+        }
+    }
+    // The end of the wall pokes into a side of the hull.
+    let (nx, ny, reach, half) = if sx > sy {
+        let k: f32 = if ex + fx > 0.0 { 1.0 } else { -1.0 }
+        (s.ux * k, s.uy * k, s.long, s.wide)
+    } else {
+        let k: f32 = if ey + fy > 0.0 { 1.0 } else { -1.0 }
+        (-s.uy * k, s.ux * k, s.wide, s.long)
+    }
+    let m = clip(ax, ay, bx, by, s.x + nx * reach, s.y + ny * reach, nx, ny, half, margin)
+    Meet { nx: -nx, ny: -ny, ..m }
+}
+
+/// Two hulls. The normal pushes `a`.
+priv fn meet_slabs(a: Slab, b: Slab, margin: f32) -> Meet {
+    let best: f32 = -1.0e9
+    let bx: f32 = 1.0
+    let by: f32 = 0.0
+    let mine = true
+    for k in 0..4u64 {
+        let s = if k < 2 { a } else { b }
+        let nx = if k % 2 == 0 { s.ux } else { -s.uy }
+        let ny = if k % 2 == 0 { s.uy } else { s.ux }
+        let off = (b.x - a.x) * nx + (b.y - a.y) * ny
+        let gap = mag(off) - a.reach(nx, ny) - b.reach(nx, ny)
+        if gap > margin { return Meet {} }
+        if gap > best + 0.01 {
+            best = gap
+            let sign: f32 = if off < 0.0 { -1.0 } else { 1.0 }
+            bx = nx * sign
+            by = ny * sign
+            mine = k < 2
+        }
+    }
+    // `bx, by` points from a to b. The owner of the axis is the reference.
+    if mine {
+        let (x1, y1, x2, y2) = b.side(-bx, -by)
+        let r = a.reach(bx, by)
+        let half = a.reach(-by, bx)
+        let m = clip(x1, y1, x2, y2, a.x + bx * r, a.y + by * r, bx, by, half, margin)
+        return Meet { nx: -bx, ny: -by, ..m }
+    }
+    let (x1, y1, x2, y2) = a.side(bx, by)
+    let r = b.reach(bx, by)
+    let half = b.reach(-by, bx)
+    let m = clip(x1, y1, x2, y2, b.x - bx * r, b.y - by * r, -bx, -by, half, margin)
+    Meet { nx: -bx, ny: -by, ..m }
+}
+
+/// Turn the points of a `Meet` into touches at one or two heights.
+priv fn raise(mut out: Vec<Touch>, m: Meet, z0: f32, z1: f32, base: Touch, to_b: math.Vec3) {
+    if z1 <= z0 { return }
+    let tall = z1 - z0 > 0.3
+    for i in 0..m.count.to_u64() {
+        for k in 0..2u64 {
+            if k == 1 && !tall { continue }
+            let z = if !tall { (z0 + z1) * 0.5 } else if k == 0 { z0 } else { z1 }
+            let ra = v3(m.x[i], m.y[i], z)
+            out.push(Touch { ra, rb: along(ra, to_b, -1.0), n: v3(m.nx, m.ny, 0.0), gap: m.gap[i], ..base })
+        }
+    }
+}
+
+/// A hull resting on or falling to the ground, relative to its own centre of mass.
+priv fn ground_touches<W: Ground>(mut out: Vec<Touch>, c: Car, a: u32, p: CarParams, w: W) {
+    let points: u64 = if c.up.z > 0.9 { 6 } else { 10 }
+    let hint = hi(0.3, reach_of(c, p, v3(0.0, 0.0, 1.0)))
+    for i in 0..points {
+        let x = if i < 2 || (i >= 6 && i < 8) { p.hull.x } else if i < 4 || i >= 8 { -p.hull.x } else { 0.0 }
+        let y = if i % 2 == 0 { p.hull.y } else { -p.hull.y }
+        let z = if i < 6 { -p.hull.z } else { p.hull.z }
+        let r = along(along(math.Vec3.scale(c.fore, p.middle() + x), c.left, y), c.up, belly(p) + z)
+        let v = along(c.vel, cross(c.rate, r), 1.0)
+        let g = spot_at(w, c.at, r.x, r.y, hint)
+        let steep = 1.0 / std.f32.sqrt(1.0 + g.gx * g.gx + g.gy * g.gy)
+        let n = v3(-g.gx * steep, -g.gy * steep, steep)
+        let gap = (r.z - g.h) * steep
+        if gap < 0.01 + hi(0.0, -dot(v, n)) * TICK {
+            out.push(Touch { a, b: NOBODY, other: NOBODY, ra: r, n, gap, bounce: 0.05, mu: 0.45 })
+        }
+    }
+}
+
+@inline
+priv fn velocity_at(c: Car, r: math.Vec3) -> math.Vec3 { along(c.vel, cross(c.rate, r), 1.0) }
+
+priv fn push_car(mut c: Car, p: CarParams, r: math.Vec3, n: math.Vec3, j: f32, twist: f32) {
+    c.vel = along(c.vel, n, j / p.mass)
+    c.rate = along(c.rate, turn_by(c, p, cross(r, n)), j * twist)
+}
+
+/// Inverse effective mass of one body along `n` at `r`.
+@inline
+priv fn give(c: Car, p: CarParams, r: math.Vec3, n: math.Vec3, twist: f32) -> f32 {
+    1.0 / p.mass + dot(cross(turn_by(c, p, cross(r, n)), r), n) * twist
+}
+
+/// Velocity of `a` relative to the other side at touch `t`.
+@inline
+priv fn closing(t: Touch, cars: [Car]) -> math.Vec3 {
+    let v = velocity_at(cars[t.a.to_u64()], t.ra)
+    if t.b == NOBODY { along(v, t.drag, -1.0) } else { along(v, velocity_at(cars[t.b.to_u64()], t.rb), -1.0) }
+}
+
+/// World position of a point near car `c`.
+priv fn world_point(c: Car, r: math.Vec3) -> math.Vec3 {
+    v3((-c.at.y - r.y.to_f64()).to_f32(), (c.at.z + r.z.to_f64()).to_f32(), (-c.at.x - r.x.to_f64()).to_f32())
+}
+
+/// Resolve one 120 Hz tick of contacts after every car has stepped. `ps` is indexed by `Car.model`.
+/// Appends `EVT_IMPACT` (power in joules), `EVT_SCRAPE` (watts), `EVT_KERB` (newton seconds), `EVT_RAIL` and `EVT_SHIFT`.
+pub fn contacts<W: Ground>(mut s: Scratch, mut cars: [Car], ps: [CarParams], movers: [Mover], w: W, tick: u32, mut ev: Vec<contract.SimEvent>) {
+    s.touches.clear()
+    for i in 0..cars.len() {
+        report_marks(mut cars[i], ps, tick, mut ev)
+        let c = cars[i]
+        let p = ps[c.model.to_u64()]
+        let a = i.to_u32()
+        let me = slab(c, p, c.at)
+        let speed = std.f32.sqrt(dot(c.vel, c.vel))
+        ground_touches(mut s.touches, c, a, p, w)
+
+        let margin = 0.02 + speed * TICK * 1.2 + mag(c.rate.z) * p.hull.x * TICK
+        let r = std.f32.sqrt(me.long * me.long + me.wide * me.wide) + margin
+        let mid = world_point(c, v3(me.x, me.y, (me.z0 + me.z1) * 0.5))
+        let half = v3(r, (me.z1 - me.z0) * 0.5, r)
+        s.walls.clear()
+        Ground.walls(w, math.Vec3.sub(mid, half), math.Vec3.add(mid, half), mut s.walls)
+        for wall in s.walls {
+            let m = meet_wall(me, (-wall.az.to_f64() - c.at.x).to_f32(), (-wall.ax.to_f64() - c.at.y).to_f32()
+                (-wall.bz.to_f64() - c.at.x).to_f32(), (-wall.bx.to_f64() - c.at.y).to_f32(), margin)
+            if m.count == 0 { continue }
+            let into = -(c.vel.x * m.nx + c.vel.y * m.ny)
+            let flat = c.controls.glance && speed > 3.0 && into < 0.42 * speed
+            let z0 = hi(me.z0, (wall.y0.to_f64() - c.at.z).to_f32())
+            let z1 = lo(me.z1, (wall.y1.to_f64() - c.at.z).to_f32())
+            let base = Touch { a, b: NOBODY, other: NOBODY, bounce: 0.1, mu: 0.35, twist: if flat { 0.3 } else { 1.0 } }
+            raise(mut s.touches, m, z0, z1, base, math.Vec3 {})
+        }
+
+        for q in movers {
+            let v = v3(-q.vel.z, -q.vel.x, q.vel.y)
+            let rel = along(c.vel, v, -1.0)
+            let m = meet_slabs(me, mover_slab(q, c.at), 0.02 + std.f32.sqrt(dot(rel, rel)) * TICK * 1.2)
+            if m.count == 0 { continue }
+            let z = mover_slab(q, c.at)
+            raise(mut s.touches, m, hi(me.z0, z.z0), lo(me.z1, z.z1), Touch { a, b: NOBODY, other: q.id, drag: v, bounce: 0.2, mu: 0.4 }, math.Vec3 {})
+        }
+
+        for k in i + 1..cars.len() {
+            let d = cars[k]
+            let you = slab(d, ps[d.model.to_u64()], c.at)
+            let far = me.long + me.wide + you.long + you.wide + 1.5
+            if mag(you.x - me.x) > far || mag(you.y - me.y) > far { continue }
+            let rel = along(c.vel, d.vel, -1.0)
+            let m = meet_slabs(me, you, 0.02 + std.f32.sqrt(dot(rel, rel)) * TICK * 1.2)
+            let z0 = hi(me.z0, you.z0)
+            let z1 = lo(me.z1, you.z1)
+            if m.count == 0 || z1 <= z0 { continue }
+            let to_b = v3((d.at.x - c.at.x).to_f32(), (d.at.y - c.at.y).to_f32(), (d.at.z - c.at.z).to_f32())
+            let base = Touch { a, b: k.to_u32(), other: d.id, bounce: 0.2, mu: 0.4 }
+            if z1 - z0 < 0.25 && m.gap[0] < -0.3 {
+                // One car lies on the other.
+                let up: f32 = if me.z0 > you.z0 { 1.0 } else { -1.0 }
+                for j in 0..m.count.to_u64() {
+                    let ra = v3(m.x[j], m.y[j], (z0 + z1) * 0.5)
+                    s.touches.push(Touch { ra, rb: along(ra, to_b, -1.0), n: v3(0.0, 0.0, up), gap: z0 - z1, ..base })
+                }
+            } else {
+                raise(mut s.touches, m, z0, z1, base, to_b)
+            }
+        }
+    }
+
+    limits(mut s, cars)
+    for t in mut s.touches { prepare(mut t, cars, ps) }
+    for _k in 0..8u32 {
+        for t in mut s.touches { solve(mut t, mut cars, ps) }
+    }
+    for i in 0..cars.len() {
+        let (v, w) = (std.f32.sqrt(dot(cars[i].vel, cars[i].vel)), std.f32.sqrt(dot(cars[i].rate, cars[i].rate)))
+        if v > s.caps[i].0 { cars[i].vel = math.Vec3.scale(cars[i].vel, s.caps[i].0 / v) }
+        if w > s.caps[i].1 { cars[i].rate = math.Vec3.scale(cars[i].rate, s.caps[i].1 / w) }
+    }
+    report_blows(s, mut cars, ps, tick, mut ev)
+}
+
+/// Blows pass motion on, they never make it. A car squeezed between bodies that all push asks for the impossible,
+/// and the sweeps then add up impulses without end; no car may leave with more than the fastest that touched it had,
+/// and the pace at which the solver parts bodies.
+priv fn limits(mut s: Scratch, cars: [Car]) {
+    s.caps.clear()
+    for c in cars { s.caps.push((std.f32.sqrt(dot(c.vel, c.vel)), std.f32.sqrt(dot(c.rate, c.rate)))) }
+    for i in 0..cars.len() {
+        let v = s.caps[i].0
+        let w = s.caps[i].1
+        for t in s.touches {
+            if t.a.to_u64() != i && t.b.to_u64() != i { continue }
+            let other = if t.a.to_u64() == i { t.b } else { t.a }
+            let q = if other == NOBODY { std.f32.sqrt(dot(t.drag, t.drag)) } else { std.f32.sqrt(dot(cars[other.to_u64()].vel, cars[other.to_u64()].vel)) }
+            v = hi(v, q)
+        }
+        // A blow off the middle turns speed into spin.
+        s.caps[i] = (v + 3.0, w + 1.0 + v * 0.6)
+    }
+}
+
+priv fn prepare(mut t: Touch, cars: [Car], ps: [CarParams]) {
+    let v = closing(t, cars)
+    let vn = dot(v, t.n)
+    let slide = along(v, t.n, -vn)
+    let slip = std.f32.sqrt(dot(slide, slide))
+    t.t = if slip > 1.0e-3 { math.Vec3.scale(slide, 1.0 / slip) } else { v3(0.0, 0.0, 0.0) }
+    t.before = vn
+    t.rub = slip
+    t.goal = if t.gap > 0.0 { -t.gap / TICK } else { hi(t.bounce * hi(0.0, -vn - 1.0), lo(3.0, 0.2 / TICK * hi(0.0, -t.gap - 0.01))) }
+    let a = cars[t.a.to_u64()]
+    let pa = ps[a.model.to_u64()]
+    let n = give(a, pa, t.ra, t.n, t.twist)
+    let side = give(a, pa, t.ra, t.t, t.twist)
+    if t.b != NOBODY {
+        let b = cars[t.b.to_u64()]
+        let pb = ps[b.model.to_u64()]
+        n += give(b, pb, t.rb, t.n, t.twist)
+        side += give(b, pb, t.rb, t.t, t.twist)
+    }
+    t.mass_n = 1.0 / n
+    t.mass_t = 1.0 / side
+}
+
+priv fn solve(mut t: Touch, mut cars: [Car], ps: [CarParams]) {
+    let total = hi(0.0, t.jn + (t.goal - dot(closing(t, cars), t.n)) * t.mass_n)
+    apply(t, mut cars, ps, t.n, total - t.jn)
+    t.jn = total
+    let most = t.mu * t.jn
+    let side = lim(t.jt - dot(closing(t, cars), t.t) * t.mass_t, -most, most)
+    apply(t, mut cars, ps, t.t, side - t.jt)
+    t.jt = side
+}
+
+@inline
+priv fn apply(t: Touch, mut cars: [Car], ps: [CarParams], n: math.Vec3, j: f32) {
+    let a = t.a.to_u64()
+    push_car(mut cars[a], ps[cars[a].model.to_u64()], t.ra, n, j, t.twist)
+    if t.b != NOBODY {
+        let b = t.b.to_u64()
+        push_car(mut cars[b], ps[cars[b].model.to_u64()], t.rb, n, -j, t.twist)
+    }
+}
+
+/// One blow or scrape per car and tick, at the mean of its touches.
+priv fn report_blows(s: Scratch, mut cars: [Car], ps: [CarParams], tick: u32, mut ev: Vec<contract.SimEvent>) {
+    for i in 0..cars.len() {
+        let joules: f32 = 0.0
+        let watts: f32 = 0.0
+        let total: f32 = 0.0
+        let at = v3(0.0, 0.0, 0.0)
+        let dir = v3(0.0, 0.0, 0.0)
+        let other = NOBODY
+        let fast: f32 = 0.0
+        for t in s.touches {
+            let first = t.a.to_u64() == i
+            if t.jn <= 0.0 || !(first || t.b.to_u64() == i) { continue }
+            joules += 0.5 * t.jn * hi(0.0, -t.before)
+            watts += mag(t.jt) * t.rub / TICK
+            total += t.jn
+            fast = hi(fast, -t.before)
+            at = along(at, if first { t.ra } else { t.rb }, t.jn)
+            dir = along(dir, t.n, if first { t.jn } else { -t.jn })
+            if t.other != NOBODY { other = if first { t.other } else { cars[t.a.to_u64()].id } }
+        }
+        if total <= 0.0 { continue }
+        at = math.Vec3.scale(at, 1.0 / total)
+        let c = cars[i]
+        let p = ps[c.model.to_u64()]
+        // No blow holds more than the motion that went into it.
+        joules = lo(joules, 0.5 * p.mass * fast * fast)
+        if joules > 200.0 {
+            ev.push(contract.SimEvent { kind: contract.EVT_IMPACT, id: c.id, other, tick, pos: world_point(c, at), power: joules })
+            let q = along(along(at, c.fore, -p.middle()), c.up, -belly(p))
+            let d = unit(dir)
+            take_blow(mut cars[i].damage, joules, v3(-dot(q, c.left), dot(q, c.up), -dot(q, c.fore)), v3(-dot(d, c.left), dot(d, c.up), -dot(d, c.fore)), p.hull)
+        } else if watts > 500.0 {
+            ev.push(contract.SimEvent { kind: contract.EVT_SCRAPE, id: c.id, other, tick, pos: world_point(c, at), power: watts })
+        }
+    }
+}
+
+priv fn report_marks(mut c: Car, ps: [CarParams], tick: u32, mut ev: Vec<contract.SimEvent>) {
+    let m = c.marks
+    if m.kerb > 150.0 {
+        let (x, y) = stance(ps[c.model.to_u64()], m.kerb_wheel.to_u64())
+        let r = along(math.Vec3.scale(c.fore, x), c.left, y)
+        r.z = c.wheels[m.kerb_wheel.to_u64()].rest
+        ev.push(contract.SimEvent { kind: contract.EVT_KERB, id: c.id, other: m.kerb_wheel.to_u32(), tick, pos: world_point(c, r), power: m.kerb })
+    }
+    if m.rail { ev.push(contract.SimEvent { kind: contract.EVT_RAIL, id: c.id, other: NOBODY, tick, pos: world_point(c, v3(0.0, 0.0, 0.0)), power: mag(c.speed()) }) }
+    if m.shifted { ev.push(contract.SimEvent { kind: contract.EVT_SHIFT, id: c.id, other: NOBODY, tick, pos: world_point(c, v3(0.0, 0.0, 0.0)), power: c.rpm() }) }
+    c.marks = Marks {}
+}

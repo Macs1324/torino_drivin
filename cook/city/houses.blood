@@ -1,0 +1,499 @@
+/// Walls and roofs. Every edge of the partition with a volume on at least one side becomes part of a facade; what
+/// lies on the other side says whether it is a street wall, a yard wall, a party wall or an arcade.
+namespace cook.city
+
+const PIER_DEPTH: f32 = 0.7
+/// Rise of a tiled roof per metre: 27 degrees.
+const PITCH: f32 = 0.51
+const EAVES_DROP: f32 = 0.3
+
+@derive(Copy)
+pub struct Side { a: math.Vec2, b: math.Vec2, kind: u8, other: u32, q: u32 }
+
+@overflow(wrap)
+pub fn mix(a: u32, b: u32) -> u32 {
+    let x = (a ^ 0x9e3779b9) * 0x85ebca6b + b * 0xc2b2ae35
+    x = (x ^ (x >> 15)) * 0x27d4eb2f
+    x ^ (x >> 13)
+}
+
+/// Both polygons of every outline edge, whichever way round each runs.
+pub struct Sides { ids: Map<u64, u32>, edges: Edges }
+
+priv fn point_key(p: (i32, i32)) -> u64 { ((p.0 + 0x100000).to_u64() << 32) | (p.1 + 0x100000).to_u64() }
+
+priv fn sides_of(raw: Raw) -> Sides {
+    let s = Sides { ids: Map.new(), edges: edges_for(raw.ring_xz.len()) }
+    let id: Vec<u32> = Vec.with_capacity(raw.ring_xz.len())
+    for p in raw.ring_xz {
+        let k = point_key(p)
+        if s.ids.lookup(k) is .Some(v) { id.push(v) } else {
+            let n = s.ids.len().to_u32()
+            s.ids.insert(k, n)
+            id.push(n)
+        }
+    }
+    for i in 0..raw.polys.len() {
+        let p = raw.polys[i]
+        for r in p.ring..p.ring + p.rings {
+            let g = raw.rings[r.to_u64()]
+            for k in 0..g.count {
+                let a = id[(g.first + k).to_u64()]
+                let b = id[(g.first + (k + 1) % g.count).to_u64()]
+                s.edges.put(std.num.min(a, b), std.num.max(a, b), i.to_u32())
+            }
+        }
+    }
+    s
+}
+
+/// The polygon across the edge from polygon `me`.
+pub fn Sides.across(s: Sides, a: (i32, i32), b: (i32, i32), me: u32) -> u32 {
+    let x = s.ids.lookup(point_key(a)) ?? 0
+    let y = s.ids.lookup(point_key(b)) ?? 0
+    let k = (std.num.min(x, y).to_u64() << 32) | std.num.max(x, y).to_u64()
+    let i = slot(k, s.edges.mask)
+    while s.edges.keys[i] != EMPTY {
+        if s.edges.keys[i] == k && s.edges.tris[i] != me { return s.edges.tris[i] }
+        i = (i + 1) & s.edges.mask
+    }
+    world.NONE
+}
+
+priv fn vec(p: (i32, i32)) -> math.Vec2 { math.Vec2 { x: p.0.to_f32() / GRID, y: p.1.to_f32() / GRID } }
+
+/// Volumes with their outlines and heights. The kit follows from the longest street front, see `build_houses`.
+pub fn lay_volumes(raw: Raw, t: Terrain, streets: Streets, mut m: world.Map) {
+    let polys: Vec<Vec<u32>> = [[] for _ in 0..raw.volumes.len()]
+    for i in 0..raw.polys.len() {
+        let p = raw.polys[i]
+        let v = if p.solid != world.NONE { p.solid } else { p.cover }
+        if v != world.NONE { polys[v.to_u64()].push(i.to_u32()) }
+    }
+    for v in 0..raw.volumes.len() {
+        let r = raw.volumes[v]
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        let first = m.rings.len().to_u32()
+        let sum = math.Vec2 {}
+        let count: f32 = 0.0
+        for i in polys[v] {
+            let p = raw.polys[i.to_u64()]
+            for g in p.ring..p.ring + p.rings {
+                let ring = raw.rings[g.to_u64()]
+                m.rings.push(world.Ring { first: m.ring_points.len().to_u32(), count: ring.count })
+                for k in ring.first..ring.first + ring.count {
+                    let q = vec(raw.ring_xz[k.to_u64()])
+                    m.ring_points.push(q)
+                    let y = t.city.at(q.x, q.y)
+                    lo = std.f32.min(lo, y)
+                    hi = std.f32.max(hi, y)
+                    sum = sum.add(q)
+                    count += 1.0
+                }
+            }
+        }
+        if count == 0.0 {
+            m.volumes.push(world.Volume { flags: r.flags.to_u16(), landmark: r.landmark })
+            continue
+        }
+        let mid = sum.scale(1.0 / count)
+        let road = streets.nearest(raw, mid)
+        let name = if road == world.NONE { "" } else { raw.names[raw.roads[road.to_u64()].name.to_u64()].clone() }
+        let kit = choose_kit(name, mid.y, if road == world.NONE { 2 } else { raw.roads[road.to_u64()].class }, r, r.building)
+        if r.flags & 1 != 0 { kit = streets.arcade_kit(raw, mid, r, r.building, kit) }
+        let eaves = std.f32.max(r.eaves, hi + 2.2)
+        let soffit = eaves
+        if r.flags & 1 != 0 {
+            // Rooms above need at least one storey; a free-standing porch only its roof.
+            let want = hi + (if r.flags & 2 != 0 { 4.6 } else { kit_of(kit).soffit })
+            soffit = if eaves - want > 0.55 { want } else { std.f32.max(eaves - 0.5, hi + 2.0) }
+        }
+        m.volumes.push(world.Volume {
+            ring: first, rings: m.rings.len().to_u32() - first, base: lo - 0.5, soffit, eaves, area: r.area, building: r.building, src: r.src
+            landmark: r.landmark, flags: r.flags.to_u16(), floors: r.floors, epoch: r.epoch, usage: r.usage, kit, seed: mix(r.building, r.src)
+        })
+    }
+}
+
+priv fn streetlike(p: Poly) -> bool { p.kind == K_VEHICLE || p.kind == K_FOOT || p.kind == K_ISLAND || p.kind == K_RAIL || p.kind == K_CYCLE || p.kind == K_SQUARE || p.kind == K_RIVER }
+
+/// Facades, their collision walls and their part of the shell.
+pub fn build_houses(raw: Raw, t: Terrain, streets: Streets, mut m: world.Map, mut shell: Shell) {
+    let sides = sides_of(raw)
+    let run: Vec<Side> = []
+    for i in 0..raw.polys.len() {
+        let p = raw.polys[i]
+        let v = if p.solid != world.NONE { p.solid } else { p.cover }
+        if v == world.NONE { continue }
+        for r in p.ring..p.ring + p.rings {
+            let g = raw.rings[r.to_u64()]
+            let area: f64 = 0.0
+            for k in 0..g.count {
+                let a = raw.ring_xz[(g.first + k).to_u64()]
+                let b = raw.ring_xz[(g.first + (k + 1) % g.count).to_u64()]
+                area += a.0.to_f64() * b.1.to_f64() - b.0.to_f64() * a.1.to_f64()
+            }
+            // Walk with the outside on the left: clockwise from above around the polygon, the other way in a hole.
+            let turn = (area < 0.0) == (r == p.ring)
+            run.clear()
+            for j in 0..g.count {
+                let k = if turn { g.count - 1 - j } else { j }
+                let k2 = if turn { (g.count + k - 1) % g.count } else { (k + 1) % g.count }
+                let a = raw.ring_xz[(g.first + k).to_u64()]
+                let b = raw.ring_xz[(g.first + k2).to_u64()]
+                let q = sides.across(a, b, i.to_u32())
+                let s = side_of(raw, m.volumes, p, v, q)
+                run.push(Side { a: vec(a), b: vec(b), kind: s.0, other: s.1, q })
+            }
+            join_runs(raw, t, streets, v, run, mut m, mut shell)
+        }
+    }
+}
+
+const FACE_NONE: u8 = 255
+
+/// What kind of wall stands between polygon `p` of volume `v` and polygon `q`, and the volume behind it.
+priv fn side_of(raw: Raw, vols: Vec<world.Volume>, p: Poly, v: u32, q: u32) -> (u8, u32) {
+    if q == world.NONE { return (if p.solid != world.NONE { world.FACE_COURT } else { FACE_NONE }, world.NONE) }
+    let o = raw.polys[q.to_u64()]
+    if p.solid != world.NONE {
+        if o.solid != world.NONE { return (world.FACE_PARTY, o.solid) }
+        if o.cover != world.NONE { return (world.FACE_BACK, o.cover) }
+        return (if streetlike(o) { world.FACE_STREET } else { world.FACE_COURT }, world.NONE)
+    }
+    if o.cover == v { return (FACE_NONE, world.NONE) }
+    if o.solid != world.NONE { return (world.FACE_PARTY, o.solid) }
+    if o.cover != world.NONE { return (world.FACE_PARTY, o.cover) }
+    let gate = vols[v.to_u64()].flags & world.VOL_PASSAGE != 0 || p.kind == K_VEHICLE || p.kind == K_PASSAGE
+    (if gate { world.FACE_GATE } else { world.FACE_ARCADE }, world.NONE)
+}
+
+/// Merge neighbours in line with each other, then make each piece.
+priv fn join_runs(raw: Raw, t: Terrain, streets: Streets, v: u32, run: Vec<Side>, mut m: world.Map, mut shell: Shell) {
+    let n = run.len()
+    // Start at a corner, or a wall that is broken only by the start of the ring would be cut in two.
+    let start: u64 = 0
+    for i in 0..n { if !in_line(run[(i + n - 1) % n], run[i]) {
+        start = i
+        break
+    } }
+    let i: u64 = 0
+    while i < n {
+        let s = run[(start + i) % n]
+        let far = i + 1
+        while far < n && in_line(run[(start + far - 1) % n], run[(start + far) % n]) && straight(run, start, i, far) { far += 1 }
+        let e = run[(start + far - 1) % n]
+        i = far
+        if s.kind != FACE_NONE { make_facade(raw, t, streets, v, Side { b: e.b, ..s }, mut m, mut shell) }
+    }
+}
+
+priv fn in_line(a: Side, b: Side) -> bool {
+    if a.kind != b.kind || a.other != b.other { return false }
+    let d = a.b.sub(a.a).normalize_or_zero()
+    let e = b.b.sub(b.a).normalize_or_zero()
+    d.dot(e) > 0.996
+}
+
+/// Whether all corners of the run stay within 6 cm of the line from its start to its end.
+priv fn straight(run: Vec<Side>, start: u64, from: u64, to: u64) -> bool {
+    let n = run.len()
+    let a = run[(start + from) % n].a
+    let b = run[(start + to) % n].b
+    for k in from..to { if seg_distance(run[(start + k) % n].b, a, b) > 0.06 { return false } }
+    true
+}
+
+priv fn make_facade(raw: Raw, t: Terrain, streets: Streets, v: u32, s: Side, mut m: world.Map, mut shell: Shell) {
+    let vol = m.volumes[v.to_u64()]
+    let d = s.b.sub(s.a)
+    let len = d.length()
+    if len < 0.02 { return }
+    let mid = s.a.lerp(s.b, 0.5)
+    let out = math.Vec2 { x: d.y / len, y: -d.x / len }
+    let ya = foot(raw, t, s, s.a)
+    let yb = foot(raw, t, s, s.b)
+    let street: u16 = 0
+    let kit = vol.kit
+    if s.kind != world.FACE_PARTY && s.kind != world.FACE_BACK {
+        let r = streets.nearest(raw, mid.add(out.scale(4.0)))
+        if r != world.NONE {
+            let road = raw.roads[r.to_u64()]
+            street = road.name
+            if s.kind == world.FACE_STREET || s.kind == world.FACE_ARCADE { kit = choose_kit(raw.names[road.name.to_u64()], mid.y, road.class, raw.volumes[v.to_u64()], vol.building) }
+        }
+        if s.kind == world.FACE_ARCADE || s.kind == world.FACE_GATE { kit = streets.arcade_kit(raw, mid, raw.volumes[v.to_u64()], vol.building, kit) }
+        if s.kind == world.FACE_COURT && kit != world.KIT_MODERN && kit != world.KIT_MONUMENT { kit = world.KIT_PLAIN }
+    }
+    let face = world.Facade {
+        ax: s.a.x, az: s.a.y, bx: s.b.x, bz: s.b.y, ya, yb, low: std.f32.min(ya, yb) - 0.3, high: vol.eaves, soffit: vol.soffit, volume: v, other: s.other
+        seed: mix(vol.seed, m.facades.len().to_u32()), kind: s.kind, kit, floors: vol.floors, epoch: vol.epoch, street
+        bays: std.f32.round(len / (if s.kind == world.FACE_ARCADE { kit_of(kit).pitch } else { bay_of(kit) })).to_u16()
+    }
+    // Where a street passes under the house there is one wide opening, not a row of arches.
+    if face.kind == world.FACE_ARCADE && len < 16.0 && streets.through(raw, mid, d.scale(1.0 / len), len * 0.5 + 2.0) { face.kind = world.FACE_GATE }
+    if s.kind == world.FACE_BACK {
+        let other = m.volumes[s.other.to_u64()]
+        put_facade(world.Facade { high: std.f32.min(other.soffit, vol.eaves), soffit: other.soffit, kit: other.kit, ..face }, mut m, mut shell)
+        // Above the arcade the two volumes meet like any others.
+        face.kind = world.FACE_PARTY
+        face.low = other.eaves
+    }
+    if face.kind == world.FACE_PARTY {
+        face.low = m.volumes[s.other.to_u64()].eaves
+        if face.high - face.low < 0.05 { return }
+    }
+    put_facade(face, mut m, mut shell)
+}
+
+/// Ground beside the wall.
+priv fn foot(raw: Raw, t: Terrain, s: Side, at: math.Vec2) -> f32 {
+    if s.q == world.NONE || raw.polys[s.q.to_u64()].solid != world.NONE { return t.city.at(at.x, at.y) }
+    t.under(raw, raw.polys[s.q.to_u64()], at.x, at.y)
+}
+
+priv fn put_facade(face: world.Facade, mut m: world.Map, mut shell: Shell) {
+    let id = m.facades.len().to_u32()
+    m.facades.push(face)
+    let a = math.Vec2 { x: face.ax, y: face.az }
+    let b = math.Vec2 { x: face.bx, y: face.bz }
+    let tile = tile_of((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+    let ground = std.f32.min(face.ya, face.yb)
+    let wall = world.Wall { ax: a.x, az: a.y, bx: b.x, bz: b.y, y0: face.low, y1: face.high, kind: world.WALL_BUILDING, id }
+    match face.kind {
+        world.FACE_ARCADE => {
+            arcade(face, id, a, b, ground, tile, mut m, mut shell)
+            m.add_wall(world.Wall { y0: face.soffit - 0.3, ..wall })
+            shell.wall(a, b, face.soffit, face.soffit, face.high, face.high, 0.0, ground, tag(world.MAT_WALL_STREET, id), tile)
+        }
+        world.FACE_GATE => {
+            m.add_wall(world.Wall { y0: face.soffit, ..wall })
+            shell.wall(a, b, face.soffit, face.soffit, face.high, face.high, 0.0, ground, tag(world.MAT_WALL_STREET, id), tile)
+        }
+        _ => {
+            m.add_wall(wall)
+            let mat = match face.kind {
+                world.FACE_STREET => world.MAT_WALL_STREET
+                world.FACE_COURT => world.MAT_WALL_COURT
+                world.FACE_BACK => world.MAT_ARCADE_BACK
+                _ => world.MAT_WALL_PARTY
+            }
+            shell.wall(a, b, face.low, face.low, face.high, face.high, 0.0, ground, tag(mat, id), tile)
+        }
+    }
+}
+
+const ARCH: u32 = 8
+
+/// Piers and arches between the ground and the soffit: a front, a back 0.7 m behind it and the faces between.
+priv fn arcade(face: world.Facade, id: u32, a: math.Vec2, b: math.Vec2, ground: f32, tile: u32, mut m: world.Map, mut shell: Shell) {
+    let len = b.sub(a).length()
+    let d = b.sub(a).scale(1.0 / len)
+    let in_ = math.Vec2 { x: -d.y, y: d.x }.scale(PIER_DEPTH)
+    let kit = kit_of(face.kit)
+    // Low porches keep the proportions of the kit.
+    let room = face.soffit - std.f32.max(face.ya, face.yb)
+    let k = std.f32.min(room / kit.soffit, 1.0)
+    let spring = std.f32.max(face.ya, face.yb) + kit.spring * k
+    let crown = std.f32.max(face.ya, face.yb) + kit.crown * k
+    let bays = std.num.max(face.bays.to_u32(), 1)
+    let w = len / bays.to_f32()
+    let half = std.f32.min(kit.pier * 0.5, w * 0.3)
+    let g = tag(world.MAT_ARCADE, id)
+    let top = face.soffit
+    let ends: u32 = if crown - spring < 0.05 { 1 } else { ARCH }
+    // The short sides of a cut corner have no room for an arch: they are one solid pier.
+    if face.bays == 0 {
+        for s in [(a, b), (b, b.add(in_)), (b.add(in_), a.add(in_)), (a.add(in_), a)] {
+            shell.wall(s.0, s.1, face.low, face.low, top, top, 0.0, ground, g, tile)
+            m.add_wall(world.Wall { ax: s.0.x, az: s.0.y, bx: s.1.x, bz: s.1.y, y0: face.low, y1: top, kind: world.WALL_PIER, id })
+        }
+        return
+    }
+    for j in 0..bays + 1 {
+        let u0 = std.f32.max(j.to_f32() * w - half, 0.0)
+        let u1 = std.f32.min(j.to_f32() * w + half, len)
+        let p = a.add(d.scale(u0))
+        let q = a.add(d.scale(u1))
+        let pi = p.add(in_)
+        let qi = q.add(in_)
+        let low = face.low
+        shell.wall(p, q, low, low, spring, spring, u0, ground, g, tile)
+        shell.wall(qi, pi, low, low, spring, spring, 0.0, ground, g, tile)
+        if j > 0 { shell.wall(pi, p, low, low, spring, spring, 0.0, ground, g, tile) }
+        if j < bays { shell.wall(q, qi, low, low, spring, spring, 0.0, ground, g, tile) }
+        for s in [(p, q), (q, qi), (qi, pi), (pi, p)] {
+            m.add_wall(world.Wall { ax: s.0.x, az: s.0.y, bx: s.1.x, bz: s.1.y, y0: low, y1: top, kind: world.WALL_PIER, id })
+        }
+        // Wall above the pier.
+        shell.wall(p, q, spring, spring, top, top, u0, ground, g, tile)
+        shell.wall(qi, pi, spring, spring, top, top, 0.0, ground, g, tile)
+        if j == bays { break }
+        let o1 = (j + 1).to_f32() * w - half
+        let r = (o1 - u1) * 0.5
+        for s in 0..ends {
+            let t0 = std.f32.PI * (1.0 - s.to_f32() / ends.to_f32())
+            let t1 = std.f32.PI * (1.0 - (s + 1).to_f32() / ends.to_f32())
+            let x0 = if ends == 1 { u1 } else { u1 + r + r * std.f32.cos(t0) }
+            let x1 = if ends == 1 { o1 } else { u1 + r + r * std.f32.cos(t1) }
+            let y0 = spring + (crown - spring) * (if ends == 1 { 0.0 } else { std.f32.sin(t0) })
+            let y1 = spring + (crown - spring) * (if ends == 1 { 0.0 } else { std.f32.sin(t1) })
+            let e = a.add(d.scale(x0))
+            let f = a.add(d.scale(x1))
+            shell.wall(e, f, y0, y1, top, top, x0, ground, g, tile)
+            shell.wall(f.add(in_), e.add(in_), y1, y0, top, top, 0.0, ground, g, tile)
+            // Underside of the arch, facing down and inwards.
+            let n = math.Vec3 { x: d.x * (y1 - y0), y: x0 - x1, z: d.y * (y1 - y0) }.normalize_or_zero()
+            shell.quad(at3(e, y0), at3(e.add(in_), y0), at3(f.add(in_), y1), at3(f, y1), n, 0.0, PIER_DEPTH, [x0, x0, x1, x1], g, tile)
+        }
+    }
+}
+
+/// Edges of roof triangles by quantised corners, with the volume they belong to.
+pub struct Rims { keys: Vec<u64>, volume: Vec<u32>, mask: u64 }
+
+priv fn rim_point(p: math.Vec3) -> u64 {
+    let x = std.f32.round((p.x + 2048.0) * 32.0).to_u64()
+    let z = std.f32.round((p.z + 2048.0) * 32.0).to_u64()
+    (x << 20) | z
+}
+
+@overflow(wrap)
+priv fn rim_key(a: math.Vec3, b: math.Vec3) -> u64 {
+    let p = rim_point(a)
+    let q = rim_point(b)
+    let lo = std.num.min(p, q)
+    let hi = std.num.max(p, q)
+    (lo * 0x9e3779b97f4a7c15 ^ hi * 0xc2b2ae3d27d4eb4f) >> 1
+}
+
+/// Tiled and flat roofs, gables where a roof ends against nothing, and the underside of the eaves.
+pub fn build_roofs(raw: Raw, m: world.Map, mut shell: Shell) {
+    let n = raw.roof_volume.len()
+    let size: u64 = 1024
+    while size < n * 6 { size *= 2 }
+    let rims = Rims { keys: Vec.filled(size, EMPTY), volume: Vec.filled(size, 0), mask: size - 1 }
+    for i in 0..n {
+        for k in 0..3u64 {
+            let key = rim_key(raw.roof_corners[i * 3 + k], raw.roof_corners[i * 3 + (k + 1) % 3])
+            let s = slot(key, rims.mask)
+            while rims.keys[s] != EMPTY { s = (s + 1) & rims.mask }
+            rims.keys[s] = key
+            rims.volume[s] = raw.roof_volume[i]
+        }
+    }
+    for i in 0..n {
+        let v = raw.roof_volume[i]
+        let vol = m.volumes[v.to_u64()]
+        let flat = vol.flags & world.VOL_FLAT != 0
+        let c: [math.Vec3; 3] = [raw.roof_corners[i * 3], raw.roof_corners[i * 3 + 1], raw.roof_corners[i * 3 + 2]]
+        let p: [math.Vec3; 3] = [lifted(c[0], vol.eaves), lifted(c[1], vol.eaves), lifted(c[2], vol.eaves)]
+        let nrm = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero()
+        let tile = tile_of((p[0].x + p[1].x + p[2].x) / 3.0, (p[0].z + p[1].z + p[2].z) / 3.0)
+        let g = tag(if flat { world.MAT_ROOF_FLAT } else { world.MAT_ROOF_TILE }, v)
+        let j = shell.corner(Corner { p: p[0], n: nrm, u: p[0].x, v: p[0].z })
+        let _ = shell.corner(Corner { p: p[1], n: nrm, u: p[1].x, v: p[1].z })
+        let _ = shell.corner(Corner { p: p[2], n: nrm, u: p[2].x, v: p[2].z })
+        shell.face(j, j + 1, j + 2, g, tile)
+        if flat { continue }
+        if min3(c[0].y, c[1].y, c[2].y) < -0.01 {
+            shell.flat([flat2(p[0]), flat2(p[2]), flat2(p[1])], vol.eaves - EAVES_DROP, false, tag(world.MAT_SOFFIT, v), tile)
+        }
+        for k in 0..3u64 {
+            let a = c[k]
+            let b = c[(k + 1) % 3]
+            let key = rim_key(a, b)
+            let s = slot(key, rims.mask)
+            let own: u32 = 0
+            let other = world.NONE
+            while rims.keys[s] != EMPTY {
+                if rims.keys[s] == key { if rims.volume[s] == v { own += 1 } else { other = rims.volume[s] } }
+                s = (s + 1) & rims.mask
+            }
+            if own > 1 { continue }
+            let ha = p[k].y
+            let hb = p[(k + 1) % 3].y
+            let below = vol.eaves - (if a.y < -0.01 && b.y < -0.01 { EAVES_DROP } else { 0.0 })
+            let la = below
+            let lb = below
+            if other != world.NONE {
+                let gap = vol.eaves - m.volumes[other.to_u64()].eaves
+                if gap <= 0.0 { continue }
+                la = std.f32.max(ha - gap, below)
+                lb = std.f32.max(hb - gap, below)
+            }
+            if ha - la < 0.02 && hb - lb < 0.02 { continue }
+            shell.wall(flat2(p[(k + 1) % 3]), flat2(p[k]), std.f32.min(lb, hb), std.f32.min(la, ha), hb, ha, 0.0, below, tag(if a.y < -0.01 { world.MAT_SOFFIT } else { world.MAT_GABLE }, v), tile)
+        }
+    }
+}
+
+/// From depth behind the eaves to height.
+priv fn lifted(c: math.Vec3, eaves: f32) -> math.Vec3 { math.Vec3 { x: c.x, y: eaves + c.y * PITCH, z: c.z } }
+
+priv fn flat2(p: math.Vec3) -> math.Vec2 { math.Vec2 { x: p.x, y: p.z } }
+
+/// Canopies: a thin level sheet on posts, 3.3 m above the highest ground below it. One that would hang far above the
+/// foot of a slope is left out.
+pub fn build_canopies(raw: Raw, t: Terrain, mut shell: Shell) {
+    let n = raw.canopy.len() / 3
+    let from: u64 = 0
+    while from < n {
+        let to = from
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        while to < n && raw.canopy_id[to] == raw.canopy_id[from] {
+            for k in 0..3u64 {
+                let y = t.city.at(raw.canopy[to * 3 + k].x, raw.canopy[to * 3 + k].y)
+                lo = std.f32.min(lo, y)
+                hi = std.f32.max(hi, y)
+            }
+            to += 1
+        }
+        if hi - lo < 1.6 {
+            let y = hi + 3.3
+            let posts: Vec<math.Vec2> = []
+            let g = tag(world.MAT_CANOPY, NO_ID)
+            for i in from..to {
+                let a = raw.canopy[i * 3]
+                let b = raw.canopy[i * 3 + 1]
+                let c = raw.canopy[i * 3 + 2]
+                let up = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y) < 0.0
+                let tile = tile_of((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0)
+                shell.flat(if up { [a, b, c] } else { [a, c, b] }, y, true, g, tile)
+                shell.flat(if up { [a, c, b] } else { [a, b, c] }, y - 0.12, false, g, tile)
+                for q in [(a, b), (b, c), (c, a)] {
+                    if shared_edge(raw, from, to, i, q.0, q.1) { continue }
+                    let e = if up { (q.1, q.0) } else { (q.0, q.1) }
+                    shell.wall(e.0, e.1, y - 0.12, y - 0.12, y, y, 0.0, y, g, tile)
+                    let steps = std.num.max((q.0.distance(q.1) / 5.0).to_u32(), 1)
+                    let mid = a.add(b).add(c).scale(1.0 / 3.0)
+                    for k in 0..steps {
+                        let p = q.0.lerp(q.1, k.to_f32() / steps.to_f32())
+                        p = p.add(mid.sub(p).normalize_or_zero().scale(0.2))
+                        let near = false
+                        for o in posts { if o.distance(p) < 3.6 { near = true } }
+                        if near { continue }
+                        posts.push(p)
+                        let r: f32 = 0.045
+                        let c4 = [math.Vec2 { x: p.x - r, y: p.y - r }, math.Vec2 { x: p.x + r, y: p.y - r }, math.Vec2 { x: p.x + r, y: p.y + r }, math.Vec2 { x: p.x - r, y: p.y + r }]
+                        for j in 0..4u64 { shell.wall(c4[j], c4[(j + 1) % 4], lo - 0.1, lo - 0.1, y - 0.12, y - 0.12, 0.0, lo, g, tile) }
+                    }
+                }
+            }
+        }
+        from = to
+    }
+}
+
+/// Whether another triangle of the same canopy has the edge too.
+priv fn shared_edge(raw: Raw, from: u64, to: u64, me: u64, a: math.Vec2, b: math.Vec2) -> bool {
+    for i in from..to {
+        if i == me { continue }
+        let hits: u32 = 0
+        for k in 0..3u64 { if raw.canopy[i * 3 + k].distance_sq(a) < 1.0e-4 || raw.canopy[i * 3 + k].distance_sq(b) < 1.0e-4 { hits += 1 } }
+        if hits > 1 { return true }
+    }
+    false
+}

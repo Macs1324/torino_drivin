@@ -1,0 +1,69 @@
+/// Damage by zone. Nothing burns and nothing explodes; a wreck stops driving.
+namespace vehicle
+
+pub const ZONE_FRONT: u64 = 0
+pub const ZONE_REAR: u64 = 1
+pub const ZONE_LEFT: u64 = 2
+pub const ZONE_RIGHT: u64 = 3
+pub const DENTS: u64 = 32
+
+/// A dent in model axes (x right, y up, -z forward) from the model's origin.
+@derive(Copy)
+pub struct Mark {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub dir: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.0
+    pub depth: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Damage {
+    /// 0 whole, 1 gone: front, rear, left, right.
+    pub body: [f32; 4] = [0.0; 4]
+    pub wheel: [f32; 4] = [0.0; 4]
+    /// How much of a blow counts; presets set it.
+    pub scale: f32 = 1.0
+    /// A ring: the newest dent is `(count - 1) % DENTS`.
+    pub dents: [Mark; 32] = [Mark {}; 32]
+    pub count: u32 = 0
+}
+
+/// Share of the engine's torque that is left.
+pub fn Damage.power(d: Damage) -> f32 {
+    if d.wrecked() { return 0.0 }
+    1.0 - 0.35 * lim((d.body[ZONE_FRONT] - 0.5) * 2.0, 0.0, 1.0)
+}
+
+pub fn Damage.wrecked(d: Damage) -> bool { d.body[ZONE_FRONT] >= 1.0 }
+
+/// Steam from the radiator, 0 to 1.
+pub fn Damage.steam(d: Damage) -> f32 { lim((d.body[ZONE_FRONT] - 0.5) * 2.0, 0.0, 1.0) }
+
+/// Toe a bent wheel holds, rad: up to three degrees, left wheels one way and right wheels the other.
+@inline
+pub fn Damage.toe(d: Damage, i: u64) -> f32 {
+    let bent = lim((d.wheel[i] - 0.5) * 2.0, 0.0, 1.0) * 0.052
+    if i % 2 == 0 { bent } else { -bent }
+}
+
+/// Take a blow of `joules` at `pos` along `dir`, both in model axes from the hull's centre.
+priv fn take_blow(mut d: Damage, joules: f32, pos: math.Vec3, dir: math.Vec3, half: math.Vec3) {
+    let e = joules * d.scale
+    if e < 1500.0 { return }
+    let nose = -pos.z / half.x
+    let side = pos.x / half.y
+    let zone = if mag(nose) > mag(side) {
+        if nose > 0.0 { ZONE_FRONT } else { ZONE_REAR }
+    } else if side < 0.0 { ZONE_LEFT } else { ZONE_RIGHT }
+    d.body[zone] = lo(1.0, d.body[zone] + e / 60000.0)
+    let hard = std.f32.sqrt(lo(1.0, e / 60000.0))
+    d.dents[(d.count % 32).to_u64()] = Mark { pos, dir, radius: 0.15 + 0.35 * hard, depth: 0.18 * hard }
+    d.count += 1
+}
+
+/// A wheel took `impulse` Ns from a kerb in one tick.
+priv fn hit_wheel(mut c: Car, i: u64, impulse: f32) {
+    if impulse > 2500.0 {
+        c.damage.wheel[i] = lo(1.0, c.damage.wheel[i] + (impulse - 2500.0) / 8000.0 * c.damage.scale)
+    }
+}

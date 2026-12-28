@@ -1,0 +1,116 @@
+/// Things on and along the walls that are not one bay wide: dormers, chimneys, aerials, pipes, corner stones.
+namespace cook.mesh
+
+pub const ROOFINGS: u64 = 10
+
+pub fn roofing_name(kind: u64) -> str {
+    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap"]
+    n[kind].clone()
+}
+
+pub fn roofing(kind: u64, d: u64) -> Build {
+    if kind < 2 { return dormer(kind == 1, d) }
+    if kind == 2 { return chimney(3, d) }
+    if kind == 3 { return chimney(1, d) }
+    if kind == 4 { return aerial(d) }
+    if kind == 5 { return pipe(d) }
+    if kind == 6 { return quoin(d) }
+    if kind == 9 { return cap() }
+    if kind == 8 { return corner_pier() }
+    chimney(5, d)
+}
+
+/// 2.0 m wide, 2.4 m high, set on the lower edge of a roof that rises towards -z. Origin at the front foot.
+priv fn dormer(arch: bool, d: u64) -> Build {
+    let b = Build {}
+    let (w, h): (f32, f32) = (0.92, 1.72)
+    let r = Rect { x0: -0.45, x1: 0.45, y0: 0.42, y1: 1.52 }
+    let deep: f32 = 4.2
+    let hole = Hole { x0: r.x0, x1: r.x1, y0: r.y0, spring: if arch { 1.2 } else { r.y1 }, rise: if arch { 0.4 } else { 0.0 } }
+    b.pierced(M_PLASTER, -w, w, -0.4, h, 0.0, hole, 0.14, segments(12, d))
+    b.casement(M_FRAME, Rect { x0: r.x0, x1: r.x1, y0: r.y0, y1: if arch { 1.6 } else { r.y1 } }, -0.12, 3, d)
+    if d < 3 { b.surround(M_TRIM, hole, 0.0, segments(12, d), band(0.14, 0.04)) }
+    b.quad(M_PLASTER, v3(-w, -0.4, -deep), v3(-w, -0.4, 0.0), v3(-w, h, 0.0), v3(-w, h, -deep))
+    b.quad(M_PLASTER, v3(w, -0.4, 0.0), v3(w, -0.4, -deep), v3(w, h, -deep), v3(w, h, 0.0))
+    let top: Vec<math.Vec3> = []
+    let e = w + 0.16
+    if arch { for p in (Hole { x0: -e, x1: e, y0: h, spring: h, rise: 0.62 }).curve(segments(14, d)) { top.push(v3(p.x, p.y, 0.0)) } }
+    else { top = [v3(e, h, 0.0), v3(0.0, h + 0.62, 0.0), v3(-e, h, 0.0)] }
+    let gable: Vec<math.Vec2> = [v2(-e, h), v2(e, h)]
+    for i in 1..top.len() - 1 { gable.push(v2(top[i].x, top[i].y)) }
+    b.plate(M_PLASTER, gable, 0.0)
+    b.sweep(M_TRIM, top, false, math.Vec3.Z, [v2(0.07, -0.05), v2(0.07, 0.14), v2(0.0, 0.18), v2(-0.06, 0.06), v2(-0.07, 0.0)])
+    b.hood(M_TRIM, -w, w, h - 0.08, 0.0, [v2(0.0, 0.0), v2(0.08, 0.05), v2(0.12, 0.10), v2(0.0, 0.12)])
+    b.sweep(if arch { M_ZINC } else { M_ROOF }, top, false, math.Vec3.Z, [v2(0.075, -deep), v2(0.075, 0.12)])
+    b
+}
+
+/// A row of tall square flues with caps on one base.
+priv fn chimney(n: u64, d: u64) -> Build {
+    let b = Build {}
+    let w = n.to_f32() * 0.5
+    b.cuboid(M_PLASTER, v3(-w * 0.5 - 0.1, -1.2, -0.36), v3(w * 0.5 + 0.1, 0.7, 0.36), F_BOTTOM)
+    b.cuboid(M_TRIM, v3(-w * 0.5 - 0.16, 0.7, -0.42), v3(w * 0.5 + 0.16, 0.8, 0.42), 0)
+    for i in 0..n {
+        let x = -w * 0.5 + 0.25 + i.to_f32() * 0.5
+        let h = 1.35 + (i * 37 % 5).to_f32() * 0.14
+        b.cuboid(M_PLASTER, v3(x - 0.17, 0.8, -0.17), v3(x + 0.17, h, 0.17), F_BOTTOM)
+        if d < 3 {
+            b.cuboid(M_ROOF, v3(x - 0.22, h, -0.22), v3(x + 0.22, h + 0.06, 0.22), 0)
+            for s in [-1.0f32, 1.0] { b.cuboid(M_ROOF, v3(x + s * 0.13 - 0.05, h + 0.06, -0.16), v3(x + s * 0.13 + 0.05, h + 0.28, 0.16), F_BOTTOM | F_TOP) }
+            b.cuboid(M_ROOF, v3(x - 0.25, h + 0.28, -0.25), v3(x + 0.25, h + 0.34, 0.25), 0)
+        }
+    }
+    b
+}
+
+priv fn aerial(d: u64) -> Build {
+    let b = Build {}
+    let s: u64 = if d == 0 { 6 } else { 3 }
+    b.tube(M_STEEL, [v3(0.0, -0.8, 0.0), v3(0.0, 2.6, 0.0)], [0.02], s)
+    for y in [1.7f32, 2.35] {
+        let long: f32 = if y > 2.0 { 0.7 } else { 0.5 }
+        b.tube(M_STEEL, [v3(-long, y, 0.0), v3(long, y, 0.0)], [0.012], s)
+        for i in 0..8 { let x = -long + long * 2.0 * i.to_f32() / 7.0; let r = 0.34 - 0.02 * i.to_f32(); b.tube(M_STEEL, [v3(x, y, -r), v3(x, y, r)], [0.006], 3) }
+    }
+    b
+}
+
+/// One metre of rainwater pipe with a bracket, standing off the wall.
+priv fn pipe(d: u64) -> Build {
+    let b = Build {}
+    let keep = b.xf
+    b.xf = move_to(0.0, 0.0, 0.10)
+    b.lathe(M_PIPE, [v2(0.05, 0.0), v2(0.05, 1.0)], segments(12, d), false)
+    if d < 2 { b.lathe(M_PIPE, [v2(0.05, 0.955), v2(0.06, 0.96), v2(0.06, 0.985), v2(0.05, 0.99)], segments(12, d), false); b.cuboid(M_PIPE, v3(-0.01, 0.965, -0.1), v3(0.01, 0.98, -0.04), F_BACK) }
+    b.xf = keep
+    b
+}
+
+/// A corner strip 1 m wide and 1 m high in two grooved courses, 50 mm proud. x runs away from the corner at 0.
+/// Closes the sunk panels at both ends of a front, 1 m long and high, to be scaled: they run on from bay to bay.
+priv fn cap() -> Build {
+    let b = Build {}
+    b.quad(M_PLASTER, v3(1.0, 0.0, 0.0), v3(1.0, 0.0, -0.06), v3(1.0, 1.0, -0.06), v3(1.0, 1.0, 0.0))
+    b.quad(M_PLASTER, v3(0.0, 0.0, -0.06), v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 1.0, -0.06))
+    b
+}
+
+priv fn quoin(d: u64) -> Build {
+    let b = Build {}
+    let q: Vec<math.Vec2> = []
+    // Five pairs of stones.
+    let n: u64 = if d < 3 { 10 } else { 0 }
+    let h: f32 = 0.1
+    for i in 0..n { let y = h * i.to_f32(); q.push(v2(0.02, y)); q.push(v2(0.05, y + h * 0.05)); q.push(v2(0.05, y + h * 0.95)) }
+    if n == 0 { q.push(v2(0.05, 0.0)); q.push(v2(0.05, 1.0)) } else { q.push(v2(0.02, 1.0)) }
+    b.sweep(M_TRIM, [v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 0.0, -0.05)], false, math.Vec3.Y, q)
+    b
+}
+
+/// A solid end for an arcade: 1 m wide, 1 m high, 0.9 m deep, to be scaled. Its left end is at x = 0.
+priv fn corner_pier() -> Build {
+    let b = Build {}
+    b.cuboid(M_PLASTER, v3(0.0, 0.0, -0.9), v3(1.0, 1.0, 0.0), F_BOTTOM | F_TOP)
+    b
+}

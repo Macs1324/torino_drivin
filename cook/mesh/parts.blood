@@ -1,0 +1,143 @@
+/// The catalogue: every part by name, how to build it, and the packed library.
+namespace cook.mesh
+
+pub enum Part {
+    Arcade { kit: u64 }
+    Vault { kit: u64 }
+    Storey { kit: u64, i: u64, head: u8, shut: u8 }
+    Cornice { kit: u64 }
+    Shop { kit: u64, kind: u64, series: u64 }
+    /// Ground floor, `bays` wide, with a hole for one of the borrowed shopfronts.
+    Open { kit: u64, bays: u64 }
+    /// Wall without windows for a piece too narrow for one: storey `i`, or the ground floor after the last.
+    Blank { kit: u64, i: u64 }
+    Crown { kit: u64 }
+    Balcony { w: f32, ends: bool, plants: bool }
+    Roofing { kind: u64 }
+    Prop { kind: u64 }
+    Tree { i: u64, bare: bool }
+    Tram { i: u64 }
+    Landmark { i: u64 }
+    Detail { i: u64 }
+    /// Monuments, banks and hill, in `land.blood`.
+    Land { i: u64 }
+}
+
+pub struct Library {
+    pub geo: Geo
+    pub index: Map<str, u32>
+    pub kits: Vec<Kit>
+}
+
+pub fn Library.mesh(l: Library, name: str) -> u32 {
+    let .Some(i) = l.index.get_cloned(name) else { dbg(name.clone()); assert false; return 0 }
+    i
+}
+
+priv const HEADS: [str; 4] = ["plain", "flat", "triangle", "curved"]
+priv const SHUTS: [str; 6] = ["open", "closed", "ajar", "split", "none", "roller"]
+
+pub fn storey_name(kit: str, i: u64, head: u8, shut: u8) -> str { "$kit/s$i/${HEADS[head.to_u64()]}/${SHUTS[shut.to_u64()]}" }
+
+pub fn Part.name(p: Part, ks: [Kit]) -> str {
+    match p {
+        .Arcade(kit) => "${ks[kit].name}/arcade"
+        .Vault(kit) => "${ks[kit].name}/vault"
+        .Storey { kit, i, head, shut } => storey_name(ks[kit].name, i, head, shut)
+        .Cornice(kit) => "${ks[kit].name}/cornice"
+        .Shop { kit, kind, series } => "${ks[kit].name}/shop$kind.$series"
+        .Open { kit, bays } => "${ks[kit].name}/open$bays"
+        .Blank { kit, i } => "${ks[kit].name}/blank$i"
+        .Crown(kit) => "${ks[kit].name}/crown"
+        .Balcony { w, ends, plants } => "balcony/${(w * 10.0).round().to_u64()}${if ends { "" } else { "/run" }}${if plants { "/plants" } else { "" }}"
+        .Roofing(kind) => roofing_name(kind)
+        .Prop(kind) => prop_name(kind)
+        .Tree { i, bare } => "tree/${species()[i].name}${if bare { "/bare" } else { "" }}"
+        .Tram(i) => tram_name(i)
+        .Landmark(i) => landmark_name(i)
+        .Detail(i) => detail_name(i)
+        .Land(i) => land_name(i)
+    }
+}
+
+pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
+    match p {
+        .Arcade(kit) => arcade(ks[kit], d)
+        .Vault(kit) => vault(ks[kit], d)
+        .Storey { kit, i, head, shut } => storey(ks[kit], i, head, shut, d)
+        .Cornice(kit) => cornice(ks[kit], d)
+        .Shop { kit, kind, series } => shop(ks[kit].pitch, ks[kit].ground_height(), kind, series, ks[kit].ground_mat(), ks[kit].arcade != ARCADE_NONE, d)
+        .Open { kit, bays } => shop_open(ks[kit], bays, d)
+        .Blank { kit, i } => blank(ks[kit], i, d)
+        .Crown(kit) => crown(ks[kit], d)
+        .Balcony { w, ends, plants } => balcony(w, if w < 2.0 { 0.75 } else { 0.95 }, ends, plants, d)
+        .Roofing(kind) => roofing(kind, d)
+        .Prop(kind) => prop(kind, d)
+        .Tree { i, bare } => tree(species()[i], bare, d)
+        .Tram(i) => tram(i, d)
+        .Landmark(i) => landmark(i, d)
+        .Detail(i) => detail(i, d)
+        .Land(i) => land_part(i, d)
+    }
+}
+
+/// Window states a storey comes in.
+pub fn states(k: Kit) -> Vec<u8> { if k.louvres { [SHUT_OPEN, SHUT_CLOSED, SHUT_AJAR, SHUT_SPLIT] } else { [SHUT_NONE, SHUT_ROLLER] } }
+
+pub fn catalogue(ks: [Kit]) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for k in 0..ks.len() {
+        if ks[k].arcade != ARCADE_NONE { out.push(.Arcade(k)); out.push(.Vault(k)) }
+        out.push(.Cornice(k))
+        for s in 0..SHOPS { for v in 0..4 { out.push(.Shop { kit: k, kind: s, series: v }) } }
+        if open_bays(ks[k]) > 0 { out.push(.Open { kit: k, bays: open_bays(ks[k]) }) }
+        for i in 0..ks[k].storeys.len() + 1 { out.push(.Blank { kit: k, i }) }
+        out.push(.Crown(k))
+        for i in 0..ks[k].storeys.len() {
+            let heads: Vec<u8> = if i == 0 && ks[k].alternate { [HEAD_TRIANGLE, HEAD_CURVED] } else { [ks[k].storeys[i].head] }
+            for h in heads { for s in states(ks[k]) { out.push(.Storey { kit: k, i, head: h, shut: s }) } }
+        }
+    }
+    for w in [1.6f32, 2.4] { for p in [false, true] { out.push(.Balcony { w, ends: true, plants: p }) } }
+    out.push(.Balcony { w: 2.3, ends: false, plants: false })
+    for i in 0..ROOFINGS { out.push(.Roofing(i)) }
+    for i in 0..PROPS { out.push(.Prop(i)) }
+    for i in 0..TRAM_PARTS { out.push(.Tram(i)) }
+    for i in 0..DETAILS { out.push(.Detail(i)) }
+    out
+}
+
+/// Builds and packs every part, three authored levels and one simplified.
+pub fn Library.build(all: [Part]) -> Library needs { Meshopt, std.tasks.Tasks } { Library.build_from(all, materials()) }
+
+pub fn Library.build_from(all: [Part], defs: [MatDef]) -> Library needs { Meshopt, std.tasks.Tasks } {
+    let ks = kits()
+    let g = Geo.new()
+    g.add_defs(defs)
+    let ready = std.tasks.par_map_dynamic(all, 4) { p =>
+        let levels: Vec<Model> = []
+        // Leaf cards do not survive simplification, so trees come with all four levels.
+        let (n, errors): (u64, [f32; 3]) = match p { .Tree { .. } => (4, [0.05, 0.16, 0.5]), .Landmark(_) => (3, [0.03, 0.12, 0.5]), .Land(i) if i >= 7 && i < 7 + HILL_PARTS => (4, [0.15, 0.5, 1.1]), .Land(i) if i >= 7 => (4, [0.02, 0.06, 0.2]), _ => (3, [0.012, 0.04, 0.12]) }
+        for d in 0..n { levels.push(p.build(ks, d).done()) }
+        pack_levels(levels, errors, PackOptions { ratio: [0.5, 0.3, 0.3] })
+    }
+    let index: Map<str, u32> = Map.new()
+    for i in 0..all.len() { let n = all[i].name(ks); index.insert(n.clone(), g.add(n, ready[i], 0)) }
+    Library { geo: move g, index: move index, kits: move ks }
+}
+
+/// Height above the origin and greatest reach from the y axis of a mesh.
+pub fn Library.extent(l: Library, mesh: u32) -> (f32, f32) {
+    let m = l.geo.meshes[mesh.to_u64()]
+    let (first, count) = lod_range(m, 0)
+    let (top, wide): (f32, f32) = (0.0, 0.0)
+    for k in first..first + count {
+        let s = l.geo.meshlets[k]
+        for i in 0..(s.counts & 255) {
+            let p = vertex_position(l.geo.vertices[(s.vertex_off + i).to_u64()], m)
+            top = top.max(p.y)
+            wide = wide.max(v2(p.x, p.z).length())
+        }
+    }
+    (top, wide)
+}

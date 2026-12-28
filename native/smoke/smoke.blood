@@ -1,0 +1,558 @@
+/// smoke SPV_DIR OUT_DIR [headless | plain | window FRAMES | window-plain FRAMES | audio SECONDS | trap | hang]
+/// `headless` renders one scene three ways and compares the pixels; `plain` is the same without the validation layer. `window` presents frames and reports pacing.
+/// `audio` feeds the device from one job while all workers are busy. `trap` dies inside a frame and `hang` waits to be killed, to test the crash files.
+namespace native.smoke
+
+const SIDE: u32 = 512
+/// Offsets in the ring region.
+const AT_VERTICES: u64 = 256
+const AT_INDICES: u64 = 512
+const AT_INSTANCES: u64 = 1024
+const AT_ARGS: u64 = 1536
+const AT_TEXELS: u64 = 1600
+
+const BUF_GEOMETRY: u32 = 1
+const BUF_SCRATCH: u32 = 2
+const BUF_ARGS: u32 = 3
+const BUF_READ: u32 = 4
+const BUF_INSTANCES: u32 = 5
+const IMG_SKY: u32 = 1
+const IMG_FINAL: u32 = 2
+const IMG_DEPTH: u32 = 3
+const IMG_TEXTURE: u32 = 4
+const ACC_BOX: u32 = 1
+const ACC_TOP: u32 = 2
+const ACC_BOX_SMALL: u32 = 3
+const PIPE_SKY: u32 = 1
+const PIPE_TRACE: u32 = 2
+const PIPE_TRI: u32 = 3
+const PIPE_BAR: u32 = 4
+/// Descriptor elements, away from 0 so that a wrong index shows.
+const TEX_SKY: u32 = 5
+const RW_SKY: u32 = 7
+const RW_FINAL: u32 = 20
+
+/// Bytes of the final image; the texels that made the round trip follow it in BUF_READ.
+const PIXELS: u64 = 1048576
+
+const BOX: [u32; 36] = [0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6]
+
+struct Failed { what: str }
+
+/// The commands and side data of one frame.
+struct Frame { cmds: Vec<gpuabi.GpuCmd>, data: std.bytes.Bytes }
+
+fn must(code: i32, what: str) needs { native.Native } fails { Failed } {
+    if code != 0 { fail Failed { what: "$what gave $code: ${native.error_text()}" } }
+}
+
+fn expect(ok: bool, what: str) fails { Failed } {
+    if !ok { fail Failed { what: what.clone() } }
+}
+
+fn put_f32(mut b: std.bytes.Bytes, xs: [f32]) { for x in xs { b.push_u32_le(x.to_bits()) } }
+
+fn put_u32(mut b: std.bytes.Bytes, xs: [u32]) { for x in xs { b.push_u32_le(x) } }
+
+fn barrier(mut f: Frame, kind: u32, slot: u32, before: u32, after: u32) {
+    let at = f.data.len()
+    put_u32(mut f.data, [kind, slot, before, after, 0, 0, 0, 0])
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_BARRIERS, a: at, x: 1 })
+}
+
+fn push_constants(mut f: Frame, ring: u64, image: u32, source: u32) -> u32 {
+    let at = f.data.len().to_u32()
+    f.data.push_u64_le(ring)
+    f.data.push_u64_le(0)
+    put_u32(mut f.data, [image, source])
+    at
+}
+
+fn dispatch(mut f: Frame, pipe: u32, ring: u64, image: u32, source: u32) {
+    let at = push_constants(mut f, ring, image, source)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DISPATCH, pipeline: pipe, push_at: at, push_len: 24, x: SIDE / 8, y: SIDE / 8, z: 1 })
+}
+
+fn instance(mut b: std.bytes.Bytes, index: u32, scale: [f32; 3], turn: f32, at: [f32; 3], blas: u64) {
+    let c = turn.cos()
+    let s = turn.sin()
+    put_f32(mut b, [scale[0] * c, 0.0, scale[2] * s, at[0], 0.0, scale[1], 0.0, at[1], -scale[0] * s, 0.0, scale[2] * c, at[2]])
+    put_u32(mut b, [index | 0xFF00_0000, 0x0100_0000])
+    b.push_u64_le(blas)
+}
+
+fn pad_to(mut b: std.bytes.Bytes, at: u64) { while b.len() < at { b.push_byte(0) } }
+
+/// Everything the ring holds for one frame.
+fn ring_bytes(blas: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(2048)
+    put_f32(mut b, [2.6, 1.9, 3.4, 1.0, 0.5, 0.8, 0.35, 0.0])
+    // Clip space, y down: a triangle in the upper left corner, counter-clockwise on screen.
+    put_f32(mut b, [-0.7, -0.9, 0.5, 1.0, -0.95, -0.45, 0.5, 1.0, -0.45, -0.45, 0.5, 1.0])
+    put_f32(mut b, [1.0, 0.1, 0.1, 1.0, 0.1, 1.0, 0.1, 1.0, 0.2, 0.3, 1.0, 1.0])
+    pad_to(mut b, AT_VERTICES)
+    for i in 0..8u32 { put_f32(mut b, [(i & 1).to_f32() - 0.5, (i >> 1 & 1).to_f32() - 0.5, (i >> 2).to_f32() - 0.5]) }
+    pad_to(mut b, AT_INDICES)
+    put_u32(mut b, BOX)
+    pad_to(mut b, AT_INSTANCES)
+    instance(mut b, 0, [7.0, 0.1, 7.0], 0.0, [0.0, -0.75, 0.0], blas)
+    instance(mut b, 1, [1.2, 1.2, 1.2], 0.5, [-0.5, -0.1, 0.4], blas)
+    instance(mut b, 2, [0.6, 2.2, 0.6], -0.3, [0.9, 0.4, -0.6], blas)
+    pad_to(mut b, AT_ARGS)
+    // One mesh draw and its count, then one indirect dispatch.
+    put_u32(mut b, [1, 1, 1, 1, SIDE / 8, SIDE / 8, 1])
+    pad_to(mut b, AT_TEXELS)
+    for i in 0..16u32 { put_u32(mut b, [i | i << 9 | (255 - i) << 16 | 0x5000_0000]) }
+    b
+}
+
+/// build: 0 = box and top level, 1 = compact the box and rebuild the top level over it.
+fn record(ring: u64, geometry: u64, scratch: u64, instances: u64, build: u32) -> Frame {
+    let f = Frame { cmds: [], data: std.bytes.Bytes.new() }
+    // Batch 1: the sky, on the async queue.
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_BATCH, x: gpuabi.QUEUE_ASYNC })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_BEGIN, x: 1 })
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_SKY, gpuabi.STATE_NONE, gpuabi.STATE_STORAGE_W)
+    dispatch(mut f, PIPE_SKY, ring, RW_SKY, 0)
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_SKY, gpuabi.STATE_STORAGE_W, gpuabi.STATE_SAMPLED_CS)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_END, x: 1 })
+
+    // Batch 2: upload and build.
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_BATCH, x: gpuabi.QUEUE_GRAPHICS })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_BEGIN, x: 2 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_BUFFER, b: AT_VERTICES, c: BUF_GEOMETRY.to_u64(), x: 512 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_BUFFER, b: AT_INSTANCES, c: BUF_INSTANCES.to_u64(), x: 192 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_BUFFER, b: AT_ARGS, c: BUF_ARGS.to_u64(), x: 16 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_FILL, a: BUF_ARGS.to_u64(), b: 16, x: 16, y: 0x5555_5555 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_BUFFER, b: AT_ARGS + 16, c: BUF_ARGS.to_u64(), d: 32, x: 12 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_NOP })
+    // Texels go to mip 1 of layer 1 and come back at the end of BUF_READ.
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_TEXTURE, gpuabi.STATE_NONE, gpuabi.STATE_XFER_DST)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_TO_IMAGE, b: AT_TEXELS, c: IMG_TEXTURE.to_u64(), x: 1, y: 1, z: 4, w: 4 })
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_TEXTURE, gpuabi.STATE_XFER_DST, gpuabi.STATE_XFER_SRC)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_FROM_IMAGE, a: BUF_READ.to_u64(), b: PIXELS, c: IMG_TEXTURE.to_u64(), x: 1, y: 1, z: 4, w: 4 })
+    barrier(mut f, gpuabi.KIND_BUFFER, BUF_GEOMETRY, gpuabi.STATE_XFER_DST, gpuabi.STATE_ACCEL_BUILD)
+    barrier(mut f, gpuabi.KIND_BUFFER, BUF_ARGS, gpuabi.STATE_XFER_DST, gpuabi.STATE_INDIRECT)
+    let box_at = f.data.len()
+    if build == 0 {
+        put_u32(mut f.data, [native.ACCEL_BLAS, ACC_BOX, 12, 0])
+        f.data.push_u64_le(geometry)
+        f.data.push_u64_le(geometry + AT_INDICES - AT_VERTICES)
+    } else {
+        put_u32(mut f.data, [native.ACCEL_COMPACT, ACC_BOX_SMALL, ACC_BOX, 0])
+        f.data.push_u64_le(0)
+        f.data.push_u64_le(0)
+    }
+    f.data.push_u64_le(0)
+    f.data.push_u64_le(if build == 0 { scratch } else { 0 })
+    put_u32(mut f.data, [12, 7, 0, 0])
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_ACCEL_BUILD, a: box_at, x: 1 })
+    barrier(mut f, gpuabi.KIND_ACCEL, ACC_BOX, gpuabi.STATE_ACCEL_BUILD, gpuabi.STATE_ACCEL_BUILD)
+    let top_at = f.data.len()
+    put_u32(mut f.data, [native.ACCEL_TLAS, ACC_TOP, 3, 0])
+    f.data.push_u64_le(0)
+    f.data.push_u64_le(0)
+    f.data.push_u64_le(instances)
+    f.data.push_u64_le(scratch)
+    put_u32(mut f.data, [0, 0, 0, 0])
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_ACCEL_BUILD, a: top_at, x: 1 })
+    barrier(mut f, gpuabi.KIND_ACCEL, ACC_TOP, gpuabi.STATE_ACCEL_BUILD, gpuabi.STATE_ACCEL_READ)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_END, x: 2 })
+
+    // Batch 3 waits for both: trace, then raster on top, then read back.
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_BATCH, x: gpuabi.QUEUE_GRAPHICS, y: 1, z: 2 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_BEGIN, x: 3 })
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_FINAL, gpuabi.STATE_NONE, gpuabi.STATE_STORAGE_W)
+    let trace = push_constants(mut f, ring, RW_FINAL, TEX_SKY)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DISPATCH_INDIRECT, pipeline: PIPE_TRACE, push_at: trace, push_len: 24, a: BUF_ARGS.to_u64(), b: 32 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_END, x: 3 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_BEGIN, x: 4 })
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_FINAL, gpuabi.STATE_STORAGE_W, gpuabi.STATE_COLOR)
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_DEPTH, gpuabi.STATE_NONE, gpuabi.STATE_DEPTH_RW)
+    let targets = f.data.len()
+    put_u32(mut f.data, [IMG_FINAL, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    put_u32(mut f.data, [IMG_DEPTH, gpuabi.LOAD_CLEAR, 0, SIDE, SIDE, 0, 0, 0])
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_RASTER_BEGIN, a: targets })
+    let tri = push_constants(mut f, ring, 0, 0)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DRAW_MESH_INDIRECT_COUNT, pipeline: PIPE_TRI, push_at: tri, push_len: 24, a: BUF_ARGS.to_u64(), c: BUF_ARGS.to_u64(), d: 12, x: 1, y: 12 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_VIEWPORT, a: 1, x: 0, y: SIDE - 40, z: SIDE, w: 24 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_DRAW, pipeline: PIPE_BAR, x: 3, y: 1 })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_RASTER_END })
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_END, x: 4 })
+    barrier(mut f, gpuabi.KIND_IMAGE, IMG_FINAL, gpuabi.STATE_COLOR, gpuabi.STATE_PRESENT)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_COPY_FROM_IMAGE, a: BUF_READ.to_u64(), c: IMG_FINAL.to_u64(), z: SIDE, w: SIDE })
+    barrier(mut f, gpuabi.KIND_BUFFER, BUF_READ, gpuabi.STATE_XFER_DST, gpuabi.STATE_HOST_READ)
+    f.cmds.push(gpuabi.GpuCmd { op: gpuabi.OP_PRESENT, a: IMG_FINAL.to_u64() })
+    f
+}
+
+@derive(Copy)
+struct Scene { geometry: u64, scratch: u64, instances: u64, box_at: u64 }
+
+fn pipeline(slot: u32, d: gpuabi.PipelineDesc, dir: str, file: str) needs { native.Native, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let code = std.sys.Fs.read("$dir/$file.spv")?
+    must(native.Native.pipeline_create(slot, d, code), "pipeline $file")?
+}
+
+fn setup(dir: str) -> Scene needs { native.Native, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let at: [u64; 1] = [0]
+    let s = Scene { geometry: 0, scratch: 0, instances: 0, box_at: 0 }
+    must(native.Native.buffer_create(BUF_GEOMETRY, gpuabi.BufferDesc { bytes: 1024 }, mut at), "geometry")?
+    s.geometry = at[0]
+    must(native.Native.buffer_create(BUF_INSTANCES, gpuabi.BufferDesc { bytes: 256 }, mut at), "instances")?
+    s.instances = at[0]
+    must(native.Native.buffer_create(BUF_ARGS, gpuabi.BufferDesc { bytes: 64 }, mut at), "args")?
+    must(native.Native.buffer_create(BUF_READ, gpuabi.BufferDesc { bytes: PIXELS + 64, flags: native.BUFFER_READBACK }, mut at), "readback")?
+    let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
+    must(native.Native.image_create(IMG_SKY, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: SIDE, height: SIDE, usage: both, flags: native.IMAGE_ASYNC, sampled_index: TEX_SKY, storage_index: RW_SKY }), "sky")?
+    must(native.Native.image_create(IMG_FINAL, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, width: SIDE, height: SIDE, usage: native.IMAGE_STORAGE | native.IMAGE_COLOR, storage_index: RW_FINAL }), "final")?
+    must(native.Native.image_create(IMG_DEPTH, gpuabi.ImageDesc { format: gpuabi.FMT_D32F, width: SIDE, height: SIDE, usage: native.IMAGE_DEPTH }), "depth")?
+    must(native.Native.image_create(IMG_TEXTURE, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, width: 8, height: 8, mips: 2, layers: 2, usage: native.IMAGE_SAMPLED, sampled_index: 6 }), "texture")?
+    native.Native.name(gpuabi.KIND_IMAGE, IMG_SKY, "sky")
+
+    let info = gpuabi.AccelInfo {}
+    must(native.Native.accel_create(ACC_BOX, gpuabi.AccelDesc { kind: native.ACCEL_BLAS | native.ACCEL_ALLOW_COMPACT, count: 12, max_vertex: 7, stride: 12, vertices: s.geometry, indices: s.geometry + 256 }, mut info), "box")?
+    s.box_at = info.address
+    let need = info.scratch_bytes
+    must(native.Native.accel_create(ACC_TOP, gpuabi.AccelDesc { kind: native.ACCEL_TLAS, count: 8 }, mut info), "top level")?
+    if info.scratch_bytes > need { need = info.scratch_bytes }
+    must(native.Native.buffer_create(BUF_SCRATCH, gpuabi.BufferDesc { bytes: need + 256 }, mut at), "scratch")?
+    s.scratch = (at[0] + 255) & ~255u64
+
+    pipeline(PIPE_SKY, gpuabi.PipelineDesc { kind: gpuabi.PIPE_COMPUTE, push_bytes: 24 }, dir, "sky")?
+    pipeline(PIPE_TRACE, gpuabi.PipelineDesc { kind: gpuabi.PIPE_COMPUTE, push_bytes: 24, subgroup: 64 }, dir, "trace")?
+    pipeline(PIPE_TRI, gpuabi.PipelineDesc { kind: gpuabi.PIPE_MESH, color_count: 1, color_format: [gpuabi.FMT_RGBA8, 0, 0, 0], depth_format: gpuabi.FMT_D32F, depth_test: native.DEPTH_GREATER_EQUAL, depth_write: 1, cull: native.CULL_BACK, push_bytes: 24 }, dir, "tri")?
+    pipeline(PIPE_BAR, gpuabi.PipelineDesc { kind: gpuabi.PIPE_GRAPHICS, color_count: 1, color_format: [gpuabi.FMT_RGBA8, 0, 0, 0], depth_format: gpuabi.FMT_D32F, blend: native.BLEND_ALPHA }, dir, "bar")?
+    s
+}
+
+fn frame(s: Scene, build: u32, box_at: u64, mut info: gpuabi.FrameInfo) -> bool needs { native.Native } fails { Failed } {
+    let code = native.Native.begin_frame(mut info)
+    if code == native.SKIP || code == native.RESIZED { return false }
+    must(code, "begin_frame")?
+    must(native.Native.upload(0, ring_bytes(box_at)), "upload")?
+    let f = record(native.Native.address(0), s.geometry, s.scratch, s.instances, build)
+    must(native.Native.submit(f.cmds, f.data), "submit")?
+    true
+}
+
+fn read_pixels() -> Vec<u8> needs { native.Native } fails { Failed } {
+    must(native.Native.idle(), "idle")?
+    let out: Vec<u8> = Vec.filled(PIXELS, 0)
+    must(native.Native.readback(BUF_READ, 0, mut out.items.slice_mut(0, PIXELS)), "readback")?
+    let texels: Vec<u8> = Vec.filled(64, 0)
+    must(native.Native.readback(BUF_READ, PIXELS, mut texels.items.slice_mut(0, 64)), "readback of texels")?
+    let sent = ring_bytes(0).into_vec()
+    for i in 0..64u64 { expect(texels[i] == sent[AT_TEXELS + i], "texel byte $i came back as ${texels[i]}")? }
+    out
+}
+
+fn write_ppm(path: str, px: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(px.len())
+    b.push_str("P6 $SIDE $SIDE 255\n")
+    for i in 0..px.len() / 4 { b.push_bytes(px.view_of()[i * 4..i * 4 + 3]) }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+}
+
+fn largest_difference(a: Vec<u8>, b: Vec<u8>) -> u8 {
+    let most: u8 = 0
+    for i in 0..a.len() {
+        let d = if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }
+        if d > most { most = d }
+    }
+    most
+}
+
+fn pixel(px: Vec<u8>, x: u64, y: u64) -> (u8, u8, u8) {
+    let i = (y * SIDE.to_u64() + x) * 4
+    (px[i], px[i + 1], px[i + 2])
+}
+
+fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$s\n")? }
+
+fn check_timings(from: u64) needs { native.Native, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let info = gpuabi.FrameInfo {}
+    must(native.Native.begin_frame(mut info), "begin_frame")?
+    // An empty stream is a legal frame.
+    must(native.Native.submit([], []), "empty frame")?
+    let rows: Vec<gpuabi.GpuTiming> = Vec.filled(16, gpuabi.GpuTiming {})
+    let n = native.Native.timings(mut rows.items.slice_mut(0, 16))
+    let now = native.Native.now_ns()
+    expect(n >= 5, "only $n timing rows")?
+    for i in 0..n {
+        let r = rows[i]
+        expect(r.end_ns >= r.begin_ns && r.begin_ns > from && r.end_ns < now, "scope ${r.scope} is not on the host clock: $from ${r.begin_ns} ${r.end_ns} $now")?
+        say("  scope ${r.scope} queue ${r.queue} ${(r.end_ns - r.begin_ns) / 1000} us")?
+    }
+}
+
+/// Misuse must come back as an error, and the next frame must still work.
+fn check_refusals() needs { native.Native } fails { Failed } {
+    let info = gpuabi.FrameInfo {}
+    let at: [u64; 1] = [0]
+    let start: gpuabi.GpuCmd = gpuabi.GpuCmd { op: gpuabi.OP_BATCH }
+    let bad: Vec<gpuabi.GpuCmd> = [
+        gpuabi.GpuCmd { op: 99 },
+        gpuabi.GpuCmd { op: gpuabi.OP_DRAW, pipeline: PIPE_BAR, x: 3, y: 1 },
+        gpuabi.GpuCmd { op: gpuabi.OP_DISPATCH, pipeline: PIPE_BAR, x: 1, y: 1, z: 1 },
+        gpuabi.GpuCmd { op: gpuabi.OP_DISPATCH, pipeline: 77, x: 1, y: 1, z: 1 },
+        gpuabi.GpuCmd { op: gpuabi.OP_FILL, a: BUF_ARGS.to_u64(), b: 60, x: 8 },
+        gpuabi.GpuCmd { op: gpuabi.OP_COPY_FROM_IMAGE, a: BUF_ARGS.to_u64(), c: IMG_FINAL.to_u64(), z: SIDE, w: SIDE },
+        gpuabi.GpuCmd { op: gpuabi.OP_BARRIERS, x: 1 },
+        gpuabi.GpuCmd { op: gpuabi.OP_RASTER_END },
+        gpuabi.GpuCmd { op: gpuabi.OP_SCOPE_BEGIN, x: 4 },
+        gpuabi.GpuCmd { op: gpuabi.OP_RASTER_END, w: 1 },
+    ]
+    for c in bad {
+        must(native.Native.begin_frame(mut info), "begin_frame")?
+        expect(native.Native.submit([start, c], []) == native.ERR_STREAM, "op ${c.op} was accepted")?
+    }
+    expect(native.Native.submit([], []) == native.ERR_ARGUMENT, "submit without begin_frame was accepted")?
+    expect(native.Native.upload(0, [1]) == native.ERR_ARGUMENT, "upload outside a frame was accepted")?
+    expect(native.Native.buffer_create(BUF_ARGS, gpuabi.BufferDesc { bytes: 64 }, mut at) == native.ERR_ARGUMENT, "a used slot was accepted")?
+    expect(native.Native.image_create(9, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8_SRGB, width: 4, height: 4, usage: native.IMAGE_STORAGE }) == native.ERR_ARGUMENT, "sRGB storage was accepted")?
+    expect(native.Native.pipeline_create(9, gpuabi.PipelineDesc {}, [1, 2, 3, 4]) == native.ERR_ARGUMENT, "junk SPIR-V was accepted")?
+}
+
+/// Slots, ring size and memory go back to where they were.
+fn check_reuse() needs { native.Native } fails { Failed } {
+    let at: [u64; 1] = [0]
+    let before = gpuabi.MemoryInfo {}
+    let after = gpuabi.MemoryInfo {}
+    native.Native.memory(mut before)
+    for round in 0..3u32 {
+        for i in 0..40u32 { must(native.Native.buffer_create(100 + i, gpuabi.BufferDesc { bytes: 1000 + (i * 7919 % 90000).to_u64() }, mut at), "buffer")? }
+        for i in 0..20u32 { must(native.Native.image_create(100 + i, gpuabi.ImageDesc { format: gpuabi.FMT_BC7, width: 256, height: 128, mips: 8, usage: native.IMAGE_SAMPLED, sampled_index: 100 + i }), "texture")? }
+        // Free in an order that leaves holes to merge.
+        for i in 0..40u32 { must(native.Native.destroy(gpuabi.KIND_BUFFER, 100 + i * 7 % 40), "destroy buffer")? }
+        for i in 0..20u32 { must(native.Native.destroy(gpuabi.KIND_IMAGE, 100 + i * 3 % 20), "destroy image $round")? }
+    }
+    native.Native.memory(mut after)
+    expect(before.used == after.used, "memory leaked: ${before.used} then ${after.used}")?
+    must(native.Native.image_create(90, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: 32, height: 32, depth: 32, usage: native.IMAGE_SAMPLED | native.IMAGE_STORAGE, flags: native.IMAGE_VOLUME, sampled_index: 90, storage_index: 90 }), "volume")?
+    must(native.Native.image_create(91, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: 64, height: 64, layers: 6, mips: 7, usage: native.IMAGE_SAMPLED | native.IMAGE_STORAGE, flags: native.IMAGE_CUBE, sampled_index: 91, storage_index: 91 }), "cube")?
+    must(native.Native.image_create(92, gpuabi.ImageDesc { format: gpuabi.FMT_D16, width: 2048, height: 2048, layers: 4, usage: native.IMAGE_SAMPLED | native.IMAGE_DEPTH, sampled_index: 92 }), "cascades")?
+    must(native.Native.ring(64), "ring 64")?
+    must(native.Native.ring(16), "ring 16")?
+}
+
+fn run_headless(dir: str, out: str, flags: u32) -> Vec<u8> needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let caps = gpuabi.DeviceCaps {}
+    let from = native.Native.now_ns()
+    must(native.Native.open("smoke", gpuabi.OpenDesc { width: SIDE, height: SIDE, ring_mb: 16, flags: native.OPEN_HEADLESS | flags }, mut caps), "open")?
+    defer native.Native.close()
+    let s = setup(dir)?
+    let ready = native.Native.now_ns()
+    let info = gpuabi.FrameInfo {}
+    expect(frame(s, 0, s.box_at, mut info)?, "no frame")?
+    let px = read_pixels()?
+    let drawn = native.Native.now_ns()
+    write_ppm("$out/smoke_$flags.ppm", px)?
+    say("open and create ${(ready - from) / 1000000} ms, first frame and readback ${(drawn - ready) / 1000} us, async queue ${caps.async_queue}, subgroup ${caps.subgroup}")?
+    check_timings(from)?
+
+    let box = gpuabi.AccelInfo {}
+    must(native.Native.accel_info(ACC_BOX, mut box), "accel_info")?
+    expect(box.compact_bytes > 0 && box.compact_bytes <= box.build_bytes, "compacted size ${box.compact_bytes} of ${box.build_bytes}")?
+    let small = gpuabi.AccelInfo {}
+    must(native.Native.accel_create(ACC_BOX_SMALL, gpuabi.AccelDesc { kind: native.ACCEL_COMPACT, count: ACC_BOX }, mut small), "compact target")?
+    expect(frame(s, 1, small.address, mut info)?, "no second frame")?
+    let again = read_pixels()?
+    let d = largest_difference(px, again)
+    expect(d == 0, "the compacted scene differs by $d")?
+    say("compacted the box from ${box.build_bytes} to ${box.compact_bytes} bytes, same pixels")?
+
+    // Frames that overlap: nothing waits here but the frame slots.
+    let burst = native.Native.now_ns()
+    for i in 0..300u32 { expect(frame(s, 0, s.box_at, mut info)?, "no frame $i of the burst")? }
+    let last = read_pixels()?
+    say("300 overlapping frames, ${(native.Native.now_ns() - burst) / 300_000} us each")?
+    expect(largest_difference(px, last) == 0, "the burst changed the picture")?
+
+    let warned = native.Native.validation_count()
+    expect(warned == 0, "$warned validation messages")?
+    check_refusals()?
+    check_reuse()?
+    expect(native.Native.validation_count() == 0, "validation messages after the misuse tests")?
+    px
+}
+
+fn headless(dir: str, out: str, layer: bool) needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let checked = if layer { native.OPEN_VALIDATE | native.OPEN_SYNC_VALIDATE } else { 0 }
+    let a = run_headless(dir, out, checked)?
+    let b = run_headless(dir, out, checked | native.OPEN_NO_ASYNC)?
+    let d = largest_difference(a, b)
+    expect(d == 0, "async on and off differ by $d")?
+    // Known places: triangle, bar over sky-lit ground, sky.
+    let (r, g, bl) = pixel(a, 80, 110)
+    expect(r.to_u32() + g.to_u32() + bl.to_u32() > 200 && !(r == g && g == bl), "no triangle at 80, 110: $r $g $bl")?
+    let (_, _, sky) = pixel(a, 300, 10)
+    expect(sky > 120, "no sky at 300, 10: blue $sky")?
+    say(if layer { "ok: async on and off give the same pixels, validation silent" } else { "ok: async on and off give the same pixels, validation not used" })?
+}
+
+fn windowed(dir: str, frames: u64, layer: bool) needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let caps = gpuabi.DeviceCaps {}
+    must(native.Native.open("Torino smoke", gpuabi.OpenDesc { width: 640, height: 640, ring_mb: 16, flags: if layer { native.OPEN_VALIDATE | native.OPEN_SYNC_VALIDATE } else { 0 } }, mut caps), "open")?
+    defer native.Native.close()
+    let s = setup(dir)?
+    let ev: Vec<gpuabi.InputEvent> = Vec.filled(256, gpuabi.InputEvent {})
+    let info = gpuabi.FrameInfo {}
+    let last: u64 = 0
+    let late: u64 = 0
+    let seen: u64 = 0
+    let events: u64 = 0
+    let skipped: u64 = 0
+    let longest: u64 = 0
+    let sum: u64 = 0
+    let shown: u64 = 0
+    while shown < frames && skipped < 2000 {
+        events += native.Native.poll(mut ev.items.slice_mut(0, 256))
+        // Resize in the middle, as a player would.
+        if shown == frames / 2 { must(native.Native.window(0, 800, 600), "window")? }
+        if !frame(s, 0, s.box_at, mut info)? {
+            skipped += 1
+            continue
+        }
+        shown += 1
+        if info.last_present_ns > last {
+            // Skip the start and the resize.
+            if last > 0 && (shown > 30 && shown < frames / 2 || shown > frames / 2 + 30) {
+                let gap = info.last_present_ns - last
+                seen += 1
+                sum += gap
+                if gap > longest { longest = gap }
+                if gap > info.refresh_ns * 3 / 2 { late += 1 }
+            }
+            last = info.last_present_ns
+        }
+    }
+    // A refused stream and an empty one still owe the swapchain an image.
+    for bad in [true, false] {
+        let code = native.Native.begin_frame(mut info)
+        if code != native.OK { continue }
+        let stream: Vec<gpuabi.GpuCmd> = if bad { [gpuabi.GpuCmd { op: 99 }] } else { [] }
+        expect(native.Native.submit(stream, []) == (if bad { native.ERR_STREAM } else { native.OK }), "a frame without a picture")?
+    }
+    must(native.Native.idle(), "idle")?
+    let mean = if seen > 0 { sum / seen / 1000 } else { 0 }
+    say("window ${info.width}x${info.height}, present_wait ${caps.present_wait}, $shown frames, $skipped skipped, $events events, refresh ${info.refresh_ns / 1000} us, mean interval $mean us, longest ${longest / 1000} us, $late late of $seen")?
+    let warned = native.Native.validation_count()
+    expect(warned == 0, "$warned validation messages")?
+    expect(shown == frames, "only $shown frames were shown")?
+}
+
+/// Opens and sits still, so that a test can kill it.
+fn hang(dir: str, out: str) needs { native.Native, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let caps = gpuabi.DeviceCaps {}
+    must(native.Native.paths("$out/cache", "$out/crash"), "paths")?
+    must(native.Native.open("smoke", gpuabi.OpenDesc { width: SIDE, height: SIDE, ring_mb: 16, flags: native.OPEN_HEADLESS }, mut caps), "open")?
+    let s = setup(dir)?
+    let info = gpuabi.FrameInfo {}
+    expect(frame(s, 0, s.box_at, mut info)?, "no frame")?
+    say("ready")?
+    let end = native.Native.now_ns() + 20_000_000_000
+    while native.Native.now_ns() < end {}
+}
+
+fn trap(dir: str, out: str) needs { native.Native, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let caps = gpuabi.DeviceCaps {}
+    must(native.Native.paths("$out/cache", "$out/crash"), "paths")?
+    must(native.Native.open("smoke", gpuabi.OpenDesc { width: SIDE, height: SIDE, ring_mb: 16, flags: native.OPEN_HEADLESS }, mut caps), "open")?
+    let s = setup(dir)?
+    must(native.Native.save_pipelines(), "save_pipelines")?
+    let info = gpuabi.FrameInfo {}
+    expect(frame(s, 0, s.box_at, mut info)?, "no frame")?
+    let none: Vec<u64> = []
+    expect(none[info.frame] == 0, "unreachable")?
+}
+
+const RATE: u32 = 48000
+const BLOCK: u32 = 256
+
+/// The long-lived job of section 8: wait for room, mix one block, push. The tone is far below hearing.
+fn audio_job(stop: std.sync.Atomic<u32>) -> u64 needs { native.Native } {
+    let mix: Vec<f32> = Vec.filled((BLOCK * 2).to_u64(), 0.0)
+    let phase: f32 = 0.0
+    let blocks: u64 = 0
+    let missed: u64 = 0
+    while stop.load(.Relaxed) == 0 {
+        if native.Native.audio_wait(100) != native.OK { continue }
+        for i in 0..BLOCK.to_u64() {
+            let v = phase.sin() * 0.0001
+            mix[i * 2] = v
+            mix[i * 2 + 1] = v
+            phase += 0.0288
+            if phase > 6.2831853 { phase -= 6.2831853 }
+        }
+        missed = native.Native.audio_push(mix)
+        blocks += 1
+    }
+    blocks << 32 | missed
+}
+
+/// Keeps every worker busy the way a frame does: short parallel regions with small gaps.
+fn load(until: u64) -> u64 needs { native.Native, std.tasks.Tasks } {
+    let work: Vec<f32> = Vec.filled(200000, 1.0)
+    let regions: u64 = 0
+    while native.Native.now_ns() < until {
+        std.tasks.par_for_chunks_mut(mut work, 2000) { _, mut out =>
+            for i in 0..out.len() { for k in 0..20u32 { out[i] = (out[i] + k.to_f32() * 0.01).sin() } }
+        }
+        regions += 1
+    }
+    regions
+}
+
+fn audio(seconds: u64) needs { native.Native, std.sys.Stdio, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+    must(native.Native.audio_open(RATE, BLOCK, 2), "audio_open")?
+    defer native.Native.audio_close()
+    let stop: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
+    let start = native.Native.now_ns()
+    let got: u64 = 0
+    let regions: u64 = 0
+    scope {
+        let job = fork { audio_job(stop) }
+        regions = load(start + seconds * 1_000_000_000)
+        stop.store(1, .Relaxed)
+        got = std.tasks.Task.join_ok(move job)
+    }
+    let taken = (native.Native.now_ns() - start) / 1_000_000
+    say("audio: ${got >> 32} blocks of $BLOCK in $taken ms, ${got & 0xFFFF_FFFF} underruns, $regions parallel regions on ${std.tasks.Tasks.width()} workers")?
+    expect((got >> 32) * BLOCK.to_u64() * 1000 / RATE.to_u64() + 200 > taken, "the device did not keep pulling")?
+}
+
+fn run(a: Vec<str>) needs { native.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+    expect(a.len() >= 2, "usage: smoke SPV_DIR OUT_DIR [headless | plain | window FRAMES | window-plain FRAMES | audio SECONDS | trap | hang]")?
+    let mode = if a.len() > 2 { a[2].clone() } else { "headless" }
+    if mode == "window" || mode == "window-plain" {
+        let n = if a.len() > 3 { std.num.parse_u64(a[3]) ?? 300 } else { 300 }
+        windowed(a[0], n, mode == "window")?
+    } else if mode == "audio" {
+        audio(if a.len() > 3 { std.num.parse_u64(a[3]) ?? 20 } else { 20 })?
+    } else if mode == "hang" {
+        hang(a[0], a[1])?
+    } else if mode == "trap" {
+        trap(a[0], a[1])?
+    } else {
+        headless(a[0], a[1], mode != "plain")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    provide { native.Native, std.tasks.PoolTasks } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            Failed { what } => {
+                std.sys.Stdio.eprintln("FAILED: $what")
+                1
+            }
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("FAILED: cannot read or write $path")
+                1
+            }
+        }
+    }
+}

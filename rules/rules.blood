@@ -1,0 +1,716 @@
+/// Police, missions, money and progress: one `step` per 120 Hz tick after the vehicles have moved.
+namespace rules
+
+/// Bumped when this package changes the meaning of its data.
+pub const REVISION: u32 = 1
+
+// `TickInput.a` of a `CMD_MISSION` command; `b` and `c` are its arguments.
+/// Start mission `b`, side activities included.
+pub const DO_START: i32 = 1
+pub const DO_PAUSE: i32 = 2
+pub const DO_RESUME: i32 = 3
+pub const DO_RETRY: i32 = 4
+/// Retry from the last checkpoint.
+pub const DO_RETRY_MARK: i32 = 5
+/// Leave a finished or running mission.
+pub const DO_QUIT: i32 = 6
+/// Buy car `b`.
+pub const DO_BUY: i32 = 7
+/// Paint car `b` in colour `c`, buying the colour if needed.
+pub const DO_PAINT: i32 = 8
+/// Drive car `b` from now on.
+pub const DO_DRIVE: i32 = 9
+/// Mend the car in the garage.
+pub const DO_REPAIR: i32 = 10
+/// The breakdown service: mends a wreck on the spot, for as much of the price as there is.
+pub const DO_TOW: i32 = 11
+/// Set the money to `b`. Tests and scripts use it.
+pub const DO_MONEY: i32 = 12
+
+pub const PRICES: [u32; 4] = [0, 4200, 7800, 6100]
+pub const PAINT_PRICE: u32 = 250
+pub const REPAIR_PRICE: u32 = 120
+/// The restricted zone fine of the highway code, and the fine per level of heat.
+pub const CAMERA_FINE: u32 = 83
+pub const BUST_FINE: u32 = 180
+
+/// What `step` wants done by the game.
+@derive(Copy, Eq, Show)
+pub enum RulesCmd {
+    /// Put the player's car here, standing, heading in degrees clockwise from north.
+    Teleport { x: f32, z: f32, heading: f32 }
+    SetMinute(u16)
+    SetSky(u8)
+    SetCar { model: u16, paint: u16 }
+    /// Also resets damage.
+    Repair
+    /// Share of the usual traffic.
+    Density(f32)
+    /// Write the save now.
+    SaveNow
+    Fine { euro: u32, camera: bool }
+    Won { mission: u8, medal: u8, euro: u32, ticks: u32 }
+    /// `why` is one of `LOST_*`.
+    Lost { mission: u8, why: u8 }
+    /// A command that could not be done: not enough money, or locked.
+    Refused(i32)
+    /// Money for a near miss or a drift, already paid. `size` is misses in a row or metres.
+    Flair { kind: u8, size: u32, euro: u32 }
+    /// The breakdown service took this for a wreck.
+    Towed(u32)
+}
+
+pub const LOST_TIME: u8 = 1
+pub const LOST_DAMAGE: u8 = 2
+pub const LOST_ROUGH: u8 = 3
+pub const LOST_OFFENCE: u8 = 4
+pub const LOST_CAMERA: u8 = 5
+pub const LOST_SEEN: u8 = 6
+pub const LOST_RIVAL: u8 = 7
+pub const LOST_TRAM: u8 = 8
+pub const LOST_BUSTED: u8 = 9
+
+/// What the game knows this tick. `tram` is the front of the nearest tram of line `tram_line`.
+@derive(Copy)
+pub struct RulesInput {
+    pub player: contract.VehicleView = contract.VehicleView {}
+    pub damage: f32 = 0.0
+    /// The car does not drive any more.
+    pub wrecked: bool = false
+    /// The angle between where the car points and where it goes, radians.
+    pub slip: f32 = 0.0
+    /// From `traffic.Traffic.ran_red`.
+    pub ran_red: bool = false
+    pub time: contract.SkyTime = contract.SkyTime {}
+    pub tram: math.Vec3 = math.Vec3 {}
+    pub has_tram: bool = false
+}
+
+pub struct Rules {
+    pub save: Save = Save {}
+    pub pursuit: Pursuit = Pursuit {}
+    pub tuning: PursuitTuning = PursuitTuning {}
+    pub police: Police
+    pub run: MissionRun = MissionRun {}
+    /// The mission being played; side activities are made up here.
+    pub play: Mission = Mission {}
+    pub story: Vec<Mission> = []
+    pub rivals: Vec<Driver> = []
+    /// 0 to 1: how much the cargo or the passenger has suffered.
+    pub rough: f32 = 0.0
+    pub seen: bool = false
+    pub limit: f32 = 13.9
+    pub tick: u32 = 0
+    /// What the player was doing wrong at the last look, ten times a second.
+    pub does: Conduct = Conduct {}
+    pub flair: Flair = Flair {}
+    priv blow: bool = false
+    priv offences: Offences = Offences {}
+    priv red: bool = false
+    priv hit_car: bool = false
+    priv hit_police: bool = false
+    priv fast: f32 = 0.0
+    pub in_zone: bool = false
+    priv halt: u32 = 0
+    priv hidden: f32 = 0.0
+    priv shaken: math.Vec3 = math.Vec3 {}
+    priv pushed: math.Vec2 = math.Vec2 {}
+    priv since_save: u32 = 0
+    priv tail_on: bool = false
+    priv last_place: u64 = 0
+    priv rng: std.rand.Rng
+}
+
+pub fn Rules.new(w: world.World, seed: u64, move s: Save) -> Rules {
+    let rivals: Vec<Driver> = []
+    for _ in 0..4u32 { rivals.push(Driver { way: Vec.with_capacity(2048), ..Driver {} }) }
+    Rules {
+        save: move s, police: Police.new(w, seed), rivals, story: missions(), rng: std.rand.seeded(seed ^ 0x5eed)
+        play: Mission { objectives: Vec.with_capacity(16), ..Mission {} }
+    }
+}
+
+/// Monday is 0. The game's year is 2026.
+pub fn weekday(day_of_year: u16) -> u32 { (day_of_year.to_u32() + 2) % 7 }
+
+/// Whether the cameras of the restricted zone are on: Monday to Friday, 7:30 to 10:30.
+pub fn cameras_on(t: contract.SkyTime) -> bool { weekday(t.day_of_year) < 5 && t.minute >= 450.0 && t.minute < 630.0 }
+
+/// Story missions open one after the other; everything else is open after the first.
+pub fn Rules.is_open(r: Rules, id: u8) -> bool {
+    if id == 0 || id > LAST { return false }
+    if id > STORY { return r.save.done & 1 != 0 }
+    id == 1 || (r.save.done >> (id - 2)) & 1 == 1
+}
+
+priv fn Rules.plan(r: Rules) -> MissionPlan { MissionPlan { steps: r.play.objectives.len().to_u8(), limit: r.play.limit_s.to_u32() * 120 } }
+
+priv fn Rules.act(mut r: Rules, a: MissionAct) -> bool {
+    if mission_step(r.run, r.plan(), a) is .Some(n) {
+        r.run = n
+        true
+    } else { false }
+}
+
+/// Wanted by the police, or followed by somebody in a mission.
+pub fn Rules.chased(r: Rules) -> bool { r.pursuit.wanted() || r.tail_on }
+
+/// Tell the rules what else is on the road: traffic and trams as boxes, and stop lines at red lights. Call it before
+/// `step`, as often as they move. Police, rivals and followers then queue, pass and brake like anybody else.
+pub fn Rules.meet(mut r: Rules, around: [Body]) {
+    r.police.around.clear()
+    for b in around { r.police.around.push(b) }
+    r.police.given = r.police.around.len()
+}
+
+/// One tick. Nothing happens while the mission is paused.
+pub fn step(mut r: Rules, w: world.World, seen: RulesInput, ev: [contract.SimEvent], cmd: contract.TickInput, mut out: Vec<RulesCmd>) {
+    r.tick += 1
+    if cmd.cmd == contract.CMD_MISSION { r.command(w, seen.player.pose.pos, cmd.a, cmd.b, cmd.c, mut out) }
+    if r.run.paused { return }
+    let p = seen.player.pose.pos
+    let v = seen.player.vel
+    let speed = v.length()
+    if seen.ran_red { r.red = true }
+    for e in ev {
+        if e.kind == contract.EVT_IMPACT && e.power > 200.0 && (e.id == seen.player.id || e.other == seen.player.id) { r.blow = true }
+        if e.kind != contract.EVT_IMPACT || e.power < 600.0 || e.other == NONE { continue }
+        // Of two loose cars that meet, neither is the player.
+        if e.id != seen.player.id && e.other != seen.player.id { continue }
+        // Only what the player drives into counts, by the speed before the blow: whoever is hit has done nothing.
+        if !blamed(r.shaken, p, e.pos) { continue }
+        let who = if e.id == seen.player.id { e.other } else { e.id }
+        if who >= POLICE_ID && who < RIVAL_ID { r.hit_police = true } else { r.hit_car = true }
+    }
+    r.feel(seen, v)
+    if r.tick % 12 == 0 { r.watch(w, seen, p, v, mut out) }
+    let wanted = r.pursuit.wanted()
+    let count: u8 = if wanted { r.pursuit.units } else { 2 }
+    r.police.gather(r.rivals, seen.player)
+    r.police.drive(w, r.pursuit, count, p, speed, r.tick)
+    if r.tick % 12 == 6 { r.reward(seen, mut out) }
+    r.missions_tick(w, seen, p, speed, mut out)
+    r.save.metres += (speed * TICK).to_f64()
+    if r.tick % 120 == 0 { r.save.played_s += 1 }
+    r.since_save += 1
+    if r.since_save >= AUTOSAVE && r.run.phase is .Free && !r.chased() { r.keep(seen, mut out) }
+}
+
+/// Near misses and drifts, ten times a second. Not on the start line and not once a mission is over.
+priv fn Rules.reward(mut r: Rules, seen: RulesInput, mut out: Vec<RulesCmd>) {
+    let blow = r.blow
+    r.blow = false
+    if !(r.run.phase is .Free | .Run) || r.pursuit.phase is .Busted {
+        r.flair = Flair {}
+        return
+    }
+    let p = seen.player
+    let me = Body { pos: p.pose.pos, dir: level(p.pose.rot.mul_vec3(math.Vec3.NEG_Z)), vel: p.vel, half_len: 2.0, half_width: 0.85, id: PREY }
+    let (f, c) = flair_step(r.flair, me, seen.slip, blow, r.police.around)
+    r.flair = f
+    // A passenger or a cello has no taste for it.
+    if c.kind == 0 || r.run.phase is .Run && (r.play.terms.gentle || r.play.terms.lawful) { return }
+    r.save.money = std.num.min(r.save.money + c.euro, 9_999_999)
+    out.push(.Flair { kind: c.kind, size: c.size, euro: c.euro })
+}
+
+/// Whether a car at `p` that went at `vel` drove into what it touched at `at`.
+fn blamed(vel: math.Vec3, p: math.Vec3, at: math.Vec3) -> bool {
+    let to = level(at.sub(p))
+    vel.x * to.x + vel.z * to.z > 3.0
+}
+
+/// Remember where the player is and ask for a save.
+pub fn Rules.keep(mut r: Rules, seen: RulesInput, mut out: Vec<RulesCmd>) {
+    r.since_save = 0
+    r.save.x = seen.player.pose.pos.x
+    r.save.z = seen.player.pose.pos.z
+    let d = seen.player.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+    r.save.heading = degrees(d.x, d.z)
+    r.save.day = seen.time.day_of_year
+    r.save.minute = seen.time.minute
+    out.push(.SaveNow)
+}
+
+priv fn degrees(x: f32, z: f32) -> f32 { std.f32.atan2(x, -z) * 57.29578 }
+
+/// Acceleration felt in the car, smoothed over a tenth of a second.
+priv fn Rules.feel(mut r: Rules, seen: RulesInput, v: math.Vec3) {
+    let ax = (v.x - r.shaken.x) * 120.0
+    let az = (v.z - r.shaken.z) * 120.0
+    r.shaken = v
+    if ax.abs() + az.abs() > 400.0 { return }
+    r.pushed.x += (ax - r.pushed.x) * 0.08
+    r.pushed.y += (az - r.pushed.y) * 0.08
+    if !(r.run.phase is .Run) || !r.play.terms.gentle { return }
+    let g = (r.pushed.x * r.pushed.x + r.pushed.y * r.pushed.y).sqrt() / 9.81
+    if g > 0.45 { r.rough = std.f32.min(r.rough + (std.f32.min(g, 1.5) - 0.45) * TICK * 1.2, 1.0) }
+}
+
+/// Ten times a second: who sees the player, what he did wrong, and what the police make of it.
+priv fn Rules.watch(mut r: Rules, w: world.World, seen: RulesInput, p: math.Vec3, v: math.Vec3, mut out: Vec<RulesCmd>) {
+    let speed = v.length()
+    let look = r.police.look(w, p, v, r.pursuit.wanted())
+    // Whoever is rammed has seen it.
+    if r.hit_police && look.nearest < 15.0 { look.seen = true }
+    r.seen = look.seen
+    let facing = seen.player.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+    let does = Conduct { ran_red: r.red, hit_car: r.hit_car, hit_police: r.hit_police }
+    r.red = false
+    r.hit_car = false
+    r.hit_police = false
+    let zone = r.in_zone
+    if world.lane_near(w, p, if speed > 1.0 { v } else { facing }) is .Some(q) {
+        let near = (q.pos.x - p.x) * (q.pos.x - p.x) + (q.pos.z - p.z) * (q.pos.z - p.z) < 16.0
+        let l = w.map.lanes[q.lane.to_u64()]
+        if near {
+            // Turning lanes lie across each other, so they say nothing about where one may drive.
+            let link = l.flags & world.LANE_LINK != 0
+            if !link { r.limit = l.speed }
+            does.over = speed - r.limit
+            does.closed = !link && l.flags & world.LANE_CLOSED != 0 && speed > 1.5 && !(r.play.open_streets && r.run.phase is .Run)
+            zone = l.flags & world.LANE_ZTL != 0
+        } else {
+            // No lane this way: maybe one against it.
+            if speed > 3.0 { if world.lane_near(w, p, v.scale(-1.0)) is .Some(o) { does.wrong_way = flat(o.pos, p) < 1.5 } }
+        }
+    }
+    r.does = does
+    let strict = r.run.phase is .Run && r.play.terms.no_cameras
+    if zone && !r.in_zone && (strict || cameras_on(seen.time)) {
+        r.pay_fine(CAMERA_FINE, true, mut out)
+        if strict { r.lose(LOST_CAMERA, mut out) }
+    }
+    r.in_zone = zone
+    if r.run.phase is .Run {
+        // Ten km/h too fast is forgiven for as long as it takes to slow down.
+        r.fast = if does.over > 2.8 { r.fast + 0.1 } else { 0.0 }
+        if r.play.terms.lawful && (does.ran_red || r.fast > 1.5 || does.wrong_way || does.closed || does.hit_car || does.hit_police) { r.lose(LOST_OFFENCE, mut out) }
+        if r.play.terms.hidden_s > 0.0 {
+            // A patrol far down the street takes the car for any other.
+            r.hidden = if look.seen && look.nearest < 40.0 { r.hidden + 0.1 } else { std.f32.max(r.hidden - 0.05, 0.0) }
+            if r.hidden >= r.play.terms.hidden_s { r.lose(LOST_SEEN, mut out) }
+        }
+    }
+    let before = r.pursuit
+    let points = r.offences.count(does, look.seen)
+    r.pursuit = pursuit_step(r.pursuit, r.tuning, PursuitAct { points, seen: look.seen, boxed: look.boxed })
+    if r.pursuit.phase is .Busted && !(before.phase is .Busted) {
+        r.save.busts += 1
+        r.pay_fine(BUST_FINE * r.pursuit.booked.to_u32(), false, mut out)
+        r.lose(LOST_BUSTED, mut out)
+    }
+    if before.phase is .Search && r.pursuit.phase is .Clear { r.save.escapes += 1 }
+    if before.phase is .Busted && r.pursuit.phase is .Clear {
+        // Drive on from the nearest lane, facing the right way.
+        if world.lane_near(w, p, facing) is .Some(q) { out.push(.Teleport { x: q.pos.x, z: q.pos.z, heading: degrees(q.dir.x, q.dir.z) }) }
+    }
+}
+
+priv fn Rules.pay_fine(mut r: Rules, euro: u32, camera: bool, mut out: Vec<RulesCmd>) {
+    let paid = std.num.min(euro, r.save.money)
+    r.save.money -= paid
+    out.push(.Fine { euro: paid, camera })
+}
+
+priv fn Rules.lose(mut r: Rules, why: u8, mut out: Vec<RulesCmd>) {
+    if r.act(.Break) { r.lost(why, mut out) }
+}
+
+priv fn Rules.lost(mut r: Rules, why: u8, mut out: Vec<RulesCmd>) {
+    r.tail_on = false
+    out.push(.Lost { mission: r.run.mission, why })
+}
+
+// ---- missions -----------------------------------------------------------------------------------
+
+/// Carry out one `DO_*` command without letting time pass, for menus. `step` does the same for commands in its input.
+pub fn Rules.obey(mut r: Rules, w: world.World, p: math.Vec3, what: i32, b: i32, c: i32, mut out: Vec<RulesCmd>) { r.command(w, p, what, b, c, mut out) }
+
+priv fn Rules.command(mut r: Rules, w: world.World, p: math.Vec3, what: i32, b: i32, c: i32, mut out: Vec<RulesCmd>) {
+    let done = match what {
+        DO_START => b > 0 && b <= LAST.to_i32() && r.begin(w, b.to_u8(), p, mut out)
+        DO_PAUSE => r.act(.Pause)
+        DO_RESUME => r.act(.Resume)
+        DO_RETRY => if r.act(.Retry) {
+            r.reset(w, 0, mut out)
+            true
+        } else { false }
+        DO_RETRY_MARK => if r.act(.RetryMark) {
+            r.reset(w, r.run.step, mut out)
+            true
+        } else { false }
+        DO_QUIT => if r.act(.Quit) {
+            r.leave(mut out)
+            true
+        } else { false }
+        DO_BUY => r.buy(b, c, mut out)
+        DO_PAINT => r.paint(b, c, mut out)
+        DO_DRIVE => if r.drive_car(b, mut out) {
+            out.push(.SaveNow)
+            true
+        } else { false }
+        DO_REPAIR => r.repair(mut out)
+        DO_TOW => {
+            let paid = std.num.min(REPAIR_PRICE, r.save.money)
+            r.save.money -= paid
+            out.push(.Repair)
+            out.push(.Towed(paid))
+            true
+        }
+        DO_MONEY => {
+            r.save.money = std.num.clamp(b, 0, 9_999_999).to_u32()
+            true
+        }
+        _ => false
+    }
+    if !done { out.push(.Refused(what)) }
+}
+
+priv fn Rules.begin(mut r: Rules, w: world.World, id: u8, p: math.Vec3, mut out: Vec<RulesCmd>) -> bool {
+    if !(r.run.phase is .Free) || r.chased() || !r.is_open(id) { return false }
+    if find(r.story, id) is .Some(i) { load_mission(mut r.play, r.story[i]) } else { r.make_up(w, id, p) }
+    if !r.act(.Start(id)) { return false }
+    r.reset(w, 0, mut out)
+    true
+}
+
+/// Take over the data of `m` without giving up the list already allocated.
+priv fn load_mission(mut p: Mission, m: Mission) {
+    let list = std.mem.take(mut p.objectives)
+    list.clear()
+    for o in m.objectives { list.push(o) }
+    p = Mission {
+        id: m.id, start: m.start, face: m.face, objectives: list, terms: m.terms, limit_s: m.limit_s, author_s: m.author_s, pay: m.pay
+        minute: m.minute, sky: m.sky, car: m.car, rivals: m.rivals, tailed: m.tailed, open_streets: m.open_streets, tram_line: m.tram_line, traffic: m.traffic
+    }
+}
+
+/// A taxi fare or a parcel between two of the `PLACES`. Time and pay follow the length of the way.
+priv fn Rules.make_up(mut r: Rules, w: world.World, id: u8, p: math.Vec3) {
+    let from = r.rng.below(PLACES.len())
+    if from == r.last_place { from = (from + 1) % PLACES.len() }
+    let to = (from + 1 + r.rng.below(PLACES.len() - 1)) % PLACES.len()
+    r.last_place = to
+    let a = PLACES[from]
+    let b = PLACES[to]
+    let metres = way_length(w, mut r.police, a, b)
+    let list = std.mem.take(mut r.play.objectives)
+    list.clear()
+    list.push(Objective { mark: true, ..stop(a.x, a.y, 0) })
+    list.push(stop(b.x, b.y, 0))
+    // The clock runs from here on, so the way to the pickup counts too.
+    let there = way_length(w, mut r.police, math.Vec2 { x: p.x, y: p.z }, a)
+    let author = 20 + ((metres + there) / 11.0).to_u16()
+    r.play = Mission {
+        id, start: math.Vec2 {}, objectives: list, terms: if id == TAXI { Terms { gentle: true } } else { Terms { damage: 0.1 } }
+        limit_s: 90 + author * 2, author_s: author, pay: 20 + (metres * 0.05).to_u32()
+    }
+}
+
+/// Length of the quickest way between two places, or the straight line if there is none.
+pub fn way_length(w: world.World, mut k: Police, a: math.Vec2, b: math.Vec2) -> f32 {
+    let p = math.Vec3 { x: a.x, y: 0.0, z: a.y }
+    let q = math.Vec3 { x: b.x, y: 0.0, z: b.y }
+    let straight = flat(p, q)
+    let .Some(from) = world.lane_near(w, p, math.Vec3 {}) else { return straight }
+    let .Some(to) = world.lane_near(w, q, math.Vec3 {}) else { return straight }
+    world.route_with(w, mut k.router, from.lane, to.lane, mut k.scratch)
+    let sum: f32 = 0.0
+    for l in k.scratch { sum += w.map.lanes[l.to_u64()].len }
+    std.f32.max(sum, straight)
+}
+
+/// Set the scene for objective `step`: at the start, or where the one before it was met.
+priv fn Rules.reset(mut r: Rules, w: world.World, step: u8, mut out: Vec<RulesCmd>) {
+    r.rough = 0.0
+    r.flair = Flair {}
+    r.hidden = 0.0
+    r.fast = 0.0
+    r.halt = 0
+    r.pursuit = Pursuit {}
+    r.offences = Offences {}
+    r.police.restart(r.play.id.to_u64() * 16 + step.to_u64() + 0x700)
+    r.tail_on = false
+    r.in_zone = true
+    // A side activity begins where the player is.
+    if r.play.id <= STORY || r.play.id >= TRIAL {
+        let to = r.play.start
+        let face = math.Vec3 { x: r.play.face.x, y: 0.0, z: r.play.face.y }
+        if step > 0 {
+            let o = r.play.objectives[step.to_u64() - 1]
+            if o.x != 0.0 || o.z != 0.0 {
+                to = math.Vec2 { x: o.x, y: o.z }
+                face = math.Vec3 {}
+            }
+        }
+        if world.lane_near(w, math.Vec3 { x: to.x, y: 0.0, z: to.y }, face) is .Some(q) {
+            out.push(.Teleport { x: q.pos.x, z: q.pos.z, heading: degrees(q.dir.x, q.dir.z) })
+            r.line_up(w, q)
+        }
+        out.push(.Repair)
+        out.push(.Density(r.play.traffic))
+        if r.play.car >= 0 { out.push(.SetCar { model: r.play.car.to_u16(), paint: 0 }) }
+        if r.play.minute >= 0 {
+            out.push(.SetMinute(r.play.minute.to_u16()))
+            out.push(.SetSky(r.play.sky))
+        }
+    }
+}
+
+/// Rivals stand behind the player, each with a way through the remaining objectives.
+priv fn Rules.line_up(mut r: Rules, w: world.World, q: world.LanePos) {
+    for i in 0..r.rivals.len() {
+        r.rivals[i].on = false
+        if i >= r.play.rivals.to_u64() { continue }
+        let lane = q.lane
+        let s = q.s
+        if w.map.lanes[lane.to_u64()].left != NONE && i % 2 == 0 { lane = w.map.lanes[lane.to_u64()].left }
+        r.rivals[i].place(w, lane, std.f32.max(s - 7.0 * (i + 1).to_f32(), 0.5))
+        r.rivals[i].way.clear()
+        let from = lane
+        for o in r.play.objectives {
+            let .Some(to) = world.lane_near(w, math.Vec3 { x: o.x, y: 0.0, z: o.z }, math.Vec3 {}) else { continue }
+            world.route_with(w, mut r.police.router, from, to.lane, mut r.police.scratch)
+            for k in 0..r.police.scratch.len() { if k > 0 || r.rivals[i].way.is_empty() { r.rivals[i].way.push(r.police.scratch[k]) } }
+            from = to.lane
+        }
+        r.rivals[i].at = 0
+        r.rivals[i].s = std.f32.max(s - 7.0 * (i + 1).to_f32(), 0.5)
+    }
+}
+
+/// Back to free roam: the player's own car and the usual traffic.
+priv fn Rules.leave(mut r: Rules, mut out: Vec<RulesCmd>) {
+    for i in 0..r.rivals.len() { r.rivals[i].on = false }
+    r.tail_on = false
+    if r.play.car >= 0 { out.push(.SetCar { model: r.save.car, paint: r.save.cars[r.save.car.to_u64()].paint }) }
+    out.push(.Density(1.0))
+    r.play.id = 0
+}
+
+priv fn Rules.missions_tick(mut r: Rules, w: world.World, seen: RulesInput, p: math.Vec3, speed: f32, mut out: Vec<RulesCmd>) {
+    if r.run.phase is .Free | .Won | .Failed { return }
+    let was = r.run.phase
+    r.act(.Tick)
+    if r.run.phase is .Failed {
+        r.lost(LOST_TIME, mut out)
+        return
+    }
+    if was is .Countdown {
+        if r.run.phase is .Run && r.play.tailed && r.run.step == 0 { r.start_tail(w, p) }
+        return
+    }
+    r.race(w)
+    let t = r.play.terms
+    if seen.wrecked || t.damage > 0.0 && seen.damage > t.damage {
+        r.lose(LOST_DAMAGE, mut out)
+        return
+    }
+    if r.rough >= 1.0 {
+        r.lose(LOST_ROUGH, mut out)
+        return
+    }
+    let o = r.play.objectives[r.run.step.to_u64()]
+    let inside = (p.x - o.x) * (p.x - o.x) + (p.z - o.z) * (p.z - o.z) < o.r * o.r
+    let tram_gap = if seen.has_tram { flat(seen.tram, p) } else { 1.0e9 }
+    r.halt = if speed < 0.6 && (inside || o.goal is .Lose) { r.halt + 1 } else { 0 }
+    let met = match o.goal {
+        .Pass => inside
+        .Stop => r.halt >= 120
+        .CatchTram => tram_gap < o.r
+        .BeatTram => {
+            let here = math.Vec3 { x: o.x, y: 0.0, z: o.z }
+            if seen.has_tram && !inside && flat(seen.tram, here) < 10.0 {
+                r.lose(LOST_TRAM, mut out)
+                return
+            }
+            r.halt >= 120
+        }
+        .Race => {
+            for d in r.rivals { if d.on && (d.pos.x - o.x) * (d.pos.x - o.x) + (d.pos.z - o.z) * (d.pos.z - o.z) < o.r * o.r {
+                r.lose(LOST_RIVAL, mut out)
+                return
+            } }
+            inside
+        }
+        .Lose => {
+            if !r.chase_tail(w, p, speed) {
+                if r.halt > 960 && flat(r.rivals[3].pos, p) < 12.0 {
+                    r.lose(LOST_BUSTED, mut out)
+                    return
+                }
+                false
+            } else { true }
+        }
+    }
+    if !met { return }
+    r.halt = 0
+    r.act(.Reach(o.mark))
+    if r.run.phase is .Won { r.win(seen, mut out) }
+}
+
+priv fn Rules.win(mut r: Rules, seen: RulesInput, mut out: Vec<RulesCmd>) {
+    let id = r.play.id
+    let m = medal(r.run.clock, r.play.author_s.to_u32() * 120)
+    let euro = r.play.pay + r.play.pay * m.to_u32() / 4
+    if r.play.terms.gentle { euro = euro - (euro.to_f32() * r.rough * 0.5).to_u32() }
+    if id <= STORY {
+        // A mission won before pays a fifth.
+        if (r.save.done >> (id - 1)) & 1 == 1 { euro /= 5 }
+        r.save.done = r.save.done | (1u32 << (id - 1))
+    }
+    if best_row(id) is .Some(k) {
+        let b = r.save.best[k]
+        if b.ticks == 0 || r.run.clock < b.ticks { r.save.best[k] = Best { ticks: r.run.clock, medal: std.num.max(m, b.medal) } }
+    }
+    if id == TAXI { r.save.fares += 1 }
+    if id == DELIVERY { r.save.deliveries += 1 }
+    if r.act(.Pay) { r.save.money = std.num.min(r.save.money + euro, 9_999_999) }
+    out.push(.Won { mission: id, medal: m, euro, ticks: r.run.clock })
+    r.keep(seen, mut out)
+}
+
+/// Row of `Save.best`: story missions 0 to 11, time trials after them.
+pub fn best_row(id: u8) -> Option<u64> {
+    if id >= 1 && id <= STORY { .Some(id.to_u64() - 1) } else if id >= TRIAL && id <= LAST { .Some(id.to_u64() - TRIAL.to_u64() + 12) } else { .None }
+}
+
+/// Rivals keep a little below what the bends allow, each at its own pace.
+priv fn Rules.race(mut r: Rules, w: world.World) {
+    for i in 0..r.play.rivals.to_u64() {
+        if !r.rivals[i].on { continue }
+        let top = 17.5 + 1.3 * i.to_f32()
+        let me = RIVAL_ID | i.to_u32()
+        let was = r.rivals[i].body(me)
+        if (r.tick + i.to_u32() * 3) % 12 == 1 { r.rivals[i].mind(w, r.police.around, me, true, top) }
+        r.rivals[i].follow(w, r.police.tops, top)
+        r.rivals[i].keep_out(r.police.around, me, was)
+    }
+}
+
+// The car that follows in mission 10 is `rivals[3]`; it is no police car and calls nobody.
+priv fn Rules.start_tail(mut r: Rules, w: world.World, p: math.Vec3) {
+    r.tail_on = true
+    r.hidden = 0.0
+    // First choice: in view and coming this way. Otherwise anywhere near.
+    for k in 0..144u32 {
+        let (sin, cos) = ((k % 24).to_f32() * 0.262).sin_cos()
+        let far = 45.0 + 15.0 * ((k / 24) % 3).to_f32()
+        let at = math.Vec3 { x: p.x + far * cos, y: p.y, z: p.z + far * sin }
+        if world.lane_near(w, at, math.Vec3 {}) is .Some(q) {
+            if flat(q.pos, p) < 35.0 || flat(q.pos, p) > 80.0 || w.map.lanes[q.lane.to_u64()].flags & world.LANE_CLOSED != 0 { continue }
+            if k < 72 && (q.dir.x * (p.x - q.pos.x) + q.dir.z * (p.z - q.pos.z) < 0.0 || !in_sight(w, q.pos, p)) { continue }
+            r.rivals[3].place(w, q.lane, q.s)
+            return
+        }
+    }
+}
+
+/// Drive the follower. True once it has lost the player for eight seconds.
+priv fn Rules.chase_tail(mut r: Rules, w: world.World, p: math.Vec3, speed: f32) -> bool {
+    if !r.rivals[3].on { return true }
+    let me = RIVAL_ID | 3
+    let was = r.rivals[3].body(me)
+    if r.tick % 12 == 2 { r.rivals[3].mind(w, r.police.around, me, true, 18.0) }
+    let lost = r.tail(w, p, speed)
+    r.rivals[3].keep_out(r.police.around, me, was)
+    lost
+}
+
+priv fn Rules.tail(mut r: Rules, w: world.World, p: math.Vec3, speed: f32) -> bool {
+    let here = r.rivals[3].pos
+    let far = flat(here, p)
+    if r.tick % 12 == 0 { r.hidden = if far < 90.0 && in_sight(w, here, p) { 0.0 } else { r.hidden + 0.1 } }
+    if r.hidden >= 8.0 {
+        r.rivals[3].on = false
+        r.tail_on = false
+        return true
+    }
+    // It keeps some twenty metres behind and never knows where the player went once out of sight.
+    if far < 40.0 && r.hidden == 0.0 {
+        r.rivals[3].steer(w, p, if far < 16.0 { std.f32.min(speed * 0.8, 12.0) } else { std.f32.min(speed + 2.0, 18.0) })
+        r.rivals[3].way.clear()
+        return false
+    }
+    if (r.tick % 90 == 0 && r.hidden < 2.0) || r.rivals[3].way.is_empty() {
+        if world.lane_near(w, p, math.Vec3 {}) is .Some(q) { r.rivals[3].go(w, mut r.police.router, mut r.police.scratch, q) }
+    }
+    r.rivals[3].follow(w, r.police.tops, 18.0)
+    false
+}
+
+// ---- money --------------------------------------------------------------------------------------
+
+/// Free roam only, and not while wanted.
+priv fn Rules.may_shop(r: Rules) -> bool { r.run.phase is .Free && !r.chased() }
+
+/// The first colour comes with the car.
+priv fn Rules.buy(mut r: Rules, car: i32, colour: i32, mut out: Vec<RulesCmd>) -> bool {
+    if !r.may_shop() || car < 1 || car > 3 || colour < 0 || colour > 31 { return false }
+    let k = car.to_u64()
+    if r.save.cars[k].owned || r.save.money < PRICES[k] { return false }
+    r.save.money -= PRICES[k]
+    r.save.cars[k].owned = true
+    r.save.cars[k].paint = colour.to_u16()
+    r.save.cars[k].paints = r.save.cars[k].paints | 1u32 << colour.to_u8()
+    r.drive_car(car, mut out)
+    out.push(.SaveNow)
+    true
+}
+
+priv fn Rules.paint(mut r: Rules, car: i32, colour: i32, mut out: Vec<RulesCmd>) -> bool {
+    if !r.may_shop() || car < 0 || car > 3 || colour < 0 || colour > 31 || !r.save.cars[car.to_u64()].owned { return false }
+    let k = car.to_u64()
+    let bit = 1u32 << colour.to_u8()
+    if r.save.cars[k].paints & bit == 0 {
+        if r.save.money < PAINT_PRICE { return false }
+        r.save.money -= PAINT_PRICE
+        r.save.cars[k].paints = r.save.cars[k].paints | bit
+    }
+    r.save.cars[k].paint = colour.to_u16()
+    if r.save.car.to_i32() == car { out.push(.SetCar { model: r.save.car, paint: r.save.cars[k].paint }) }
+    out.push(.SaveNow)
+    true
+}
+
+priv fn Rules.drive_car(mut r: Rules, car: i32, mut out: Vec<RulesCmd>) -> bool {
+    if !r.may_shop() || car < 0 || car > 3 || !r.save.cars[car.to_u64()].owned { return false }
+    r.save.car = car.to_u16()
+    out.push(.SetCar { model: r.save.car, paint: r.save.cars[car.to_u64()].paint })
+    true
+}
+
+priv fn Rules.repair(mut r: Rules, mut out: Vec<RulesCmd>) -> bool {
+    if !r.may_shop() || r.save.money < REPAIR_PRICE { return false }
+    r.save.money -= REPAIR_PRICE
+    out.push(.Repair)
+    out.push(.SaveNow)
+    true
+}
+
+// ---- views --------------------------------------------------------------------------------------
+
+/// `phase` is the `MissionPhase` in order; `timer_ms` counts down to the limit, or up without one.
+pub fn Rules.view(r: Rules) -> contract.RulesView {
+    let v = contract.RulesView { heat: r.pursuit.heat, seen: r.seen && r.pursuit.wanted(), money: r.save.money, mission: r.run.mission.to_u16() }
+    v.phase = match r.run.phase { .Free => 0, .Countdown => 1, .Run => 2, .Won => 3, .Failed => 4 }
+    if r.run.phase is .Free || r.play.objectives.is_empty() { return v }
+    let o = r.play.objectives[std.num.min(r.run.step.to_u64(), r.play.objectives.len() - 1)]
+    v.objective = text_objective(r.play.id, o.text)
+    v.has_target = o.x != 0.0 || o.z != 0.0
+    v.target = math.Vec3 { x: o.x, y: 0.0, z: o.z }
+    v.progress = if r.play.terms.gentle { r.rough } else { r.run.step.to_f32() / r.play.objectives.len().to_f32() }
+    let driven = if r.run.phase is .Countdown { r.run.mark_clock } else { r.run.clock }
+    let ticks = if r.play.limit_s > 0 { r.play.limit_s.to_u32() * 120 - std.num.min(driven, r.play.limit_s.to_u32() * 120) } else { driven }
+    v.timer_ms = (ticks.to_u64() * 1000 / 120).to_i32()
+    v
+}
+
+/// Police cars, rivals and the follower, for drawing, contacts and as obstacles for traffic.
+pub fn Rules.cars(r: Rules, mut out: Vec<contract.VehicleView>) {
+    r.police.views(r.pursuit.wanted(), mut out)
+    for i in 0..r.rivals.len() {
+        if r.rivals[i].on { out.push(r.rivals[i].view(RIVAL_ID | i.to_u32(), if i == 3 { 1 } else { (i % 3).to_u16() + 1 }, (i * 3 + 2).to_u16(), contract.LAMP_LOW)) }
+    }
+}

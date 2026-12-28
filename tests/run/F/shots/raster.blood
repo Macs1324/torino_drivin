@@ -1,0 +1,91 @@
+/// A CPU version of the interface shader: plain images, distance-field text and blurred glass.
+namespace shots
+
+pub struct Tex { pub w: u32, pub h: u32, pub ch: u32, pub data: Vec<u8> }
+
+pub fn Tex.at(t: Tex, x: u32, y: u32, c: u32) -> f32 { t.data[((y * t.w + x) * t.ch + c).to_u64()].to_f32() / 255.0 }
+
+/// Bilinear, clamped at the edge.
+pub fn Tex.sample(t: Tex, u: f32, v: f32, c: u32) -> f32 {
+    let x = (u * t.w.to_f32() - 0.5).clamp(0.0, (t.w - 1).to_f32())
+    let y = (v * t.h.to_f32() - 0.5).clamp(0.0, (t.h - 1).to_f32())
+    let x0 = x.to_u32()
+    let y0 = y.to_u32()
+    let x1 = std.num.min(x0 + 1, t.w - 1)
+    let y1 = std.num.min(y0 + 1, t.h - 1)
+    let fx = x - x0.to_f32()
+    let fy = y - y0.to_f32()
+    let a = t.at(x0, y0, c) * (1.0 - fx) + t.at(x1, y0, c) * fx
+    let b = t.at(x0, y1, c) * (1.0 - fx) + t.at(x1, y1, c) * fx
+    a + (b - a) * fy
+}
+
+/// `dst` is RGB8. Vertex colours are straight alpha. Blending is in display space.
+pub fn raster(mut dst: Tex, list: contract.UiList, tex: Vec<Tex>, blur: Tex) {
+    for r in list.runs {
+        let i = r.first
+        while i + 2 < r.first + r.count {
+            let v = [list.vertices[i.to_u64()], list.vertices[i.to_u64() + 1], list.vertices[i.to_u64() + 2]]
+            triangle(mut dst, v, r, tex, blur)
+            i += 3
+        }
+    }
+}
+
+priv fn side(a: contract.UiVertex, b: contract.UiVertex, x: f32, y: f32) -> f32 { (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) }
+
+/// Points exactly on an edge belong to one of the two triangles that share it.
+priv fn owns(a: contract.UiVertex, b: contract.UiVertex) -> bool { b.y < a.y || b.y == a.y && b.x > a.x }
+
+priv fn triangle(mut dst: Tex, q: [contract.UiVertex; 3], r: contract.UiRun, tex: Vec<Tex>, blur: Tex) {
+    let v = q
+    let area = side(v[0], v[1], v[2].x, v[2].y)
+    if area == 0.0 || !area.is_finite() { return }
+    if area < 0.0 {
+        v = [q[0], q[2], q[1]]
+        area = -area
+    }
+    let lo_x = std.f32.max(std.f32.min(v[0].x, std.f32.min(v[1].x, v[2].x)).floor(), std.f32.max(r.clip_x.to_f32(), 0.0)).to_i32()
+    let lo_y = std.f32.max(std.f32.min(v[0].y, std.f32.min(v[1].y, v[2].y)).floor(), std.f32.max(r.clip_y.to_f32(), 0.0)).to_i32()
+    let hi_x = std.f32.min(std.f32.max(v[0].x, std.f32.max(v[1].x, v[2].x)).ceil(), std.f32.min((r.clip_x + r.clip_w).to_f32(), dst.w.to_f32())).to_i32()
+    let hi_y = std.f32.min(std.f32.max(v[0].y, std.f32.max(v[1].y, v[2].y)).ceil(), std.f32.min((r.clip_y + r.clip_h).to_f32(), dst.h.to_f32())).to_i32()
+    let image = v[0].image.to_u64()
+    // How many pixels one texel covers, which the shader reads from derivatives.
+    let range: f32 = 1.0
+    if r.mode == contract.UI_SDF {
+        let t = tex[image]
+        let au = (v[1].u - v[0].u) * t.w.to_f32()
+        let av = (v[1].v - v[0].v) * t.h.to_f32()
+        let bu = (v[2].u - v[0].u) * t.w.to_f32()
+        let bv = (v[2].v - v[0].v) * t.h.to_f32()
+        range = std.f32.max(8.0 * (area / std.f32.max((au * bv - av * bu).abs(), 0.0001)).sqrt(), 1.0)
+    }
+    let edge = [owns(v[1], v[2]), owns(v[2], v[0]), owns(v[0], v[1])]
+    for y in lo_y..hi_y {
+        for x in lo_x..hi_x {
+            let cx = x.to_f32() + 0.5
+            let cy = y.to_f32() + 0.5
+            let w = [side(v[1], v[2], cx, cy), side(v[2], v[0], cx, cy), side(v[0], v[1], cx, cy)]
+            if w[0] < 0.0 || w[1] < 0.0 || w[2] < 0.0 { continue }
+            if w[0] == 0.0 && !edge[0] || w[1] == 0.0 && !edge[1] || w[2] == 0.0 && !edge[2] { continue }
+            let k = [w[0] / area, w[1] / area, w[2] / area]
+            let u = v[0].u * k[0] + v[1].u * k[1] + v[2].u * k[2]
+            let t = v[0].v * k[0] + v[1].v * k[1] + v[2].v * k[2]
+            let c: [f32; 4] = [0.0; 4]
+            for j in 0..4u32 { for n in 0..3u64 { c[j.to_u64()] += ((v[n].rgba >> (j * 8)) & 255).to_f32() / 255.0 * k[n] } }
+            let at = ((y.to_u32() * dst.w + x.to_u32()) * 3).to_u64()
+            let a = c[3]
+            if r.mode == contract.UI_BLUR {
+                let sx = cx / dst.w.to_f32()
+                let sy = cy / dst.h.to_f32()
+                for j in 0..3u32 { c[j.to_u64()] = blur.sample(sx, sy, j) * (1.0 - a) + c[j.to_u64()] * a }
+                a = u
+            } else {
+                if r.mode == contract.UI_SDF { a = a * ((tex[image].sample(u, t, 0) - 0.501_96) * range + 0.5).clamp(0.0, 1.0) } else {
+                    if image != 0 { for j in 0..3u32 { c[j.to_u64()] = c[j.to_u64()] * tex[image].sample(u, t, j) } }
+                }
+            }
+            for j in 0..3u64 { dst.data[at + j] = ((dst.data[at + j].to_f32() / 255.0 * (1.0 - a) + c[j] * a) * 255.0 + 0.5).to_u8() }
+        }
+    }
+}

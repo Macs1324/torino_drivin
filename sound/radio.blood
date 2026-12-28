@@ -1,0 +1,344 @@
+/// Radio stations, mission music and the synthesised station.
+namespace sound
+
+pub const STATION_OFF: u8 = 0
+/// Lounge and film.
+pub const STATION_VALENTINO: u8 = 1
+/// Funk and rock.
+pub const STATION_OFFICINA: u8 = 2
+/// Electronic.
+pub const STATION_MURAZZI: u8 = 3
+/// Synthesised, never repeats exactly.
+pub const STATION_SINTESI: u8 = 4
+pub const STATION_MENU: u8 = 5
+/// Synthesised mission score: `MusicCue.intensity` adds pulse, tension and lead on bar lines.
+pub const STATION_SCORE: u8 = 6
+/// Recorded chase music.
+pub const STATION_CHASE: u8 = 7
+/// Three stars and more.
+pub const STATION_PURSUIT: u8 = 8
+pub const STATION_RESULTS: u8 = 9
+pub const STATIONS: u8 = 10
+
+/// A looped theme never ends, so what follows it plays only when the theme is missing.
+priv const LISTS: [[u32; 8]; 10] = [
+    [0; 8],
+    [CLIP_SOFT_GROOVE, CLIP_VENICE, CLIP_CHILL_URBAN, CLIP_TARANTELLA, CLIP_CHILL_NIGHT, CLIP_VALENTINO_1, CLIP_VALENTINO_1 + 1, CLIP_VALENTINO_1 + 2],
+    [CLIP_OFFICINA_1, CLIP_FUNK, CLIP_OFFICINA_1 + 1, CLIP_ACTION, CLIP_OFFICINA_1 + 2, CLIP_RUN, 0, 0],
+    [CLIP_NIGHTSHIFT, CLIP_EIGHTIES, CLIP_DISCOED, CLIP_DRUM_BASS, CLIP_MURAZZI_1, CLIP_MURAZZI_1 + 1, 0, 0],
+    [0; 8],
+    [CLIP_THEME_MENU, CLIP_MENU, 0, 0, 0, 0, 0, 0],
+    [0; 8],
+    [CLIP_THEME_CHASE, CLIP_CHASE, CLIP_RUN, CLIP_ACTION, CLIP_HEIST, 0, 0, 0],
+    [CLIP_THEME_PURSUIT, CLIP_HEIST, CLIP_CHASE, 0, 0, 0, 0, 0],
+    [CLIP_THEME_RESULTS, CLIP_MENU, 0, 0, 0, 0, 0, 0],
+]
+
+/// Names for the HUD. Empty for everything that is not a station.
+pub fn station_name(station: u8) -> str {
+    match station {
+        1 => "Valentino FM"
+        2 => "Officina 1899"
+        3 => "Radio Murazzi"
+        4 => "Radio Sintesi"
+        _ => ""
+    }
+}
+
+priv fn tracks(station: u8) -> u64 {
+    let n: u64 = 0
+    for id in LISTS[station.to_u64()] { if id != 0 { n += 1 } }
+    n
+}
+
+/// What the host says over the start of a song: the hour and the weather first, then the other lines in turn.
+priv fn host_line(station: u8, turn: u64, minute: f32, w: contract.Weather, english: bool) -> u32 {
+    let night = minute >= 1320.0 || minute < 300.0
+    let own = turn % 2 == 0
+    let k: u64 = match station {
+        STATION_VALENTINO => if own && w.rain > 0.1 { 2 } else if own && minute >= 390.0 && minute < 660.0 { 1 } else if own && minute >= 1080.0 { 3 } else if turn % 4 == 1 { 0 } else { 4 }
+        STATION_OFFICINA => if own && night { 4 } else { turn % 4 }
+        _ => if own && w.fog > 0.3 { 2 } else if own && minute < 240.0 { 1 } else if own && minute < 390.0 { 4 } else if turn % 4 == 1 { 0 } else { 3 }
+    }
+    let first = if station == STATION_VALENTINO { SAY_VALENTINO } else if station == STATION_OFFICINA { SAY_OFFICINA } else { SAY_MURAZZI }
+    first + k.to_u32() + (if english { 5 } else { 0 })
+}
+
+pub struct Radio {
+    station: u8
+    cue: u16
+    track: u64
+    now: Voice
+    old: Voice
+    noise: Voice
+    host: Voice
+    turn: u64
+    static_s: f32
+    clock: f32
+    score: Score
+    score_gain: Ramp
+}
+
+pub fn Radio.new() -> Radio {
+    Radio { station: 0, cue: 0, track: 0, now: Voice {}, old: Voice {}, noise: Voice {}, host: Voice {}, turn: 0, static_s: 0.0, clock: 37.0, score: Score.new(), score_gain: Ramp {} }
+}
+
+pub fn Radio.control(mut r: Radio, bank: Bank, cue: contract.MusicCue, minute: f32, w: contract.Weather) {
+    r.clock += BLOCK_S
+    if r.clock > 36000.0 { r.clock = 0.0 }
+    let station = if cue.station < STATIONS { cue.station } else { STATION_OFF }
+    let n = tracks(station)
+    if station != r.station || (cue.track != r.cue && n > 0) {
+        let dial = r.station != STATION_OFF && station != STATION_OFF && r.station <= STATION_SINTESI && station <= STATION_SINTESI && station != r.station
+        r.old = r.now
+        r.now = Voice {}
+        r.host = Voice {}
+        r.static_s = if dial { 0.45 } else { 0.0 }
+        if dial && !r.noise.playing() { r.noise.start(bank, CLIP_TUNING, r.clock.fract() * 6.0) }
+        r.station = station
+        r.cue = cue.track
+        if n > 0 {
+            // A station is on air all the time: tuning in lands somewhere inside a song.
+            let on_air = station <= STATION_SINTESI && cue.track == 0
+            r.track = if cue.track > 0 { (cue.track.to_u64() - 1) % n } else if on_air { (r.clock / 150.0).to_u64() % n } else { 0 }
+            r.begin(bank, if on_air { std.f32.rem_euclid(r.clock * 7.0, 90.0) } else { 0.0 })
+        }
+        if station == STATION_SCORE || station == STATION_SINTESI { r.score.restart() }
+    }
+    if n > 0 && !r.now.playing() && r.static_s <= 0.0 {
+        r.track = (r.track + 1) % n
+        r.begin(bank, 0.0)
+        if station == STATION_VALENTINO || station == STATION_OFFICINA || station == STATION_MURAZZI {
+            r.host.start(bank, host_line(station, r.turn, minute, w, cue.english), 0.0)
+            r.turn += 1
+        }
+    }
+    r.static_s -= BLOCK_S
+    let talk: f32 = if r.static_s > 0.0 { 1.0 } else { 0.0 }
+    let v = r.now.gain.v
+    r.now.gain.to(v + ((1.0 - talk) * r.now.clip.gain * (if r.host.playing() { 0.447 } else { 1.0 }) - v) * 0.06)
+    r.host.gain.to(r.host.clip.gain)
+    r.old.gain.to(r.old.gain.v * 0.93)
+    if r.old.gain.v < 0.0002 { r.old.id = 0 }
+    r.noise.gain.to(r.noise.gain.v + (talk * 0.5 * r.noise.clip.gain - r.noise.gain.v) * 0.2)
+    if talk == 0.0 && r.noise.gain.v < 0.0002 { r.noise.id = 0 }
+    let synth = r.station == STATION_SCORE || r.station == STATION_SINTESI
+    r.score.follows = r.station == STATION_SCORE
+    r.score.intensity = unit(cue.intensity)
+    r.score_gain.to(r.score_gain.v + ((if synth { 1.0 - talk } else { 0.0 }) - r.score_gain.v) * 0.05)
+}
+
+priv fn Radio.begin(mut r: Radio, bank: Bank, at: f32) {
+    let id = LISTS[r.station.to_u64()][r.track]
+    let c = bank.clip(id)
+    r.now.start(bank, id, if at * RATE < c.frames.to_f32() * 0.7 { at } else { 0.0 })
+}
+
+pub fn Radio.block(mut r: Radio, bank: Bank, mut out: Bus) {
+    r.old.play(bank, 1.0, mut out.l, mut out.r)
+    r.now.play(bank, 1.0, mut out.l, mut out.r)
+    r.host.play(bank, 1.0, mut out.l, mut out.r)
+    if r.noise.playing() {
+        // The recorded dial noise is mono: it lands left and right alike.
+        r.noise.play(bank, 1.0, mut out.l, mut out.r)
+    }
+    if r.score_gain.v > 0.0003 || r.score_gain.d > 0.0 { r.score.block(mut out, mut r.score_gain) }
+}
+
+priv const STEPS_BAR: u64 = 16
+/// D minor, B flat, F, C: root as semitones over D1, then the three pad notes over D3.
+priv const CHORDS: [[f32; 4]; 4] = [[12.0, 0.0, 3.0, 7.0], [8.0, -4.0, 0.0, 3.0], [15.0, 3.0, 7.0, 10.0], [10.0, -2.0, 2.0, 5.0]]
+priv const BASS_LINE: [f32; 16] = [1.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.8, 0.0, 0.9, 0.0, 0.0, 0.6, 0.0, 0.7, 0.0, 0.5]
+priv const LEAD: [f32; 16] = [0.0, 99.0, 99.0, 3.0, 99.0, 99.0, 5.0, 99.0, 7.0, 99.0, 99.0, 99.0, 5.0, 99.0, 3.0, 99.0]
+
+priv fn note(semitones: f32) -> f32 { 146.832 * audio.fast_exp2(semitones / 12.0) }
+
+/// A four-chord electronic piece in D minor at 108 beats per minute, in four stems.
+pub struct Score {
+    follows: bool
+    intensity: f32
+    at: u64
+    step: u64
+    bar: u64
+    rng: Rng
+    stems: [f32; 4]
+    want: [f32; 4]
+    saw: [f32; 6]
+    pad_l: Svf
+    pad_r: Svf
+    bass: f32
+    bass_env: f32
+    bass_amp: Lp
+    bass_hz: f32
+    bass_lp: Svf
+    kick: f32
+    kick_env: f32
+    clap_env: f32
+    clap_bp: Svf
+    hat_env: f32
+    hat_hp: Svf
+    arp: f32
+    arp_env: f32
+    arp_amp: Lp
+    arp_hz: f32
+    arp_side: f32
+    lead: f32
+    lead_env: f32
+    lead_amp: Lp
+    lead_hz: f32
+    vib: f32
+    echo: Vec<f32>
+    head: u64
+}
+
+pub fn Score.new() -> Score {
+    Score {
+        follows: true, intensity: 0.0, at: 0, step: 0, bar: 0, rng: seeded(1899), stems: [0.0; 4], want: [1.0, 0.0, 0.0, 0.0], saw: [0.0, 0.2, 0.4, 0.6, 0.8, 0.9]
+        pad_l: svf(700.0, 0.8), pad_r: svf(760.0, 0.8), bass: 0.0, bass_env: 0.0, bass_amp: Lp { a: 0.006 }, bass_hz: 73.4, bass_lp: svf(400.0, 1.6), kick: 0.0, kick_env: 0.0, clap_env: 0.0
+        clap_bp: svf(1700.0, 0.9), hat_env: 0.0, hat_hp: svf(7800.0, 0.7), arp: 0.0, arp_env: 0.0, arp_amp: Lp { a: 0.02 }, arp_hz: 440.0, arp_side: 0.3, lead: 0.0, lead_env: 0.0, lead_amp: Lp { a: 0.004 }, lead_hz: 587.0
+        vib: 0.0, echo: zeros(32768), head: 0
+    }
+}
+
+pub fn Score.restart(mut s: Score) {
+    s.at = 0
+    s.step = 0
+    s.bar = 0
+    s.stems = [1.0, 0.0, 0.0, 0.0]
+}
+
+/// Which stems play: by intensity in a mission, by position in the piece on the radio.
+pub fn Score.plan(s: Score) -> [f32; 4] {
+    if s.follows { return [1.0, if s.intensity > 0.2 { 1.0 } else { 0.0 }, if s.intensity > 0.45 { 1.0 } else { 0.0 }, if s.intensity > 0.7 { 1.0 } else { 0.0 }] }
+    let part = s.bar / 8 % 8
+    [1.0, if part == 0 || part == 5 { 0.0 } else { 1.0 }, if part >= 2 && part != 6 { 1.0 } else { 0.0 }, if part == 3 || part == 4 || part == 7 { 1.0 } else { 0.0 }]
+}
+
+priv fn Score.tick(mut s: Score) {
+    if s.step == 0 { s.want = s.plan() }
+    let chord = CHORDS[s.bar / 2 % 4]
+    let i = s.step
+    if i % 4 == 0 {
+        s.kick_env = 1.0
+        s.kick = 0.0
+    }
+    if i == 4 || i == 12 { s.clap_env = 1.0 }
+    s.hat_env = if i % 4 == 2 { 1.0 } else { 0.35 + 0.25 * s.rng.unit() }
+    if BASS_LINE[i] > 0.0 {
+        s.bass_env = BASS_LINE[i]
+        s.bass_hz = note(chord[0] - 24.0 + (if i == 13 { 12.0 } else { 0.0 }))
+    }
+    let order: [u64; 4] = [1, 3, 2, 3]
+    s.arp_hz = note(chord[order[(i + s.bar) % 4]] + (if i % 8 < 4 { 12.0 } else { 24.0 }))
+    s.arp_env = 0.6 + 0.4 * s.rng.unit()
+    s.arp_side = -s.arp_side
+    let l = LEAD[(i + s.bar * 3) % 16]
+    if l < 50.0 && s.bar % 4 < 3 {
+        s.lead_hz = note(l + 12.0)
+        s.lead_env = 1.0
+    }
+    s.step += 1
+    if s.step == STEPS_BAR {
+        s.step = 0
+        s.bar += 1
+    }
+}
+
+priv const STEP_LEN: u64 = 6667
+
+pub fn Score.block(mut s: Score, mut out: Bus, mut gain: Ramp) {
+    let chord = CHORDS[s.bar / 2 % 4]
+    let inc: [f32; 6] = [0.0; 6]
+    for k in 0..6u64 { inc[k] = note(chord[1 + k / 2]) * (if k & 1 == 0 { 0.9975 } else { 1.0027 }) / RATE }
+    s.vib = wrap(s.vib + 5.1 * BLOCK_S)
+    let open = 0.5 + 0.5 * sin1(audio.wrap01((s.bar % 16).to_f32() / 16.0))
+    s.pad_l.tune(480.0 + 700.0 * open, 0.9, RATE)
+    s.pad_r.tune(540.0 + 760.0 * open, 0.9, RATE)
+    s.bass_lp.tune(160.0 + 700.0 * s.bass_env * s.bass_env, 1.8, RATE)
+    let lead_inc = s.lead_hz * (1.0 + 0.006 * sin1(s.vib)) / RATE
+    for i in 0..BLOCK {
+        if s.at == 0 { s.tick() }
+        s.at = if s.at + 1 >= STEP_LEN { 0 } else { s.at + 1 }
+        // Stems cross-fade over about one beat.
+        for k in 0..4u64 { s.stems[k] += (s.want[k] - s.stems[k]) * 0.00012 }
+        let pl: f32 = 0.0
+        let pr: f32 = 0.0
+        for k in 0..6u64 {
+            s.saw[k] = wrap(s.saw[k] + inc[k])
+            let v = 2.0 * s.saw[k] - 1.0 - audio.poly_blep(s.saw[k], inc[k])
+            if k & 1 == 0 { pl += v } else { pr += v }
+        }
+        let dip = 1.0 - 0.55 * s.kick_env * s.stems[1]
+        let a = s.pad_l.low(pl) * 0.10 * dip
+        let b = s.pad_r.low(pr) * 0.10 * dip
+        let bi = s.bass_hz / RATE
+        s.bass = wrap(s.bass + bi)
+        let low = soft(1.6 * s.bass_lp.low(2.0 * s.bass - 1.0 - audio.poly_blep(s.bass, bi))) * 0.30 * s.bass_amp.step(std.f32.min(1.0, s.bass_env * 1.3)) * dip
+        s.bass_env *= 0.99985
+        s.kick = s.kick + (44.0 + 130.0 * s.kick_env * s.kick_env * s.kick_env) / RATE
+        let kick = sin1(audio.wrap01(s.kick)) * s.kick_env * 0.62
+        s.kick_env *= 0.99980
+        let n = s.rng.next()
+        let clap = s.clap_bp.band(n) * s.clap_env * 0.42
+        s.clap_env *= 0.99955
+        let hat = s.hat_hp.high(n) * s.hat_env * 0.085
+        s.hat_env *= 0.9985
+        let ai = s.arp_hz / RATE
+        s.arp = wrap(s.arp + ai)
+        let half = wrap(s.arp + 0.5)
+        let sq = 2.0 * (s.arp - half) - audio.poly_blep(s.arp, ai) + audio.poly_blep(half, ai)
+        let arp = sq * s.arp_amp.step(s.arp_env) * 0.075 * s.stems[2]
+        s.arp_env *= 0.99965
+        s.lead = wrap(s.lead + lead_inc)
+        let tone = sin1(s.lead) + 0.35 * sin1(audio.wrap01(2.0 * s.lead)) + 0.15 * sin1(audio.wrap01(3.0 * s.lead))
+        let lead = tone * s.lead_amp.step(s.lead_env) * 0.13 * s.stems[3]
+        s.lead_env *= 0.99994
+        let back = tap(s.echo.view_of(), s.head, 20001.0)
+        s.echo[s.head & 32767] = arp + 0.7 * lead + 0.42 * back
+        s.head += 1
+        let drums = (kick + clap + hat) * s.stems[1]
+        let g = gain.next()
+        let base = s.stems[0]
+        out.l[i] += (drums + low * base + a * base + arp * (0.7 + s.arp_side) + lead + 0.5 * back) * g
+        out.r[i] += (drums + low * base + b * base + arp * (0.7 - s.arp_side) + lead - 0.35 * back) * g
+    }
+}
+
+test "stems follow intensity and the radio piece moves on" {
+    let s = Score.new()
+    s.intensity = 0.5
+    assert s.plan()[1] == 1.0 && s.plan()[2] == 1.0 && s.plan()[3] == 0.0
+    s.follows = false
+    s.bar = 24
+    assert s.plan()[3] == 1.0
+    assert tracks(STATION_VALENTINO) == 8 && tracks(STATION_SINTESI) == 0 && station_name(3) == "Radio Murazzi"
+}
+
+test "the host speaks over the next song, and the song steps back" {
+    let w = BankWriter.new()
+    let x: Vec<i16> = Vec.filled(1200, 9000)
+    let y: Vec<i16> = Vec.filled(24000, 9000)
+    for id in [CLIP_MURAZZI_1, CLIP_NIGHTSHIFT, CLIP_EIGHTIES, CLIP_DISCOED, CLIP_DRUM_BASS] { w.add(id, 1, x, 1.0, true) }
+    w.add(SAY_MURAZZI + 5 + 2, 1, y, 1.0, false)
+    let b = Bank.load(BankWriter.finish(move w))?
+    let r = Radio.new()
+    let fog = contract.Weather { fog: 0.8 }
+    let cue = contract.MusicCue { station: STATION_MURAZZI, english: true }
+    r.control(b, cue, 1000.0, fog)
+    assert r.now.playing() && !r.host.playing()
+    // The song ends.
+    r.now = Voice {}
+    let out = Bus { l: zeros(BLOCK), r: zeros(BLOCK) }
+    for _ in 0..60 { r.control(b, cue, 1000.0, fog); r.block(b, mut out) }
+    assert r.host.id == SAY_MURAZZI + 7 && r.now.playing() && r.now.gain.v < 0.5
+    for _ in 0..120 { r.control(b, cue, 1000.0, fog); r.block(b, mut out) }
+    assert !r.host.playing() && r.now.gain.v > 0.9
+}
+
+test "hosts know the hour and the weather" {
+    let dry = contract.Weather {}
+    assert host_line(STATION_VALENTINO, 0, 500.0, dry, false) == SAY_VALENTINO + 1
+    assert host_line(STATION_VALENTINO, 0, 500.0, contract.Weather { rain: 0.6 }, true) == SAY_VALENTINO + 7
+    assert host_line(STATION_OFFICINA, 2, 1400.0, dry, false) == SAY_OFFICINA + 4
+    for turn in 0..8u64 { for m in 0..24 { let id = host_line(STATION_MURAZZI, turn, m.to_f32() * 60.0, dry, false); assert id >= SAY_MURAZZI && id < SAY_MURAZZI + 5 } }
+}

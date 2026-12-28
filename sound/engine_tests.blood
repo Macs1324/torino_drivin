@@ -1,0 +1,57 @@
+namespace sound
+
+/// Strength of one frequency in `x`, by correlation.
+priv fn power_at(x: [f32], hz: f32) -> f32 {
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i in 0..x.len() {
+        let p = audio.wrap01((i % 48000).to_f32() * hz / RATE)
+        a += x[i] * sin1(p)
+        b += x[i] * sin1(audio.wrap01(p + 0.25))
+    }
+    2.0 * std.f32.sqrt(a * a + b * b) / x.len().to_f32()
+}
+
+priv fn hold(model: u16, rpm: f32, throttle: f32, blocks: u64) -> Vec<f32> {
+    let e = Engine.new()
+    e.pick(model)
+    let v = contract.VehicleView { model, rpm, throttle, torque: throttle * 200.0, gear: 3 }
+    let a = zeros(BLOCK)
+    let b = zeros(BLOCK)
+    let out: Vec<f32> = []
+    for k in 0..blocks + 60 {
+        e.control(v)
+        e.block(mut a, mut b)
+        if k >= 60 { for i in 0..BLOCK { out.push(a[i] + b[i]) } }
+    }
+    out
+}
+
+priv fn loudest(x: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for v in x { m = std.f32.max(m, v.abs()) }
+    m
+}
+
+test "each engine fires at its own order" {
+    // 3000 rpm: four cylinders 100 Hz, six 150 Hz, eight 200 Hz.
+    let want: [f32; 3] = [100.0, 150.0, 200.0]
+    for m in 0..3u64 {
+        let x = hold(m.to_u16(), 3000.0, 0.8, 90)
+        let own = power_at(x, want[m])
+        for o in 0..3u64 { if o != m { assert own > 1.5 * power_at(x, want[o]) } }
+        assert own > 0.02 && loudest(x) < 1.6
+    }
+}
+
+test "load makes it louder and the output stays finite" {
+    for m in 0..4u64 {
+        let calm = hold(m.to_u16(), 4000.0, 0.05, 20)
+        let hard = hold(m.to_u16(), 4000.0, 1.0, 20)
+        let a: f32 = 0.0
+        let b: f32 = 0.0
+        for v in calm { a += v * v }
+        for v in hard { b += v * v }
+        assert std.f32.is_finite(a) && std.f32.is_finite(b) && b > 2.0 * a
+    }
+}

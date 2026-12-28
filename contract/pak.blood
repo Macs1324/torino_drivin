@@ -1,0 +1,135 @@
+/// The container every cooked file uses. Little-endian; sections start on 256-byte boundaries.
+///
+/// Header  64 B: magic[4] | version u32 | flags u32 | sections u32 | table_off u64 | content_hash u64 | pad[32]
+/// Section 32 B: kind u32 | elem_size u32 | count u64 | offset u64 | hash u64
+///
+/// `content_hash` covers the section table. A section hash of 0 means "not hashed" (huge texture sections).
+namespace contract.pak
+
+const HEADER: u64 = 64
+const ENTRY: u64 = 32
+const ALIGN: u64 = 256
+const MAX_SECTIONS: u64 = 65536
+
+@derive(Eq, Copy, Show)
+pub enum Fault { Short, Magic, Version, Table, TableHash, Range, ElemSize, SectionHash, Missing }
+
+pub struct Bad { pub fault: Fault, pub kind: u32 }
+
+@derive(Copy)
+pub struct Section {
+    pub kind: u32
+    pub elem_size: u32
+    pub count: u64
+    pub offset: u64
+    pub hash: u64
+}
+
+pub struct Table {
+    pub version: u32
+    pub flags: u32
+    pub sections: Vec<Section>
+}
+
+pub fn u16_at(b: [u8], at: u64) -> u16 { std.bytes.load_u16_le(b, at) }
+
+pub fn u32_at(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+
+pub fn u64_at(b: [u8], at: u64) -> u64 { std.bytes.load_u64_le(b, at) }
+
+pub fn i16_at(b: [u8], at: u64) -> i16 { u16_at(b, at).to_i16() }
+
+pub fn f32_at(b: [u8], at: u64) -> f32 { std.f32.from_bits(u32_at(b, at)) }
+
+/// A quick content hash, eight bytes at a time. It finds damage, not tampering. Never 0.
+@overflow(wrap)
+pub fn hash(b: [u8]) -> u64 {
+    let h: u64 = 0x9e3779b97f4a7c15 ^ b.len()
+    let whole = b.len() / 8
+    for i in 0..whole {
+        h = (h ^ u64_at(b, i * 8)) * 0xff51afd7ed558ccd
+        h = h ^ (h >> 32)
+    }
+    for i in whole * 8..b.len() {
+        h = (h ^ b[i].to_u64()) * 0xff51afd7ed558ccd
+        h = h ^ (h >> 32)
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Read and check the header and table. Section contents are checked by `verify` or `section`.
+pub fn open(b: [u8], magic: [u8; 4], version: u32) -> Table fails { Bad } {
+    if b.len() < HEADER { fail Bad { fault: .Short, kind: 0 } }
+    for i in 0..4u64 { if b[i] != magic[i] { fail Bad { fault: .Magic, kind: 0 } } }
+    if u32_at(b, 4) != version { fail Bad { fault: .Version, kind: 0 } }
+    let n = u32_at(b, 12).to_u64()
+    let at = u64_at(b, 16)
+    if n > MAX_SECTIONS || at < HEADER || at > b.len() || n * ENTRY > b.len() - at { fail Bad { fault: .Table, kind: 0 } }
+    if hash(b[at..at + n * ENTRY]) != u64_at(b, 24) { fail Bad { fault: .TableHash, kind: 0 } }
+    let out: Vec<Section> = Vec.with_capacity(n)
+    for i in 0..n {
+        let e = at + i * ENTRY
+        let s = Section { kind: u32_at(b, e), elem_size: u32_at(b, e + 4), count: u64_at(b, e + 8), offset: u64_at(b, e + 16), hash: u64_at(b, e + 24) }
+        if s.elem_size == 0 || s.offset > b.len() || s.count > (b.len() - s.offset) / s.elem_size.to_u64() {
+            fail Bad { fault: .Range, kind: s.kind }
+        }
+        out.push(s)
+    }
+    Table { version, flags: u32_at(b, 8), sections: out }
+}
+
+pub fn Table.find(t: Table, kind: u32) -> Option<Section> {
+    for s in t.sections { if s.kind == kind { return .Some(s) } }
+    .None
+}
+
+/// The bytes of section `kind`, after checking its element size and hash.
+pub fn Table.section(t: Table, b: [u8], kind: u32, elem_size: u32) -> [u8] from { b } fails { Bad } {
+    let .Some(s) = t.find(kind) else { fail Bad { fault: .Missing, kind } }
+    if s.elem_size != elem_size { fail Bad { fault: .ElemSize, kind } }
+    let end = s.offset + s.count * s.elem_size.to_u64()
+    if s.hash != 0 && hash(b[s.offset..end]) != s.hash { fail Bad { fault: .SectionHash, kind } }
+    b[s.offset..end]
+}
+
+/// Builds a file in memory. Add sections in a fixed order so equal inputs give equal files.
+pub struct Writer {
+    priv out: std.bytes.Bytes
+    priv table: Vec<Section>
+}
+
+pub fn Writer.new() -> Writer {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..HEADER { out.push_byte(0) }
+    Writer { out, table: [] }
+}
+
+priv fn pad(mut out: std.bytes.Bytes, to: u64) { while out.len() % to != 0 { out.push_byte(0) } }
+
+pub fn Writer.add(mut w: Writer, kind: u32, elem_size: u32, data: [u8]) {
+    assert elem_size > 0 && data.len() % elem_size.to_u64() == 0
+    pad(mut w.out, ALIGN)
+    w.table.push(Section { kind, elem_size, count: data.len() / elem_size.to_u64(), offset: w.out.len(), hash: hash(data) })
+    w.out.push_bytes(data)
+}
+
+pub fn Writer.finish(move w: Writer, magic: [u8; 4], version: u32, flags: u32) -> Vec<u8> {
+    let Writer { out, table } = move w
+    pad(mut out, ALIGN)
+    let at = out.len()
+    for s in table {
+        out.push_u32_le(s.kind)
+        out.push_u32_le(s.elem_size)
+        out.push_u64_le(s.count)
+        out.push_u64_le(s.offset)
+        out.push_u64_le(s.hash)
+    }
+    let sum = hash(out.view_of()[at..])
+    out.put_u32_le(0, u32_at(magic, 0))
+    out.put_u32_le(4, version)
+    out.put_u32_le(8, flags)
+    out.put_u32_le(12, table.len().to_u32())
+    out.put_u64_le(16, at)
+    out.put_u64_le(24, sum)
+    std.bytes.Bytes.into_vec(move out)
+}

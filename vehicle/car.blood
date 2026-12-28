@@ -1,0 +1,555 @@
+/// One car: rigid body, four wheels, drivetrain and electronics. `step` is a pure function of its arguments.
+namespace vehicle
+
+@derive(Copy)
+pub struct Wheel {
+    /// Spin, rad/s, and the angle it has turned through, for drawing.
+    pub spin: f32 = 0.0
+    pub turn: f32 = 0.0
+    pub tread: Tread = Tread {}
+    /// Normal force, N.
+    pub load: f32 = 0.0
+    /// Spring compression from the static height, m.
+    pub travel: f32 = 0.0
+    pub steer: f32 = 0.0
+    /// Combined slip as a share of the slip at peak grip, and its long part.
+    pub slip: f32 = 0.0
+    pub long: f32 = 0.0
+    pub surface: u8 = 0
+    /// Height of the ground that carries the wheel, below the centre of mass.
+    pub rest: f32 = 0.0
+    pub abs: bool = false
+}
+
+/// What the driver and the assists ask for in one tick. Build it with `assist`.
+@derive(Copy)
+pub struct Controls {
+    /// Road-wheel angle, rad, positive left.
+    pub steer: f32 = 0.0
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub clutch: f32 = 0.0
+    pub handbrake: f32 = 0.0
+    /// The gear asked for. With `auto`, only its sign counts: forward, neutral or reverse.
+    pub gear: i8 = 1
+    pub auto: bool = true
+    pub abs: bool = true
+    pub tcs: bool = true
+    pub esc: bool = true
+    /// Driven-wheel slip the traction control allows, as a share of the slip at peak grip.
+    pub tcs_slip: f32 = 1.0
+    /// Yaw-rate error the stability control ignores, rad/s.
+    pub esc_dead: f32 = 0.06
+    /// Take most of the spin out of a glancing wall hit.
+    pub glance: bool = false
+}
+
+/// The state of the road that the map does not know.
+@derive(Copy)
+pub struct Road {
+    pub grip: f32 = 1.0
+    /// 0 dry, 1 soaked.
+    pub wet: f32 = 0.0
+    pub water_mm: f32 = 0.0
+}
+
+/// What happened since the last call of `contacts`, which turns it into events.
+@derive(Copy)
+pub struct Marks {
+    pub kerb: f32 = 0.0
+    pub kerb_wheel: u8 = 0
+    pub rail: bool = false
+    pub shifted: bool = false
+}
+
+@derive(Copy)
+pub struct Car {
+    pub id: u32 = 0
+    pub model: u16 = PULCE
+    pub paint: u16 = 0
+    pub at: Place = Place {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub rate: math.Vec3 = math.Vec3 {}
+    /// Body axes in the solver frame: forward, left, up.
+    pub fore: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub left: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub up: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    pub wheels: [Wheel; 4] = [Wheel {}; 4]
+    /// Engine speed, rad/s, and the last torque it gave, Nm.
+    pub engine: f32 = 0.0
+    pub torque: f32 = 0.0
+    pub box: Gearbox = Gearbox {}
+    /// Ticks since the last gear change.
+    pub settled: u32 = 0
+    /// Physics steps per tick: 4 for the player, 2 for police in pursuit, 1 for the rest.
+    pub substeps: u32 = 4
+    pub pilot: Pilot = Pilot {}
+    pub controls: Controls = Controls {}
+    pub damage: Damage = Damage {}
+    pub marks: Marks = Marks {}
+    /// Acceleration over the last tick in body axes, m/s2, gravity excluded.
+    pub accel: math.Vec3 = math.Vec3 {}
+    pub esc_active: bool = false
+    pub tcs_active: bool = false
+}
+
+/// Forward speed, m/s.
+@inline
+pub fn Car.speed(c: Car) -> f32 { dot(c.vel, c.fore) }
+
+/// Angle from the nose to the velocity, rad, positive when sliding left.
+pub fn Car.drift(c: Car) -> f32 {
+    let fwd = dot(c.vel, c.fore)
+    let side = dot(c.vel, c.left)
+    if fwd * fwd + side * side < 1.0 { 0.0 } else { std.f32.atan2(side, mag(fwd)) }
+}
+
+@inline
+pub fn Car.rpm(c: Car) -> f32 { c.engine * 30.0 / PI }
+
+/// Engine turns per wheel turn in gear `g`, final drive included.
+@inline
+pub fn CarParams.gearing(p: CarParams, g: i8) -> f32 {
+    if g > 0 { p.ratio[(g - 1).to_u64()] * p.drive } else if g < 0 { -p.reverse * p.drive } else { 0.0 }
+}
+
+/// Where wheel `i` stands from the centre of mass, along the body: 0 front left, 1 front right, 2, 3 rear.
+@inline
+priv fn stance(p: CarParams, i: u64) -> (f32, f32) {
+    let front = i < 2
+    let x = if front { p.wheelbase * (1.0 - p.front) } else { -p.wheelbase * p.front }
+    let t = if front { p.track[0] } else { p.track[1] }
+    (x, if i % 2 == 0 { t * 0.5 } else { -t * 0.5 })
+}
+
+/// Torque through the inverse inertia of the body.
+@inline
+priv fn turn_by(c: Car, p: CarParams, m: math.Vec3) -> math.Vec3 {
+    let a = dot(m, c.fore) / p.inertia.x
+    let b = dot(m, c.left) / p.inertia.y
+    let d = dot(m, c.up) / p.inertia.z
+    along(along(math.Vec3.scale(c.fore, a), c.left, b), c.up, d)
+}
+
+/// Stand a car on the ground at world `x, z`. `heading` is clockwise from north, rad; `speed` is forward, m/s.
+pub fn place<W: Ground>(mut c: Car, p: CarParams, w: W, x: f32, z: f32, y_hint: f32, heading: f32, speed: f32) {
+    let g = Ground.ground(w, x, z, y_hint)
+    let (s, k) = std.f32.sin_cos(heading)
+    let n = v3(-g.normal.z, -g.normal.x, g.normal.y)
+    let fore = v3(k, -s, 0.0)
+    fore = unit(along(fore, n, -dot(fore, n)))
+    let drop = p.cg / hi(n.z, 0.3)
+    let at = Place { x: -z.to_f64(), y: -x.to_f64(), z: g.y.to_f64() + drop.to_f64() }
+    let gear: i8 = 1
+    while gear < p.gears && speed / p.radius * p.gearing(gear) * 30.0 / PI > p.redline * 0.8 { gear += 1 }
+    let wheel = Wheel { spin: speed / p.radius, rest: -drop }
+    c = Car {
+        id: c.id, model: c.model, paint: c.paint, substeps: c.substeps, damage: c.damage
+        at, fore, up: n, left: cross(n, fore), vel: math.Vec3.scale(fore, speed)
+        wheels: [wheel; 4], box: Gearbox { gear, target: gear }
+        engine: hi(p.idle * PI / 30.0, speed / p.radius * p.gearing(gear))
+    }
+    for i in 0..4u64 {
+        let (sx, sy) = stance(p, i)
+        let at_w = along(math.Vec3.scale(fore, sx), c.left, sy)
+        c.wheels[i].rest = spot_at(w, at, at_w.x, at_w.y, at_w.z).h
+    }
+}
+
+/// The mean speed of the driven wheels.
+@inline
+priv fn shaft_spin(c: Car, p: CarParams) -> f32 {
+    (p.front_torque * (c.wheels[0].spin + c.wheels[1].spin) + (1.0 - p.front_torque) * (c.wheels[2].spin + c.wheels[3].spin)) * 0.5
+}
+
+/// Gear logic, once a tick.
+priv fn shift(mut c: Car, p: CarParams, ctl: Controls) {
+    let shaft = shaft_spin(c, p)
+    let road = c.speed() / p.radius
+    let want = ctl.gear
+    let gear = c.box.gear
+    if ctl.auto && ctl.gear > 0 {
+        want = if gear < 1 { hi(1.0, c.box.target.to_f32()).to_i8() } else { gear }
+        if c.box.phase is .Engaged && gear > 0 && c.settled > 30 {
+            let g = p.gearing(gear)
+            let k = g * 30.0 / PI / p.redline
+            let next = if gear < p.gears { p.gearing(gear + 1) / g } else { 1.0 }
+            let prev = if gear > 1 { p.gearing(gear - 1) / g } else { 1.0 }
+            want = auto_gear(gear, p.gears, shaft * k, mag(road) * k, next, prev, ctl.throttle)
+        }
+    }
+    let ratio: [i64; 9] = [0; 9]
+    ratio[0] = (p.reverse * p.drive * 1000.0).to_i64()
+    for g in 1..=p.gears { ratio[g.to_u64()] = (p.gearing(g) * 1000.0).to_i64() }
+    // An electric motor turns with its wheels and has no gear to protect.
+    let most = if p.electric { 1.0e6 } else { p.redline * 1.08 * PI / 30.0 }
+    let total = (p.shift / TICK).to_i32()
+    let open = lim((total / 4).to_f32(), 0.0, 60.0)
+    let rest = lim((total - 3).to_f32() - open * 2.0, 0.0, 200.0)
+    let s = Shafts {
+        speed: (road * 1000.0).to_i64(), ratio, top: p.gears, limit: (most * 1.0e6).to_i64(), still: (0.8 / p.radius * 1000.0).to_i64()
+        ticks: [open.to_u8(), rest.to_u8(), open.to_u8()]
+    }
+    let was = c.box
+    c.box = gear_step(c.box, want, s, Guards {})
+    if c.box.phase is .Close && was.phase is .Sync { c.marks.shifted = true }
+    c.settled = if c.box.phase is .Engaged { c.settled + 1 } else { 0 }
+}
+
+/// Advance `c` by one 120 Hz tick.
+pub fn step<W: Ground>(mut c: Car, p: CarParams, w: W, ctl: Controls, road: Road) {
+    c.controls = ctl
+    shift(mut c, p, ctl)
+    let before = c.vel
+    let o = c.at
+    // Position and ground heights are kept relative to where the tick began, so that f32 is exact enough.
+    let pos = v3(0.0, 0.0, 0.0)
+    let edges: [Edges; 4] = [Edges {}; 4]
+    let near: u32 = 0
+    if c.up.z > 0.3 {
+        let reach = p.radius + 0.06 + std.f32.sqrt(c.vel.x * c.vel.x + c.vel.y * c.vel.y) * TICK
+        for i in 0..4u64 {
+            let (sx, sy) = stance(p, i)
+            let at = along(math.Vec3.scale(c.fore, sx), c.left, sy)
+            edges[i] = scan(w, o, at.x, at.y, reach, at.z)
+            near += edges[i].count
+        }
+    }
+    let n = if near > 0 { hi(16.0, c.substeps.to_f32()).to_u32() } else { c.substeps }
+    let h = TICK / n.to_f32()
+    let push: [f32; 4] = [0.0; 4]
+    for _s in 0..n { substep(mut c, mut pos, p, w, o, ctl, road, edges, mut push, h) }
+    c.at = Place { x: o.x + pos.x.to_f64(), y: o.y + pos.y.to_f64(), z: o.z + pos.z.to_f64() }
+    for i in 0..4u64 {
+        c.wheels[i].rest -= pos.z
+        let a = c.wheels[i].turn + c.wheels[i].spin * TICK
+        c.wheels[i].turn = a - std.f32.floor(a / (2.0 * PI)) * 2.0 * PI
+        if c.wheels[i].surface == contract.SURF_RAIL { c.marks.rail = true }
+        hit_wheel(mut c, i, push[i])
+        if push[i] > c.marks.kerb {
+            c.marks.kerb = push[i]
+            c.marks.kerb_wheel = i.to_u8()
+        }
+    }
+    let dv = v3((c.vel.x - before.x) / TICK, (c.vel.y - before.y) / TICK, (c.vel.z - before.z) / TICK + GRAVITY)
+    c.accel = v3(dot(dv, c.fore), dot(dv, c.left), dot(dv, c.up))
+}
+
+/// Brake torque the stability control adds to each wheel.
+priv fn stability(mut c: Car, p: CarParams, ctl: Controls, speed: f32, mu: f32) -> [f32; 4] {
+    let out: [f32; 4] = [0.0; 4]
+    c.esc_active = false
+    if !ctl.esc || ctl.handbrake > 0.05 || speed < 5.0 { return out }
+    let most = 0.95 * p.muy * mu * GRAVITY / speed
+    let want = lim(speed * ctl.steer / (p.wheelbase * (1.0 + 0.0025 * speed * speed / 2.6)), -most, most)
+    let yaw = dot(c.rate, c.up)
+    let err = mag(yaw - want)
+    // A sliding rear axle is caught even while the yaw rate looks right.
+    let loose = rear_slide(c, p)
+    if mag(loose) > 0.25 * ctl.esc_dead {
+        let outer: u64 = if loose < 0.0 { 1 } else { 0 }
+        out[outer] = lim(mag(loose) * p.mass * 60.0, 0.0, 0.45 * p.brake)
+        c.esc_active = true
+        return out
+    }
+    if err <= ctl.esc_dead { return out }
+    let t = lim((err - ctl.esc_dead) * p.mass * 14.0, 0.0, 0.3 * p.brake)
+    if mag(yaw) > mag(want) || yaw * want < 0.0 {
+        let outer: u64 = if yaw > 0.0 { 1 } else { 0 }
+        out[outer] = t
+    } else {
+        let inner: u64 = if want > 0.0 { 2 } else { 3 }
+        out[inner] = t
+    }
+    c.esc_active = true
+    out
+}
+
+/// Where a wheel really is: on the ground at `x`, or hanging where its spring and the roll bar to its
+/// partner at `other` balance. Without this a wheel in the air would pull on the bar all the way to the ground.
+@inline
+priv fn hang(x: f32, other: f32, m: f32, k: f32, bar: f32) -> f32 { hi(x, (bar * other - m * GRAVITY) / (k + bar)) }
+
+priv fn substep<W: Ground>(mut c: Car, mut pos: math.Vec3, p: CarParams, w: W, o: Place, ctl: Controls, road: Road, edges: [Edges; 4], mut push: [f32; 4], h: f32) {
+    let speed = c.speed()
+    let wheel_mass: [f32; 2] = [p.mass * p.front * 0.5, p.mass * (1.0 - p.front) * 0.5]
+    let omega: [f32; 2] = [2.0 * PI * p.ride_hz[0], 2.0 * PI * p.ride_hz[1]]
+
+    // Suspension.
+    let rests: [Rest; 4] = [Rest {}; 4]
+    let arm: [math.Vec3; 4] = [math.Vec3 {}; 4]
+    let head: [math.Vec3; 4] = [math.Vec3 {}; 4]
+    let heave: [f32; 4] = [0.0; 4]
+    let upright = c.up.z > 0.3
+    for i in 0..4u64 {
+        let ax = i / 2
+        let (sx, sy) = stance(p, i)
+        let top = along(math.Vec3.scale(c.fore, sx), c.left, sy)
+        let bend: f32 = 0.0
+        if ax == 0 && mag(ctl.steer) > 1.0e-6 {
+            let turn = p.wheelbase / std.f32.tan(ctl.steer)
+            bend = std.f32.atan(p.wheelbase / (turn - sy))
+        }
+        bend += c.damage.toe(i)
+        c.wheels[i].steer = bend
+        let (sn, cs) = std.f32.sin_cos(bend)
+        let x = along(math.Vec3.scale(c.fore, cs), c.left, sn)
+        head[i] = unit(v3(x.x, x.y, 0.0))
+        let px = pos.x + top.x
+        let py = pos.y + top.y
+        let ground = spot_at(w, o, px, py, pos.z + top.z)
+        let was = c.wheels[i].rest
+        let r = if edges[i].count > 0 {
+            rest(edges[i], ground, px, py, head[i].x, head[i].y, p.tyre_width * 0.45, p.radius, was)
+        } else { Rest { spot: ground } }
+        // Without a known edge the ground may only rise as fast as a wheel could follow it.
+        let most = was + 0.03 + 3.0 * mag(speed) * h
+        if edges[i].count == 0 && r.spot.h > most { r.spot.h = most }
+        rests[i] = r
+        c.wheels[i].rest = r.spot.h
+        arm[i] = v3(top.x, top.y, r.spot.h - pos.z)
+        c.wheels[i].travel = p.cg - (top.z - arm[i].z) / hi(c.up.z, 0.3)
+        let v = along(c.vel, cross(c.rate, arm[i]), 1.0)
+        heave[i] = r.spot.gx * v.x + r.spot.gy * v.y - v.z
+    }
+    let force = v3(0.0, 0.0, -p.mass * GRAVITY)
+    let moment = v3(0.0, 0.0, 0.0)
+    for i in 0..4u64 {
+        let ax = i / 2
+        let m = wheel_mass[ax]
+        let k = m * omega[ax] * omega[ax]
+        let x = c.wheels[i].travel
+        let rate = heave[i]
+        let zeta: f32 = if rate > 0.0 { 0.28 } else { 0.48 }
+        // Blow-off: past a knee the damper gives way, sooner in bump than in rebound.
+        let damped = if rate > 0.0 { rate - 0.85 * hi(0.0, rate - 0.5) } else { rate + 0.6 * hi(0.0, -rate - 1.0) }
+        // The bump stop is rubber: it gives back a third of what it takes, or a kerb throws the car.
+        let stop = 6.0 * k * hi(0.0, x - 0.07) * (1.0 - 0.7 * lim(-rate * 5.0, 0.0, 1.0))
+        let f = m * GRAVITY + k * x + lim(2.0 * zeta * m * omega[ax] * damped, -3.0 * m * GRAVITY, 2.0 * m * GRAVITY)
+            + p.arb[ax] * (x - hang(c.wheels[i ^ 1].travel, x, m, k, p.arb[ax])) + stop
+        c.wheels[i].load = if x < -0.10 || !upright { 0.0 } else { hi(0.0, f) }
+    }
+
+    // Air.
+    let drag = -0.5 * 1.225 * p.cda * std.f32.sqrt(dot(c.vel, c.vel))
+    force = along(force, c.vel, drag)
+    for ax in 0..2u64 {
+        let (sx, _) = stance(p, ax * 2)
+        let down = math.Vec3.scale(c.up, -0.5 * 1.225 * speed * speed * p.cla[ax])
+        force = along(force, down, 1.0)
+        moment = along(moment, cross(math.Vec3.scale(c.fore, sx), down), 1.0)
+    }
+
+    // Tyres and brakes.
+    let film = if road.water_mm > 3.0 { lim((mag(speed) - 22.0) / 8.0, 0.0, 1.0) } else { 0.0 }
+    let sky = road.grip * (1.0 - 0.7 * film)
+    let extra = stability(mut c, p, ctl, speed, sky * surface_grip(c.wheels[0].surface, road.wet))
+    let fx: [f32; 4] = [0.0; 4]
+    let brake: [f32; 4] = [0.0; 4]
+    for i in 0..4u64 {
+        let ax = i / 2
+        let g = rests[i].spot
+        let steep = std.f32.sqrt(1.0 + g.gx * g.gx + g.gy * g.gy)
+        let n = v3(-g.gx / steep, -g.gy / steep, 1.0 / steep)
+        let x = unit(along(head[i], n, -dot(head[i], n)))
+        let y = cross(n, x)
+        let hv = along(c.vel, cross(c.rate, arm[i]), 1.0)
+        let v = v3(hv.x, hv.y, g.gx * hv.x + g.gy * hv.y)
+        let vx = dot(v, x)
+        let load = c.wheels[i].load * steep
+        let mu = sky * surface_grip(g.surface, road.wet)
+        let t = tyre(mut c.wheels[i].tread, p, vx, dot(v, y), c.wheels[i].spin * p.radius, load, mu, h)
+        c.wheels[i].slip = t.slip
+        c.wheels[i].long = t.long
+        c.wheels[i].surface = g.surface
+        fx[i] = t.fx
+        let ahead = math.Vec3.scale(x, t.fx)
+        let side = math.Vec3.scale(y, t.fy)
+        // The wheel has no mass, so the strut carries all that is vertical: what the tyre lifts, the ground does not.
+        let lift = hi(0.0, c.wheels[i].load - ahead.z - side.z)
+        let push_up = v3(-g.gx * lift, -g.gy * lift, lift)
+        let hub = v3(arm[i].x, arm[i].y, arm[i].z + p.radius)
+        let roll = v3(arm[i].x, arm[i].y, arm[i].z + p.roll_centre[ax])
+        force = along(along(along(force, ahead, 1.0), side, 1.0), push_up, 1.0)
+        moment = along(moment, cross(arm[i], ahead), 1.0)
+        moment = along(moment, cross(roll, side), 1.0)
+        moment = along(moment, cross(hub, push_up), 1.0)
+        moment.z -= lift * rests[i].yaw
+        // Only the lip of a step counts as a blow, not an ordinary slope.
+        if edges[i].count > 0 && steep > 1.05 { push[i] += c.wheels[i].load * std.f32.sqrt(steep * steep - 1.0) * h }
+
+        let share = if ax == 0 { p.brake_front } else { 1.0 - p.brake_front }
+        let ask = ctl.brake * p.brake * share * 0.5 + extra[i]
+        c.wheels[i].abs = false
+        if ctl.abs && mag(vx) > 1.5 {
+            let want = (1.0 - 0.85 * p.kp) * mag(vx) / p.radius
+            let dir: f32 = if vx < 0.0 { -1.0 } else { 1.0 }
+            let hold = -t.fx * dir * p.radius + p.wheel_inertia * (mag(c.wheels[i].spin) - want) / 0.025
+            if hold < ask {
+                ask = hi(0.0, hold)
+                c.wheels[i].abs = true
+            }
+        }
+        if ax == 1 { ask = hi(ask, 0.3 * p.brake * ctl.handbrake) }
+        brake[i] = ask
+    }
+
+    drive(mut c, p, ctl, fx, brake, speed, road, sky, h)
+
+    // Body.
+    let turned = turn_by(c, p, moment)
+    let local = v3(dot(c.rate, c.fore), dot(c.rate, c.left), dot(c.rate, c.up))
+    let gyro = cross(local, math.Vec3.mul(p.inertia, local))
+    c.vel = along(c.vel, force, h / p.mass)
+    c.rate = along(c.rate, turned, h)
+    c.rate = along(c.rate, c.fore, -h * gyro.x / p.inertia.x)
+    c.rate = along(c.rate, c.left, -h * gyro.y / p.inertia.y)
+    c.rate = along(c.rate, c.up, -h * gyro.z / p.inertia.z)
+    for i in 0..4u64 {
+        if rests[i].blocked {
+            // Through the hub carrier, as side forces go.
+            let at = v3(arm[i].x, arm[i].y, arm[i].z + p.roll_centre[i / 2] + 0.1)
+            push[i] += press(mut c, p, rests[i], at)
+        }
+    }
+    pos = along(pos, c.vel, h)
+    c.fore = unit(along(c.fore, cross(c.rate, c.fore), h))
+    c.up = along(c.up, cross(c.rate, c.up), h)
+    c.left = unit(cross(c.up, c.fore))
+    c.up = cross(c.fore, c.left)
+}
+
+/// Stop a wheel against a kerb face. The impulse only ever takes energy, but for a slow push out.
+priv fn press(mut c: Car, p: CarParams, r: Rest, arm: math.Vec3) -> f32 {
+    let n = v3(-r.bx, -r.by, 0.0)
+    let v = along(c.vel, cross(c.rate, arm), 1.0)
+    let out = lo(0.15, hi(0.0, r.depth - 0.01) * 5.0)
+    let vn = dot(v, n)
+    if vn >= out { return 0.0 }
+    let spin = turn_by(c, p, cross(arm, n))
+    let j = (out - vn) / (1.0 / p.mass + dot(cross(spin, arm), n))
+    c.vel = along(c.vel, n, j / p.mass)
+    c.rate = along(c.rate, spin, j)
+    // Rubber on stone.
+    let t = v3(-n.y, n.x, 0.0)
+    let vt = dot(along(c.vel, cross(c.rate, arm), 1.0), t)
+    let spin_t = turn_by(c, p, cross(arm, t))
+    let k = lim(-vt / (1.0 / p.mass + dot(cross(spin_t, arm), t)), -0.3 * j, 0.3 * j)
+    c.vel = along(c.vel, t, k / p.mass)
+    c.rate = along(c.rate, spin_t, k)
+    j
+}
+
+/// Engine, traction control, clutch, differentials, brakes. Every coupling is a clamped impulse, brakes last.
+priv fn drive(mut c: Car, p: CarParams, ctl: Controls, fx: [f32; 4], brake: [f32; 4], speed: f32, road: Road, sky: f32, h: f32) {
+    let inertia = p.wheel_inertia
+    let share: [f32; 2] = [p.front_torque, 1.0 - p.front_torque]
+    let g = p.gearing(c.box.gear)
+    let rpm = c.rpm()
+    let t = ctl.throttle * p.torque(rpm) * c.damage.power()
+    if rpm > p.redline { t = 0.0 }
+    if !p.electric {
+        t -= (1.0 - ctl.throttle) * (12.0 + 0.004 * rpm) * p.mass / 1300.0
+        if rpm < p.idle { t += 0.4 * (p.idle - rpm) }
+    }
+    c.tcs_active = false
+    if ctl.tcs && t > 0.0 && g != 0.0 && ctl.handbrake < 0.05 {
+        let dir: f32 = if g < 0.0 { -1.0 } else { 1.0 }
+        let want = (1.0 + ctl.tcs_slip * p.kp) * hi(mag(speed), 1.2) / p.radius
+        let most: f32 = 0.0
+        for i in 0..4u64 {
+            let s = share[i / 2]
+            if s > 0.0 {
+                let held = inertia + p.engine_inertia * g * g * s * 0.5
+                let under = want - c.wheels[i].spin * dir
+                // Below the target slip the tyre is trusted with most of its grip before it shows it.
+                let now = fx[i] * dir
+                if under > 0.0 {
+                    let trust = 0.85 * p.mux * sky * surface_grip(c.wheels[i].surface, road.wet) * c.wheels[i].load
+                    now = hi(now, trust)
+                }
+                most += hi(0.0, now * p.radius + held * under / 0.04)
+            }
+        }
+        most /= mag(g)
+        if t > most {
+            t = most
+            c.tcs_active = true
+        }
+    }
+    let joined = c.box.phase is .Engaged && g != 0.0
+    if !(c.box.phase is .Engaged) && t > 0.0 { t = 0.0 }
+    if !(c.box.phase is .Engaged) && !p.electric && c.box.target > 0 {
+        // Match revs for the lower gear, or the driven wheels lock when the clutch closes.
+        let short = lo(p.redline * PI / 30.0, p.gearing(c.box.target) * shaft_spin(c, p)) - c.engine
+        if short > 0.0 { t = lo(p.peak_nm * 1.5, short * p.engine_inertia / 0.03) }
+    }
+    c.torque = t
+    for i in 0..4u64 { c.wheels[i].spin -= h * fx[i] * p.radius / inertia }
+    c.engine = hi(0.0, c.engine + h * t / p.engine_inertia)
+    if p.electric && c.box.gear < 0 { c.engine = mag(c.engine) }
+
+    // Clutch.
+    let geared: f32 = 0.0
+    if joined {
+        let shaft = g * shaft_spin(c, p)
+        let idle = p.idle * PI / 30.0
+        let grab = if p.electric || shaft > 1.3 * idle { 1.0 } else { lim((rpm - 1.05 * p.idle) / (1.6 * p.idle), 0.0, 1.0) }
+        let most = if p.electric { 1.0e9 } else { 1.6 * p.peak_nm * grab * (1.0 - ctl.clutch) * (1.0 - lo(1.0, ctl.handbrake * 2.0)) * h }
+        // In the last metres of a hard stop an automatic lets go, so that low gears do not push against the brakes.
+        if !p.electric && ctl.auto && ctl.brake > 0.6 && mag(speed) < 10.0 { most = 0.0 }
+        let inv = g * g * (share[0] * share[0] + share[1] * share[1]) / (2.0 * inertia)
+        let j = lim((c.engine - shaft) / (1.0 / p.engine_inertia + inv), -most, most)
+        c.engine -= j / p.engine_inertia
+        geared = j * g
+        for i in 0..4u64 { c.wheels[i].spin += geared * share[i / 2] * 0.5 / inertia }
+    }
+
+    // Differentials.
+    for ax in 0..2u64 {
+        if share[ax] > 0.0 {
+            let l = ax * 2
+            let r = ax * 2 + 1
+            let most = p.preload * h + p.ramp * mag(geared * share[ax])
+            let j = lim((c.wheels[l].spin - c.wheels[r].spin) * inertia * 0.5, -most, most)
+            c.wheels[l].spin -= j / inertia
+            c.wheels[r].spin += j / inertia
+        }
+    }
+
+    // Brakes and rolling resistance.
+    for i in 0..4u64 {
+        let most = (brake[i] + 0.012 * c.wheels[i].load * p.radius) * h / inertia
+        c.wheels[i].spin -= lim(c.wheels[i].spin, -most, most)
+    }
+}
+
+/// Kinetic energy of the body and wheels, spring energy and height above `z0`, J.
+pub fn Car.energy(c: Car, p: CarParams, z0: f64) -> f32 {
+    let r = v3(dot(c.rate, c.fore), dot(c.rate, c.left), dot(c.rate, c.up))
+    let e = 0.5 * p.mass * dot(c.vel, c.vel) + 0.5 * dot(math.Vec3.mul(p.inertia, r), r)
+    e += p.mass * GRAVITY * (c.at.z - z0).to_f32()
+    for i in 0..4u64 {
+        let ax = i / 2
+        let m = p.mass * (if ax == 0 { p.front } else { 1.0 - p.front }) * 0.5
+        let w = 2.0 * PI * p.ride_hz[ax]
+        let k = m * w * w
+        let other = hi(c.wheels[i ^ 1].travel, -m * GRAVITY / k)
+        let x = hang(c.wheels[i].travel, other, m, k, p.arb[ax])
+        let bump = hi(0.0, x - 0.07)
+        e += 0.5 * p.wheel_inertia * c.wheels[i].spin * c.wheels[i].spin
+        e += m * GRAVITY * x + 0.5 * k * x * x + 3.0 * k * bump * bump
+        if i % 2 == 0 {
+            let roll = x - hang(c.wheels[i + 1].travel, hi(c.wheels[i].travel, -m * GRAVITY / k), m, k, p.arb[ax])
+            e += 0.5 * p.arb[ax] * roll * roll
+        }
+    }
+    e
+}
+
+/// Energy held in the bent tyres, J. Their stiffness follows the load, so this balances only while loads are steady.
+pub fn Car.strain(c: Car, p: CarParams) -> f32 {
+    let e: f32 = 0.0
+    for q in c.wheels { e += bent(q.tread, p, q.load) }
+    e
+}

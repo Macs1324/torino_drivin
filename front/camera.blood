@@ -1,0 +1,274 @@
+/// Camera rigs: chase near and far, bonnet, look-back, free look, photo and garage orbit.
+namespace front
+
+/// Free look since the last frame. Sticks are -1 to 1, the mouse is in radians.
+@derive(Copy)
+pub struct Look { pub x: f32 = 0.0, pub y: f32 = 0.0, pub mouse_x: f32 = 0.0, pub mouse_y: f32 = 0.0, pub back: bool = false, pub speed: f32 = 1.0 }
+
+pub const CAM_NEAR: u8 = 0
+pub const CAM_FAR: u8 = 1
+pub const CAM_BONNET: u8 = 2
+
+const G: f32 = 9.81
+/// Drawn closer than this, the car itself fades.
+const ARM_LEAST: f32 = 3.2
+
+@derive(Copy)
+priv struct Rig0 { arm: f32, up: f32, fov: f32, opens: f32 }
+
+const RIGS: [Rig0; 3] = [Rig0 { arm: 6.9, up: 2.05, fov: 40.0, opens: 9.0 }, Rig0 { arm: 8.6, up: 2.6, fov: 40.0, opens: 8.0 }, Rig0 { arm: -0.55, up: 1.15, fov: 46.0, opens: 7.0 }]
+
+/// The driving camera. Give one the whole drive; `snap` after a teleport.
+@derive(Copy)
+pub struct Rig {
+    pub kind: u8 = CAM_NEAR
+    /// How solid the player's car should be drawn, 0.4 to 1.
+    pub solid: f32 = 1.0
+    priv fresh: bool = true
+    priv back: bool = false
+    /// Clockwise from north, not wrapped.
+    priv heading: Spring = Spring {}
+    priv ground: Spring = Spring {}
+    priv lag: Spring = Spring {}
+    priv open: f32 = 0.0
+    priv launch: f32 = 0.0
+    priv arm: f32 = 1.0
+    priv low: f32 = 0.0
+    priv cap: f32 = 1.0e9
+    priv accel: f32 = 0.0
+    priv yaw: f32 = 0.0
+    priv pitch: f32 = 0.0
+    priv rest: f32 = 10.0
+    priv trauma: f32 = 0.0
+    priv knock: f32 = 0.0
+    priv rough: f32 = 0.0
+    priv clock: f32 = 0.0
+}
+
+pub fn Rig.new() -> Rig { Rig {} }
+
+/// The next frame starts from the car's new place: every spring jumps and the frame is a cut.
+pub fn Rig.snap(mut r: Rig) { r.fresh = true }
+
+pub fn Rig.next(mut r: Rig) {
+    r.kind = (r.kind + 1) % 3
+    r.fresh = true
+}
+
+/// `b - a` for angles, within half a turn.
+pub fn angle_between(a: f32, b: f32) -> f32 {
+    let d = (b - a).rem_euclid(std.f32.TAU)
+    if d > std.f32.PI { d - std.f32.TAU } else { d }
+}
+
+pub fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A camera at `pos` that looks along `heading` (clockwise from north), `pitch` up and `roll` to the left.
+pub fn aim(pos: math.Vec3, heading: f32, pitch: f32, roll: f32) -> contract.Pose {
+    contract.Pose { pos, rot: math.Quat.from_rotation_y(-heading).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(roll)).normalize_or_identity() }
+}
+
+@overflow(wrap)
+priv fn lattice(i: i32, seed: u32) -> f32 {
+    let h = (i.to_u32() * 0x9E37_79B1) ^ (seed * 0x85EB_CA6B)
+    h = (h ^ (h >> 15)) * 0xC2B2_AE3D
+    h = h ^ (h >> 13)
+    (h & 0xFFFF).to_f32() / 32767.5 - 1.0
+}
+
+/// One-dimensional Perlin noise, about -1 to 1.
+pub fn noise(x: f32, seed: u32) -> f32 {
+    let i = x.floor()
+    let f = x - i
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+    let a = lattice(i.to_i32(), seed) * f
+    let b = lattice(i.to_i32() + 1, seed) * (f - 1.0)
+    (a + (b - a) * u) * 2.0
+}
+
+/// Shake follows what the player's car felt.
+pub fn Rig.feel(mut r: Rig, e: contract.SimEvent) {
+    match e.kind {
+        contract.EVT_IMPACT => r.trauma = std.f32.min(r.trauma + blow_speed(e.power) / 15.0, 1.0)
+        contract.EVT_KERB | contract.EVT_RAIL => r.knock = 1.0
+        _ => ()
+    }
+}
+
+/// One frame. `a` and `b` are the car in the last two ticks and `alpha` the place between them.
+pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: contract.VehicleView, alpha: f32, look: Look, set: Settings, dt: f32) -> contract.Camera {
+    let still = set.on(SET_REDUCE)
+    let q = RIGS[r.kind.to_u64()]
+    let pos = a.pose.pos.lerp(b.pose.pos, alpha)
+    let rot = a.pose.rot.slerp(b.pose.rot, alpha)
+    let vel = a.vel.lerp(b.vel, alpha)
+    let ahead = rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let body = ahead.x.atan2(-ahead.z)
+    let flat = vel.x.hypot(vel.z)
+    let kmh = flat * 3.6
+    let jump = a.pose.pos.distance(b.pose.pos) > 5.0
+    let cut = r.fresh || jump || look.back != r.back
+    r.back = look.back
+    r.clock = (r.clock + dt) % 512.0
+
+    // Where the car goes counts more than where it points, once it is moving forwards.
+    let forward = vel.dot(ahead) > 0.0
+    let share = if forward { 0.7 * smooth(3.0, 8.0, flat) } else { 0.0 }
+    let going = if flat > 0.5 { vel.x.atan2(-vel.z) } else { body }
+    let slide = angle_between(body, going)
+    let want = body + slide * share
+    if r.fresh || jump {
+        r.heading = Spring { x: want }
+        r.ground = Spring { x: pos.y }
+        r.lag = Spring {}
+        r.arm = 1.0
+        r.yaw = 0.0
+        r.pitch = 0.0
+        r.accel = 0.0
+        r.low = 0.0
+        r.fresh = false
+    }
+    let target = r.heading.x + angle_between(r.heading.x, want)
+    let swift = smooth(3.0, 12.0, flat)
+    r.heading.to(target, 0.22 - 0.10 * swift, dt)
+    // The view may trail the car by 14 degrees, or 24 in a slide, so the flank shows.
+    let limit = (14.0 + 10.0 * smooth(0.1, 0.35, slide.abs())) * DEG
+    let behind = angle_between(want, r.heading.x)
+    if behind.abs() > limit { r.heading.x = target + behind.clamp(-limit, limit) }
+    if r.heading.x.abs() > 1000.0 { r.heading.x = r.heading.x.rem_euclid(std.f32.TAU) }
+
+    let push = b.vel.sub(a.vel).dot(ahead) * contract.TICK_HZ.to_f32() / G
+    r.accel += (push.clamp(-1.5, 1.5) - r.accel) * decay(dt, 0.08)
+    r.lag.to((r.accel * (if r.accel > 0.0 { 0.45f32 } else { 0.35f32 })).clamp(-0.35, 0.45), 0.18, dt)
+    r.ground.to(pos.y, 0.20, dt)
+
+    let speed_share = if still { std.f32.min(set.share(SET_FOV_SPEED), 0.25) } else { set.share(SET_FOV_SPEED) }
+    let open = smooth(20.0, 180.0, kmh)
+    r.open += (open - r.open) * decay(dt, if open > r.open { 0.35 } else { 0.6 })
+    r.launch += (smooth(0.4, 0.9, r.accel) - r.launch) * decay(dt, 0.2)
+    let fov = q.fov + set.get(SET_FOV).to_f32() + (q.opens * r.open + 1.5 * r.launch) * speed_share
+
+    // Free look turns at a rate and comes back on its own once the car moves.
+    let turned = look.x.abs() + look.y.abs() > 0.02 || look.mouse_x.abs() + look.mouse_y.abs() > 0.0005
+    r.rest = if turned { 0.0 } else { std.f32.min(r.rest + dt, 60.0) }
+    r.yaw += look.x * 2.6 * look.speed * dt + look.mouse_x
+    r.pitch = (r.pitch - look.y * 1.5 * look.speed * dt - look.mouse_y).clamp(-0.5, 0.6)
+    r.yaw = angle_between(0.0, r.yaw)
+    if r.rest > set.get(SET_RECENTRE).to_f32() / 10.0 && flat > 5.0 {
+        r.yaw -= r.yaw * decay(dt, 0.15)
+        r.pitch -= r.pitch * decay(dt, 0.15)
+    }
+
+    // Shake is turning only, in degrees: speed, stone, kerbs, blows.
+    r.trauma = std.f32.max(r.trauma - 1.4 * dt, 0.0)
+    r.knock -= r.knock * decay(dt, 0.06)
+    let stone: f32 = 0.0
+    for i in 0..4u64 { stone += (b.wheels[i].travel - a.wheels[i].travel).abs() }
+    r.rough += ((stone * 12.0).clamp(0.0, 1.0) - r.rough) * decay(dt, 0.1)
+    let own: f32 = if r.kind == CAM_BONNET { 1.0 } else { 0.5 }
+    let amount = if still { 0.0 } else { set.share(SET_SHAKE) }
+    let calm = 0.10 * smooth(110.0, 180.0, kmh) * own
+    let stones = 0.12 * r.rough * own
+    let hit = r.trauma * r.trauma
+    let t = r.clock
+    let sx = (noise(t * 9.0, 1) * calm + noise(t * 11.0, 2) * stones + noise(t * 9.0, 3) * hit * 1.6 + noise(t * 14.0, 7) * 0.25 * r.knock * own) * amount * DEG
+    let sy = (noise(t * 7.0, 4) * calm + noise(t * 9.0, 5) * hit * 1.6) * amount * DEG
+    let sz = noise(t * 9.0, 6) * hit * 0.8 * amount * DEG
+
+    let up = rot.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0))
+    let right = rot.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0))
+    if r.kind == CAM_BONNET {
+        let turn = body + r.yaw + (if look.back { std.f32.PI } else { 0.0 })
+        let eye = pos.add(up.scale(q.up)).add(ahead.scale(if look.back { -1.6 } else { 0.55 }))
+        r.solid = 1.0
+        let nose = ahead.y.asin()
+        let pose = aim(eye, turn + sy, (if look.back { -nose } else { nose }) + r.pitch - 0.03 + sx, right.y.asin() * (if still { 0.0f32 } else { 1.0f32 }) + sz)
+        return contract.Camera { pose, vfov: if look.back { 48.0 } else { fov }, near: 0.05, cut, shutter: 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) }) }
+    }
+
+    // Under a vault the rig sinks and stays below its springing.
+    let dist = set.share(SET_CAM_DIST)
+    let arm = (q.arm - 0.5 * r.open + r.lag.x) * dist
+    let turn = r.heading.x + r.yaw + (if look.back { std.f32.PI } else { 0.0 })
+    let dir = math.Vec3.new(turn.sin(), 0.0, -turn.cos())
+    let pivot = math.Vec3.new(pos.x, r.ground.x + 1.0, pos.z)
+    let place = pivot.sub(dir.scale(arm * r.arm))
+    let (floor, roof) = w.room(math.Vec3.new(place.x, pivot.y, place.z))
+    let (_, over) = w.room(pivot)
+    let vault = std.f32.min(roof, over)
+    let inside = vault - r.ground.x < 14.0
+    r.low += ((if inside { 1.0f32 } else { 0.0f32 }) - r.low) * decay(dt, 0.15)
+    let high = q.up + (1.6 - q.up) * r.low
+    let lift = r.pitch.sin() * -arm * 0.6
+    let eye = place.add(math.Vec3.new(0.0, high - 1.0 + std.f32.max(lift, -0.9), 0.0))
+    if inside { eye.y = std.f32.min(eye.y, vault - 0.4) }
+    eye.y = std.f32.max(eye.y, floor + 0.35)
+    // Pull in at once when a wall is in the way and ease out again.
+    let full = pivot.sub(dir.scale(arm))
+    let free = std.f32.max(w.sweep(pivot, math.Vec3.new(full.x, eye.y, full.z), 0.30), ARM_LEAST / std.f32.max(arm, ARM_LEAST))
+    r.arm += (free - r.arm) * (if cut { 1.0 } else { decay(dt, if free < r.arm { 0.04 } else { 0.45 }) })
+    let blocked = free * arm < ARM_LEAST + 0.05
+    r.solid += ((if blocked { 0.4f32 } else { 1.0f32 }) - r.solid) * decay(dt, 0.08)
+
+    let lead = std.f32.min(flat * 0.28, 8.0) * set.share(SET_LOOKAHEAD)
+    let tilt = ((pivot.y - eye.y) / (arm * r.arm + lead)).atan()
+    // At rest the horizon would climb too high with the car in the middle.
+    let pitch = std.f32.max(tilt, -5.0 * DEG) + r.pitch * 0.4
+    // Looking a little into the corner that the car is turning through.
+    let corner = if look.back { 0.0 } else { (b.yaw_rate * -0.12).clamp(-5.0 * DEG, 5.0 * DEG) * swift * set.share(SET_LOOKAHEAD) }
+    let roll = if still { 0.0 } else { (right.y.asin() * 0.12).clamp(-1.5 * DEG, 1.5 * DEG) }
+    let from = math.Vec3.new(pivot.x - dir.x * arm * r.arm, eye.y, pivot.z - dir.z * arm * r.arm)
+    contract.Camera { pose: aim(from, turn + corner + sy, pitch + sx, roll + sz), vfov: if look.back { 48.0 } else { fov }, near: 0.1, cut, shutter: 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) }) }
+}
+
+/// The photo camera: starts where the driving camera was and stays within 25 m of the car.
+@derive(Copy)
+pub struct PhotoRig { pub pos: math.Vec3 = math.Vec3 {}, pub heading: f32 = 0.0, pub pitch: f32 = 0.0, priv v: math.Vec3 = math.Vec3 {}, pub moving: bool = false }
+
+pub fn PhotoRig.from(c: contract.Camera) -> PhotoRig {
+    let f = c.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    PhotoRig { pos: c.pose.pos, heading: f.x.atan2(-f.z), pitch: f.y.clamp(-1.0, 1.0).asin() }
+}
+
+/// `pan.zoom` moves up and down. `moving` is false once the picture can settle.
+pub fn PhotoRig.step<P: Probe>(mut r: PhotoRig, mut w: P, car: math.Vec3, pan: Pan, look: Look, shot: Shot, dt: f32) -> contract.Camera {
+    let vfov = 2.0 * (12.0 / shot.focal_mm).atan() / DEG
+    // A long lens turns more slowly, so framing stays possible.
+    let k = vfov / 40.0 * look.speed
+    r.heading = (r.heading + (look.x * 1.6 * dt + look.mouse_x) * k).rem_euclid(std.f32.TAU)
+    r.pitch = (r.pitch - (look.y * 1.2 * dt + look.mouse_y) * k).clamp(-1.4, 1.4)
+    let (s, c) = std.f32.sin_cos(r.heading)
+    let want = math.Vec3.new(c * pan.x - s * pan.y, pan.zoom, s * pan.x + c * pan.y).scale(4.0)
+    r.v = r.v.lerp(want, decay(dt, 0.08))
+    let to = r.pos.add(r.v.scale(dt))
+    let off = to.sub(car)
+    if off.length() > 25.0 { to = car.add(off.normalize_or_zero().scale(25.0)) }
+    let next = r.pos.lerp(to, w.sweep(r.pos, to, 0.25))
+    let (floor, roof) = w.room(next)
+    next.y = std.f32.min(std.f32.max(next.y, floor + 0.15), roof - 0.2)
+    r.pos = next
+    r.moving = r.v.length() > 0.01 || look.x.abs() + look.y.abs() > 0.02 || look.mouse_x != 0.0 || look.mouse_y != 0.0
+    contract.Camera { pose: aim(r.pos, r.heading, r.pitch, shot.roll), vfov, near: 0.05, focus_m: shot.focus_m, aperture: shot.aperture, ev_bias: shot.ev }
+}
+
+/// Around the car in the garage, from the angles that `UiState.garage` holds. The car sits right of the menu.
+pub fn garage_camera(car: math.Vec3, g: Garage, aspect: f32) -> contract.Camera {
+    let vfov: f32 = 30.0
+    let far: f32 = 7.6
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let up = g.pitch.sin() * far
+    let out = g.pitch.cos() * far
+    let eye = car.add(math.Vec3.new(-s * out, 0.62 + up, c * out))
+    // Aim left of the car, so it stands in the free part of the picture.
+    let aside = (0.24 * (vfov * 0.5 * DEG).tan() * aspect).atan()
+    contract.Camera { pose: aim(eye, g.yaw - aside, -g.pitch, 0.0), vfov, near: 0.1, focus_m: far, aperture: 4.0 }
+}
+
+/// A slow straight move of 20 seconds behind the title and the main menu, there and back.
+pub fn title_camera(from: contract.Pose, to: contract.Pose, vfov: f32, seconds: f32, still: bool) -> contract.Camera {
+    let t = if still { 0.5 } else { 0.5 - 0.5 * (seconds / 20.0 * std.f32.PI).cos() }
+    contract.Camera { pose: contract.Pose { pos: from.pos.lerp(to.pos, t), rot: from.rot.slerp(to.rot, t) }, vfov }
+}

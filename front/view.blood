@@ -1,0 +1,139 @@
+/// What the game tells the interface for one frame. Everything is in plain values, so any screen can be drawn in a test.
+namespace front
+
+@derive(Copy)
+pub struct SlotInfo { pub used: bool = false, pub place: u8 = 0, pub minutes: u32 = 0, pub done: u8 = 0 }
+
+@derive(Copy)
+pub struct MissionInfo {
+    pub minute: f32 = 600.0
+    pub weather: u8 = 0
+    /// 0 when it follows the length of the way.
+    pub reward: u32 = 0
+    /// Milliseconds; 0 when it was never finished.
+    pub best_ms: u32 = 0
+    pub medal: u8 = 0
+    /// Times for one, two and three bays; 0 when the mission is not timed.
+    pub goals: [u32; 3] = [0; 3]
+    pub objectives: u8 = 1
+}
+
+@derive(Copy)
+pub struct CarInfo { pub power_kw: u16 = 0, pub mass_kg: u16 = 0, pub top_kmh: u16 = 0, pub to_100: f32 = 0.0, pub grip: f32 = 0.0, pub drive: u8 = 0 }
+
+@derive(Copy)
+pub struct ResultInfo {
+    pub failed: bool = false
+    /// Why it was lost, 1 to 9 as in the strings WHY_n.
+    pub why: u8 = 0
+    pub time_ms: u32 = 0
+    pub medal: u8 = 0
+    pub metres: f32 = 0.0
+    pub top: f32 = 0.0
+    pub damage: f32 = 0.0
+    pub reward: u32 = 0
+    /// Against the earlier best; 0 when there was none.
+    pub delta_ms: i32 = 0
+    pub record: bool = false
+}
+
+pub const TURN_NONE: u8 = 0
+pub const TURN_LEFT: u8 = 1
+pub const TURN_RIGHT: u8 = 2
+pub const TURN_AHEAD: u8 = 3
+pub const TURN_ARRIVE: u8 = 4
+
+/// The driving display. Speeds in m/s, lengths in metres.
+@derive(Copy)
+pub struct Hud {
+    pub speed: f32 = 0.0
+    /// Engine speed from 0 to 1 at the limiter.
+    pub revs: f32 = 0.0
+    pub gear: i8 = 0
+    pub electric: bool = false
+    /// Radians clockwise from north.
+    pub heading: f32 = 0.0
+    pub heat: u8 = 0
+    pub seen: bool = false
+    pub objective: u16 = 0
+    /// Distance to the target; below 0 when there is none.
+    pub target_m: f32 = -1.0
+    pub target: math.Vec2 = math.Vec2 {}
+    pub timed: bool = false
+    pub timer_ms: i32 = 0
+    pub damage: f32 = 0.0
+    pub turn: u8 = 0
+    pub turn_m: f32 = 0.0
+    /// Number of a street in the map.
+    pub turn_name: u16 = 0
+    pub station: u8 = 3
+    /// A line of help with the symbol of one action; 0 for none.
+    pub prompt: u16 = 0
+    pub prompt_act: u8 = 0
+    /// How far a held button has come, 0 to 1.
+    pub hold: f32 = 0.0
+    pub indicate: u8 = 0
+    pub gearbox_manual: bool = false
+    /// A sound that is worth a caption, and where it comes from: radians clockwise from straight ahead.
+    pub caption: u16 = 0
+    pub caption_at: f32 = 0.0
+    /// The last near miss or drift: its name, misses in a row or metres, the money, and its age in seconds.
+    pub flair: u16 = 0
+    pub flair_n: u32 = 0
+    pub flair_euro: u32 = 0
+    pub flair_age: f32 = 100.0
+    /// Metres of the drift that is going on.
+    pub drift: f32 = 0.0
+}
+
+/// The heading of a pose, clockwise from north.
+pub fn heading_of(rot: math.Quat) -> f32 {
+    let f = rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    f.x.atan2(-f.z)
+}
+
+/// The part of the HUD that follows from the simulation. `redline` in rpm.
+pub fn Hud.of(sim: contract.SimView, redline: f32) -> Hud {
+    let c = sim.player
+    let at = c.pose.pos
+    let r = sim.rules
+    Hud {
+        speed: c.vel.length(), revs: (c.rpm / std.f32.max(redline, 1.0)).clamp(0.0, 1.0), gear: c.gear, heading: heading_of(c.pose.rot), heat: r.heat, seen: r.seen
+        objective: r.objective, target_m: if r.has_target { r.target.distance(at) } else { -1.0 }, target: math.Vec2.new(r.target.x, r.target.z), timer_ms: r.timer_ms
+        timed: r.timer_ms != 0
+    }
+}
+
+/// A short message. `insert` is a string, or `amount` of money when it is 0.
+@derive(Copy, Eq)
+pub struct Note { pub text: u16 = 0, pub insert: u16 = 0, pub amount: u32 = 0 }
+
+pub struct View {
+    pub know: Know = Know {}
+    pub hud: Hud = Hud {}
+    pub slots: [SlotInfo; 3] = [SlotInfo {}; 3]
+    pub missions: [MissionInfo; 17] = [MissionInfo {}; 17]
+    pub cars: [CarInfo; 4] = [CarInfo {}; 4]
+    pub result: ResultInfo = ResultInfo {}
+    /// The route from the car to its target, in world metres.
+    pub route: Vec<math.Vec2> = []
+    /// String numbers of the speaker and the line being spoken; 0 for none.
+    pub speaker: u16 = 0
+    pub line: u16 = 0
+    pub note: Note = Note {}
+    pub loading: f32 = 0.0
+    pub place: u8 = 0
+    pub fact: u8 = 0
+    /// Minutes since the last save; below 0 when there is none.
+    pub saved: i32 = -1
+    /// How much of the driving display shows, and of the line that names the place of the opening shot, 0 to 1.
+    pub hud_on: f32 = 1.0
+    pub intro: f32 = 0.0
+    pub minute: f32 = 0.0
+    /// Black over the title's camera while it changes, 0 to 1.
+    pub veil: f32 = 0.0
+    /// Photo samples taken, 0 to 1.
+    pub settled: f32 = 0.0
+    pub vram_mb: u32 = 0
+    pub vram_max: u32 = 0
+}

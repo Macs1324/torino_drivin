@@ -1,0 +1,140 @@
+/// One junction's signal controller, stepped ten times a second. Road stages run in turn; a tram or
+/// a pedestrian request may go in between: a tram at most once per road stage, pedestrians at most
+/// once per round of road stages.
+namespace traffic
+
+pub const STAGE_TRAM: u8 = 6
+pub const STAGE_PED: u8 = 7
+/// Signal time units per second.
+pub const SIGNAL_HZ: u16 = 10
+
+/// `Flash` is the late-night mode: every head is off or flashing amber and priority rules apply.
+@derive(Eq, Copy, Hash, Show)
+pub enum Phase { Green, Yellow, AllRed, Flash }
+
+/// Durations in signal steps. `roads` is 1 to 6.
+@derive(Eq, Copy)
+pub struct Timing {
+    pub roads: u8 = 2
+    pub tram: bool = false
+    pub ped: bool = false
+    pub min_green: u16 = 80
+    pub max_green: u16 = 400
+    pub yellow: u16 = 30
+    pub all_red: u16 = 20
+    pub tram_min: u16 = 50
+    pub tram_max: u16 = 250
+    pub walk: u16 = 80
+    /// Pedestrian amber: long enough to finish crossing at 1.2 m/s.
+    pub walk_clear: u16 = 100
+}
+
+/// Timings where trams or buses run: 4 s of yellow.
+pub fn Timing.tram(roads: u8) -> Timing { Timing { roads, tram: true, ped: true, yellow: 40, min_green: 120, max_green: 220, tram_max: 100, walk: 70 } }
+
+@derive(Eq, Copy, Hash)
+pub struct Signal {
+    pub stage: u8 = 0
+    /// Chosen when the green ends, so heads green in both stages stay green.
+    pub next: u8 = 0
+    pub phase: Phase = .AllRed
+    pub t: u16 = 0
+    /// The last road stage that ran.
+    pub road: u8 = 0
+    pub tram_ok: bool = true
+    pub ped_ok: bool = true
+}
+
+/// What the detectors say during one step. `roads` has a bit for every road stage with a queue.
+@derive(Eq, Copy, Hash)
+pub struct SignalAct {
+    pub roads: u8 = 0
+    pub tram: bool = false
+    pub ped: bool = false
+    pub night: bool = false
+}
+
+priv fn bit(mask: u8, i: u8) -> bool { (mask >> i) & 1 == 1 }
+
+priv fn next_road(s: Signal, p: Timing, roads: u8) -> u8 {
+    for k in 1..p.roads + 1 {
+        let r = (s.road + k) % p.roads
+        if bit(roads, r) && r != s.stage { return r }
+    }
+    (s.road + 1) % p.roads
+}
+
+priv fn next_stage(s: Signal, p: Timing, a: SignalAct) -> u8 {
+    if a.tram && s.tram_ok { return STAGE_TRAM }
+    if a.ped && s.ped_ok { return STAGE_PED }
+    next_road(s, p, a.roads)
+}
+
+/// Whether this green ends now. Trams may cut a road stage to its minimum, never below.
+priv fn green_ends(s: Signal, p: Timing, a: SignalAct) -> bool {
+    if s.stage == STAGE_TRAM { return s.t >= p.tram_max || (s.t >= p.tram_min && !a.tram) }
+    if s.stage == STAGE_PED { return s.t >= p.walk }
+    if s.t < p.min_green { return false }
+    let tram = a.tram && s.tram_ok
+    if tram || a.night { return true }
+    let own: u8 = 1 << s.stage
+    let wanted = (a.ped && s.ped_ok) || (a.roads & ~own) != 0
+    wanted && (s.t >= p.max_green || !bit(a.roads, s.stage))
+}
+
+/// Advance one step. `None` when the input names a stage this junction does not have.
+pub fn signal_step(s: Signal, p: Timing, a: SignalAct) -> Option<Signal> {
+    if (a.tram && !p.tram) || (a.ped && !p.ped) || (a.roads >> p.roads) != 0 { return .None }
+    let t = if s.t < p.max_green + p.tram_max { s.t + 1 } else { s.t }
+    let n = Signal { t, ..s }
+    match s.phase {
+        .Green => {
+            if !green_ends(n, p, a) { return .Some(n) }
+            .Some(Signal { phase: .Yellow, t: 0, next: next_stage(s, p, a), ..s })
+        }
+        .Yellow => {
+            let need = if s.stage == STAGE_PED { p.walk_clear } else { p.yellow }
+            if t < need { .Some(n) } else { .Some(Signal { phase: .AllRed, t: 0, ..s }) }
+        }
+        .AllRed => {
+            if t < p.all_red { return .Some(n) }
+            if a.night { return .Some(Signal { phase: .Flash, t: 0, ..s }) }
+            let road = s.next < STAGE_TRAM
+            .Some(Signal {
+                stage: s.next
+                next: s.next
+                phase: .Green
+                t: 0
+                road: if road { s.next } else { s.road }
+                tram_ok: road || (s.tram_ok && s.next != STAGE_TRAM)
+                ped_ok: (s.ped_ok || (road && s.next <= s.road)) && s.next != STAGE_PED
+            })
+        }
+        .Flash => {
+            if a.night { return .Some(n) }
+            .Some(Signal { phase: .AllRed, t: 0, stage: 0, next: 0, ..s })
+        }
+    }
+}
+
+/// Which head groups are green in each stage: `green[stage]` has a bit per group of this junction.
+@derive(Copy)
+pub struct SignalPlan {
+    pub time: Timing = Timing {}
+    pub groups: u32 = 2
+    pub green: [u32; 8] = [0; 8]
+    /// Trams pass here, so the lights stay on at night.
+    pub rails: bool = false
+}
+
+/// The colour of group `g`, as a `contract.SIG_*` value.
+pub fn signal_colour(s: Signal, p: SignalPlan, g: u32) -> u8 {
+    let now = (p.green[s.stage.to_u64()] >> g) & 1 == 1
+    let then = (p.green[s.next.to_u64()] >> g) & 1 == 1
+    match s.phase {
+        .Flash => contract.SIG_OFF
+        .Green => if now { contract.SIG_GREEN } else { contract.SIG_RED }
+        .Yellow => if !now { contract.SIG_RED } else { if then { contract.SIG_GREEN } else { contract.SIG_YELLOW } }
+        .AllRed => if now && then { contract.SIG_GREEN } else { contract.SIG_RED }
+    }
+}

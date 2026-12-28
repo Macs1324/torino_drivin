@@ -1,0 +1,143 @@
+/// Sound: every picture hands a scene over; one long-lived job mixes it into the device, or `Tape` into a WAV file.
+namespace game
+
+/// Two blocks of the mixer at a time, a little over 10 ms.
+const SOUND_FRAMES: u32 = 512
+const SOUND_RATE: u32 = 48000
+
+/// The scene on its way to the job. Events and presses stay until they were taken.
+pub struct Feed { pub scene: contract.SoundScene, pub taken: bool = true }
+
+pub fn sound_scene() -> contract.SoundScene { contract.SoundScene { near: Vec.with_capacity(32), trams: Vec.with_capacity(64), events: Vec.with_capacity(256) } }
+
+pub fn Feed.new() -> Feed { Feed { scene: sound_scene() } }
+
+/// Give `s` to whoever mixes. `s` gets an old scene back to fill again.
+pub fn Feed.give(mut f: Feed, mut s: contract.SoundScene) {
+    if !f.taken {
+        for e in f.scene.events { if s.events.len() < 250 { s.events.push(e) } }
+        s.press = s.press | f.scene.press
+        if s.say == 0 { s.say = f.scene.say }
+    }
+    std.mem.swap(mut f.scene, mut s)
+    f.taken = false
+}
+
+pub fn Feed.take(mut f: Feed, mut s: contract.SoundScene) {
+    if f.taken { return }
+    std.mem.swap(mut f.scene, mut s)
+    f.taken = true
+}
+
+/// `SimEvent.power` arrives in joules, watts and newton seconds; the mixer wants 0 to 1. The only place that converts.
+pub fn loudness_of(e: contract.SimEvent) -> f32 {
+    match e.kind {
+        // 40 kJ is a hard crash; a parking bump of 300 J is still heard.
+        contract.EVT_IMPACT => (e.power / 40000.0).clamp(0.0, 1.0).sqrt()
+        contract.EVT_SCRAPE => (e.power / 12000.0).clamp(0.0, 1.0).sqrt()
+        contract.EVT_KERB | contract.EVT_RAIL => (e.power / 1800.0).clamp(0.0, 1.0)
+        _ => e.power.clamp(0.0, 1.0)
+    }
+}
+
+/// Interface sounds of the front end as bits of `SoundScene.press`.
+pub fn press_bit(snd: u8) -> u32 {
+    let k = match snd {
+        front.SND_MOVE | front.SND_CHANGE => sound.HIT_MOVE
+        front.SND_BACK => sound.HIT_BACK
+        front.SND_NO => sound.HIT_ERROR
+        _ => sound.HIT_CONFIRM
+    }
+    1u32 << k.to_u32()
+}
+
+fn blend_sound(mut m: sound.Mixer, mut s: contract.SoundScene, mut out: [f32]) {
+    m.place(s.zone, s.minute)
+    for k in sound.HIT_MOVE..sound.HIT_ERROR + 1 { if (s.press >> k.to_u32()) & 1 == 1 { m.press(k) } }
+    s.press = 0
+    if s.say != 0 { m.say(s.say) }
+    s.say = 0
+    sound.mix(mut m, s, mut out)
+}
+
+/// Runs until `stop`. Returns the blocks that came too late.
+fn sound_job(path: str, feed: std.sync.Mutex<Feed>, stop: std.sync.Atomic<u32>, late: std.sync.Atomic<u64>) needs { native.Native, std.sys.Fs } {
+    let bank = sound.Bank.read(path)
+    let m = sound.Mixer.new(move bank)
+    let s = sound_scene()
+    let out: Vec<f32> = Vec.filled(SOUND_FRAMES.to_u64() * 2, 0.0)
+    if native.Native.audio_open(SOUND_RATE, SOUND_FRAMES, 2) != native.OK { return }
+    while stop.load(.Relaxed) == 0 {
+        if native.Native.audio_wait(50) != native.OK { continue }
+        feed.with { mut f => f.take(mut s) }
+        blend_sound(mut m, mut s, mut out.items.slice_mut(0, out.len()))
+        late.store(native.Native.audio_push(out), .Relaxed)
+    }
+    native.Native.audio_close()
+}
+
+/// `--mute`: the mix of exactly the time that the pictures show.
+pub struct Tape { priv mixer: Option<sound.Mixer> = .None, priv out: Vec<f32> = [], priv pcm: std.bytes.Bytes, priv owed: f64 = 0.0 }
+
+pub fn Tape.new(path: str) -> Tape needs { std.sys.Fs } {
+    let bank = sound.Bank.read(path)
+    Tape { mixer: .Some(sound.Mixer.new(move bank)), out: Vec.filled(512, 0.0), pcm: std.bytes.Bytes.new() }
+}
+
+/// One that keeps nothing.
+pub fn Tape.none() -> Tape { Tape { pcm: std.bytes.Bytes.new() } }
+
+pub fn Tape.roll(mut t: Tape, dt: f64, mut s: contract.SoundScene) {
+    t.owed += dt * SOUND_RATE.to_f64()
+    let m = std.mem.replace(mut t.mixer, .None)
+    let .Some(k) = move m else { return }
+    while t.owed >= 256.0 {
+        t.owed -= 256.0
+        blend_sound(mut k, mut s, mut t.out.items.slice_mut(0, 512))
+        // Ten minutes are enough for any test.
+        if t.pcm.len() < 115_000_000 { for x in t.out { t.pcm.push_u16_le(((x.clamp(-1.0, 1.0) * 32767.0).to_i32() & 0xffff).to_u16()) } }
+    }
+    t.mixer = .Some(move k)
+}
+
+pub fn Tape.wav(t: Tape) -> Vec<u8> {
+    let n = t.pcm.len().to_u32()
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(n + 36)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(2)
+    b.push_u32_le(SOUND_RATE)
+    b.push_u32_le(SOUND_RATE * 4)
+    b.push_u16_le(4)
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le(n)
+    b.push_bytes(t.pcm)
+    b.into_vec()
+}
+
+test "a feed keeps what was not heard yet" {
+    let f = Feed.new()
+    let s = sound_scene()
+    s.press = 1
+    s.events.push(contract.SimEvent { kind: contract.EVT_HORN, tick: 5 })
+    f.give(mut s)
+    s.press = 2
+    s.events.clear()
+    s.events.push(contract.SimEvent { kind: contract.EVT_IMPACT, tick: 6 })
+    f.give(mut s)
+    let got = sound_scene()
+    f.take(mut got)
+    assert got.press == 3 && got.events.len() == 2
+    f.take(mut got)
+    assert got.press == 3
+}
+
+test "loudness follows the energy" {
+    let hard = loudness_of(contract.SimEvent { kind: contract.EVT_IMPACT, power: 60000.0 })
+    let soft = loudness_of(contract.SimEvent { kind: contract.EVT_IMPACT, power: 400.0 })
+    assert hard == 1.0 && soft > 0.05 && soft < 0.2
+}

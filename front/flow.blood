@@ -1,0 +1,227 @@
+/// The screen flow: which screen is open, what lies under it, and when the game may save or leave.
+/// `Flow.step` is pure and small enough to be searched completely; see flow_model_tests.blood.
+namespace front
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Screen { Boot, FirstRun, Title, Main, Slots, Load, Drive, Pause, Map, Brief, Countdown, Results, Garage, Settings, Photo, Credits, Quit }
+
+pub const SCREENS: u8 = 17
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Modal { None, PadLost, FocusLost, SaveFailed, LoadFailed, Overwrite, KeepVideo, Bind, Swap }
+
+/// What the loading screen leads to.
+@derive(Copy, Eq, Hash, Show)
+pub enum Aim { Drive, Mission }
+
+/// What happens once the running save has finished.
+@derive(Copy, Eq, Hash, Show)
+pub enum Leave { Stay, Title, Desktop }
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Flow {
+    pub screen: Screen = .Boot
+    /// Where Back leads: `back[depth - 1]`.
+    pub back: [Screen; 3] = [.Boot; 3]
+    pub depth: u8 = 0
+    pub modal: Modal = .None
+    /// The dialog that a device or focus message covers.
+    pub under: Modal = .None
+    pub aim: Aim = .Drive
+    /// A drive is loaded behind the menus.
+    pub world: bool = false
+    /// A mission is running or has just ended.
+    pub mission: bool = false
+    pub saving: bool = false
+    /// Another save was asked for while one was being written.
+    pub again: bool = false
+    pub leave: Leave = .Stay
+    pub gone: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Ev {
+    BootDone { first: bool }
+    FirstDone
+    AnyKey
+    Open(Screen)
+    Back
+    /// The pause button: opens the pause screen, or returns to the road from anywhere over it.
+    PauseKey
+    /// Load the chosen slot.
+    Start
+    LoadDone
+    LoadBroken
+    /// Start pressed on the mission brief.
+    Go
+    CountedDown
+    Finished
+    Retry
+    Continue
+    Yes
+    No
+    AskOverwrite
+    AskVideo
+    AskBind
+    AskSwap
+    PadLost
+    PadFound
+    FocusLost
+    SaveAsk
+    SaveDone
+    SaveBroken
+    SaveAndLeave
+    /// Give up the running mission from the pause screen.
+    Abandon
+}
+
+/// Work for the game, as bits.
+pub const FX_SAVE: u32 = 1
+pub const FX_LOAD: u32 = 2
+/// Put the car on the mission's start line and reset the mission.
+pub const FX_MISSION: u32 = 4
+/// The mission result is final: hand it to the rules once.
+pub const FX_RESULT: u32 = 8
+pub const FX_ABANDON: u32 = 16
+pub const FX_UNLOAD: u32 = 32
+pub const FX_EXIT: u32 = 64
+/// The dialog that was open got this answer.
+pub const FX_YES: u32 = 128
+pub const FX_NO: u32 = 256
+
+@derive(Copy)
+pub struct Next { pub f: Flow, pub fx: u32 }
+
+priv fn just(f: Flow) -> Option<Next> { .Some(Next { f, fx: 0 }) }
+
+priv fn with(f: Flow, fx: u32) -> Option<Next> { .Some(Next { f, fx }) }
+
+/// The simulation runs only here. Menus, photo mode and dialogs freeze it.
+pub fn Flow.ticks(f: Flow) -> bool { f.modal is .None && f.screen is .Drive | .Countdown }
+
+/// The car obeys the player here.
+pub fn Flow.driving(f: Flow) -> bool { f.ticks() }
+
+/// A screen may be opened from here.
+pub fn can_open(from: Screen, to: Screen) -> bool {
+    match from {
+        .Title => to is .Main | .Settings
+        .Main => to is .Slots | .Map | .Garage | .Settings | .Credits | .Quit
+        .Drive => to is .Map | .Photo | .Brief
+        .Pause => to is .Map | .Garage | .Settings | .Photo | .Quit
+        .Map => to is .Brief
+        _ => false
+    }
+}
+
+priv fn push(f: Flow, to: Screen) -> Flow {
+    let back = f.back
+    back[f.depth.to_u64()] = f.screen
+    Flow { screen: to, back, depth: f.depth + 1, ..f }
+}
+
+priv fn root(f: Flow, to: Screen) -> Flow { Flow { screen: to, back: [.Boot; 3], depth: 0, ..f } }
+
+/// Unused levels are kept clear so that equal situations are equal states.
+priv fn pop(f: Flow) -> Flow {
+    let back = f.back
+    let to = back[f.depth.to_u64() - 1]
+    back[f.depth.to_u64() - 1] = .Boot
+    Flow { screen: to, back, depth: f.depth - 1, ..f }
+}
+
+/// Close the open dialog and show the one it covered.
+priv fn close(f: Flow) -> Flow { Flow { modal: f.under, under: .None, ..f } }
+
+priv fn ask(f: Flow, m: Modal) -> Flow { if f.modal is .None || f.modal == m { Flow { modal: m, ..f } } else { Flow { under: m, ..f } } }
+
+/// There is a single writer: a second request waits for the first.
+priv fn save(f: Flow) -> Next { if f.saving { Next { f: Flow { again: true, ..f }, fx: 0 } } else { Next { f: Flow { saving: true, ..f }, fx: FX_SAVE } } }
+
+priv fn depart(f: Flow) -> Option<Next> {
+    match f.leave {
+        .Stay => just(f)
+        .Title => with(Flow { leave: .Stay, world: false, mission: false, ..root(f, .Title) }, FX_UNLOAD)
+        .Desktop => with(Flow { leave: .Stay, gone: true, ..f }, FX_EXIT)
+    }
+}
+
+priv fn begin_mission(f: Flow) -> Option<Next> {
+    if f.world { with(Flow { mission: true, ..root(f, .Countdown) }, FX_MISSION) } else { with(Flow { aim: .Mission, ..root(f, .Load) }, FX_LOAD) }
+}
+
+/// The next state, or None when the event means nothing here.
+pub fn Flow.step(f: Flow, e: Ev) -> Option<Next> {
+    if f.gone { return .None }
+    // Things that happen to the game whatever is on screen.
+    match e {
+        // The last save before leaving already holds everything.
+        .SaveAsk => return if f.leave is .Stay { .Some(save(f)) } else { .None }
+        .SaveDone => {
+            if !f.saving { return .None }
+            if f.again { return with(Flow { again: false, ..f }, FX_SAVE) }
+            return depart(Flow { saving: false, ..f })
+        }
+        .SaveBroken => {
+            if !f.saving { return .None }
+            return just(ask(Flow { saving: false, again: false, ..f }, .SaveFailed))
+        }
+        .PadLost => return if f.modal is .PadLost || f.screen is .Boot || !(f.under is .None) { .None } else { just(Flow { modal: .PadLost, under: f.modal, ..f }) }
+        // Menus are still already; only a moving car needs the message.
+        .FocusLost => return if f.ticks() { just(ask(f, .FocusLost)) } else { .None }
+        // Over the road the player presses a button first, so the car never sets off by surprise.
+        .PadFound => return if f.modal is .PadLost && !(f.screen is .Drive | .Countdown) { just(close(f)) } else { .None }
+        .LoadDone => return if f.screen is .Load {
+            let g = root(Flow { world: true, ..f }, .Drive)
+            if f.aim is .Mission { with(Flow { aim: .Drive, mission: true, ..root(g, .Countdown) }, FX_MISSION) } else { just(g) }
+        } else { .None }
+        .LoadBroken => return if f.screen is .Load { just(ask(Flow { aim: .Drive, world: false, ..root(f, .Title) }, .LoadFailed)) } else { .None }
+        _ => ()
+    }
+    if !(f.modal is .None) {
+        return match e {
+            .Yes => match f.modal {
+                .SaveFailed => .Some(save(close(f)))
+                _ => with(close(f), FX_YES)
+            }
+            .No | .Back => match f.modal {
+                // Going on without a save must not trap the player in the game.
+                .SaveFailed => if f.saving { just(close(f)) } else { depart(close(f)) }
+                _ => with(close(f), FX_NO)
+            }
+            _ => .None
+        }
+    }
+    // While the last save runs, the screen holds still.
+    if !(f.leave is .Stay) { return .None }
+    match e {
+        .BootDone { first } => if f.screen is .Boot { just(root(f, if first { .FirstRun } else { .Title })) } else { .None }
+        .FirstDone => if f.screen is .FirstRun { just(root(f, .Title)) } else { .None }
+        .AnyKey => if f.screen is .Title { just(push(f, .Main)) } else { .None }
+        .Open(to) => if can_open(f.screen, to) && !(f.mission && to is .Brief) { just(push(f, to)) } else { .None }
+        .Back => if f.depth > 0 { just(pop(f)) } else { .None }
+        .PauseKey => match f.screen {
+            .Drive | .Countdown => just(push(f, .Pause))
+            .Pause | .Map | .Garage | .Settings | .Photo | .Quit | .Brief => if f.world { just(root(f, if f.back[0] is .Countdown { .Countdown } else { .Drive })) } else { .None }
+            _ => .None
+        }
+        .Start => if f.screen is .Main | .Slots || f.screen is .Garage && !f.world { with(Flow { aim: .Drive, ..root(f, .Load) }, FX_LOAD) } else { .None }
+        .Go => if f.screen is .Brief { begin_mission(f) } else { .None }
+        .CountedDown => if f.screen is .Countdown { just(root(f, .Drive)) } else { .None }
+        .Finished => if f.screen is .Drive && f.mission { with(root(f, .Results), FX_RESULT) } else { .None }
+        .Retry => if f.screen is .Results || f.screen is .Pause && f.mission { begin_mission(f) } else { .None }
+        .Continue => if f.screen is .Results { just(Flow { mission: false, ..root(f, .Drive) }) } else { .None }
+        .Abandon => if f.screen is .Pause && f.mission { with(Flow { mission: false, ..root(f, .Drive) }, FX_ABANDON) } else { .None }
+        .AskOverwrite => if f.screen is .Slots { just(ask(f, .Overwrite)) } else { .None }
+        .AskVideo => if f.screen is .Settings { just(ask(f, .KeepVideo)) } else { .None }
+        .AskBind => if f.screen is .Settings { just(ask(f, .Bind)) } else { .None }
+        .AskSwap => if f.screen is .Settings { just(ask(f, .Swap)) } else { .None }
+        .SaveAndLeave => {
+            if !(f.screen is .Quit) { return .None }
+            // Without a loaded drive there is nothing new to write.
+            let g = Flow { leave: if f.world { .Title } else { .Desktop }, ..f }
+            if f.world || f.saving { .Some(save(g)) } else { depart(g) }
+        }
+        _ => .None
+    }
+}

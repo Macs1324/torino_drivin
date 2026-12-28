@@ -1,0 +1,133 @@
+/// `TANM`: clips at 30 Hz for the shared 52-joint body, and the skeletons stored in `actors.geo`.
+/// Pure, and free of allocation when sampling. Layout and conventions: `docs/formats-actors.md`.
+namespace actors
+
+pub const ANIM_MAGIC: [u8; 4] = b"TANM"
+pub const ANIM_VERSION: u32 = 1
+pub const ANIM_CLIP: u32 = 1
+pub const ANIM_TEXT: u32 = 2
+pub const ANIM_ROT: u32 = 3
+pub const ANIM_ROOT: u32 = 4
+
+pub const JOINTS: u64 = 52
+pub const ANIM_HZ: f32 = 30.0
+
+pub struct Clip {
+    pub name: str
+    /// Frames `first..first + frames`. The last frame equals the first, so a clip lasts `(frames - 1) / 30` s.
+    pub first: u32
+    pub frames: u32
+    /// Metres a second the body travels, for a pelvis `pelvis` metres high.
+    pub speed: f32
+    pub pelvis: f32
+}
+
+/// Where a frame puts the pelvis (relative to the travelling root) and how far the root has gone, in metres.
+@derive(Copy)
+pub struct RootKey { pub pelvis: math.Vec3 = math.Vec3 {}, pub travel: f32 = 0.0 }
+
+pub struct Clips {
+    pub clips: Vec<Clip> = []
+    /// `JOINTS` a frame, x y z w as snorm16.
+    pub rot: Vec<[i16; 4]> = []
+    pub root: Vec<RootKey> = []
+}
+
+@derive(Copy)
+pub struct Joint {
+    /// Model space to joint space at rest.
+    pub inverse_bind: math.Transform = math.Transform {}
+    /// Place in the parent at rest.
+    pub offset: math.Vec3 = math.Vec3 {}
+    pub parent: i32 = -1
+}
+
+pub struct Skeleton {
+    pub joints: [Joint; 52]
+    /// Height of the pelvis at rest, metres.
+    pub pelvis: f32
+}
+
+pub fn Clips.find(c: Clips, name: str) -> Option<u32> {
+    for i in 0..c.clips.len() { if c.clips[i].name == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// Seconds one cycle takes.
+pub fn Clip.seconds(c: Clip) -> f32 { (c.frames - 1).to_f32() / ANIM_HZ }
+
+priv fn unquant(q: [i16; 4]) -> math.Quat { math.Quat.from_xyzw(q[0].to_f32() / 32767.0, q[1].to_f32() / 32767.0, q[2].to_f32() / 32767.0, q[3].to_f32() / 32767.0) }
+
+pub fn quant(q: math.Quat) -> [i16; 4] {
+    let n = q.normalize_or_identity()
+    [(n.x * 32767.0).round().to_i16(), (n.y * 32767.0).round().to_i16(), (n.z * 32767.0).round().to_i16(), (n.w * 32767.0).round().to_i16()]
+}
+
+/// Joint matrices for skinning at `phase` in 0..1 of clip `id`: `v' = sum(weight * out[joint] * v)`.
+/// The body stays over its own origin; move the instance by `Clip.speed`. Returns the root's travel in metres.
+pub fn Clips.sample(c: Clips, id: u32, phase: f32, s: Skeleton, mut out: [math.Transform; 52]) -> f32 {
+    let k = c.clips[id.to_u64()]
+    let at = (phase - phase.floor()) * (k.frames - 1).to_f32()
+    let f0 = std.num.min(at.to_u32(), k.frames - 2)
+    let t = at - f0.to_f32()
+    let a = (k.first + f0).to_u64()
+    let (ra, rb) = (c.root[a], c.root[a + 1])
+    let size = s.pelvis / k.pelvis
+    let world: [math.Transform; 52] = [math.Transform {}; 52]
+    for j in 0..JOINTS {
+        let (q0, q1) = (unquant(c.rot[a * JOINTS + j]), unquant(c.rot[(a + 1) * JOINTS + j]))
+        let q = q0.nlerp(q1, t)
+        let p = s.joints[j].parent
+        world[j] = if p < 0 { math.Transform.from_rotation_translation(q, ra.pelvis.lerp(rb.pelvis, t).scale(size)) } else { world[p.to_u64()].mul(math.Transform.from_rotation_translation(q, s.joints[j].offset)) }
+        out[j] = world[j].mul(s.joints[j].inverse_bind)
+    }
+    (ra.travel + (rb.travel - ra.travel) * t) * size
+}
+
+pub fn Clips.write(c: Clips) -> Vec<u8> {
+    let text = std.bytes.Bytes.new()
+    let clips = std.bytes.Bytes.new()
+    for k in c.clips {
+        clips.push_u32_le(text.len().to_u32())
+        clips.push_u32_le(k.name.len().to_u32())
+        text.push_str(k.name)
+        clips.push_u32_le(k.first)
+        clips.push_u32_le(k.frames)
+        clips.push_u32_le(k.speed.to_bits())
+        clips.push_u32_le(k.pelvis.to_bits())
+    }
+    let rot = std.bytes.Bytes.with_capacity(c.rot.len() * 8)
+    for q in c.rot { for x in q { rot.push_u16_le(x.to_u16()) } }
+    let root = std.bytes.Bytes.new()
+    for r in c.root { for x in [r.pelvis.x, r.pelvis.y, r.pelvis.z, r.travel] { root.push_u32_le(x.to_bits()) } }
+    let w = contract.pak.Writer.new()
+    w.add(ANIM_CLIP, 24, clips)
+    w.add(ANIM_TEXT, 1, text)
+    w.add(ANIM_ROT, 8, rot)
+    w.add(ANIM_ROOT, 16, root)
+    w.finish(ANIM_MAGIC, ANIM_VERSION, 0)
+}
+
+pub fn Clips.read(b: [u8]) -> Clips fails { contract.pak.Bad, std.Malformed } {
+    let t = contract.pak.open(b, ANIM_MAGIC, ANIM_VERSION)?
+    let text = t.section(b, ANIM_TEXT, 1)?
+    let c = Clips {}
+    let s = t.section(b, ANIM_ROT, 8)?
+    for i in 0..s.len() / 8 { c.rot.push([contract.pak.i16_at(s, i * 8), contract.pak.i16_at(s, i * 8 + 2), contract.pak.i16_at(s, i * 8 + 4), contract.pak.i16_at(s, i * 8 + 6)]) }
+    let r = t.section(b, ANIM_ROOT, 16)?
+    for i in 0..r.len() / 16 { c.root.push(RootKey { pelvis: vec_at(r, i * 16), travel: contract.pak.f32_at(r, i * 16 + 12) }) }
+    let q = t.section(b, ANIM_CLIP, 24)?
+    for i in 0..q.len() / 24 {
+        let p = i * 24
+        let from = contract.pak.u32_at(q, p).to_u64()
+        let n = contract.pak.u32_at(q, p + 4).to_u64()
+        if from + n > text.len() { fail contract.pak.Bad { fault: .Range, kind: ANIM_TEXT } }
+        let k = Clip { name: std.bytes.to_str(text[from..from + n])?.clone(), first: contract.pak.u32_at(q, p + 8), frames: contract.pak.u32_at(q, p + 12), speed: contract.pak.f32_at(q, p + 16), pelvis: contract.pak.f32_at(q, p + 20) }
+        let end = k.first.to_u64() + k.frames.to_u64()
+        if k.frames < 2 || end > c.root.len() || end * JOINTS > c.rot.len() || !(k.pelvis > 0.1) || !std.f32.is_finite(k.speed) { fail contract.pak.Bad { fault: .Range, kind: ANIM_CLIP } }
+        c.clips.push(k)
+    }
+    c
+}
+
+pub fn vec_at(b: [u8], at: u64) -> math.Vec3 { math.Vec3.new(contract.pak.f32_at(b, at), contract.pak.f32_at(b, at + 4), contract.pak.f32_at(b, at + 8)) }

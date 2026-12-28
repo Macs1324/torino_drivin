@@ -1,0 +1,102 @@
+/// Which body stands for which car: the five body kinds of traffic, police and rivals become shapes of `Cast`,
+/// and every shape has physics of the same size as its mesh.
+namespace game
+
+pub const MODEL_POLICE: u16 = 4
+const MODEL_VAN: u16 = 13
+const MODEL_SCOOTER: u16 = 15
+
+/// Paints from here on belong to other people's cars.
+pub const PAINT_STREET: u16 = 8
+
+/// Shape and paint of a traffic car: the row of cars.tsv that `traffic.shape_of` names, and its paint after the player's.
+pub fn street_car(model: u16, paint: u16) -> (u16, u16) {
+    let shape: u16 = match model {
+        traffic.MODEL_HATCH => 6
+        traffic.MODEL_SEDAN | traffic.MODEL_TAXI => 8
+        traffic.MODEL_WAGON => 9
+        traffic.MODEL_VAN => MODEL_VAN
+        traffic.MODEL_MOPED => MODEL_SCOOTER
+        traffic.MODEL_COMPACT => 5
+        traffic.MODEL_COUPE => 7
+        traffic.MODEL_SALOON => 10
+        traffic.MODEL_BERLINA => 11
+        traffic.MODEL_BUS => 14
+        _ => 6
+    }
+    (shape, PAINT_STREET + paint % traffic.PAINTS.len().to_u16())
+}
+
+/// Ivory, ink, Toret green, molasse yellow, brick red, serizzo grey, Po blue, Montorfano white: the paints of the garage.
+const GARAGE_PAINTS: [u32; 8] = [0xe9e0c9, 0x14181d, 0x1f4a38, 0xd2a63e, 0x9c3a26, 0x8b8f90, 0x23577f, 0xf2f1ec]
+
+pub fn paint_colour(paint: u16) -> u32 {
+    if paint < PAINT_STREET { GARAGE_PAINTS[paint.to_u64()] } else { traffic.PAINTS[(paint - PAINT_STREET).to_u64() % traffic.PAINTS.len()] }
+}
+
+/// Physics for shape `model`: the numbers of the nearest of the four modelled cars on the wheels and in the hull of the mesh.
+pub fn shape_params(q: CarShape, model: u16) -> vehicle.CarParams {
+    let like = match model { 1 | 7 | 12 => vehicle.MONVISO, 2 => vehicle.SANGONE, 3 | 4 | 9 | 13 | 14 => vehicle.STURA, _ => vehicle.PULCE }
+    let p = vehicle.car_params(if model < 4 { model } else { like })
+    if q.length <= 0.0 { return p }
+    let low = std.f32.max(q.clearance, p.clearance)
+    p.hull = math.Vec3.new(q.length * 0.5, std.f32.max(q.width * 0.5 - 0.1, 0.3), std.f32.max((q.height - low) * 0.5, 0.3))
+    p.clearance = low
+    if q.wheelbase <= 0.0 {
+        // A scooter: too light and too narrow to stay up, which is right for one that was hit.
+        p.mass = 190.0
+        p.inertia = math.Vec3.new(25.0, 60.0, 60.0)
+        return p.fit(1.3, 0.55, 0.55, 0.24)
+    }
+    let scale = match model { 13 => 1.25f32, 14 => 5.0, _ => 1.0 }
+    if scale != 1.0 {
+        p.mass *= scale
+        p.inertia = p.inertia.scale(scale * scale)
+        p.cg = 0.8
+        for i in 0..7u64 { p.curve_nm[i] *= scale }
+        p.brake *= scale
+    }
+    p.fit(q.wheelbase, q.track[0], q.track[1], (q.radius[0] + q.radius[1]) * 0.5)
+}
+
+/// Wheels of a mesh may differ in size from front to rear while the physics knows one radius: put each hub at its own height.
+pub fn seat_wheels(q: CarShape, radius: f32, mut v: contract.VehicleView) {
+    let up = v.pose.rot.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0))
+    for i in 0..4u64 { v.wheels[i].pose.pos = v.wheels[i].pose.pos.add(up.scale(q.radius[i / 2] - radius)) }
+}
+
+/// Wheels for a car that is not simulated: where the shape has them, steered by the bend it drives and turned by `angle`.
+pub fn roll_wheels(q: CarShape, angle: f32, bend: f32, mut v: contract.VehicleView) {
+    for i in 0..4u64 {
+        let axle = i / 2
+        let hub = math.Vec3.new(q.track[axle] * (if i % 2 == 0 { -0.5f32 } else { 0.5 }), q.radius[axle], q.wheelbase * (if axle == 0 { -0.5f32 } else { 0.5 }))
+        let steer = if axle == 0 { -(q.wheelbase * bend).atan() } else { 0.0 }
+        let turn = math.Quat.from_rotation_y(steer).mul(math.Quat.from_rotation_x(-angle / std.f32.max(q.radius[axle], 0.1)))
+        v.wheels[i].pose = contract.Pose { pos: v.pose.pos.add(v.pose.rot.mul_vec3(hub)), rot: v.pose.rot.mul(turn).normalize_or_identity() }
+    }
+}
+
+test "traffic is drawn with the shapes it names" { provide { std.sys.SystemFs } {
+    if !std.sys.Fs.exists("data/cooked/actors.geo")? { return }
+    let bytes = std.sys.Fs.read("data/cooked/actors.geo")?
+    let names = shape_names(bytes)?
+    for m in 0..traffic.CAR_MODELS { assert names[street_car(m, 0).0.to_u64()] == traffic.shape_of(m) }
+    for m in 0..4u16 { assert names[m.to_u64()] == traffic.shape_of(64 + m) }
+    assert names[MODEL_POLICE.to_u64()] == traffic.shape_of(rules.MODEL_POLICE)
+    let shapes = car_shapes(bytes)?
+    for m in 0..traffic.CAR_MODELS {
+        let (b, q) = (traffic.body_of(m), shapes[street_car(m, 0).0.to_u64()])
+        // The mesh counts the mirrors, up to 30 cm a side on a van; the road body does not.
+        assert (b.len - q.length).abs() < 0.35 && (b.width - q.width).abs() < 0.6
+    }
+} }
+
+test "physics take the size of the mesh" {
+    let q = CarShape { wheelbase: 2.5, track: [1.5, 1.52], radius: [0.30, 0.32], length: 4.0, width: 1.9, height: 1.45, clearance: 0.16 }
+    let p = shape_params(q, 0)
+    assert p.wheelbase == 2.5 && p.track[1] == 1.52f32 && (p.radius - 0.31).abs() < 1.0e-6 && (p.hull.x - 2.0).abs() < 1.0e-6
+    assert (p.clearance + p.hull.z * 2.0 - 1.45).abs() < 1.0e-5
+    let v = contract.VehicleView {}
+    roll_wheels(q, 0.0, 0.0, mut v)
+    assert (v.wheels[0].pose.pos.y - 0.30).abs() < 1.0e-6 && (v.wheels[3].pose.pos.y - 0.32).abs() < 1.0e-6 && v.wheels[0].pose.pos.z < 0.0 && v.wheels[0].pose.pos.x < 0.0
+}

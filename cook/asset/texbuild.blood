@@ -1,0 +1,224 @@
+/// Joins the baked blocks of `data/cooked/tex` into `textures.pak`.
+namespace cook.asset
+
+const TEX_DIR: str = "data/cooked/tex"
+const TEX_OUT: str = "data/cooked/textures.pak"
+
+/// What `tools/tex` writes beside each `.blk`.
+@derive(std.Json)
+struct Baked {
+    name: str
+    format: str
+    width: u32
+    height: u32
+    mips: u32
+    bytes: u64
+    mean: Vec<f64>
+    sources: Vec<str>
+}
+
+/// A cook that cannot go on, in words.
+pub struct Broken { pub why: str }
+
+/// The rows of a tab-separated file without its heading, each with exactly `columns` fields.
+pub fn tsv(text: str, columns: u64, file: str) -> Vec<Vec<str>> fails { Broken } {
+    let out: Vec<Vec<str>> = []
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        if n == 1 || line.is_empty() { continue }
+        let row: Vec<str> = [f.clone() for f in line.split("\t")]
+        if row.len() != columns { fail Broken { why: "${file}:${n}: ${row.len()} fields, not ${columns}" } }
+        out.push(row)
+    }
+    out
+}
+
+pub fn number(s: str) -> f32 fails { Broken } {
+    let x = std.num.parse_f64(s) ?? std.f64.NAN
+    if x.is_nan() { fail Broken { why: "not a number: ${s}" } }
+    x.to_f32()
+}
+
+/// Linear colour of an sRGB `rrggbb`.
+pub fn hex_colour(s: str) -> [f32; 3] fails { Broken } {
+    let b = std.bytes.of_str(s)
+    let v = [0.0f32; 3]
+    if b.len() != 6 { fail Broken { why: "not a colour: ${s}" } }
+    for i in 0..3u64 {
+        let x: u32 = 0
+        for k in 0..2u64 {
+            let c = b[i * 2 + k]
+            let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { fail Broken { why: "not a colour: ${s}" } }
+            x = x * 16 + d.to_u32()
+        }
+        v[i] = cook.mesh.linear(x.to_u8())
+    }
+    v
+}
+
+/// Names of every licensed file, from `data/manifest/assets.tsv`.
+pub fn licensed() -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Broken } { licensed_in("data/manifest/assets.tsv")? }
+
+/// The same from another manifest of six columns.
+pub fn licensed_in(file: str) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Broken } {
+    let out: Set<str> = Set.new()
+    for r in tsv(std.sys.Fs.read_text(file)?, 6, file)? {
+        if r[4].is_empty() || r[5].is_empty() { fail Broken { why: "${file}: ${r[0]} has no licence or author" } }
+        out.insert(r[0].clone())
+    }
+    out
+}
+
+priv fn format_of(s: str) -> u32 fails { Broken } {
+    if s == "bc7s" { gpuabi.FMT_BC7_SRGB } else if s == "bc7" { gpuabi.FMT_BC7 } else if s == "bc5" { gpuabi.FMT_BC5 } else if s == "bc4" { gpuabi.FMT_BC4 } else { fail Broken { why: "unknown format ${s}" } }
+}
+
+pub const MODEL_GLASS: u32 = 4
+
+priv fn model_of(name: str, flags: str) -> u32 fails { Broken } {
+    let m = if name == "standard" { 0 } else if name == "paint" { cook.mesh.MODEL_CAR_PAINT } else if name == "window" { cook.mesh.MODEL_WINDOW } else if name == "foliage" { cook.mesh.MODEL_FOLIAGE } else if name == "glass" { MODEL_GLASS } else { fail Broken { why: "unknown model ${name}" } }
+    if flags == "-" { return m }
+    for f in flags.split(",") {
+        m = m | (if f == "tint" { cook.mesh.MODEL_TINT } else if f == "twosided" { cook.mesh.MODEL_TWO_SIDED } else if f == "alpha" { cook.mesh.MODEL_ALPHA_TEST } else if f == "glow" { cook.mesh.MODEL_GLOW } else { fail Broken { why: "unknown flag ${f}" } })
+    }
+    m
+}
+
+/// The images of a folder and the sets they form. Pictures that `ok` does not name stop the cook.
+priv fn images_in(dir: str, ok: Set<str>) -> TexIndex needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let t = TexIndex {}
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".json") { continue }
+        let b: Baked = std.json.decode<Baked>(std.sys.Fs.read_text("${dir}/${e.name}")?)?
+        for s in b.sources { if !ok.contains(s) { fail Broken { why: "${b.name}: ${s} has no licence row" } } }
+        if b.mean.len() != 3 { fail Broken { why: "${b.name}: mean" } }
+        let i = TexImage { name: b.name.clone(), format: format_of(b.format)?, width: b.width, height: b.height, mips: b.mips, bytes: b.bytes, mean: [b.mean[0].to_f32(), b.mean[1].to_f32(), b.mean[2].to_f32()] }
+        if i.expected() != b.bytes { fail Broken { why: "${b.name}: ${b.bytes} bytes, expected ${i.expected()}" } }
+        t.images.push(i)
+    }
+    // A set is every image that shares a name before the dot.
+    for i in 0..t.images.len() {
+        let parts: Vec<str> = [p.clone() for p in t.images[i].name.split(".")]
+        if parts.len() != 2 { fail Broken { why: "bad image name ${t.images[i].name}" } }
+        if parts[0].starts_with("car_") || parts[0].starts_with("ped_") { continue }
+        if t.set(parts[0]) is .None { t.sets.push(TexSet { name: parts[0].clone() }) }
+        let k = (t.set(parts[0]) ?? 0).to_u64()
+        let at = i.to_u32() + 1
+        let c = parts[1]
+        if c == "col" || c == "msk" { t.sets[k].albedo = at } else if c == "nrm" { t.sets[k].normal = at } else if c == "arm" { t.sets[k].arm = at } else if c == "hgt" || c == "dep" { t.sets[k].height = at } else { fail Broken { why: "unknown channel ${c}" } }
+    }
+    t
+}
+
+/// Names, sets, materials and rectangles, from the sidecar files and the tables in `tools/tex`.
+pub fn gather() -> TexIndex needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let t = images_in(TEX_DIR, licensed()?)?
+    let file = "${TEX_DIR}/actors.sets.tsv"
+    for r in tsv(std.sys.Fs.read_text(file)?, 6, file)? {
+        let s = TexSet { name: r[2].clone() }
+        for k in 3..6u64 {
+            if r[k] == "-" { continue }
+            let at = t.image(r[k])
+            if at == 0 { fail Broken { why: "${file}: no image ${r[k]}" } }
+            if k == 3 { s.albedo = at } else if k == 4 { s.normal = at } else { s.arm = at }
+        }
+        t.sets.push(s)
+    }
+    file = "tools/tex/aliases.tsv"
+    for r in tsv(std.sys.Fs.read_text(file)?, 2, file)? {
+        let .Some(k) = t.set(r[1]) else { fail Broken { why: "${file}: no set ${r[1]}" } }
+        if !(t.set(r[0]) is .None) { fail Broken { why: "${file}: ${r[0]} is a set already" } }
+        let s = t.sets[k.to_u64()]
+        t.sets.push(TexSet { name: r[0].clone(), albedo: s.albedo, normal: s.normal, arm: s.arm, height: s.height })
+    }
+    file = "tools/tex/materials.tsv"
+    for r in tsv(std.sys.Fs.read_text(file)?, 12, file)? {
+        if !(t.material(r[0]) is .None) { fail Broken { why: "${file}: ${r[0]} twice" } }
+        let m = gpuabi.GpuMaterial {}
+        let base = [1.0f32; 3]
+        if r[1] != "-" {
+            let .Some(k) = t.set(r[1]) else { fail Broken { why: "${file}: no set ${r[1]}" } }
+            let s = t.sets[k.to_u64()]
+            m.albedo = s.albedo; m.normal = s.normal; m.arm = s.arm; m.height = s.height
+            base = t.images[s.albedo.to_u64() - 1].mean
+        }
+        if r[2] != "-" { base = hex_colour(r[2])? }
+        let metres = number(r[3])?
+        m.tint = [base[0], base[1], base[2], number(r[4])?]
+        m.uv_scale = if metres > 0.0 { 1.0 / metres } else { 1.0 }
+        m.porosity = number(r[8])?
+        m.puddle = number(r[9])?
+        m.model = model_of(r[10], r[11])? | (if metres > 0.0 && r[1] != "-" { cook.mesh.MODEL_BOX_UV } else { 0 })
+        m.params = if m.model & cook.mesh.MODEL_GLOW != 0 { [1.0, 0.71, 0.42, 9000.0] } else { [number(r[5])?, number(r[6])?, number(r[7])?, 0.0] }
+        t.materials.push(m)
+        t.material_names.push(r[0].clone())
+    }
+    rects_in(TEX_DIR, mut t)?
+    t
+}
+
+/// The rectangles of every atlas of a folder.
+priv fn rects_in(dir: str, mut t: TexIndex) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Broken } {
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".rects.tsv") { continue }
+        let atlas = e.name.replace(".rects.tsv", "")
+        let at = t.image("${atlas}.col")
+        if at == 0 { fail Broken { why: "${e.name}: no atlas" } }
+        let w = t.images[at.to_u64() - 1].width.to_f32()
+        let h = t.images[at.to_u64() - 1].height.to_f32()
+        for line in std.sys.Fs.read_text("${dir}/${e.name}")?.lines() {
+            if line.is_empty() { continue }
+            let r: Vec<str> = [f.clone() for f in line.split("\t")]
+            if r.len() != 7 { fail Broken { why: "${e.name}: ${line}" } }
+            let (x, y) = (number(r[1])?, number(r[2])?)
+            t.rects.push(TexRect { name: "${atlas}/${r[0]}", image: at, uv: [x / w, y / h, (x + number(r[3])?) / w, (y + number(r[4])?) / h], metres: [number(r[5])?, number(r[6])?] })
+        }
+    }
+}
+
+/// Writes `textures.pak`. The pixels go straight to disk, one image in memory at a time.
+pub fn cook_textures() -> TexIndex needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let t = gather()?
+    write_images(mut t, TEX_DIR, TEX_OUT)?
+    t
+}
+
+priv fn write_images(mut t: TexIndex, dir: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    t.place()
+    let part = "${out}.part"
+    if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+    let fd = std.sys.Fs.open(part, .ReadWriteCreate)?
+    defer { std.sys.Fs.close(move fd) catch { _ => () } }
+    for i in 0..t.images.len() {
+        let b = std.sys.Fs.read("${dir}/${t.images[i].name}.blk")?
+        if b.len() != t.images[i].bytes { fail Broken { why: "${t.images[i].name}.blk is ${b.len()} bytes" } }
+        t.images[i].hash = contract.pak.hash(b)
+        std.sys.Fs.write_at(fd, t.data_base + t.images[i].offset, b)?
+    }
+    std.sys.Fs.write_at(fd, 0, t.head())?
+    std.sys.Fs.truncate(fd, t.data_base + t.data_bytes)?
+    std.sys.Fs.rename(part, out)?
+}
+
+/// Reads the head of a `textures.pak` and checks every image against its hash when `deep`.
+pub fn open_textures(path: str, deep: bool) -> TexIndex needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, contract.pak.Bad } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close(move fd) catch { _ => () } }
+    let size = std.sys.Fs.size(fd)?
+    let head = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, 0, 64, mut head)? != 64 { fail contract.pak.Bad { fault: .Short, kind: 0 } }
+    let n = head_bytes(head)
+    if n < 64 || n > size { fail contract.pak.Bad { fault: .Table, kind: 0 } }
+    std.sys.Fs.read_at(fd, 64, n - 64, mut head)?
+    let t = TexIndex.read(head, size)?
+    if deep {
+        let b = std.bytes.Bytes.new()
+        for i in t.images {
+            b.clear()
+            std.sys.Fs.read_at(fd, t.data_base + i.offset, i.bytes, mut b)?
+            if contract.pak.hash(b) != i.hash { fail contract.pak.Bad { fault: .SectionHash, kind: TEX_IMAGE } }
+        }
+    }
+    t
+}

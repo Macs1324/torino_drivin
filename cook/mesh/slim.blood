@@ -1,0 +1,110 @@
+/// Fewer triangles for the roofs. The survey cuts them along a grid; what is flat becomes few large triangles again.
+namespace cook.mesh
+
+/// Largest distance a slimmed roof may lie from the measured one, in metres.
+const SLIM_ERROR: f32 = 0.03
+
+priv fn slimmed(tag: u32) -> bool { tag >> 24 == 38 || tag >> 24 == 40 || tag >> 24 == 39 }
+
+/// One tile's new vertices and triangles, as they are stored.
+priv struct Slim { vertices: std.bytes.Bytes, triangles: std.bytes.Bytes }
+
+priv fn ShellFile.slim_tile(s: ShellFile, i: u64) -> Slim needs { Meshopt } {
+    let q = i * 32
+    let v0 = contract.pak.u32_at(s.head, q + 12).to_u64()
+    let nv = contract.pak.u32_at(s.head, q + 16).to_u64()
+    let t0 = contract.pak.u32_at(s.head, q + 20).to_u64()
+    let nt = contract.pak.u32_at(s.head, q + 24).to_u64()
+    let out = Slim { vertices: std.bytes.Bytes.new(), triangles: std.bytes.Bytes.new() }
+    let moved: Vec<u32> = Vec.filled(nv, 0xffff_ffff)
+    let count: u32 = 0
+    // Triangles of one roof, gathered by tag.
+    let group: Map<u32, u32> = Map.new()
+    let groups: Vec<Vec<u32>> = []
+    let order: Vec<u32> = []
+    for t in t0..t0 + nt {
+        let r = t * 16
+        let tag = contract.pak.u32_at(s.triangles, r + 12)
+        if slimmed(tag) {
+            let g = group.lookup(tag) ?? order.len().to_u32()
+            if g.to_u64() == order.len() { order.push(tag); groups.push([]); group.insert(tag, g) }
+            for k in 0..3u64 { groups[g.to_u64()].push(contract.pak.u32_at(s.triangles, r + k * 4)) }
+            continue
+        }
+        for k in 0..3u64 {
+            let v = contract.pak.u32_at(s.triangles, r + k * 4).to_u64()
+            if moved[v] == 0xffff_ffff {
+                moved[v] = count
+                count += 1
+                for j in 0..5u64 { out.vertices.push_u32_le(contract.pak.u32_at(s.vertices, (v0 + v) * 20 + j * 4)) }
+            }
+            out.triangles.push_u32_le(moved[v])
+        }
+        out.triangles.push_u32_le(tag)
+    }
+    for o in 0..order.len() {
+        let tag = order[o]
+        // Corners by place alone, so that the faces hang together.
+        let at: Map<u64, u32> = Map.new()
+        let pos: Vec<math.Vec3> = []
+        let idx: Vec<u32> = []
+        for v in groups[o] {
+            let b = (v0 + v.to_u64()) * 20
+            let key = contract.pak.u32_at(s.vertices, b).to_u64() | contract.pak.u16_at(s.vertices, b + 4).to_u64() << 32
+            if at.lookup(key) is .Some(k) { idx.push(k) } else {
+                at.insert(key, pos.len().to_u32())
+                idx.push(pos.len().to_u32())
+                pos.push(v3(contract.pak.i16_at(s.vertices, b).to_f32(), contract.pak.i16_at(s.vertices, b + 2).to_f32(), contract.pak.i16_at(s.vertices, b + 4).to_f32()).scale(1.0 / 128.0))
+            }
+        }
+        let less: Vec<u32> = Vec.filled(idx.len(), 0)
+        let error: Vec<f32> = [0.0]
+        let flat: Vec<f32> = Vec.filled(pos.len(), 0.0)
+        let n = Meshopt.simplify(mut less, idx, idx.len(), pos, pos.len(), 12, flat, 4, [0.0f32], 0, .None, 3, SLIM_ERROR, SIMPLIFY_ABSOLUTE | SIMPLIFY_LOCK_BORDER, mut error)
+        let seen: Map<(u32, u32), u32> = Map.new()
+        for t in 0..n / 3 {
+            let (a, c, e) = (less[t * 3], less[t * 3 + 1], less[t * 3 + 2])
+            let f = pos[c.to_u64()].sub(pos[a.to_u64()]).cross(pos[e.to_u64()].sub(pos[a.to_u64()])).normalize_or_zero()
+            if f.length_sq() < 0.5 { continue }
+            // The shell folds normals about y; steps of 16 let equal faces share corners.
+            let packed = shell_normal(f)
+            for k in [a, c, e] {
+                if seen.lookup((k, packed)) is .Some(v) { out.triangles.push_u32_le(v); continue }
+                seen.insert((k, packed), count)
+                out.triangles.push_u32_le(count)
+                count += 1
+                let p = pos[k.to_u64()].scale(128.0)
+                out.vertices.push_u32_le(pair(p.x.round().to_i32(), p.y.round().to_i32()))
+                out.vertices.push_u32_le(pair(p.z.round().to_i32(), 0))
+                out.vertices.push_u32_le(packed)
+                let flat_ = f.y.abs() > 0.4
+                out.vertices.push_u32_le((if flat_ || f.z.abs() > f.x.abs() { p.x / 128.0 } else { p.z / 128.0 }).to_bits())
+                out.vertices.push_u32_le((if flat_ { p.z / 128.0 } else { p.y / 128.0 }).to_bits())
+            }
+            out.triangles.push_u32_le(tag)
+        }
+    }
+    out
+}
+
+priv fn shell_normal(n: math.Vec3) -> u32 {
+    let e = oct_encode(v3(n.x, n.z, n.y))
+    pair(sixteenth(low(e)), sixteenth(high(e)))
+}
+
+priv fn sixteenth(x: f32) -> i32 { (x / 16.0).round().clamp(-2047.0, 2047.0).to_i32() * 16 }
+
+/// The same shell with slimmer roofs.
+pub fn ShellFile.slim(s: ShellFile) -> ShellFile needs { Meshopt, std.tasks.Tasks } {
+    let tiles: Vec<u64> = [i for i in 0..s.tiles()]
+    let ready = std.tasks.par_map_dynamic(tiles, 1) { i => s.slim_tile(i) }
+    let (head, vtx, tri) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for i in 0..s.tiles() {
+        let (nv, nt) = ((ready[i].vertices.len() / 20).to_u32(), (ready[i].triangles.len() / 16).to_u32())
+        for k in 0..3u64 { head.push_u32_le(contract.pak.u32_at(s.head, i * 32 + k * 4)) }
+        for x in [(vtx.len() / 20).to_u32(), nv, (tri.len() / 16).to_u32(), nt, 0] { head.push_u32_le(x) }
+        vtx.push_bytes(ready[i].vertices)
+        tri.push_bytes(ready[i].triangles)
+    }
+    ShellFile { head: std.bytes.Bytes.into_vec(move head), vertices: std.bytes.Bytes.into_vec(move vtx), triangles: std.bytes.Bytes.into_vec(move tri) }
+}

@@ -1,0 +1,399 @@
+/// The types between modules. Positions are metres from the world origin
+/// (EPSG:32632 E 396500, N 4991700, H 238): x east, y up, z south. Models face -Z.
+namespace contract
+
+pub const TICK_HZ: u32 = 120
+
+// Held buttons in `TickInput.buttons`.
+pub const BTN_HANDBRAKE: u32 = 1
+pub const BTN_SHIFT_UP: u32 = 2
+pub const BTN_SHIFT_DOWN: u32 = 4
+pub const BTN_HORN: u32 = 8
+pub const BTN_LIGHTS: u32 = 16
+pub const BTN_INTERACT: u32 = 32
+pub const BTN_RESET: u32 = 64
+pub const BTN_LOOK_BACK: u32 = 128
+pub const BTN_INDICATE_L: u32 = 256
+pub const BTN_INDICATE_R: u32 = 512
+/// This tick's steering and pedals come from keys, so they need more smoothing.
+pub const BTN_KEYS: u32 = 0x80000000
+
+// World commands in `TickInput.cmd`. Positions in millimetres, headings in millidegrees.
+pub const CMD_NONE: u32 = 0
+pub const CMD_TELEPORT: u32 = 1
+pub const CMD_TIME: u32 = 2
+pub const CMD_WEATHER: u32 = 3
+pub const CMD_CAR: u32 = 4
+pub const CMD_TRAFFIC: u32 = 5
+pub const CMD_MISSION: u32 = 6
+
+// Ground surface, in collision triangles and wheel contacts.
+pub const SURF_ASPHALT: u8 = 0
+pub const SURF_SLAB: u8 = 1
+pub const SURF_SETT: u8 = 2
+pub const SURF_MARBLE: u8 = 3
+pub const SURF_RAIL: u8 = 4
+pub const SURF_PAINT: u8 = 5
+pub const SURF_GRAVEL: u8 = 6
+pub const SURF_GRASS: u8 = 7
+
+// Bits in `VehicleView.lights`.
+pub const LAMP_LOW: u16 = 1
+pub const LAMP_HIGH: u16 = 2
+pub const LAMP_BRAKE: u16 = 4
+pub const LAMP_REVERSE: u16 = 8
+pub const LAMP_LEFT: u16 = 16
+pub const LAMP_RIGHT: u16 = 32
+pub const LAMP_SIREN: u16 = 64
+
+// `SimView.signals`, one per signal group.
+pub const SIG_RED: u8 = 0
+pub const SIG_GREEN: u8 = 1
+pub const SIG_YELLOW: u8 = 2
+pub const SIG_OFF: u8 = 3
+
+// `SimEvent.kind`.
+pub const EVT_IMPACT: u32 = 1
+pub const EVT_SCRAPE: u32 = 2
+pub const EVT_KERB: u32 = 3
+pub const EVT_RAIL: u32 = 4
+pub const EVT_SHIFT: u32 = 5
+pub const EVT_HORN: u32 = 6
+pub const EVT_RED_LIGHT: u32 = 7
+pub const EVT_SPEED_CAMERA: u32 = 8
+pub const EVT_MISSION: u32 = 9
+pub const EVT_HEAT: u32 = 10
+pub const EVT_NEAR_MISS: u32 = 11
+pub const EVT_TRAM_BELL: u32 = 12
+
+/// One tick of input, and one replay record. Full scale is 1.0: 32767 signed, 65535 unsigned.
+@derive(Eq, Copy)
+pub struct TickInput {
+    pub steer: i16 = 0
+    pub throttle: u16 = 0
+    pub brake: u16 = 0
+    pub clutch: u16 = 0
+    pub look_x: i16 = 0
+    pub look_y: i16 = 0
+    pub buttons: u32 = 0
+    pub cmd: u32 = 0
+    pub a: i32 = 0
+    pub b: i32 = 0
+    pub c: i32 = 0
+    pub d: i32 = 0
+}
+
+@derive(Eq, Copy)
+pub struct Pose {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub rot: math.Quat = math.Quat {}
+}
+
+@derive(Copy)
+pub struct WheelView {
+    pub pose: Pose = Pose {}
+    pub spin: f32 = 0.0
+    pub slip: f32 = 0.0
+    pub load: f32 = 0.0
+    pub travel: f32 = 0.0
+    pub surface: u8 = 0
+    pub depth_mm: u8 = 0
+}
+
+@derive(Copy)
+pub struct VehicleView {
+    pub id: u32 = 0
+    pub model: u16 = 0
+    pub paint: u16 = 0
+    pub pose: Pose = Pose {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub yaw_rate: f32 = 0.0
+    pub rpm: f32 = 0.0
+    pub throttle: f32 = 0.0
+    pub torque: f32 = 0.0
+    pub gear: i8 = 0
+    pub lights: u16 = 0
+    pub wheels: [WheelView; 4] = [WheelView {}; 4]
+    pub dents: u32 = 0
+    pub dirt: f32 = 0.0
+}
+
+/// A tram section or a pedestrian.
+@derive(Copy)
+pub struct ActorView {
+    pub id: u32 = 0
+    pub model: u16 = 0
+    pub clip: u16 = 0
+    pub phase: f32 = 0.0
+    pub pose: Pose = Pose {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub tint: u32 = 0
+}
+
+@derive(Copy)
+pub struct Weather {
+    pub rain: f32 = 0.0
+    pub wet: f32 = 0.0
+    pub puddle: f32 = 0.0
+    pub cloud: f32 = 0.0
+    pub haze_km: f32 = 40.0
+    pub fog: f32 = 0.0
+    pub wind: math.Vec2 = math.Vec2 {}
+    pub temperature: f32 = 16.0
+}
+
+@derive(Copy)
+pub struct SkyTime {
+    pub day_of_year: u16 = 290
+    pub minute: f32 = 1000.0
+    pub sun_dir: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub moon_dir: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+}
+
+/// `power` by kind: IMPACT joules, SCRAPE watts, KERB and RAIL newton seconds, others 0 to 1.
+@derive(Copy)
+pub struct SimEvent {
+    pub kind: u32 = 0
+    pub id: u32 = 0
+    pub other: u32 = 0
+    pub tick: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub power: f32 = 0.0
+}
+
+/// What the HUD may know about police, missions and money. `objective` is a string-table key.
+@derive(Copy)
+pub struct RulesView {
+    pub heat: u8 = 0
+    pub seen: bool = false
+    pub phase: u8 = 0
+    pub mission: u16 = 0
+    pub objective: u16 = 0
+    pub target: math.Vec3 = math.Vec3 {}
+    pub has_target: bool = false
+    pub money: u32 = 0
+    pub timer_ms: i32 = 0
+    pub progress: f32 = 0.0
+}
+
+/// Everything a viewer may know about one tick. The game keeps the last two and interpolates.
+pub struct SimView {
+    pub tick: u32 = 0
+    pub hash: u64 = 0
+    pub time: SkyTime = SkyTime {}
+    pub weather: Weather = Weather {}
+    pub player: VehicleView = VehicleView {}
+    pub vehicles: Vec<VehicleView> = []
+    pub trams: Vec<ActorView> = []
+    pub people: Vec<ActorView> = []
+    pub signals: Vec<u8> = []
+    pub rules: RulesView = RulesView {}
+    pub events: Vec<SimEvent> = []
+}
+
+@derive(Copy)
+pub struct Camera {
+    pub pose: Pose = Pose {}
+    pub vfov: f32 = 40.0
+    pub near: f32 = 0.1
+    pub focus_m: f32 = 10.0
+    pub aperture: f32 = 0.0
+    pub shutter: f32 = 0.25
+    pub ev_bias: f32 = 0.0
+    pub cut: bool = false
+}
+
+/// `fade` 1 is solid; below that the shape is dithered away.
+@derive(Copy)
+pub struct DynInstance {
+    pub mesh: u32 = 0
+    pub material: u32 = 0
+    pub seed: u32 = 0
+    pub flags: u32 = 0
+    pub fade: f32 = 1.0
+    pub now: math.Transform = math.Transform {}
+    pub prev: math.Transform = math.Transform {}
+}
+
+pub const LIGHT_POINT: u32 = 0
+pub const LIGHT_SPOT: u32 = 1
+pub const LIGHT_HEADLAMP: u32 = 2
+
+@derive(Copy)
+pub struct Light {
+    pub kind: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    pub lumens: f32 = 0.0
+    pub kelvin: f32 = 3000.0
+    pub range: f32 = 20.0
+    pub cone: f32 = 0.0
+    pub shadow: u32 = 0
+}
+
+pub const EMIT_SMOKE: u32 = 0
+pub const EMIT_SPRAY: u32 = 1
+pub const EMIT_DUST: u32 = 2
+pub const EMIT_SPARK: u32 = 3
+pub const EMIT_LEAF: u32 = 4
+pub const EMIT_EXHAUST: u32 = 5
+
+@derive(Copy)
+pub struct Emitter {
+    pub kind: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub rate: f32 = 0.0
+    pub size: f32 = 0.2
+}
+
+@derive(Copy)
+pub struct TrailPoint {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub side: math.Vec3 = math.Vec3 {}
+    pub strength: f32 = 0.0
+    pub trail: u32 = 0
+}
+
+@derive(Copy)
+pub struct Dent {
+    pub instance: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub dir: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.3
+    pub depth: f32 = 0.0
+}
+
+pub const PRESET_LOW: u8 = 0
+pub const PRESET_MEDIUM: u8 = 1
+pub const PRESET_HIGH: u8 = 2
+pub const PRESET_ULTRA: u8 = 3
+
+@derive(Copy)
+pub struct Quality {
+    pub preset: u8 = 2
+    pub upscaler: u8 = 0
+    pub reflections: u8 = 2
+    pub gi: u8 = 2
+    pub shadows: u8 = 2
+    pub clouds: u8 = 2
+    pub motion_blur: f32 = 1.0
+    pub grain: f32 = 0.5
+    pub async_compute: bool = true
+    pub scale_min: f32 = 0.75
+    /// 0 none, 0.5 as designed, 1 twice that.
+    pub sharpen: f32 = 0.5
+    /// Glow and flare of strong lights, 0 to 1.
+    pub lens: f32 = 1.0
+}
+
+pub struct RenderScene {
+    pub cam: Camera = Camera {}
+    pub prev_cam: Camera = Camera {}
+    pub time: SkyTime = SkyTime {}
+    pub weather: Weather = Weather {}
+    pub seconds: f64 = 0.0
+    pub dt: f32 = 0.0
+    pub instances: Vec<DynInstance> = []
+    pub bones: Vec<math.Mat4> = []
+    pub lights: Vec<Light> = []
+    pub emitters: Vec<Emitter> = []
+    pub trails: Vec<TrailPoint> = []
+    pub dents: Vec<Dent> = []
+    pub quality: Quality = Quality {}
+    pub debug_view: u32 = 0
+    pub reset_history: bool = false
+}
+
+pub const UI_IMAGE: u32 = 0
+pub const UI_SDF: u32 = 1
+pub const UI_BLUR: u32 = 2
+
+/// Pixels in display space, drawn after tone mapping. `rgba` is sRGB, red in the low byte.
+@repr(C) @derive(Copy)
+pub struct UiVertex {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub u: f32 = 0.0
+    pub v: f32 = 0.0
+    pub rgba: u32 = 0
+    pub image: u32 = 0
+}
+
+@derive(Copy)
+pub struct UiRun {
+    pub first: u32 = 0
+    pub count: u32 = 0
+    pub clip_x: i32 = 0
+    pub clip_y: i32 = 0
+    pub clip_w: i32 = 0
+    pub clip_h: i32 = 0
+    pub mode: u32 = 0
+}
+
+pub struct UiList {
+    pub vertices: Vec<UiVertex> = []
+    pub runs: Vec<UiRun> = []
+}
+
+/// The space around the listener. `column_gate` runs 0 at a pillar to 1 in an arch.
+@derive(Copy)
+pub struct Acoustics {
+    pub width_l: f32 = 50.0
+    pub width_r: f32 = 50.0
+    pub height: f32 = 20.0
+    pub open: f32 = 1.0
+    pub covered: bool = false
+    pub column_gate: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct MixState {
+    pub master: f32 = 1.0
+    pub engine: f32 = 1.0
+    pub world: f32 = 1.0
+    pub music: f32 = 0.7
+    pub ui: f32 = 1.0
+    pub paused: bool = false
+    pub interior: bool = false
+    pub dynamic_range: u8 = 1
+    /// Spoken lines, and both channels as one.
+    pub voice: f32 = 1.0
+    pub mono: bool = false
+}
+
+@derive(Copy)
+pub struct MusicCue {
+    pub station: u8 = 0
+    pub track: u16 = 0
+    pub intensity: f32 = 0.0
+    /// The radio hosts speak English.
+    pub english: bool = false
+}
+
+/// `zone` picks the city ambience (`sound.ZONE_*`); `press` is a set of interface sounds, bit k = `sound.HIT_*` k.
+pub struct SoundScene {
+    pub zone: u8 = 0
+    pub minute: f32 = 1000.0
+    pub press: u32 = 0
+    /// A spoken clip of the bank to begin with this block, 0 for none.
+    pub say: u32 = 0
+    pub listener: Pose = Pose {}
+    pub listener_vel: math.Vec3 = math.Vec3 {}
+    pub player: VehicleView = VehicleView {}
+    pub near: Vec<VehicleView> = []
+    pub trams: Vec<ActorView> = []
+    pub space: Acoustics = Acoustics {}
+    pub weather: Weather = Weather {}
+    pub events: Vec<SimEvent> = []
+    pub mix: MixState = MixState {}
+    pub music: MusicCue = MusicCue {}
+}
+
+test "default views can be built" {
+    let v = SimView {}
+    let s = RenderScene {}
+    let a = SoundScene {}
+    assert v.vehicles.is_empty() && s.lights.is_empty() && a.near.is_empty()
+    assert std.mem.size_of<UiVertex>() == 24
+}

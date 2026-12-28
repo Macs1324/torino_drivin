@@ -1,0 +1,132 @@
+/// The generated extras: statues, street furniture, posters, boards and shopfronts, and the picture sets they use.
+/// Sources: `tools/gen/prep.py`, `tools/gen/goods.py`, `tools/tex/gen.py`. Where to use each: `docs/extras.md`.
+namespace cook.asset
+
+const EXTRAS_DIR: str = "build/extras"
+pub const EXTRAS_GEO: str = "data/cooked/extras.geo"
+pub const EXTRAS_PAK: str = "data/cooked/extras.pak"
+
+/// One material of `tools/gen/materials.tsv`: name, set, colour, roughness, metal, model, flags.
+priv fn extra_material(r: Vec<str>, mut g: cook.mesh.Geo) fails { Broken } {
+    let set = if r[1] == "-" { cook.mesh.NO_TEXTURE } else { g.texture(r[1]) }
+    let c = hex_colour(r[2])?
+    let m = gpuabi.GpuMaterial { albedo: set, tint: [c[0], c[1], c[2], number(r[3])?], uv_scale: 1.0, porosity: 0.2, model: model_of(r[5], r[6])? }
+    m.params = if m.model & cook.mesh.MODEL_GLOW != 0 { [1.0, 0.82, 0.6, 350.0] } else { [number(r[4])?, 0.0, 0.0, 0.0] }
+    g.materials.push(m)
+    g.material_names.push(r[0].clone())
+}
+
+/// A generated model brings colour, normal and ARM under its own name; both factors stay 1.
+priv fn model_material(name: str, mut g: cook.mesh.Geo) {
+    let s = g.texture(name)
+    g.materials.push(gpuabi.GpuMaterial { albedo: s, normal: s, arm: s, tint: [1.0, 1.0, 1.0, 1.0], uv_scale: 1.0, porosity: 0.25, model: 0, params: [1.0, 0.0, 0.0, 0.0] })
+    g.material_names.push(name.clone())
+}
+
+/// Models bring levels 1 to 3 themselves (`NAME.1.glb`), with their errors in `levels.tsv`; the rest are simplified here.
+priv fn coarser(name: str, move raws: Vec<cook.mesh.RawMesh>, dir: str) -> cook.mesh.Packed needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let stem = "${dir}/${name.replace("/", "_")}"
+    if raws.len() != 1 || !std.sys.Fs.exists("${stem}.1.glb")? { return cook.mesh.pack(raws, cook.mesh.PackOptions {}) }
+    let errors = [0.0f32; 3]
+    let file = "${EXTRAS_DIR}/levels.tsv"
+    for r in tsv(std.sys.Fs.read_text(file)?, 4, file)? {
+        if r[0] == name { for k in 0..3u64 { errors[k] = number(r[k + 1])? } }
+    }
+    if errors[0] <= 0.0 { fail Broken { why: "${file}: no row for ${name}" } }
+    let material = raws[0].material
+    let levels: Vec<cook.mesh.Model> = [cook.mesh.Model { parts: move raws }]
+    for l in 1..4 {
+        let glb = Glb.open("${stem}.${l}.glb")?
+        let m = cook.mesh.Model {}
+        for p in glb.pieces(math.Transform.IDENTITY)? {
+            let r = p.mesh.clone()
+            r.material = material
+            m.parts.push(move r)
+        }
+        levels.push(move m)
+    }
+    cook.mesh.pack_levels(levels, errors, cook.mesh.PackOptions {})
+}
+
+/// Meshes from the rows of `parts.tsv` (mesh, file, material). Rows of one mesh stand together.
+pub fn extras_geo(parts: [Vec<str>], t: TexIndex, dir: str) -> cook.mesh.Geo needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let g = cook.mesh.Geo.new()
+    let file = "tools/gen/materials.tsv"
+    for r in tsv(std.sys.Fs.read_text(file)?, 7, file)? { extra_material(r, mut g)? }
+    let i: u64 = 0
+    while i < parts.len() {
+        let name = parts[i][0].clone()
+        if !(g.find(name) is .None) { fail Broken { why: "parts.tsv: ${name} twice" } }
+        let raws: Vec<cook.mesh.RawMesh> = []
+        while i < parts.len() && parts[i][0] == name {
+            let wanted = parts[i][2].clone()
+            if !g.material_names.contains(wanted) { model_material(wanted, mut g) }
+            let at: u64 = 0
+            for k in 0..g.material_names.len() { if g.material_names[k] == wanted { at = k } }
+            let file_ = Glb.open("${dir}/${parts[i][1]}")?
+            for p in file_.pieces(math.Transform.IDENTITY)? {
+                let m = p.mesh.clone()
+                m.material = at.to_u16()
+                raws.push(move m)
+            }
+            i += 1
+        }
+        g.add(name, coarser(name, move raws, dir)?, 0)
+    }
+    check_extras(g, t)?
+    g
+}
+
+/// The box of one level of mesh `k`.
+priv fn box_of(g: cook.mesh.Geo, k: u64, lod: u64) -> math.Aabb {
+    let b = math.Aabb.EMPTY
+    let m = g.meshes[k]
+    let (first, count) = cook.mesh.lod_range(m, lod)
+    for i in first..first + count {
+        let l = g.meshlets[i]
+        for v in l.vertex_off..l.vertex_off + (l.counts & 0xff) { b = b.expand(cook.mesh.vertex_position(g.vertices[v.to_u64()], m)) }
+    }
+    b
+}
+
+/// Every picture set is there, everything that stands has its foot at y = 0, wall pieces come out of the wall, and coarse levels keep their size.
+pub fn check_extras(g: cook.mesh.Geo, t: TexIndex) fails { Broken } {
+    for k in 1..g.texture_names.len() { if t.set(g.texture_names[k]) is .None { fail Broken { why: "extras: no picture set ${g.texture_names[k]}" } } }
+    for k in 0..g.meshes.len() {
+        let name = g.mesh_names[k]
+        let a = box_of(g, k, 0)
+        if a.is_empty() { fail Broken { why: "extras: ${name} is empty" } }
+        if (name.starts_with("statue/") || name.starts_with("prop/")) && a.min.y.abs() > 0.02 { fail Broken { why: "extras: ${name} does not stand on the ground" } }
+        if !(name.starts_with("statue/") || name.starts_with("prop/") || name == "wall/capital") && a.max.z <= 0.0 { fail Broken { why: "extras: ${name} is inside the wall" } }
+        for l in 1..4u64 {
+            let b = box_of(g, k, l)
+            if b.is_empty() || b.max.sub(a.max).length() > 0.2 || b.min.sub(a.min).length() > 0.2 { fail Broken { why: "extras: level ${l} of ${name} has another size" } }
+        }
+    }
+    for r in t.rects { if r.uv[0] < 0.0 || r.uv[1] < 0.0 || r.uv[2] > 1.0 || r.uv[3] > 1.0 || r.uv[0] >= r.uv[2] || r.uv[1] >= r.uv[3] { fail Broken { why: "extras: rectangle ${r.name}" } } }
+}
+
+/// Writes both files and returns what is in them.
+pub fn cook_extras() -> str needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, contract.pak.Bad, Broken } {
+    let dir = "${EXTRAS_DIR}/tex"
+    let t = images_in(dir, licensed_in("data/manifest/gen.tsv")?)?
+    rects_in(dir, mut t)?
+    let file = "${EXTRAS_DIR}/parts.tsv"
+    let g = extras_geo(tsv(std.sys.Fs.read_text(file)?, 3, file)?, t, "${EXTRAS_DIR}/mesh")?
+    let bad = g.first_fault()
+    if bad != 0 { fail Broken { why: "extras.geo: section ${bad} points outside the file" } }
+    write_images(mut t, dir, EXTRAS_PAK)?
+    open_textures(EXTRAS_PAK, true)?
+    std.sys.Fs.write("${EXTRAS_GEO}.part", g.write())?
+    std.sys.Fs.rename("${EXTRAS_GEO}.part", EXTRAS_GEO)?
+    let out = ""
+    for i in 0..g.meshes.len() {
+        let n = [0u64; 4]
+        for l in 0..4u64 {
+            let (first, count) = cook.mesh.lod_range(g.meshes[i], l)
+            for k in first..first + count { n[l] += (g.meshlets[k].counts >> 8 & 0xff).to_u64() }
+        }
+        out = "${out}${g.mesh_names[i]}\t${n[0]} ${n[1]} ${n[2]} ${n[3]}\n"
+    }
+    "${out}extras: ${g.meshes.len()} meshes, ${g.materials.len()} materials, ${g.write().len() / 1024} KiB; ${t.images.len()} images, ${t.sets.len()} sets, ${t.rects.len()} rectangles, ${(t.data_base + t.data_bytes) / 1048576} MiB\n"
+}

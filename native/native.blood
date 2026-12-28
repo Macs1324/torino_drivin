@@ -1,0 +1,214 @@
+/// The bridge to Vulkan and SDL3. C keeps fixed slot tables and replays one flat command stream per frame.
+/// Slot 0 is reserved: it means "none", or the upload ring where a buffer is read.
+namespace native
+
+/// Bumped when the bridge changes.
+pub const REVISION: u32 = 1
+
+/// Return codes. Anything negative is an error with text in `last_error`.
+pub const OK: i32 = 0
+/// Nothing to draw to now, for example a minimised window. Try again later.
+pub const SKIP: i32 = 1
+/// The size in `FrameInfo` changed and no frame is open. Resize the targets, call `begin_frame` again.
+pub const RESIZED: i32 = 2
+pub const LOST: i32 = 3
+pub const ERROR: i32 = -1
+pub const ERR_ARGUMENT: i32 = -2
+/// No GPU meets the minimum. `last_error` is fit for the player.
+pub const ERR_UNSUPPORTED: i32 = -3
+pub const ERR_MEMORY: i32 = -4
+/// The stream was refused and an empty frame was shown instead.
+pub const ERR_STREAM: i32 = -5
+/// The slot is still named by a frame that has not finished.
+pub const ERR_IN_USE: i32 = -6
+
+pub const MAX_BUFFERS: u32 = 4096
+pub const MAX_IMAGES: u32 = 16384
+pub const MAX_ACCELS: u32 = 4096
+pub const MAX_PIPELINES: u32 = 256
+/// Elements of binding 0 and of binding 1.
+pub const MAX_DESCRIPTORS: u32 = 16384
+pub const MAX_PUSH_BYTES: u32 = 128
+pub const FRAME_SLOTS: u32 = 2
+/// Per stream.
+pub const MAX_BATCHES: u32 = 31
+pub const MAX_SCOPES: u32 = 128
+/// Per command.
+pub const MAX_BARRIERS: u32 = 1024
+pub const MAX_BUILDS: u32 = 1024
+
+/// `OpenDesc.flags`
+pub const OPEN_HEADLESS: u32 = 1
+/// Validation layer on, and misuse of `destroy` aborts.
+pub const OPEN_VALIDATE: u32 = 2
+pub const OPEN_NO_ASYNC: u32 = 4
+pub const OPEN_HIDDEN: u32 = 8
+pub const OPEN_FULLSCREEN: u32 = 16
+pub const OPEN_NO_VSYNC: u32 = 32
+/// Adds synchronization validation. Slow, and the best check of a barrier plan.
+pub const OPEN_SYNC_VALIDATE: u32 = 64
+
+/// `BufferDesc.flags`. Every buffer has an address and may be storage, copy, indirect and build input; `usage` stays 0.
+pub const BUFFER_READBACK: u32 = 1
+pub const BUFFER_DEDICATED: u32 = 2
+
+/// `ImageDesc.usage`. Copies are always allowed.
+pub const IMAGE_SAMPLED: u32 = 1
+pub const IMAGE_STORAGE: u32 = 2
+pub const IMAGE_COLOR: u32 = 4
+pub const IMAGE_DEPTH: u32 = 8
+/// `ImageDesc.flags`. The view is 2D, 2D array (several layers or IMAGE_ARRAY), cube, or 3D (IMAGE_VOLUME, size in `depth`).
+/// A storage view of a cube is a 2D array.
+pub const IMAGE_CUBE: u32 = 1
+pub const IMAGE_ARRAY: u32 = 2
+/// Needed for every image that both queues touch.
+pub const IMAGE_ASYNC: u32 = 4
+pub const IMAGE_VOLUME: u32 = 8
+
+/// `AccelDesc.kind`: one of these three, or-ed with the ACCEL_ bits below. `AccelBuild.kind` takes only the three.
+pub const ACCEL_BLAS: u32 = 0
+/// `AccelDesc.stride` is the element of binding 3, 0 or 1. `count` is the most instances.
+pub const ACCEL_TLAS: u32 = 1
+/// Target of a compacting copy: `count` is the source slot, in `AccelDesc` and in `AccelBuild`.
+pub const ACCEL_COMPACT: u32 = 2
+pub const ACCEL_FAST_BUILD: u32 = 0x100
+pub const ACCEL_UPDATE: u32 = 0x200
+/// Triangles are not opaque: the shader must confirm each candidate.
+pub const ACCEL_ALPHA: u32 = 0x400
+/// Positions are the first three of four snorm16, as in `GpuVertex`. The instance transform carries the scale (value / 32767).
+pub const ACCEL_SNORM16: u32 = 0x800
+pub const ACCEL_INDEX16: u32 = 0x1000
+pub const ACCEL_ALLOW_COMPACT: u32 = 0x2000
+/// `AccelBuild.flags`: refit in place.
+pub const BUILD_UPDATE: u32 = 1
+
+/// `PassTargets.flags`. Depth clears to 0 (reversed Z) unless told otherwise.
+pub const TARGET_CLEAR_ONE: u32 = 1
+pub const TARGET_DEPTH_READ: u32 = 2
+
+/// `PipelineDesc`: 0 means no culling, no blending, no depth test, triangle list. Front faces wind counter-clockwise on screen.
+pub const CULL_BACK: u32 = 1
+pub const CULL_FRONT: u32 = 2
+pub const BLEND_PREMULTIPLIED: u32 = 1
+pub const BLEND_ADD: u32 = 2
+pub const BLEND_ALPHA: u32 = 3
+pub const BLEND_MULTIPLY: u32 = 4
+pub const DEPTH_GREATER_EQUAL: u32 = 1
+pub const DEPTH_LESS_EQUAL: u32 = 2
+pub const DEPTH_EQUAL: u32 = 3
+pub const DEPTH_GREATER: u32 = 4
+/// Or-ed in: keep casters in front of the near plane.
+pub const DEPTH_CLAMP: u32 = 0x100
+pub const TOPOLOGY_STRIP: u32 = 1
+pub const TOPOLOGY_LINES: u32 = 2
+
+/// Binding 2. Linear with trilinear mips unless named otherwise.
+pub const SAMPLER_WRAP_ANISO: u32 = 0
+pub const SAMPLER_CLAMP: u32 = 1
+pub const SAMPLER_POINT_CLAMP: u32 = 2
+pub const SAMPLER_POINT_WRAP: u32 = 3
+pub const SAMPLER_MIRROR: u32 = 4
+pub const SAMPLER_WRAP: u32 = 5
+/// Comparison samplers: reversed Z, then normal Z.
+pub const SAMPLER_SHADOW: u32 = 6
+pub const SAMPLER_SHADOW_LESS: u32 = 7
+/// Minimum and maximum of the footprint, for depth pyramids.
+pub const SAMPLER_MIN: u32 = 8
+pub const SAMPLER_MAX: u32 = 9
+pub const SAMPLER_CLAMP_ANISO: u32 = 10
+/// Outside is transparent black, or white.
+pub const SAMPLER_BLACK: u32 = 11
+pub const SAMPLER_WHITE: u32 = 12
+/// Wraps in u only, for latitude and longitude maps.
+pub const SAMPLER_WRAP_U: u32 = 13
+pub const SAMPLER_WRAP_ANISO4: u32 = 14
+/// As SAMPLER_SHADOW, but everything outside is lit.
+pub const SAMPLER_SHADOW_BORDER: u32 = 15
+
+/// Rows of `timings` with this scope span one whole queue.
+pub const SCOPE_FRAME: u32 = 0xFFFF_FFFF
+
+/// Mouse buttons and `InputEvent` codes follow SDL: scancodes for KEY, SDL_GamepadButton and SDL_GamepadAxis for pads.
+/// KEY value: 1 down, 2 repeat, 0 up. MOUSE_MOVE code: 0 and 1 relative x and y, 2 and 3 position in pixels.
+/// RESIZE: width in code, height in value. TEXT: one code point in code. PAD_ADD: SDL_GamepadType in code.
+pub const CURSOR_NORMAL: u32 = 0
+pub const CURSOR_HIDDEN: u32 = 1
+pub const CURSOR_CAPTURED: u32 = 2
+
+/// Operand rules beyond the table in docs/ARCHITECTURE.md:
+/// COPY_TO_IMAGE and COPY_FROM_IMAGE: d = layers (or slices of a volume) from y on, 0 = 1; rows are tightly packed.
+/// DRAW_MESH_INDIRECT_COUNT: c = 0 draws exactly x. y = 0 means 12 bytes.  VIEWPORT: a = 1 sets only the scissor.
+/// `push_len` must equal the pipeline's `push_bytes`, and a field that the command does not use must be 0.
+/// DRAW: z first vertex, w first instance.  PassTargets.color[4 * i + 3]: mip, plus layer << 16.
+/// Pixel y grows downwards and clip y is not flipped: +1 is the bottom of the screen.
+/// PRESENT wants its image in STATE_PRESENT, holding display-encoded values in a format that is not sRGB.
+/// The first batch of each queue also waits for the other queue's work of the previous frame.
+/// Text crosses as [u8]; a `str` can be passed as it is.
+pub shareable extern service Native {
+    /// Before `open`. Folders for the pipeline cache and for crash files; "" turns either off.
+    fn paths(cache_dir: [u8], crash_dir: [u8]) -> i32 = "ts_paths"
+    fn open(title: [u8], d: gpuabi.OpenDesc, mut caps: gpuabi.DeviceCaps) -> i32 = "ts_open"
+    fn close() = "ts_close"
+    /// Main thread only, like every window call.
+    fn poll(mut ev: [gpuabi.InputEvent]) -> u64 = "ts_poll"
+    fn begin_frame(mut info: gpuabi.FrameInfo) -> i32 = "ts_begin_frame"
+    /// Into the open frame's part of the ring. Any worker, disjoint ranges.
+    fn upload(offset: u64, bytes: [u8]) -> i32 = "ts_upload"
+    fn submit(cmds: [gpuabi.GpuCmd], data: [u8]) -> i32 = "ts_submit"
+    /// Waits for everything submitted; then every frame counts as completed.
+    fn idle() -> i32 = "ts_idle"
+    /// Changes the ring size per slot, between frames.
+    fn ring(mb: u32) -> i32 = "ts_ring"
+    /// Device address of a buffer. Slot 0: the open frame's part of the ring.
+    fn address(slot: u32) -> u64 = "ts_address"
+
+    /// The creating calls may run on any worker.
+    fn buffer_create(slot: u32, d: gpuabi.BufferDesc, mut address: [u64]) -> i32 = "ts_buffer_create"
+    fn image_create(slot: u32, d: gpuabi.ImageDesc) -> i32 = "ts_image_create"
+    fn accel_create(slot: u32, d: gpuabi.AccelDesc, mut info: gpuabi.AccelInfo) -> i32 = "ts_accel_create"
+    /// `compact_bytes` is 0 until an ACCEL_ALLOW_COMPACT build has finished.
+    fn accel_info(slot: u32, mut info: gpuabi.AccelInfo) -> i32 = "ts_accel_info"
+    /// One module holding all stages; entry points are found by stage, whatever their names.
+    fn pipeline_create(slot: u32, d: gpuabi.PipelineDesc, spirv: [u8]) -> i32 = "ts_pipeline_create"
+    fn save_pipelines() -> i32 = "ts_save_pipelines"
+    fn destroy(kind: u32, slot: u32) -> i32 = "ts_destroy"
+    fn name(kind: u32, slot: u32, text: [u8]) = "ts_name"
+    fn readback(slot: u32, offset: u64, mut out: [u8]) -> i32 = "ts_readback"
+
+    fn timings(mut rows: [gpuabi.GpuTiming]) -> u64 = "ts_timings"
+    fn timings_frame() -> u64 = "ts_timings_frame"
+    fn memory(mut m: gpuabi.MemoryInfo) = "ts_memory"
+    fn now_ns() -> u64 = "ts_now_ns"
+    fn gpu_name(mut out: [u8]) -> u64 = "ts_gpu_name"
+
+    /// One block is `frames`; the ring keeps three.
+    fn audio_open(rate: u32, frames: u32, channels: u32) -> i32 = "ts_audio_open"
+    /// Blocks until one block fits: OK, or SKIP after `max_ms`. The audio job only: its thread keeps a high priority.
+    fn audio_wait(max_ms: u32) -> i32 = "ts_audio_wait"
+    /// Interleaved, one block. Returns the underruns so far.
+    fn audio_push(xs: [f32]) -> u64 = "ts_audio_push"
+    fn audio_close() = "ts_audio_close"
+
+    fn rumble(pad: u32, low: f32, high: f32, ms: u32) = "ts_rumble"
+    fn cursor(mode: u32) = "ts_cursor"
+    fn text_input(on: u32) = "ts_text_input"
+    /// mode 1 is borderless full screen. Zero sizes keep the current one.
+    fn window(mode: u32, width: u32, height: u32) -> i32 = "ts_window"
+    fn vsync(on: u32) = "ts_vsync"
+    fn message_box(title: [u8], text: [u8]) = "ts_message_box"
+    /// The same without a window, for a failed `open`.
+    fn fatal_box(title: [u8], text: [u8]) = "ts_fatal_box"
+
+    fn last_error(mut out: [u8]) -> u64 = "ts_last_error"
+    /// Bridge and validation lines since the last call.
+    fn log(mut out: [u8]) -> u64 = "ts_log"
+    /// Validation warnings and errors since `open`.
+    fn validation_count() -> u64 = "ts_validation_count"
+}
+
+/// The text of the last failure.
+pub fn error_text() -> str needs { Native } {
+    let b: Vec<u8> = Vec.filled(1024, 0)
+    let n = Native.last_error(mut b.items.slice_mut(0, 1024))
+    std.text.from_utf8_lossy(b.view_of()[0..n])
+}

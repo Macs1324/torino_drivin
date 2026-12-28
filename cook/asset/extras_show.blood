@@ -1,0 +1,60 @@
+/// `cook-asset extras-show`: build/extras/show/show.geo, every extra on a plain ground, for `torino --scene`. A test picture, not shipped.
+namespace cook.asset
+
+const SHOW: str = "build/extras/show"
+
+/// A flat rectangle: corner, two sides, material.
+priv fn slab(at: math.Vec3, a: math.Vec3, b: math.Vec3, material: u16) -> cook.mesh.RawMesh {
+    let n = a.cross(b).normalize_or_zero()
+    let m = cook.mesh.RawMesh { positions: [at, at.add(a), at.add(a).add(b), at.add(b)], normals: [n, n, n, n], indices: [0, 1, 2, 0, 2, 3], material }
+    m.uvs = [math.Vec2.new(0.0, 0.0), math.Vec2.new(1.0, 0.0), math.Vec2.new(1.0, 1.0), math.Vec2.new(0.0, 1.0)]
+    m
+}
+
+/// Puts things in a row that runs along x and looks towards -z.
+priv struct Row { x: f32, gap: f32, z: f32, y: f32, turned: bool }
+
+priv fn Row.put(mut r: Row, mut g: cook.mesh.Geo, name: str, seed: u32) fails { Broken } {
+    let .Some(k) = g.find(name) else { fail Broken { why: "extras-show: no ${name}" } }
+    let b = box_of(g, k.to_u64(), 0)
+    let half = (b.max.x - b.min.x) * 0.5
+    r.x += half
+    let s: f32 = if r.turned { -1.0 } else { 1.0 }
+    let t = math.Transform { x_axis: math.Vec3.new(s, 0.0, 0.0), z_axis: math.Vec3.new(0.0, 0.0, s), translation: math.Vec3.new(r.x, r.y, r.z) }
+    g.instances.push(cook.mesh.instance(k, t, 0xffff_ffff, seed, 0))
+    r.x += half + r.gap
+}
+
+pub fn cook_show() -> str needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, contract.pak.Bad, Broken } {
+    let g = cook.mesh.Geo.read(std.sys.Fs.read(EXTRAS_GEO)?)?
+    let grey = g.materials.len().to_u16()
+    g.materials.push(gpuabi.GpuMaterial { tint: [0.30, 0.29, 0.27, 0.8], uv_scale: 1.0, porosity: 0.3, params: [0.0, 0.0, 0.0, 0.0] })
+    g.material_names.push("show_ground")
+    let up = math.Vec3.new(0.0, 5.0, 0.0)
+    let ground = slab(math.Vec3.new(-20.0, 0.0, 40.0), math.Vec3.new(180.0, 0.0, 0.0), math.Vec3.new(0.0, 0.0, -80.0), grey)
+    // The wall behind posters and boards.
+    let wall = slab(math.Vec3.new(150.0, 0.0, 0.0), math.Vec3.new(-60.0, 0.0, 0.0), up, grey)
+    g.add("show/ground", cook.mesh.pack([ground, wall], cook.mesh.PackOptions {}), 0)
+    let lone = math.Transform.IDENTITY
+    g.instances.push(cook.mesh.instance(g.meshes.len().to_u32() - 1, lone, 0xffff_ffff, 1, 0))
+    let names = g.mesh_names.clone()
+    let statues = Row { x: 0.0, gap: 1.2, z: 0.0, y: 0.0, turned: false }
+    let props = Row { x: 30.0, gap: 0.8, z: 0.0, y: 0.0, turned: false }
+    let fronts = Row { x: 52.0, gap: 1.5, z: 0.0, y: 0.0, turned: true }
+    let walls = Row { x: 113.0, gap: 0.5, z: -0.02, y: 0.4, turned: true }
+    let prints = Row { x: 92.0, gap: 0.25, z: -0.02, y: 1.0, turned: true }
+    let boards = Row { x: 92.0, gap: 0.3, z: -0.02, y: 3.0, turned: true }
+    let seed: u32 = 1
+    for n in names {
+        seed += 5
+        if n.starts_with("statue/") { statues.put(mut g, n, seed)? }
+        else if n.starts_with("prop/") { props.put(mut g, n, seed)? }
+        else if n.starts_with("front/") { fronts.put(mut g, n, seed)? }
+        else if n.starts_with("wall/") { walls.put(mut g, n, seed)? }
+        else if n.starts_with("poster/") { prints.put(mut g, n, seed)? }
+        else if n.starts_with("sign/") { boards.put(mut g, n, seed)? }
+    }
+    g.cells = [gpuabi.GpuCell { centre: [70.0, 2.0, 0.0], radius: 110.0, first_instance: 0, count: g.instances.len().to_u32() }]
+    std.sys.Fs.write("${SHOW}/show.geo", g.write())?
+    "${SHOW}/show.geo: ${g.instances.len()} instances; statues to ${statues.x}, props to ${props.x}, fronts to ${fronts.x}, walls to ${walls.x}, prints to ${prints.x}, boards to ${boards.x}\n"
+}

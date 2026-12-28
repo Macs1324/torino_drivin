@@ -1,0 +1,78 @@
+namespace cook.asset
+
+priv fn near(a: math.Vec3, b: math.Vec3, e: f32) -> bool { a.sub(b).length() < e }
+
+/// One triangle under a parent that is moved and turned, with a clip that slides the child along x.
+priv fn tiny_glb() -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    let fs: [f32; 17] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]
+    for f in fs { bin.push_u32_le(f.to_bits()) }
+    for i in [0u32, 1, 2, 0] { bin.push_u16_le(i.to_u16()) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"root\",\"translation\":[0,5,0],\"children\":[1]},{\"name\":\"kid\",\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],\"materials\":[{\"name\":\"m\"}],\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"translation\"}}],\"samplers\":[{\"input\":2,\"output\":3}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":3,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":68,\"byteLength\":6},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":44,\"byteLength\":24}],\"buffers\":[{\"byteLength\":76}]}"
+    while json.len() % 4 != 0 { json = "${json} " }
+    let out = std.bytes.Bytes.new()
+    out.push_str("glTF")
+    out.push_u32_le(2)
+    out.push_u32_le((28 + json.len() + bin.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(0x4E4F534A)
+    out.push_str(json)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004E4942)
+    out.push_bytes(bin)
+    out.view_of().to_vec()
+}
+
+test "a glb gives placed triangles and moves with its clip" {
+    let g = Glb.parse(tiny_glb(), "tiny")?
+    let p = g.pieces(math.Transform.from_scale(math.Vec3.splat(2.0)))?
+    assert p.len() == 1 && p[0].node == "kid" && p[0].mesh.indices.len() == 3
+    assert near(p[0].mesh.positions[1], math.Vec3.new(2.0, 10.0, 0.0), 1.0e-5)
+    // No normals in the file: they come from the triangle.
+    assert near(p[0].mesh.normals[0], math.Vec3.Z, 1.0e-5)
+    let c = g.curves(0)?
+    assert curves_end(c) == 1.0
+    let at = g.nodes(g.pose(c, 0.5))?
+    for n in at { if n.node == 1 { assert near(n.world.translation, math.Vec3.new(1.0, 5.0, 0.0), 1.0e-5) } }
+}
+
+priv fn whole(b: [u8]) -> Vec<Piece> fails { Broken, std.Malformed, std.json.Bad } { Glb.parse(b, "cut")?.pieces(math.Transform {})? }
+
+test "a cut glb is refused" {
+    let b = tiny_glb()
+    let p: Option<Vec<Piece>> = try whole(b[0..b.len() - 40])
+    assert p is .None
+}
+
+test "patterns" {
+    assert matches("Wheel_*", "Wheel_FL_rim") && !matches("Wheel_*", "SteeringWheel_")
+    assert matches("Wheel*Disc", "WheelFrontLDisc") && matches("*rim*", "gt_rims") && matches("glass", "glass") && !matches("glass", "glass2")
+}
+
+priv fn quad(x: f32) -> cook.mesh.RawMesh {
+    let m = cook.mesh.RawMesh {}
+    let at: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for p in at {
+        m.positions.push(math.Vec3.new(p.0 + x, p.1, 0.0)); m.normals.push(math.Vec3.Z); m.uvs.push(math.Vec2.new(0.0, 0.0)); m.tangents.push(math.Vec4.new(1.0, 0.0, 0.0, 1.0))
+    }
+    m.indices = [0, 1, 2, 0, 2, 3]
+    m
+}
+
+test "loose pieces are told apart and parts join by material" {
+    let parts: Vec<cook.mesh.RawMesh> = []
+    merge(mut parts, quad(0.0)); merge(mut parts, quad(5.0))
+    assert parts.len() == 1 && parts[0].positions.len() == 8 && parts[0].indices[6] == 4
+    let g = pieces_of(parts[0])
+    assert g[0] == g[2] && g[4] == g[7] && g[0] != g[4]
+    let one = take(parts[0], [2, 3], 7)
+    assert one.positions.len() == 4 && one.material == 7 && one.positions[0].x == 5.0
+}
+
+test "a frame turns into its quaternion on every branch" {
+    for q in [math.Quat.from_rotation_x(3.0), math.Quat.from_rotation_y(-3.1), math.Quat.from_rotation_z(3.1), math.Quat.from_rotation_y(0.4)] {
+        let r = frame_quat(math.Transform.from_rotation_translation(q, math.Vec3.ZERO))
+        let d = r.x * q.x + r.y * q.y + r.z * q.z + r.w * q.w
+        assert d.abs() > 0.99999
+    }
+}

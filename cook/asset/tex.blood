@@ -1,0 +1,210 @@
+/// `TTEX`: every texture of the game, the named material table and the atlas rectangles.
+/// The file is a normal container (`contract/pak.blood`) followed by the pixels, so a reader loads the first
+/// `head_bytes` alone and streams images from `data_base + image.offset`. Described in `docs/formats-tex.md`.
+namespace cook.asset
+
+pub const TEX_MAGIC: [u8; 4] = b"TTEX"
+pub const TEX_VERSION: u32 = 1
+
+pub const TEX_IMAGE: u32 = 1
+pub const TEX_TEXT: u32 = 2
+pub const TEX_SET: u32 = 3
+pub const TEX_MATERIAL: u32 = 4
+pub const TEX_MATERIAL_NAME: u32 = 5
+pub const TEX_RECT: u32 = 6
+pub const TEX_INFO: u32 = 7
+
+/// Pixels start on this boundary and so does every image.
+const PIXEL_ALIGN: u64 = 4096
+
+pub struct TexImage {
+    pub name: str
+    /// `gpuabi.FMT_*`.
+    pub format: u32
+    pub width: u32
+    pub height: u32
+    pub mips: u32
+    /// From `data_base`. All levels, largest first, no gaps.
+    pub offset: u64 = 0
+    pub bytes: u64
+    pub hash: u64 = 0
+    /// Average linear colour; a material's tint is the wanted average divided by this.
+    pub mean: [f32; 3]
+}
+
+/// Image numbers count from 1; 0 means none.
+pub struct TexSet { pub name: str, pub albedo: u32 = 0, pub normal: u32 = 0, pub arm: u32 = 0, pub height: u32 = 0 }
+
+/// A named piece of an atlas: `uv` is x0 y0 x1 y1, `metres` its size in the world.
+pub struct TexRect { pub name: str, pub image: u32, pub uv: [f32; 4], pub metres: [f32; 2] }
+
+pub struct TexIndex {
+    pub images: Vec<TexImage> = []
+    pub sets: Vec<TexSet> = []
+    pub materials: Vec<gpuabi.GpuMaterial> = []
+    pub material_names: Vec<str> = []
+    pub rects: Vec<TexRect> = []
+    pub data_base: u64 = 0
+    pub data_bytes: u64 = 0
+}
+
+/// How much of a file to read before `TexIndex.read`, from its first 64 bytes.
+pub fn head_bytes(first: [u8]) -> u64 { contract.pak.u64_at(first, 16) + contract.pak.u32_at(first, 12).to_u64() * 32 }
+
+/// Bytes of one level. BC4 has 8 bytes a block, the others 16.
+pub fn level_bytes(format: u32, width: u32, height: u32, level: u32) -> u64 {
+    let w = std.num.max(width >> level, 1).to_u64()
+    let h = std.num.max(height >> level, 1).to_u64()
+    (w + 3) / 4 * ((h + 3) / 4) * (if format == gpuabi.FMT_BC4 { 8 } else { 16 })
+}
+
+pub fn TexImage.expected(i: TexImage) -> u64 {
+    let n: u64 = 0
+    for l in 0..i.mips { n += level_bytes(i.format, i.width, i.height, l) }
+    n
+}
+
+pub fn TexIndex.image(t: TexIndex, name: str) -> u32 {
+    for i in 0..t.images.len() { if t.images[i].name == name { return i.to_u32() + 1 } }
+    0
+}
+
+pub fn TexIndex.set(t: TexIndex, name: str) -> Option<u32> {
+    for i in 0..t.sets.len() { if t.sets[i].name == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+pub fn TexIndex.material(t: TexIndex, name: str) -> Option<u32> {
+    for i in 0..t.material_names.len() { if t.material_names[i] == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+struct Text { bytes: std.bytes.Bytes }
+
+fn Text.put(mut t: Text, s: str, mut to: std.bytes.Bytes) {
+    to.push_u32_le(t.bytes.len().to_u32())
+    to.push_u32_le(s.len().to_u32())
+    t.bytes.push_str(s)
+}
+
+/// The container without the pixels. Its length depends only on the tables, never on hashes or offsets.
+pub fn TexIndex.head(t: TexIndex) -> Vec<u8> {
+    let text = Text { bytes: std.bytes.Bytes.new() }
+    let images = std.bytes.Bytes.new()
+    for i in t.images {
+        text.put(i.name, mut images)
+        for x in [i.format, i.width, i.height, i.mips] { images.push_u32_le(x) }
+        for x in [i.offset, i.bytes, i.hash] { images.push_u64_le(x) }
+        for x in i.mean { images.push_u32_le(x.to_bits()) }
+        images.push_u32_le(0)
+    }
+    let sets = std.bytes.Bytes.new()
+    for s in t.sets {
+        text.put(s.name, mut sets)
+        for x in [s.albedo, s.normal, s.arm, s.height] { sets.push_u32_le(x) }
+    }
+    let mats = std.bytes.Bytes.new()
+    for m in t.materials {
+        for x in [m.albedo, m.normal, m.arm, m.height] { mats.push_u32_le(x) }
+        for x in m.tint { mats.push_u32_le(x.to_bits()) }
+        for x in [m.uv_scale, m.porosity, m.puddle] { mats.push_u32_le(x.to_bits()) }
+        mats.push_u32_le(m.model)
+        for x in m.params { mats.push_u32_le(x.to_bits()) }
+    }
+    let names = std.bytes.Bytes.new()
+    for n in t.material_names { text.put(n, mut names) }
+    let rects = std.bytes.Bytes.new()
+    for r in t.rects {
+        text.put(r.name, mut rects)
+        rects.push_u32_le(r.image)
+        rects.push_u32_le(0)
+        for x in r.uv { rects.push_u32_le(x.to_bits()) }
+        for x in r.metres { rects.push_u32_le(x.to_bits()) }
+    }
+    let info = std.bytes.Bytes.new()
+    info.push_u64_le(t.data_base)
+    info.push_u64_le(t.data_bytes)
+    let w = contract.pak.Writer.new()
+    w.add(TEX_IMAGE, 64, images)
+    w.add(TEX_TEXT, 1, text.bytes)
+    w.add(TEX_SET, 24, sets)
+    w.add(TEX_MATERIAL, 64, mats)
+    w.add(TEX_MATERIAL_NAME, 8, names)
+    w.add(TEX_RECT, 40, rects)
+    w.add(TEX_INFO, 8, info)
+    w.finish(TEX_MAGIC, TEX_VERSION, 0)
+}
+
+struct TexReader { b: Vec<u8>, at: u64 = 0 }
+
+fn TexReader.u(mut r: TexReader) -> u32 { r.at += 4; contract.pak.u32_at(r.b, r.at - 4) }
+
+fn TexReader.q(mut r: TexReader) -> u64 { r.at += 8; contract.pak.u64_at(r.b, r.at - 8) }
+
+fn TexReader.f(mut r: TexReader) -> f32 { std.f32.from_bits(r.u()) }
+
+fn TexReader.name(mut r: TexReader, text: [u8]) -> str fails { contract.pak.Bad, std.Malformed } {
+    let at = r.u().to_u64()
+    let n = r.u().to_u64()
+    if at + n > text.len() { fail contract.pak.Bad { fault: .Range, kind: TEX_TEXT } }
+    std.bytes.to_str(text[at..at + n])?.clone()
+}
+
+/// Reads and checks the head of a file. `file_bytes` is the size of the whole file.
+pub fn TexIndex.read(head: [u8], file_bytes: u64) -> TexIndex fails { contract.pak.Bad, std.Malformed } {
+    let t = contract.pak.open(head, TEX_MAGIC, TEX_VERSION)?
+    let text = t.section(head, TEX_TEXT, 1)?
+    let info = TexReader { b: t.section(head, TEX_INFO, 8)?.to_vec() }
+    if info.b.len() != 16 { fail contract.pak.Bad { fault: .Range, kind: TEX_INFO } }
+    let out = TexIndex { data_base: info.q(), data_bytes: info.q() }
+    if out.data_base > file_bytes || out.data_bytes > file_bytes - out.data_base { fail contract.pak.Bad { fault: .Short, kind: TEX_INFO } }
+    let r = TexReader { b: t.section(head, TEX_IMAGE, 64)?.to_vec() }
+    for _ in 0..r.b.len() / 64 {
+        let i = TexImage { name: r.name(text)?, format: r.u(), width: r.u(), height: r.u(), mips: r.u(), offset: r.q(), bytes: r.q(), hash: r.q(), mean: [r.f(), r.f(), r.f()] }
+        r.at += 4
+        let sound = i.format >= gpuabi.FMT_BC7 && i.format <= gpuabi.FMT_BC4 && i.width > 0 && i.width <= 16384 && i.height > 0 && i.height <= 16384 && i.mips > 0 && i.mips <= 15
+        if !sound || i.bytes != i.expected() || i.offset > out.data_bytes || i.bytes > out.data_bytes - i.offset { fail contract.pak.Bad { fault: .Range, kind: TEX_IMAGE } }
+        out.images.push(i)
+    }
+    let n = out.images.len().to_u32()
+    r = TexReader { b: t.section(head, TEX_SET, 24)?.to_vec() }
+    for _ in 0..r.b.len() / 24 {
+        let s = TexSet { name: r.name(text)?, albedo: r.u(), normal: r.u(), arm: r.u(), height: r.u() }
+        if s.albedo > n || s.normal > n || s.arm > n || s.height > n { fail contract.pak.Bad { fault: .Range, kind: TEX_SET } }
+        out.sets.push(s)
+    }
+    r = TexReader { b: t.section(head, TEX_MATERIAL, 64)?.to_vec() }
+    for _ in 0..r.b.len() / 64 {
+        let m = gpuabi.GpuMaterial {
+            albedo: r.u(), normal: r.u(), arm: r.u(), height: r.u(), tint: [r.f(), r.f(), r.f(), r.f()]
+            uv_scale: r.f(), porosity: r.f(), puddle: r.f(), model: r.u(), params: [r.f(), r.f(), r.f(), r.f()]
+        }
+        if m.albedo > n || m.normal > n || m.arm > n || m.height > n { fail contract.pak.Bad { fault: .Range, kind: TEX_MATERIAL } }
+        out.materials.push(m)
+    }
+    r = TexReader { b: t.section(head, TEX_MATERIAL_NAME, 8)?.to_vec() }
+    for _ in 0..r.b.len() / 8 { out.material_names.push(r.name(text)?) }
+    if out.material_names.len() != out.materials.len() { fail contract.pak.Bad { fault: .Range, kind: TEX_MATERIAL_NAME } }
+    r = TexReader { b: t.section(head, TEX_RECT, 40)?.to_vec() }
+    for _ in 0..r.b.len() / 40 {
+        let name = r.name(text)?
+        let image = r.u()
+        r.at += 4
+        if image == 0 || image > n { fail contract.pak.Bad { fault: .Range, kind: TEX_RECT } }
+        out.rects.push(TexRect { name, image, uv: [r.f(), r.f(), r.f(), r.f()], metres: [r.f(), r.f()] })
+    }
+    out
+}
+
+pub fn round_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
+
+/// Fills offsets and `data_base` for the images in their order.
+pub fn TexIndex.place(mut t: TexIndex) {
+    let at: u64 = 0
+    for i in 0..t.images.len() {
+        t.images[i].offset = at
+        at = round_up(at + t.images[i].bytes, PIXEL_ALIGN)
+    }
+    t.data_bytes = at
+    t.data_base = round_up(t.head().len(), PIXEL_ALIGN)
+}

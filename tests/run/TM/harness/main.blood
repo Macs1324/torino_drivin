@@ -1,0 +1,319 @@
+namespace tmrun
+
+priv fn num(args: Vec<str>, i: u64, other: u64) -> u64 {
+    if i < args.len() { std.num.parse_u64(args[i]) ?? other } else { other }
+}
+
+/// `soak SEED TICKS`, `time SEED TICKS`, or `dump SEED TICKS EVERY` (one JSON line per picture).
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, contract.pak.Bad } {
+    let args = std.os.args()
+    let what = if args.is_empty() { "soak" } else { args[0].clone() }
+    if what == "map" {
+        let dir = args[1].clone()
+        survey(world.Map.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?)?
+        return 0
+    }
+    if what == "near" || what == "toward" || what == "around" || what == "tracks" || what == "blocked" || what == "walls" || what == "places" || what == "play" || what == "chase" || what == "live" || what == "texts" || what == "ground" || what == "props" || what == "edges" {
+        let dir = std.sys.Env.var("TORINO_COOKED") ?? "data/cooked"
+        let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+        if what == "live" { return if live(w, num(args, 1, 1), num(args, 2, 22).to_f32(), if args.len() > 3 { args[3].clone() } else { "flee" }, num(args, 4, 240).to_u32())? { 0 } else { 2 } }
+        if what == "chase" { return std.num.min(chase(w, num(args, 1, 1), num(args, 2, 22).to_f32())?, 2).to_u8() }
+        if what == "texts" {
+            let table = std.sys.Fs.read_text("front/data/strings.txt")?
+            let bad: u32 = 0
+            for l in rules.lines() { if !table.contains("| ${l.it} | ${l.en}\n") {
+                bad += 1
+                std.sys.Stdio.write_out("${l.key} differs: ${l.it}\n")?
+            } }
+            std.sys.Stdio.write_out("${rules.lines().len()} texts, $bad differ\n")?
+            return if bad > 0 { 1 } else { 0 }
+        }
+        if what == "play" { return std.num.min(play(w, num(args, 1, 1).to_u8(), num(args, 2, 17).to_u8(), num(args, 3, 1), num(args, 4, 0) == 1)?, 2).to_u8() }
+        if what == "edges" {
+            let led: Vec<bool> = Vec.filled(w.map.lanes.len(), false)
+            for n in w.map.nexts { led[n.to_u64()] = true }
+            for i in 0..w.map.lanes.len() {
+                let l = w.map.lanes[i]
+                if l.flags & world.LANE_LINK != 0 || l.flags & world.LANE_MAIN == 0 || l.class > 2 || (l.nexts > 0 && led[i] && l.flags & world.LANE_EDGE == 0) { continue }
+                let q = world.lane_at(w, i.to_u32(), if l.nexts == 0 { l.len } else { 0.0 })
+                std.sys.Stdio.write_out("$i ${if l.nexts == 0 { "out" } else { "in " }} ${q.pos.x} ${q.pos.z} dir ${q.dir.x} ${q.dir.z} class ${l.class} flags ${l.flags} right ${l.right.to_i64()} ${w.map.names[l.name.to_u64()]}\n")?
+            }
+            return 0
+        }
+        if what == "props" {
+            let kind = num(args, 1, 68)
+            for p in (if kind < 64 { w.map.props } else { w.map.street_props }) { if p.kind.to_u64() == kind { std.sys.Stdio.write_out("${p.x} ${p.y} ${p.z} yaw ${p.yaw}\n")? } }
+            return 0
+        }
+        if what == "ground" {
+            ground_map(w, num(args, 3, 200).to_u32(), (std.num.parse_f64(args[1]) ?? 0.0).to_f32(), (std.num.parse_f64(args[2]) ?? 0.0).to_f32())?
+            return 0
+        }
+        if what == "blocked" {
+            blocked(w, num(args, 1, 0xffff_ffff).to_u32())?
+            return 0
+        }
+        if what == "walls" {
+            walls_at(w, (std.num.parse_f64(args[1]) ?? 0.0).to_f32(), (std.num.parse_f64(args[2]) ?? 0.0).to_f32(), 4.0)?
+            return 0
+        }
+        if what == "tracks" {
+            tracks_at(w, (std.num.parse_f64(args[1]) ?? 0.0).to_f32(), (std.num.parse_f64(args[2]) ?? 0.0).to_f32())?
+            return 0
+        }
+        if what == "around" {
+            around(w, (std.num.parse_f64(args[1]) ?? 0.0).to_f32(), (std.num.parse_f64(args[2]) ?? 0.0).to_f32())?
+            return 0
+        }
+        if what == "near" || what == "toward" { near(w, args, what == "toward")? } else { places(w)? }
+        return 0
+    }
+    // `city SEED TICKS X Z` and `citydump SEED TICKS EVERY X Z` use the real map around a point.
+    if what == "city" || what == "citydump" || what == "faults" {
+        let dir = std.sys.Env.var("TORINO_COOKED") ?? "data/cooked"
+        let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+        let t0 = std.perf.now_ns()
+        let net = traffic.city(w)
+        std.sys.Stdio.write_err_bytes("built in ${(std.perf.now_ns() - t0) / 1_000_000} ms\n")?
+        if what == "faults" {
+            let thin: u32 = 0
+            for i in 0..net.lanes.len().to_u32() {
+                let l = net.lanes[i.to_u64()]
+                if l.right == traffic.NONE || l.is_link() || l.kind != traffic.LANE_CAR || l.flags & 8 != 0 || net.lanes[l.right.to_u64()].flags & 8 != 0 { continue }
+                let d = net.project(l.right, net.at(i, l.len * 0.5).pos).dist
+                if d < 2.5 {
+                    thin += 1
+                    if thin < 12 { std.sys.Stdio.write_out("thin $i and ${l.right}: $d over ${l.len}\n")? }
+                }
+            }
+            std.sys.Stdio.write_out("thin pairs $thin\n")?
+            // Steps in the road: the map says that a lane climbs more than one in four.
+            let steep: u32 = 0
+            for i in 0..net.lanes.len().to_u32() {
+                let l = net.lanes[i.to_u64()]
+                if l.kind != traffic.LANE_CAR || l.flags & 8 != 0 { continue }
+                let worst: f32 = 0.0
+                let at: f32 = 0.0
+                let k: f32 = 0.0
+                while k + 1.0 < l.len {
+                    let rise = (net.at(i, k + 1.0).pos.y - net.at(i, k).pos.y).abs()
+                    if rise > worst {
+                        worst = rise
+                        at = k
+                    }
+                    k += 1.0
+                }
+                if worst < 0.25 { continue }
+                steep += 1
+                if steep < 40 {
+                    let q = net.at(i, at).pos
+                    std.sys.Stdio.write_out("steep $i link ${l.is_link()}: $worst m in one at $at of ${l.len} at ${q.x},${q.y},${q.z}\n")?
+                }
+            }
+            std.sys.Stdio.write_out("steep lanes $steep\n")?
+            all_faults(net)?
+            return if census(net)? { 0 } else { 1 }
+        }
+        if !census(net)? { return 2 }
+        if std.sys.Env.var("RELS") is .Some(x) {
+            let i = std.num.parse_u64(x) ?? 0
+            let l = net.lanes[i]
+            std.sys.Stdio.write_out("lane $i len ${l.len} flags ${l.flags} crossed ${l.crossed} hold ${l.hold} tight ${l.tight}\n")?
+            for k in 0..(l.len * 4.0).to_u32() + 1 {
+                let q = net.at(i.to_u32(), k.to_f32() * 0.25)
+                std.sys.Stdio.write_out("  at ${k.to_f32() * 0.25}: ${q.pos.x},${q.pos.z} y ${q.pos.y} dir ${q.dir.x},${q.dir.z}\n")?
+            }
+            for k in l.rel_at..l.rel_at + l.rel_n {
+                let r = net.rels[k.to_u64()]
+                let o = net.lanes[r.other.to_u64()]
+                std.sys.Stdio.write_out("  ${r.other} kind ${o.kind} flags ${o.flags} len ${o.len} rel ${r.kind} mine ${r.a0}..${r.a1} its ${r.b0}..${r.b1}\n")?
+            }
+            return 0
+        }
+        let k: u64 = if what == "city" { 3 } else { 4 }
+        let mid = math.Vec3 { x: (std.num.parse_f64(if args.len() > k { args[k] } else { "407" }) ?? 0.0).to_f32(), y: 0.0, z: (std.num.parse_f64(if args.len() > k + 1 { args[k + 1] } else { "361" }) ?? 0.0).to_f32() }
+        return soak(net, mid, if what == "city" { "soak" } else { "dump" }, args)?
+    }
+    let c = traffic.Town { signals: what != "plain" }
+    let mid = math.Vec3 { x: c.block * (c.nx - 1).to_f32() * 0.5, y: 0.0, z: c.block * (c.nz - 1).to_f32() * 0.5 }
+    soak(traffic.town(c), mid, what, args)?
+}
+
+priv fn limit(name: str, other: f32) -> f32 needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(x) => (std.num.parse_f64(x) ?? other.to_f64()).to_f32()
+        .None => other
+    }
+}
+
+/// What the network holds and what is wrong with it. True if nothing is.
+priv fn census(net: traffic.Net) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let open: u32 = 0
+    let trams: u32 = 0
+    let foot: u32 = 0
+    for l in net.lanes {
+        if l.kind == traffic.LANE_CAR && l.flags & traffic.LANE_CLOSED == 0 { open += 1 }
+        if l.kind == traffic.LANE_TRAM { trams += 1 }
+        if l.kind == traffic.LANE_FOOT { foot += 1 }
+    }
+    std.sys.Stdio.write_err_bytes("lanes ${net.lanes.len()} open $open tram $trams foot $foot crossings ${net.crossings.len()} zebras ${net.zebras.len()} slots ${net.slots.len()} stops ${net.stops.len()} lines ${net.lines.len()} signals ${net.signals.len()} rels ${net.rels.len()}\n")?
+    for l in net.lines {
+        let m: f32 = 0.0
+        for k in l.at..l.at + l.count { m += net.lanes[net.line_lanes[k.to_u64()].to_u64()].len }
+        std.sys.Stdio.write_err_bytes("  line ${l.number}: ${l.count} lanes, $m m\n")?
+    }
+    let count: [u32; 5] = [0; 5]
+    for b in net.faults() {
+        let l = net.lanes[b.a.to_u64()]
+        let closed = l.flags & traffic.LANE_CLOSED != 0 || (b.b != traffic.NONE && net.lanes[b.b.to_u64()].flags & traffic.LANE_CLOSED != 0)
+        if closed { continue }
+        let i: u64 = match b.fault { .TooShort => 0, .DeadEnd => 1, .Gap => 2, .Overlap => 3, .BothGreen => 4 }
+        count[i] += 1
+        if count[i] > 4 { continue }
+        let p = net.at(b.a, l.len * 0.5).pos
+        std.sys.Stdio.write_err_bytes("  ${b.fault} ${b.a} kind ${l.kind} len ${l.len} with ${b.b} at ${p.x},${p.z}\n")?
+    }
+    std.sys.Stdio.write_err_bytes("faults on open lanes: short ${count[0]} dead ${count[1]} gap ${count[2]} overlap ${count[3]} both green ${count[4]}\n")?
+    count[0] + count[1] + count[2] + count[3] + count[4] == 0
+}
+
+priv fn soak(net: traffic.Net, mid: math.Vec3, what: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let seed = num(args, 1, 0)
+    let ticks = num(args, 2, 72_000).to_u32()
+    let every = num(args, 3, 1200).to_u32()
+    let t = traffic.Traffic.new(net, seed, 210, 6, 200)
+    let f = traffic.Focus { pos: mid, eye: mid }
+    traffic.populate(mut t, net, f, 3)
+    let ev: Vec<contract.SimEvent> = Vec.with_capacity(256)
+    let boxes: Vec<traffic.Footprint> = []
+    if what == "dump" { dump_net(net, mid)? }
+    let worst: f32 = -100.0
+    let still: f32 = 0.0
+    let tram_still: f32 = 0.0
+    let moved: f64 = 0.0
+    let nanos: u64 = 0
+    let peak: u64 = 0
+    let heap: u64 = 0
+    let jams = std.sys.Env.var("JAMS").is_some()
+    let were: Vec<math.Vec3> = Vec.filled(t.cars.mode.len(), math.Vec3 {})
+    let ids: Vec<u32> = Vec.filled(t.cars.mode.len(), 0xffff_ffff)
+    let leap: f32 = 0.0
+    let leaps: u32 = 0
+    let probe = std.sys.Env.var("PROBE") ?? ""
+    let from = std.sys.Env.var("FROM") ?? "0"
+    let from = (std.num.parse_u64(from) ?? 0).to_u32()
+    for tick in 0..ticks {
+        ev.clear()
+        let clock = traffic.Clock { tick }
+        let h0 = std.perf.heap_allocs()
+        let t0 = std.perf.now_ns()
+        traffic.step(mut t, net, f, [], clock, mut ev)
+        let dt = std.perf.now_ns() - t0
+        nanos += dt
+        if tick > 600 {
+            peak = std.num.max(peak, dt)
+            heap += std.perf.heap_allocs() - h0
+        }
+        if what == "time" { continue }
+        for i in 0..t.cars.mode.len() {
+            if t.cars.mode[i] == traffic.MODE_FREE { continue }
+            if t.cars.kind[i] == traffic.LANE_TRAM && t.cars.mode[i] == traffic.MODE_DRIVE && t.cars.still[i] > tram_still { tram_still = t.cars.still[i] }
+            moved += (t.cars.v[i] / 120.0).to_f64()
+            // The body moves as far as the wheels do and no further: a jump is a hole in the map.
+            let q = t.box_of(net, i, 0).pos
+            if ids[i] == t.cars.id[i] {
+                let jump = q.sub(were[i]).length() - 2.0 * t.cars.v[i] / 120.0
+                if jump > leap { leap = jump }
+                if jump > 0.12 {
+                    leaps += 1
+                    if jams { std.sys.Stdio.write_out("jump $tick $jump ${traffic.describe(t, net, i.to_u32())} behind ${t.cars.trail[i * traffic.BEHIND.to_u64()]}\n")? }
+                }
+            }
+            were[i] = q
+            ids[i] = t.cars.id[i]
+            if jams && t.cars.mode[i] == traffic.MODE_DRIVE && t.cars.still[i] >= 15.0 && t.cars.still[i] % 15.0 < 0.1 && tick % 12 == i.to_u32() % 12 {
+                let h = traffic.queue_head(t, net, i.to_u32())
+                std.sys.Stdio.write_out("jam $tick $i ${t.cars.still[i].to_u32()} head ${traffic.describe(t, net, h)} ${show_signals(t, net, net.lanes[t.cars.route[h.to_u64() * traffic.AHEAD.to_u64()].to_u64()].group)} // ${traffic.blockers(t, net, h)}\n")?
+            }
+            if t.cars.kind[i] != traffic.LANE_CAR || t.cars.still[i] <= still { continue }
+            still = t.cars.still[i]
+            if still > 75.0 && !jams && tick % 600 < 12 { std.sys.Stdio.write_out("tick $tick stuck: ${traffic.describe(t, net, i.to_u32())} ${traffic.blockers(t, net, i.to_u32())} ${show_signals(t, net, net.lanes[t.cars.route[i * traffic.AHEAD.to_u64()].to_u64()].group)}\n")? }
+        }
+        if jams && probe != "" && tick % 120 == 0 && tick >= from && tick < from + 2400 {
+            for i in 0..t.cars.mode.len() { if t.cars.mode[i] != 0 && probe.contains(",${t.cars.lane[i]},") { std.sys.Stdio.write_out("probe $tick ${traffic.describe(t, net, i.to_u32())}\n")? } }
+        }
+        if tick % 6 == 0 {
+            traffic.footprints(t, net, mut boxes)
+            let w = traffic.worst_clash(boxes)
+            if w.depth > worst {
+                worst = w.depth
+                if worst > 0.0 { std.sys.Stdio.write_out("tick $tick overlap $worst: ${traffic.describe(t, net, w.a)} | ${traffic.describe(t, net, w.b)}\n")? }
+            }
+        }
+        if what == "dump" && tick % every == every - 1 { dump(t, net, tick)? }
+    }
+    if what != "dump" {
+        std.sys.Stdio.write_out("seed $seed ticks $ticks worst $worst still $still tram_still $tram_still mean_kmh ${moved / (ticks.to_f64() / 120.0) / 210.0 * 3.6} breaches ${t.breaches} live ${t.live_cars()} us_per_tick ${nanos.to_f64() / ticks.to_f64() / 1000.0} peak_us ${peak.to_f64() / 1000.0} jump $leap jumps $leaps heap_allocs $heap hash ${t.hash()}\n")?
+    }
+    // The made-up town must be clean. The real streets are tighter: a hand's breadth between turning vans, and a
+    // queue that misses a few greens. The limits are arguments so that the script owns them.
+    let most = limit("OVERLAP", 0.0)
+    let long = limit("STILL", 150.0)
+    let trams = limit("TRAM_STILL", 150.0)
+    if worst > most || still > long || tram_still > trams || t.breaches > 0 || heap > 0 { 2 } else { 0 }
+}
+
+priv fn dump_net(net: traffic.Net, mid: math.Vec3) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let o: str = "{\"lanes\":["
+    let first = true
+    for i in 0..net.lanes.len() {
+        let l = net.lanes[i]
+        let q = net.at(i.to_u32(), l.len * 0.5).pos
+        if (q.x - mid.x).abs() > 500.0 || (q.z - mid.z).abs() > 500.0 { continue }
+        if first { first = false } else { o.push(",") }
+        o.push("{\"k\":${l.kind},\"f\":${l.flags},\"g\":${l.group.to_i32()},\"w\":${l.width},\"p\":[")
+        for k in 0..l.count {
+            let p = net.points[(l.at + k).to_u64()]
+            if k > 0 { o.push(",") }
+            o.push("[${p.x},${p.z}]")
+        }
+        o.push("]}")
+    }
+    o.push("],\"stops\":[")
+    for i in 0..net.stops.len() {
+        let p = net.at(net.stops[i].lane, net.stops[i].s).pos
+        o.push("${if i == 0 { "" } else { "," }}[${p.x},${p.z}]")
+    }
+    o.push("]}\n")
+    std.sys.Stdio.write_out(o)?
+}
+
+priv fn dump(t: traffic.Traffic, net: traffic.Net, tick: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let boxes: Vec<traffic.Footprint> = []
+    traffic.footprints(t, net, mut boxes)
+    let o = "{\"tick\":$tick,\"boxes\":["
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        if i > 0 { o.push(",") }
+        let w = b.who.to_u64()
+        let kind = if w < t.cars.mode.len() { t.cars.kind[w] } else { 0 }
+        let lamps = if w < t.cars.mode.len() { t.cars.lights[w] } else { 0 }
+        o.push("[${b.pos.x},${b.pos.z},${b.dir.x},${b.dir.z},${b.hl},${b.hw},$kind,$lamps,${b.model}]")
+    }
+    o.push("],\"people\":[")
+    let first = true
+    for i in 0..t.people.state.len() {
+        if t.people.state[i] == traffic.WALK_GONE { continue }
+        let p = t.person_at(net, i).pos
+        if !first { o.push(",") }
+        first = false
+        o.push("[${p.x},${p.z},${t.people.state[i]},${t.people.clip[i]}]")
+    }
+    o.push("],\"colours\":[")
+    for i in 0..t.colours.len() {
+        if i > 0 { o.push(",") }
+        o.push("${t.colours[i]}")
+    }
+    o.push("]}\n")
+    std.sys.Stdio.write_out(o)?
+}

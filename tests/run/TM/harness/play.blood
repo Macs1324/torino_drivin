@@ -1,0 +1,206 @@
+namespace tmrun
+
+/// A careful or a quick autopilot plays every mission on the real map: `play [FIRST] [LAST] [SEED] [1]`. With the 1 it shares the road with live traffic.
+priv fn play(w: world.World, first: u8, last: u8, seed: u64, busy: bool) -> u32 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let bad: u32 = 0
+    let trace = std.sys.Env.var("TRACE").is_some()
+    for id in first..last + 1 {
+        let save = rules.Save { done: 0xfff, x: -546.0, money: 1000 }
+        let r = rules.Rules.new(w, seed, save)
+        let me = rules.Driver { way: Vec.with_capacity(2048), ..rules.Driver {} }
+        if world.lane_near(w, math.Vec3 { x: 407.0, y: 0.0, z: 361.0 }, math.Vec3 {}) is .Some(q) { me.place(w, q.lane, q.s) }
+        let tram = rules.Driver { way: Vec.with_capacity(2048), ..rules.Driver {} }
+        let router = world.Router.for_world(w)
+        let scratch: Vec<u32> = []
+        let out: Vec<rules.RulesCmd> = []
+        let street: Vec<Street> = []
+        let nose = math.Vec3 {}
+        if busy { street.push(Street.new(w, seed, me.pos)) }
+        let cmd = contract.TickInput { cmd: contract.CMD_MISSION, a: rules.DO_START, b: id.to_i32() }
+        let step: u8 = 99
+        let told: str = ""
+        let moved: f32 = 0.0
+        let sky = contract.SkyTime {}
+        let over = false
+        let split = ""
+        for tick in 0..120_000u32 {
+            out.clear()
+            for k in 0..street.len() { street[k].tick(me, mut r, tick) }
+            let seen = rules.RulesInput { player: me.view(1, 0, 0, 0), time: sky, tram: tram.pos, has_tram: r.play.tram_line == 13 }
+            for k in 0..street.len() {
+                let now = me.pos.add(me.dir.scale(2.0))
+                if now.sub(nose).length() < 3.0 && street[k].ran_red(nose, now) { seen.ran_red = true }
+                nose = now
+            }
+            rules.step(mut r, w, seen, [], cmd, mut out)
+            cmd = contract.TickInput {}
+            for c in out {
+                match c {
+                    .Teleport { x, z, heading } => {
+                        let (sin, cos) = (heading / 57.29578).sin_cos()
+                        if world.lane_near(w, math.Vec3 { x, y: 0.0, z }, math.Vec3 { x: sin, y: 0.0, z: -cos }) is .Some(q) { me.place(w, q.lane, q.s) }
+                        // Cars keep off the player's place at the start, as in the game.
+                        for k in 0..street.len() { clear_place(mut street[k], me.pos) }
+                        if r.play.tram_line == 13 {
+                            // The tram starts a little ahead.
+                            if world.lane_near(w, math.Vec3 { x: -180.0, y: 0.0, z: 100.0 }, math.Vec3 {}) is .Some(q) { tram.place(w, q.lane, q.s) }
+                            if world.lane_near(w, math.Vec3 { x: 847.9, y: 0.0, z: 772.0 }, math.Vec3 { x: 0.7, y: 0.0, z: 0.7 }) is .Some(q) { tram.go(w, mut router, mut scratch, q) }
+                        }
+                    }
+                    .SetMinute(m) => sky.minute = m.to_f32()
+                    .Won { medal, euro, ticks, .. } => {
+                        told = "won medal $medal euro $euro in ${ticks.to_f32() / 120.0} s"
+                        over = true
+                    }
+                    .Lost { why, .. } => {
+                        told = "LOST $why at step ${r.run.step} after ${r.run.clock.to_f32() / 120.0} s at ${me.pos.x},${me.pos.z} v ${me.v} stuck ${me.stuck} arrived ${me.arrived(w)} over ${r.does.over} wrong ${r.does.wrong_way} closed ${r.does.closed}"
+                        over = true
+                    }
+                    .Refused(_) => {
+                        told = "REFUSED"
+                        over = true
+                    }
+                    .Density(d) => { for k in 0..street.len() { street[k].density = d } }
+                    .Fine { euro, camera } => told = "$told fined $euro camera $camera;"
+                    _ => {}
+                }
+            }
+            if over { break }
+            if tram.on { tram.follow(w, r.police.tops, 6.5) }
+            if !(r.run.phase is .Run) { continue }
+            let o = r.play.objectives[r.run.step.to_u64()]
+            if step != r.run.step {
+                step = r.run.step
+                split = "$split ${r.run.clock / 120}/${moved.to_u32()}m"
+                let aim = if o.goal is .CatchTram { math.Vec3 { x: 847.9, y: 0.0, z: 772.0 } } else { if o.goal is .Lose { math.Vec3 { x: -510.3, y: 0.0, z: 941.5 } } else { math.Vec3 { x: o.x, y: 0.0, z: o.z } } }
+                if world.lane_near(w, aim, math.Vec3 {}) is .Some(q) {
+                    if r.play.terms.no_cameras { free_way(w, mut me, q) } else { me.go(w, mut router, mut scratch, q) }
+                }
+            }
+            let top: f32 = if r.play.terms.lawful { r.limit + 1.5 } else { if r.play.terms.gentle { 11.0 } else { 24.0 } }
+            me.grip = if r.play.terms.gentle { 3.0 } else { 7.5 }
+            let was = me.body(rules.PREY)
+            if busy && tick % 12 == 5 { me.mind(w, r.police.around, rules.PREY, !r.play.terms.gentle && !r.play.terms.lawful, top) }
+            me.follow(w, r.police.tops, top)
+            for k in 0..street.len() {
+                me.keep_out(street[k].around, rules.PREY, was)
+                street[k].check(me, r)
+            }
+            moved += me.v / 120.0
+            if trace && r.run.clock % 240 == 0 { std.sys.Stdio.write_out("  ${r.run.clock / 120} s ${me.pos.x},${me.pos.z} dir ${me.dir.x},${me.dir.z} v ${me.v} lane ${me.way[me.at.to_u64()]} ${me.s} of ${w.map.lanes[me.way[me.at.to_u64()].to_u64()].len} stuck ${me.stuck} back ${me.back} rough ${r.rough} cap ${me.cap} want ${me.want} off ${me.off} wait ${me.wait}\n")? }
+            if trace && busy && me.v < 0.3 && r.run.clock % 1200 == 0 {
+                for k in 0..street.len() { for i in 0..street[k].t.cars.mode.len() { if street[k].t.cars.mode[i] != 0 && street[k].t.box_of(street[k].net, i, 0).pos.sub(me.pos).length() < 14.0 {
+                    let b = street[k].t.box_of(street[k].net, i, 0)
+                    std.sys.Stdio.write_out("      ${traffic.describe(street[k].t, street[k].net, i.to_u32())} dir ${b.dir.x},${b.dir.z}\n")?
+                } }
+                for o in street[k].around { if o.vel.length() == 0.0 && o.pos.sub(me.pos).length() < 9.0 { std.sys.Stdio.write_out("      box ${o.pos.x},${o.pos.z} dir ${o.dir.x},${o.dir.z} len ${o.half_len} red ${o.red} deep ${rules.depth(me.body(9), o)}\n")? } } }
+            }
+        }
+        if !over { told = "$told NEVER ENDED at step ${r.run.step} pos ${me.pos.x},${me.pos.z} v ${me.v} stuck ${me.stuck} arrived ${me.arrived(w)}" }
+        if !told.contains("won") { bad += 1 }
+        std.sys.Stdio.write_out("mission $id: $told; drove $moved m, author ${r.play.author_s} s limit ${r.play.limit_s} s heat ${r.pursuit.heat} rough ${r.rough} splits$split${if busy { "; police or rivals in traffic ${street[0].deep}, player ${street[0].mine}${street[0].note}" } else { "" }}\n")?
+    }
+    bad
+}
+
+/// Take away the traffic within twenty metres of `p`.
+priv fn clear_place(mut s: Street, p: math.Vec3) {
+    for i in 0..s.t.cars.mode.len() {
+        if s.t.cars.mode[i] == traffic.MODE_FREE || s.t.cars.kind[i] == traffic.LANE_TRAM || s.t.axle_mid(s.net, i).pos.sub(p).length() > 20.0 { continue }
+        let _ = s.t.detach(s.net, s.t.cars.id[i])
+    }
+}
+
+/// A way that keeps out of the restricted zone, breadth first.
+priv fn free_way(w: world.World, mut d: rules.Driver, to: world.LanePos) {
+    let .Some(here) = world.lane_near(w, d.pos, d.dir) else { return }
+    let from: Vec<u32> = Vec.filled(w.map.lanes.len(), world.NONE)
+    let queue: Vec<u32> = [here.lane]
+    from[here.lane.to_u64()] = here.lane
+    let i: u64 = 0
+    while i < queue.len() && from[to.lane.to_u64()] == world.NONE {
+        let l = w.map.lanes[queue[i].to_u64()]
+        for k in l.next..l.next + l.nexts {
+            let n = w.map.nexts[k.to_u64()]
+            if from[n.to_u64()] != world.NONE || w.map.lanes[n.to_u64()].flags & (world.LANE_ZTL | world.LANE_CLOSED) != 0 { continue }
+            from[n.to_u64()] = queue[i]
+            queue.push(n)
+        }
+        i += 1
+    }
+    if from[to.lane.to_u64()] == world.NONE { return }
+    let back: Vec<u32> = [to.lane]
+    while back[back.len() - 1] != here.lane { back.push(from[back[back.len() - 1].to_u64()]) }
+    d.way.clear()
+    for k in 0..back.len() { d.way.push(back[back.len() - 1 - k]) }
+    d.at = 0
+    d.s = here.s
+    d.end = to.s
+}
+
+/// `chase SEED MPS`: a player who keeps ramming police cars flees through the city for four minutes
+/// at up to MPS. Reports how the chase went, what a tick costs, and any police car inside a wall.
+priv fn chase(w: world.World, seed: u64, top: f32) -> u32 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = rules.Rules.new(w, seed, rules.Save { money: 50_000 })
+    let me = rules.Driver { way: Vec.with_capacity(2048), ..rules.Driver {} }
+    let router = world.Router.for_world(w)
+    let scratch: Vec<u32> = Vec.with_capacity(2048)
+    let out: Vec<rules.RulesCmd> = Vec.with_capacity(64)
+    let spot = goal_at(seed, 0)
+    if world.lane_near(w, spot, math.Vec3 {}) is .Some(q) { me.place(w, q.lane, q.s) }
+    let turn: u64 = 0
+    let wanted: u32 = 0
+    let most: u8 = 0
+    let near: f32 = 1.0e9
+    let inside: u32 = 0
+    let shown: u32 = 0
+    let popped: u32 = 0
+    let nanos: u64 = 0
+    let peak: u64 = 0
+    let heap: u64 = 0
+    let was: [bool; 4] = [false; 4]
+    let ev: Vec<contract.SimEvent> = Vec.with_capacity(4)
+    for tick in 0..28_800u32 {
+        if me.arrived(w) || me.stuck > 5.0 {
+            turn += 1
+            me.stuck = 0.0
+            if world.lane_near(w, goal_at(seed, turn), math.Vec3 {}) is .Some(q) { me.go(w, mut router, mut scratch, q) }
+        }
+        ev.clear()
+        if tick > 1200 && tick % 2400 < 12 && tick < 9600 { ev.push(contract.SimEvent { kind: contract.EVT_IMPACT, id: 1, other: rules.POLICE_ID, power: 9000.0 }) }
+        out.clear()
+        let seen = rules.RulesInput { player: me.view(1, 0, 0, 0) }
+        let h0 = std.perf.heap_allocs()
+        let t0 = std.perf.now_ns()
+        rules.step(mut r, w, seen, ev, contract.TickInput {}, mut out)
+        let dt = std.perf.now_ns() - t0
+        nanos += dt
+        if tick > 1200 {
+            peak = std.num.max(peak, dt)
+            heap += std.perf.heap_allocs() - h0
+        }
+        if r.pursuit.wanted() { wanted += 1 }
+        most = std.num.max(most, r.pursuit.heat)
+        for i in 0..4u64 {
+            let u = r.police.units[i].d
+            if u.on {
+                let d = u.pos.sub(me.pos).length()
+                near = std.f32.min(near, d)
+                if !was[i] && rules.in_sight(w, u.pos, me.pos) { popped += 1 }
+                if tick % 12 == 0 {
+                    shown += 1
+                    if world.clearance(w, math.Vec3 { x: u.pos.x, y: u.pos.y + 1.0, z: u.pos.z }, 0.7) < 0.6 { inside += 1 }
+                }
+            }
+            was[i] = u.on
+        }
+        me.follow(w, r.police.tops, if r.pursuit.phase is .Busted { 0.0 } else { top })
+    }
+    std.sys.Stdio.write_out("chase seed $seed top $top: wanted ${wanted / 120} s heat $most busts ${r.save.busts} escapes ${r.save.escapes} nearest $near m, touching a wall $inside of $shown looks, seen to appear $popped, us_per_tick ${nanos.to_f64() / 28_800_000.0} peak_us ${peak / 1000} heap_allocs $heap\n")?
+    popped
+}
+
+priv fn goal_at(seed: u64, k: u64) -> math.Vec3 {
+    let p = rules.PLACES[(seed * 5 + k * 7) % rules.PLACES.len()]
+    math.Vec3 { x: p.x, y: 0.0, z: p.y }
+}

@@ -1,0 +1,520 @@
+/// Drawing into a `contract.UiList`. Canvas units are turned into pixels here and nowhere else.
+namespace front
+
+/// Filled in by the game: the sampled-image index of each picture. 0 means "not there".
+@derive(Copy)
+pub struct Slots {
+    pub atlas: [u32; 4] = [1, 2, 3, 4]
+    /// Drawings of the city, by `ART_*`; 0 for none.
+    pub art: [u32; 6] = [0; 6]
+}
+
+pub const ART_SAN_CARLO: u64 = 0
+pub const ART_MURAZZI: u64 = 1
+pub const ART_QUADRILATERO: u64 = 2
+pub const ART_VALENTINO: u64 = 3
+pub const ART_TRAM: u64 = 4
+pub const ART_RESULTS: u64 = 5
+
+/// The drawing for each place, in the order of the strings PLACE_*.
+const PLACE_ART: [u64; 10] = [ART_SAN_CARLO, ART_SAN_CARLO, ART_MURAZZI, ART_SAN_CARLO, ART_MURAZZI, ART_MURAZZI, ART_TRAM, ART_VALENTINO, ART_SAN_CARLO, ART_QUADRILATERO]
+
+pub fn Slots.of_place(s: Slots, place: u8) -> u32 { s.art[PLACE_ART[std.num.min(place, 9u8).to_u64()]] }
+
+@derive(Copy)
+pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+pub fn Rect.has(r: Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+
+/// Something the pointer can touch. `item` is what `ui_step` gets.
+@derive(Copy)
+pub struct Hit { pub area: Rect, pub item: u8, pub part: u8 }
+
+pub const LEFT: u8 = 0
+pub const CENTRE: u8 = 1
+pub const RIGHT: u8 = 2
+
+pub struct Pen {
+    pub pack: Pack
+    pub out: contract.UiList
+    pub hits: Vec<Hit>
+    pub slots: Slots = Slots {}
+    /// Pixels per canvas unit, and the canvas size.
+    pub s: f32 = 1.0
+    pub w: f32 = 1920.0
+    pub h: f32 = 1080.0
+    pub lang: u8 = 0
+    /// The player's text size, 0.85 to 2.
+    pub ts: f32 = 1.0
+    /// Opacity and offset of everything drawn, for transitions.
+    pub alpha: f32 = 1.0
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub pal: Palette = Palette { accent: MOLASSA, good: TORET_LIGHT, bad: MATTONE, info: PO }
+    pub solid: bool = false
+    /// Scratch text, for numbers and inserts.
+    pub buf: std.bytes.Bytes
+    /// A second one, for the text that goes into another text.
+    pub spare: std.bytes.Bytes
+    priv lines: Vec<Line>
+    priv path: Vec<math.Vec2>
+    priv side: Vec<math.Vec2>
+    priv clip: Rect = Rect {}
+}
+
+pub fn Pen.new(move pack: Pack) -> Pen {
+    Pen { pack, out: contract.UiList {}, hits: [], buf: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new(), lines: [], path: [], side: [] }
+}
+
+/// Start a frame of `width` by `height` pixels. Keeps the storage of the last one.
+pub fn Pen.begin(mut p: Pen, width: f32, height: f32, set: Settings) {
+    p.out.vertices.clear()
+    p.out.runs.clear()
+    p.hits.clear()
+    // Narrow windows shrink the canvas instead of cropping it.
+    p.s = std.f32.min(height / 1080.0, width / 1440.0)
+    p.w = width / p.s
+    p.h = height / p.s
+    p.lang = set.get(SET_LANG).to_u8()
+    p.ts = set.get(SET_TEXT).to_f32() / 100.0
+    p.pal = palette(set.get(SET_COLOUR))
+    p.solid = set.on(SET_CONTRAST)
+    p.alpha = 1.0
+    p.dx = 0.0
+    p.dy = 0.0
+    p.clip = Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }
+}
+
+/// Limits drawing to `r` within the present limit. Give the result back to `unclip`.
+pub fn Pen.clip_to(mut p: Pen, r: Rect) -> Rect {
+    let old = p.clip
+    let x = std.f32.max(old.x, r.x + p.dx)
+    let y = std.f32.max(old.y, r.y + p.dy)
+    p.clip = Rect { x, y, w: std.f32.max(std.f32.min(old.right(), r.right() + p.dx) - x, 0.0), h: std.f32.max(std.f32.min(old.bottom(), r.bottom() + p.dy) - y, 0.0) }
+    old
+}
+
+pub fn Pen.unclip(mut p: Pen, old: Rect) { p.clip = old }
+
+/// Make sure the last run has this mode and clip.
+priv fn run(mut p: Pen, mode: u32) {
+    let x = (p.clip.x * p.s).round().to_i32()
+    let y = (p.clip.y * p.s).round().to_i32()
+    let w = (p.clip.right() * p.s).round().to_i32() - x
+    let h = (p.clip.bottom() * p.s).round().to_i32() - y
+    let n = p.out.runs.len()
+    if n > 0 {
+        let r = p.out.runs[n - 1]
+        if r.mode == mode && r.clip_x == x && r.clip_y == y && r.clip_w == w && r.clip_h == h { return }
+        if r.count == 0 { p.out.runs.truncate(n - 1) }
+    }
+    p.out.runs.push(contract.UiRun { first: p.out.vertices.len().to_u32(), count: 0, clip_x: x, clip_y: y, clip_w: w, clip_h: h, mode })
+}
+
+@inline
+priv fn put(mut p: Pen, x: f32, y: f32, u: f32, v: f32, rgba: u32, image: u32) {
+    p.out.vertices.push(contract.UiVertex { x, y, u, v, rgba, image })
+}
+
+priv fn close_run(mut p: Pen) {
+    let n = p.out.runs.len()
+    if n > 0 {
+        let r = p.out.runs[n - 1]
+        p.out.runs[n - 1] = contract.UiRun { count: p.out.vertices.len().to_u32() - r.first, ..r }
+    }
+}
+
+/// Four corners in pixels, clockwise from the top left, each with its own colour.
+priv fn quad(mut p: Pen, a: math.Vec2, b: math.Vec2, c: math.Vec2, d: math.Vec2, ca: u32, cb: u32, cc: u32, cd: u32) {
+    put(mut p, a.x, a.y, 0.0, 0.0, ca, 0)
+    put(mut p, b.x, b.y, 0.0, 0.0, cb, 0)
+    put(mut p, c.x, c.y, 0.0, 0.0, cc, 0)
+    put(mut p, a.x, a.y, 0.0, 0.0, ca, 0)
+    put(mut p, c.x, c.y, 0.0, 0.0, cc, 0)
+    put(mut p, d.x, d.y, 0.0, 0.0, cd, 0)
+}
+
+priv fn px(p: Pen, x: f32) -> f32 { (x + p.dx) * p.s }
+
+priv fn py(p: Pen, y: f32) -> f32 { (y + p.dy) * p.s }
+
+/// A rectangle with whole-pixel edges. A side thinner than a pixel is drawn one pixel wide.
+pub fn Pen.rect(mut p: Pen, x: f32, y: f32, w: f32, h: f32, rgba: u32) { p.shade(x, y, w, h, rgba, rgba, rgba, rgba) }
+
+/// Corner colours: top left, top right, bottom right, bottom left.
+pub fn Pen.shade(mut p: Pen, x: f32, y: f32, w: f32, h: f32, tl: u32, tr: u32, br: u32, bl: u32) {
+    if w <= 0.0 || h <= 0.0 || p.alpha <= 0.0 { return }
+    let x0 = px(p, x).round()
+    let y0 = py(p, y).round()
+    let x1 = std.f32.max(px(p, x + w).round(), x0 + 1.0)
+    let y1 = std.f32.max(py(p, y + h).round(), y0 + 1.0)
+    run(mut p, contract.UI_IMAGE)
+    let a = p.alpha
+    quad(mut p, math.Vec2.new(x0, y0), math.Vec2.new(x1, y0), math.Vec2.new(x1, y1), math.Vec2.new(x0, y1), fade(tl, a), fade(tr, a), fade(br, a), fade(bl, a))
+    close_run(mut p)
+}
+
+/// A picture, cropped around its centre to fill `r`. `aspect` is its width over its height.
+pub fn Pen.picture(mut p: Pen, image: u32, r: Rect, aspect: f32, rgba: u32) {
+    let want = r.w / r.h
+    let cu = if want < aspect { want / aspect * 0.5 } else { 0.5f32 }
+    let cv = if want < aspect { 0.5f32 } else { aspect / want * 0.5 }
+    let x0 = px(p, r.x).round()
+    let y0 = py(p, r.y).round()
+    let x1 = px(p, r.right()).round()
+    let y1 = py(p, r.bottom()).round()
+    let c = fade(rgba, p.alpha)
+    run(mut p, contract.UI_IMAGE)
+    put(mut p, x0, y0, 0.5 - cu, 0.5 - cv, c, image)
+    put(mut p, x1, y0, 0.5 + cu, 0.5 - cv, c, image)
+    put(mut p, x1, y1, 0.5 + cu, 0.5 + cv, c, image)
+    put(mut p, x0, y0, 0.5 - cu, 0.5 - cv, c, image)
+    put(mut p, x1, y1, 0.5 + cu, 0.5 + cv, c, image)
+    put(mut p, x0, y1, 0.5 - cu, 0.5 + cv, c, image)
+    close_run(mut p)
+}
+
+/// The blurred scene behind `r`, mixed towards `rgba` by its alpha. `amount` fades the whole thing in.
+pub fn Pen.frost(mut p: Pen, r: Rect, rgba: u32, amount: f32) {
+    let k = amount * p.alpha
+    if k <= 0.0 { return }
+    let x0 = px(p, r.x).round()
+    let y0 = py(p, r.y).round()
+    let x1 = px(p, r.right()).round()
+    let y1 = py(p, r.bottom()).round()
+    run(mut p, contract.UI_BLUR)
+    for v in [(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)] { put(mut p, v.0, v.1, k, 0.0, rgba, 0) }
+    close_run(mut p)
+}
+
+/// A soft dark patch behind free-standing text.
+pub fn Pen.halo(mut p: Pen, r: Rect, spread: f32, rgba: u32) {
+    let xs = [r.x - spread, r.x - spread * 0.5, r.x, r.right(), r.right() + spread * 0.5, r.right() + spread]
+    let ys = [r.y - spread, r.y - spread * 0.5, r.y, r.bottom(), r.bottom() + spread * 0.5, r.bottom() + spread]
+    let k: [f32; 6] = [0.0, 0.42, 1.0, 1.0, 0.42, 0.0]
+    let c = fade(rgba, p.alpha)
+    run(mut p, contract.UI_IMAGE)
+    for j in 0..5u64 {
+        for i in 0..5u64 {
+            quad(
+                mut p
+                math.Vec2.new(px(p, xs[i]), py(p, ys[j])), math.Vec2.new(px(p, xs[i + 1]), py(p, ys[j]))
+                math.Vec2.new(px(p, xs[i + 1]), py(p, ys[j + 1])), math.Vec2.new(px(p, xs[i]), py(p, ys[j + 1]))
+                fade(c, k[i] * k[j]), fade(c, k[i + 1] * k[j]), fade(c, k[i + 1] * k[j + 1]), fade(c, k[i] * k[j + 1])
+            )
+        }
+    }
+    close_run(mut p)
+}
+
+// Paths. Points are kept in pixels.
+
+pub fn Pen.start(mut p: Pen) { p.path.clear() }
+
+pub fn Pen.point(mut p: Pen, x: f32, y: f32) {
+    let q = math.Vec2.new(px(p, x), py(p, y))
+    let n = p.path.len()
+    if n > 0 && p.path[n - 1].distance_sq(q) < 0.0025 { return }
+    p.path.push(q)
+}
+
+/// Angles in radians, clockwise on screen from +x.
+pub fn Pen.arc(mut p: Pen, cx: f32, cy: f32, r: f32, from: f32, to: f32) {
+    let n = std.num.clamp(((to - from).abs() * (r * p.s).sqrt() * 0.9).to_u32(), 4, 96)
+    for i in 0..=n {
+        let (s, c) = std.f32.sin_cos(from + (to - from) * i.to_f32() / n.to_f32())
+        p.point(cx + r * c, cy + r * s)
+    }
+}
+
+/// Outward normals of the path as if closed (or open), scaled to keep the edge distance at corners.
+priv fn normals(mut p: Pen, closed: bool) {
+    p.side.clear()
+    let n = p.path.len()
+    for i in 0..n {
+        let prev = if i > 0 { p.path[i - 1] } else { if closed { p.path[n - 1] } else { p.path[0] } }
+        let next = if i + 1 < n { p.path[i + 1] } else { if closed { p.path[0] } else { p.path[n - 1] } }
+        let a = p.path[i].sub(prev).normalize_or_zero()
+        let b = next.sub(p.path[i]).normalize_or_zero()
+        let m = math.Vec2.new(a.y + b.y, -a.x - b.x)
+        let l = m.length_sq()
+        let single = a.length_sq() < 0.5 || b.length_sq() < 0.5
+        p.side.push(if single { m } else { if l < 0.4 { m.normalize_or_zero().scale(1.6) } else { m.scale(2.0 / l) } })
+    }
+}
+
+/// Fill the path, which must be convex and clockwise on screen, with a one pixel soft edge.
+pub fn Pen.fill(mut p: Pen, rgba: u32) {
+    let n = p.path.len()
+    if n > 2 && p.path[0].distance_sq(p.path[n - 1]) < 0.0025 {
+        p.path.truncate(n - 1)
+        n -= 1
+    }
+    if n < 3 || p.alpha <= 0.0 { return }
+    normals(mut p, true)
+    let c = fade(rgba, p.alpha)
+    let clear = c & 0x00FF_FFFF
+    run(mut p, contract.UI_IMAGE)
+    for i in 0..n {
+        let j = (i + 1) % n
+        let a = p.path[i]
+        let b = p.path[j]
+        let na = p.side[i].scale(0.5)
+        let nb = p.side[j].scale(0.5)
+        if i > 0 && j > 0 {
+            for q in [p.path[0].sub(p.side[0].scale(0.5)), a.sub(na), b.sub(nb)] { put(mut p, q.x, q.y, 0.0, 0.0, c, 0) }
+        }
+        quad(mut p, a.add(na), b.add(nb), b.sub(nb), a.sub(na), clear, clear, c, c)
+    }
+    close_run(mut p)
+}
+
+/// Stroke the path, `width` canvas units wide.
+pub fn Pen.stroke(mut p: Pen, rgba: u32, width: f32, closed: bool) { p.stroke_to(rgba, rgba, width, closed) }
+
+/// Stroke with a colour that changes from the first point to the last.
+pub fn Pen.stroke_to(mut p: Pen, first: u32, last: u32, width: f32, closed: bool) {
+    let n = p.path.len()
+    if n < 2 || p.alpha <= 0.0 { return }
+    normals(mut p, closed)
+    let wide = width * p.s
+    // A line thinner than a pixel is one pixel wide and fainter.
+    let half = std.f32.max(wide, 1.0) * 0.5
+    let k = p.alpha * std.f32.min(wide, 1.0)
+    let segs = if closed { n } else { n - 1 }
+    run(mut p, contract.UI_IMAGE)
+    for i in 0..segs {
+        let j = (i + 1) % n
+        let ca = fade(blend(first, last, i.to_f32() / segs.to_f32()), k)
+        let cb = fade(blend(first, last, (i + 1).to_f32() / segs.to_f32()), k)
+        let a = p.path[i]
+        let b = p.path[j]
+        let na = p.side[i]
+        let nb = p.side[j]
+        let o = half + 0.5
+        let m = half - 0.5
+        if m > 0.0 { quad(mut p, a.add(na.scale(m)), b.add(nb.scale(m)), b.sub(nb.scale(m)), a.sub(na.scale(m)), ca, cb, cb, ca) }
+        quad(mut p, a.add(na.scale(o)), b.add(nb.scale(o)), b.add(nb.scale(m)), a.add(na.scale(m)), ca & 0xFF_FFFF, cb & 0xFF_FFFF, cb, ca)
+        quad(mut p, a.sub(na.scale(m)), b.sub(nb.scale(m)), b.sub(nb.scale(o)), a.sub(na.scale(o)), ca, cb, cb & 0xFF_FFFF, ca & 0xFF_FFFF)
+    }
+    close_run(mut p)
+}
+
+pub fn Pen.line(mut p: Pen, x0: f32, y0: f32, x1: f32, y1: f32, rgba: u32, width: f32) {
+    p.start()
+    p.point(x0, y0)
+    p.point(x1, y1)
+    p.stroke(rgba, width, false)
+}
+
+pub fn Pen.round_path(mut p: Pen, r: Rect, radius: f32) {
+    let q = std.f32.min(radius, std.f32.min(r.w, r.h) * 0.5)
+    let h = std.f32.HALF_PI
+    p.start()
+    p.arc(r.x + q, r.y + q, q, h * 2.0, h * 3.0)
+    p.arc(r.right() - q, r.y + q, q, h * 3.0, h * 4.0)
+    p.arc(r.right() - q, r.bottom() - q, q, 0.0, h)
+    p.arc(r.x + q, r.bottom() - q, q, h, h * 2.0)
+    // The first and last points meet.
+}
+
+pub fn Pen.round_rect(mut p: Pen, r: Rect, radius: f32, rgba: u32) {
+    p.round_path(r, radius)
+    p.fill(rgba)
+}
+
+pub fn Pen.disc(mut p: Pen, cx: f32, cy: f32, r: f32, rgba: u32) {
+    p.start()
+    p.arc(cx, cy, r, 0.0, std.f32.TAU)
+    p.fill(rgba)
+}
+
+pub fn Pen.ring(mut p: Pen, cx: f32, cy: f32, r: f32, rgba: u32, width: f32) {
+    p.start()
+    p.arc(cx, cy, r, 0.0, std.f32.TAU)
+    p.stroke(rgba, width, false)
+}
+
+/// The bay: two uprights under a round arch that fills `r`.
+pub fn Pen.bay_path(mut p: Pen, r: Rect) {
+    let q = r.w * 0.5
+    p.start()
+    p.point(r.x, r.bottom())
+    p.arc(r.x + q, r.y + q, q, std.f32.PI, std.f32.TAU)
+    p.point(r.right(), r.bottom())
+}
+
+/// A picture seen through the bay `r`. `aspect` is its width over its height.
+pub fn Pen.bay_picture(mut p: Pen, image: u32, r: Rect, aspect: f32, rgba: u32) {
+    p.bay_path(r)
+    let n = p.path.len()
+    let c = fade(rgba, p.alpha)
+    let box_w = r.w * p.s
+    let box_h = r.h * p.s
+    // Cropped around the centre.
+    let across = std.f32.min(box_w / box_h / aspect, 1.0)
+    let down = std.f32.min(aspect / (box_w / box_h), 1.0)
+    let ox = px(p, r.x)
+    let oy = py(p, r.y)
+    run(mut p, contract.UI_IMAGE)
+    for i in 1..n - 1 {
+        for q in [p.path[0], p.path[i], p.path[i + 1]] {
+            put(mut p, q.x, q.y, 0.5 + ((q.x - ox) / box_w - 0.5) * across, 0.5 + ((q.y - oy) / box_h - 0.5) * down, c, image)
+        }
+    }
+    close_run(mut p)
+}
+
+/// The double vertical rule, which marks focus and separates columns.
+pub fn Pen.double_rule(mut p: Pen, x: f32, y: f32, h: f32, rgba: u32) {
+    p.rect(x, y, 3.0, h, rgba)
+    p.rect(x + 7.0, y, 3.0, h, rgba)
+}
+
+// Text. `y` is the baseline.
+
+/// Large type grows more slowly, as it is easy to read already.
+priv fn grow(p: Pen, f: Face) -> f32 { if f.size > 30.0 && p.ts > 1.0 { 1.0 + (p.ts - 1.0) * (if f.size > 40.0 { 0.4f32 } else { 0.7f32 }) } else { p.ts } }
+
+priv fn scaled(p: Pen, f: Face) -> Face { Face { size: f.size * grow(p, f), ..f } }
+
+/// Line pitch in canvas units, at the player's text size.
+pub fn Pen.lead(p: Pen, f: Face) -> f32 { f.size * grow(p, f) * (if f.size > 40.0 { 1.2f32 } else { 1.42f32 }) }
+
+pub fn Pen.cap(p: Pen, f: Face) -> f32 { p.pack.fonts[f.font.to_u64()].cap * f.size * grow(p, f) }
+
+pub fn Pen.wide(p: Pen, f: Face, id: u16) -> f32 { p.pack.width(scaled(p, f), p.pack.string(id, p.lang)) }
+
+pub fn Pen.wide_raw(p: Pen, f: Face, s: [u8]) -> f32 { p.pack.width(scaled(p, f), s) }
+
+priv fn glyphs(mut out: contract.UiList, pack: Pack, slots: Slots, f: Face, s: [u8], x: f32, y: f32, turn: math.Vec2, rgba: u32) {
+    let w = walk(f)
+    let font = pack.fonts[f.font.to_u64()]
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = char_at(s, i)
+        i = ch.next
+        let .Some(q) = place(pack, mut w, ch.code) else { continue }
+        let g = pack.glyphs[(font.first + q.0).to_u64()]
+        if g.u1 == g.u0 { continue }
+        let page = pack.pages[g.page.to_u64()]
+        let x0 = (q.1 + g.x0) * f.size
+        let x1 = (q.1 + g.x1) * f.size
+        let y0 = g.y0 * f.size
+        let y1 = g.y1 * f.size
+        let u0 = g.u0.to_f32() / page.width.to_f32()
+        let u1 = g.u1.to_f32() / page.width.to_f32()
+        let v0 = g.v0.to_f32() / page.height.to_f32()
+        let v1 = g.v1.to_f32() / page.height.to_f32()
+        let image = slots.atlas[g.page.to_u64()]
+        for c in [(x0, y0, u0, v0), (x1, y0, u1, v0), (x1, y1, u1, v1), (x0, y0, u0, v0), (x1, y1, u1, v1), (x0, y1, u0, v1)] {
+            out.vertices.push(contract.UiVertex { x: x + c.0 * turn.x - c.1 * turn.y, y: y + c.0 * turn.y + c.1 * turn.x, u: c.2, v: c.3, rgba, image })
+        }
+    }
+}
+
+/// Draw bytes; returns their width in canvas units. The baseline is on a whole pixel.
+pub fn Pen.raw(mut p: Pen, s: [u8], x: f32, y: f32, f: Face, rgba: u32, align: u8) -> f32 {
+    let g = scaled(p, f)
+    let w = p.pack.width(g, s)
+    if p.alpha <= 0.0 { return w }
+    let at = if align == LEFT { x } else { if align == CENTRE { x - w * 0.5 } else { x - w } }
+    let bx = px(p, at)
+    let by = py(p, y).round()
+    let c = fade(rgba, p.alpha)
+    let scale = p.s
+    run(mut p, contract.UI_SDF)
+    glyphs(mut p.out, p.pack, p.slots, Face { size: g.size * scale, ..g }, s, bx, by, math.Vec2.X, c)
+    close_run(mut p)
+    w
+}
+
+pub fn Pen.text(mut p: Pen, id: u16, x: f32, y: f32, f: Face, rgba: u32, align: u8) -> f32 {
+    let g = scaled(p, f)
+    let w = p.pack.width(g, p.pack.string(id, p.lang))
+    if p.alpha <= 0.0 { return w }
+    let at = if align == LEFT { x } else { if align == CENTRE { x - w * 0.5 } else { x - w } }
+    let bx = px(p, at)
+    let by = py(p, y).round()
+    let c = fade(rgba, p.alpha)
+    let scale = p.s
+    let lang = p.lang
+    run(mut p, contract.UI_SDF)
+    glyphs(mut p.out, p.pack, p.slots, Face { size: g.size * scale, ..g }, p.pack.string(id, lang), bx, by, math.Vec2.X, c)
+    close_run(mut p)
+    w
+}
+
+/// Text centred on a point and turned by `angle`. The player's text size does not apply: maps set their own.
+pub fn Pen.turned(mut p: Pen, s: [u8], x: f32, y: f32, angle: f32, f: Face, rgba: u32) {
+    if p.alpha <= 0.0 { return }
+    let (sn, cs) = std.f32.sin_cos(angle)
+    let half = p.pack.width(f, s) * 0.5
+    let drop = p.pack.fonts[f.font.to_u64()].x_height * f.size * 0.5
+    let bx = px(p, x - half * cs - drop * sn)
+    let by = py(p, y - half * sn + drop * cs)
+    let c = fade(rgba, p.alpha)
+    let scale = p.s
+    run(mut p, contract.UI_SDF)
+    glyphs(mut p.out, p.pack, p.slots, Face { size: f.size * scale, ..f }, s, bx, by, math.Vec2.new(cs, sn), c)
+    close_run(mut p)
+}
+
+/// The height `block` will use for this text at this width.
+pub fn Pen.block_height(mut p: Pen, s: [u8], w: f32, f: Face) -> f32 {
+    p.pack.wrap(scaled(p, f), s, w, mut p.lines)
+    p.lines.len().to_f32() * p.lead(f)
+}
+
+/// Wrapped text from the first baseline down, at most `max` lines. Returns the baseline after the last line.
+pub fn Pen.block(mut p: Pen, s: [u8], x: f32, y: f32, w: f32, f: Face, rgba: u32, align: u8, max: u64) -> f32 {
+    p.pack.wrap(scaled(p, f), s, w, mut p.lines)
+    let step = p.lead(f)
+    let n = std.num.min(p.lines.len(), max)
+    let lines = std.mem.take(mut p.lines)
+    for i in 0..n {
+        let l = lines[i]
+        let _ = p.raw(s[l.from..l.to], x, y + step * i.to_f32(), f, rgba, align)
+    }
+    p.lines = move lines
+    y + step * n.to_f32()
+}
+
+pub fn Pen.block_of(mut p: Pen, id: u16, x: f32, y: f32, w: f32, f: Face, rgba: u32, align: u8, max: u64) -> f32 {
+    let b = p.take_buf()
+    b.push_bytes(p.pack.string(id, p.lang))
+    let end = p.block(b, x, y, w, f, rgba, align, max)
+    p.buf = move b
+    end
+}
+
+pub fn Pen.height_of(mut p: Pen, id: u16, w: f32, f: Face) -> f32 {
+    let b = p.take_buf()
+    b.push_bytes(p.pack.string(id, p.lang))
+    let h = p.block_height(b, w, f)
+    p.buf = move b
+    h
+}
+
+/// The scratch buffer, emptied. Give it back through `p.buf` when done, so it keeps its storage.
+pub fn Pen.take_buf(mut p: Pen) -> std.bytes.Bytes {
+    let b = std.mem.replace(mut p.buf, std.bytes.Bytes.new())
+    b.clear()
+    b
+}
+
+/// Append string `id` to `b`.
+pub fn Pen.say(p: Pen, mut b: std.bytes.Bytes, id: u16) { b.push_bytes(p.pack.string(id, p.lang)) }
+
+/// Text that shrinks to fit `max` instead of running over its neighbour.
+pub fn Pen.fit(mut p: Pen, id: u16, x: f32, y: f32, max: f32, f: Face, rgba: u32, align: u8) -> f32 {
+    let w = p.wide(f, id)
+    if w <= max { return p.text(id, x, y, f, rgba, align) }
+    p.text(id, x, y, Face { size: f.size * max / w, ..f }, rgba, align)
+}
+
+pub fn Pen.hit(mut p: Pen, r: Rect, item: u8, part: u8) { p.hits.push(Hit { area: Rect { x: r.x + p.dx, y: r.y + p.dy, ..r }, item, part }) }

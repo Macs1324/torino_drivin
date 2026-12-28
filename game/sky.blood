@@ -1,0 +1,56 @@
+/// Where the sun and the moon stand over Torino.
+namespace game
+
+const LATITUDE: f64 = 45.0703
+const LONGITUDE: f64 = 7.6869
+const DEG: f64 = 0.017453292519943295
+
+/// Days of summer time in 2026, from the last Sunday of March to that of October.
+fn summer(day: u16) -> bool { day >= 88 && day < 298 }
+
+/// `minute` is the time on the clock, 0 to 1440. World axes: x east, y up, z south.
+pub fn sky_time(day: u16, minute: f32) -> contract.SkyTime {
+    let hours = minute.to_f64() / 60.0 - (if summer(day) { 2.0f64 } else { 1.0 })
+    // Fractional year of the NOAA solar calculator, then its series.
+    let g = 2.0 * 3.141592653589793 / 365.0 * (day.to_f64() - 1.0 + (hours - 12.0) / 24.0)
+    let late = 229.18 * (0.000075 + 0.001868 * g.cos() - 0.032077 * g.sin() - 0.014615 * (2.0 * g).cos() - 0.040849 * (2.0 * g).sin())
+    let decl = 0.006918 - 0.399912 * g.cos() + 0.070257 * g.sin() - 0.006758 * (2.0 * g).cos() + 0.000907 * (2.0 * g).sin() - 0.002697 * (3.0 * g).cos() + 0.00148 * (3.0 * g).sin()
+    let solar = hours * 60.0 + late + 4.0 * LONGITUDE
+    let sun = direction(decl, (solar / 4.0 - 180.0) * DEG)
+    // A waxing gibbous moon: it trails the sun by 140 degrees.
+    let moon = direction(-decl * 0.8, (solar / 4.0 - 320.0) * DEG)
+    contract.SkyTime { day_of_year: day, minute, sun_dir: sun, moon_dir: moon }
+}
+
+fn direction(decl: f64, hour: f64) -> math.Vec3 {
+    let la = LATITUDE * DEG
+    let up = la.sin() * decl.sin() + la.cos() * decl.cos() * hour.cos()
+    let east = -decl.cos() * hour.sin()
+    let north = la.cos() * decl.sin() - la.sin() * decl.cos() * hour.cos()
+    math.Vec3.new(east.to_f32(), up.to_f32(), (-north).to_f32()).normalize_or_zero()
+}
+
+/// Names of the presets that `CMD_WEATHER` takes, in its order.
+pub const SKIES: [str; 5] = ["clear", "overcast", "rain", "fog", "wet"]
+
+/// Weather by name, for the `world` command.
+pub fn weather(name: str) -> Option<contract.Weather> {
+    match name {
+        "clear" => .Some(contract.Weather { cloud: 0.1 })
+        "overcast" => .Some(contract.Weather { cloud: 0.95, haze_km: 15.0 })
+        "wet" => .Some(contract.Weather { wet: 0.8, puddle: 0.5, cloud: 0.4, haze_km: 20.0 })
+        "rain" => .Some(contract.Weather { rain: 0.7, wet: 1.0, puddle: 0.8, cloud: 1.0, haze_km: 6.0 })
+        "fog" => .Some(contract.Weather { wet: 0.3, cloud: 0.8, haze_km: 0.6, fog: 0.8 })
+        _ => .None
+    }
+}
+
+test "the sun over Torino" {
+    // 17 October, 13:14 summer time: due south, 90 - 45.07 - 9.3 degrees up.
+    let noon = sky_time(290, 794.0).sun_dir
+    assert (noon.y.asin() / 0.017453292f32 - 35.6).abs() < 0.6 && noon.x.abs() < 0.02 && noon.z > 0.0
+    // It rises at 7:44 and sets at 18:44.
+    assert sky_time(290, 455.0).sun_dir.y < 0.0 && sky_time(290, 480.0).sun_dir.y > 0.0 && sky_time(290, 480.0).sun_dir.x > 0.5
+    assert sky_time(290, 1110.0).sun_dir.y > 0.0 && sky_time(290, 1135.0).sun_dir.y < 0.0 && sky_time(290, 1110.0).sun_dir.x < -0.5
+    assert sky_time(172, 810.0).sun_dir.y > 0.92
+}

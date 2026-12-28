@@ -1,0 +1,892 @@
+{
+  "summary": "Second wave, resumed after a crash: connect the playable game, add global light and reflections, atmosphere and effects, and repair the city; then an independent review by driving and looking",
+  "agentCount": 8,
+  "logs": [],
+  "result": {
+    "game": {
+      "works": [
+        "PUBLISHED: the full game (main, play, show, sim, scene, hear, town, profile, auto, way, fleet, trep, facts, script, perf) is in the shared tree. The last merged copy passes `blood check game`, builds with `blood build game.main --release -o build/torino`, and passes `blood test`: game 19/19, front 40/40, vehicle 43/43. IMPORTANT: from about 20:55 the GPU was reserved (build/gpu.hold, user playing) and was still held at the end. Everything marked GPU below ran before that. The later fixes are proven only by CPU tests or by compiling.",
+        "GPU, title to driving by real key events: tests/run/G/screens.jsonl passed every step (Title, Main, Slots, Load, Drive, W to over 25 km/h, Pause). Command: build/torino --headless 2560x1440 --fixed --mute --script tests/run/G/screens.jsonl --out DIR. A rerun is due, because the start heading and menu input were changed afterwards.",
+        "GPU, hero route by autopilot: Piazza Castello, Via Po, Piazza Vittorio, Gran Madre, 1427 m in 171 s, top 50.3 km/h, longest wait 0.7 s, car 0 to 5 mm from the ground. That run FAILED its damage assert (0.92), because the waiting autopilot held the brake, which selected reverse, and it backed into a car. Fixed since. The CPU test 'the autopilot drives the hero route whole' now requires arrival, waits under 25 s and damage under 0.05. A later GPU run of the same route inside mission 1 arrived with damage 0. Command: --autopilot tests/routes/hero.json --script tests/run/G/hero.jsonl.",
+        "GPU, mission 1 driven to the end by the autopilot: rules.done 1 and 200 euro paid. The script had started the mission past the interface, so the results screen did not appear.",
+        "GPU, menus: garage with two cars, map, second camera and photo mode with one picture taken all worked.",
+        "GPU, crash into the Via Po arcades with sparks, dust and damage display, police chase with heat 3 and a pursuing car, wet night and rain were all rendered.",
+        "CPU, replay: the test 'a recorded drive replays with the same hashes, twice' covers 2400 ticks with weather, car change, teleport and police, and gives 20/20 equal hashes in both replays. --record wrote a 20543 tick file on the GPU run; --replay itself has not been run in the program.",
+        "FIXED and CPU-tested: autopilot turning back for route points it had passed, and the contact solver adding energy to squeezed cars. Over 40 squeeze layouts the worst blow fell from 204 to 45 kJ and top speed from 10.1 to 7.9 m/s.",
+        "FIXED, compiled but not seen on screen: car rolling backwards after loading, W held from driving moving the menu and map, new game facing a blank wall (sign error in heading), wrecked car unable to continue without money (hold-reset now repairs a wreck). FIXED and seen on screen: false tyre smoke cloud from wrong slip units (converted in game/scene.blood)."
+      ],
+      "api": [
+        "Script commands (tests/run/G/*.jsonl): key, pad, mouse, text, axis, wait (ticks, frames, or until plus timeout_ticks), assert, dump, autopilot, ui, window, perf start/stop, world with traffic, mission, heat, paint, speed, money, car, teleport. Teleport uses the raw point: choose one on a lane, a point inside a building throws the car out.",
+        "`world mission` starts the rules only. To get the briefing, countdown and results screens, go through map and briefing as tests/run/G/mission.jsonl does.",
+        "New options: --drive (skip the title), --autopilot FILE, --record FILE, --replay FILE (exit code 2 and a state dump on the first differing hash). --preset now goes before the saved setting.",
+        "tests/gates.json holds the limits: GPU p99 16.6 ms, CPU average 5, CPU p99 8, passes 20 % over budget. Interval, latency and missed-frame gates are effectively off (0, 0 and share 1.0) until windowed numbers exist.",
+        "Perf JSON has CPU per part, latency_ms, interval, missed presents, audio underruns and the list of failed gates.",
+        "Integration edits outside game/: front/camera.blood Rig.new, front/haptics.blood Haptics.new, front/input.blood (keys held over from driving), vehicle/contacts.blood (speed, spin and energy limits), vehicle/contact_tests.blood (new test).",
+        "game/stage.blood is removed. Shaders must be rebuilt with tools/shaders.sh after pulling render changes, or the program stops with 'shaders.pak has no pipeline ...'."
+      ],
+      "numbers": [
+        "All from the first hero run, 2560x1440 headless, --fixed, render scale 0.667, 10262 frames, before the later fixes.",
+        "CPU per frame: average 2.44 ms, p50 1.99, p95 2.65, p99 3.15 (target 5, limit 8). The maximum of 3023 ms is most likely picture writing by the script, which the code no longer counts; not re-measured.",
+        "CPU per part, average ms: sim 0.32 (traffic 0.20, cars 0.02, contacts 0.03, rules 0.01, views 0.05), scene 0.56, front 0.05, sound with offline mix 0.66, record 0.45.",
+        "GPU: average 9.27 ms, p95 11.74, p99 12.95, max 39.5.",
+        "Gate result was FAIL for passes over budget: cull1 0.21/0.15, shadows 2.39/1.10, sky 2.70/0.80, rays 0.20/0.15, cover 0.11/0.05, gi 1.22/0.45, gi_clean 0.62/0.50, blur 0.53/0.35 ms.",
+        "Start: graphics 0.54 s, city 1.79 s. Memory 360 MB RAM, 2095 MB VRAM.",
+        "Latency, real frame interval, missed presents and audio underruns were NOT measured: headless runs with a fixed step cannot give them."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/w2-G/a/title.png",
+        "/home/macs/Code/torinosimulator/captures/w2-G/a/sheet.jpg (menu, slots, loading, driving, pause)",
+        "/home/macs/Code/torinosimulator/captures/w2-G/hero/sheet.jpg (six points of the hero route; the rear damage in the last two is the reverse bug, since fixed)",
+        "/home/macs/Code/torinosimulator/captures/w2-G/menus/sheet.jpg (garage, map, camera, photo mode; the map is off centre from the since-fixed key bug)",
+        "/home/macs/Code/torinosimulator/captures/w2-G/crash/sheet.jpg (crash, chase, wet night, rain)",
+        "/home/macs/Code/torinosimulator/captures/w2-G/mission/sheet.jpg (countdown and mission; I did not open this one, and its 'results' picture is not the results screen)"
+      ],
+      "requests": [
+        "Integrator: when build/gpu.hold is gone, run in this order: screens, menus, mission, crash (the last two with --drive), then hero with --autopilot, all from tests/run/G, then --replay of a recorded file twice, then a windowed run without --fixed.",
+        "R2/R3: let render.Options take an existing core.Frames, so that a splash picture can be shown before Renderer.load. Today nothing can be presented during the roughly 2.3 s start.",
+        "R2/R3: shadows, sky and gi are well over budget; rain near the ground is too large and dense, and crash dust shows as a bright white blob in shade.",
+        "Renderer and vehicle owners: garage wheels and tyres, and photo grade, frame and driver, have interface entries but nothing behind them. Support them or hide the entries."
+      ],
+      "unfinished": [
+        "Not seen after the last fixes: all GPU scripts need a rerun. menus.jsonl never passed whole: it failed at Pause, return to title and 'saves >= 1'. I believe the script pressed Escape while it was still held, and changed the script, but that is unconfirmed. So saving through the menus and Continue are NOT proven; only the save writer has a unit test.",
+        "mission.jsonl was rewritten to go through map, briefing, countdown and results and has never been run. There is no picture of the results screen.",
+        "The new game never ran in a window: display, real audio device, pad and rumble, latency, frame pacing, resize and lost-window recovery, and loading without a freeze are all untested. --validate was not run on it either.",
+        "The report of 107 of 240 frames in 120 s with --validate: my reading of native/c/gpu_frame.h is that the loop waits for the compositor, and a hidden window gets about one frame a second, which fits the number. This is a hypothesis, not tested or fixed.",
+        "Hero route: no longer damages the car in the CPU test, but the hero.jsonl GPU script has not been rerun to a pass, and its perf gate will still fail on the passes over budget.",
+        "The chase shows a police car in pursuit, but an arrest and its fine were not exercised in the program.",
+        "Motion was judged from stills and one 10-frame crash burst only. Body motion, camera feel and sound were not judged by eye or ear.",
+        "Cars squeezed together can still climb on each other (up to about 4.8 m in the squeeze test).",
+        "A failed World or Camera teleport into a building is not prevented, only documented."
+      ]
+    },
+    "light": {
+      "works": [
+        "READ FIRST: one of my runs faulted the GPU at 22:44:43 (kernel: `[gfxhub] page fault ... Process torino`, `Faulty UTCL2 client ID: TCP (0x8)`, `RW: 0x0`; engine: `error 3: the GPU did not finish a frame in 10 s: device lost in frame 772`). There were three ring resets, and the guard put /home/macs/Code/torinosimulator/build/gpu.hold in place. I have run nothing on the GPU since and did not touch the hold. The root cause is NOT proven. See unfinished.",
+        "Published build state: `blood build game.main --release` and `blood check game` ok, and `blood test render` 24 passed, 0 failed, all after the fault. The exact published combination has not run on the GPU. Its gather shader is the one that passed the leak test and then ran 305 + 2,706 + 726 frames cleanly. The start-up change to the reference mode has only run inside the run that faulted.",
+        "World-space probe light with ray queries: 6 levels of 16^3 probes, half-size gather with temporal and spatial filtering, sun, sky and lamp bounce. Lookups at ray hits are checked by a visibility ray.",
+        "S11 closed room PASSES: `bash tests/golden/R2/leak.sh` in the dev shell gives mean 2.35e-05 and brightest patch 0.0076 of open ground (limits 0.02 and 0.05). It failed at first with a 0.097 patch. The causes were an unchecked probe seed for fresh pixels and a wrong corner normal that pushed ray starts through the wall. The limits were not changed.",
+        "Mirrors for smooth surfaces: depth march, then one ray, roughness-aware, denoised. Car and shop glass now traces one ray per fragment.",
+        "Wetness replaced: stone darkens and smooths, puddles lie in low spots, joints and gutters, and ground under arcades stays dry (from rolling rain-cover maps). Rain rings are R3's version, merged in.",
+        "Sun cascades with a cached static part (5 static and 3 dynamic layers) plus contact shadows. Shadow pass 0.25 to 0.33 ms, against a 2.4 ms budget.",
+        "Lamps: colour from kelvin, up to 512 lights, and one shadow ray per pixel for lamp and headlamp shadows.",
+        "Tone: exposure now protects sunlit stone, dusk sky is blue instead of violet (ozone coefficients in shaders/atmos/air.slang), white balance shifts when lamps burn, and shop windows are dimmer.",
+        "Reference path tracer: Renderer.reference(bounces) or --flags 32. Its corrupt block in the first view is fixed, as seen in via-roma-day-reference.png, saved in the faulting run about a minute before the fault.",
+        "Vulkan validation: 0 messages and overflow 0 in the wet (305 frames), car (273) and motion (136) scripts. The wet run already included the leak fix and the deeper puddles; the car and motion runs predate the corner-normal fix."
+      ],
+      "requests": [
+        "Integrator: decide when to clear build/gpu.hold. For the first run I suggest a short live run with --check --validate, not the reference mode (--flags 32), which is the mode that faulted.",
+        "Integrator: keep the evidence. Crash files are in /tmp/claude-1000/s/421153787305/scratchpad/wave2-R2/out/truth/crash/ (crash.txt, stream.bin). The withdrawn shader is /tmp/claude-1000/s/421153787305/scratchpad/wave2-R2/gather.second-ray.suspect. A reboot can clear both.",
+        "Native owner: print buffer and acceleration-structure address ranges into crash.txt. The fault address ffff800ff9cac000 could not be matched to a resource.",
+        "Owner G: wire the `reference` script command to Renderer.reference(bounces) and wait until Renderer.reference_pictures() reaches about 450. Do not use it before the fault is cleared up.",
+        "Cook owner: soffit triangles are wound the wrong way and are turned at load in render/light/rays.blood, and shell normals are octahedral about y. The reference also shows bright slits under some shop fronts and at window reveals, which may be holes in the shell.",
+        "R3: LightRec.pad is now `tint` (lamp colour). IMG_SHADOW has 8 layers: 0-4 static, 5-7 dynamic. Fog and particles sample only the static ones. I changed OZONE in air.slang, white() in final.slang and the metering in exposure.slang; please check these against your looks.",
+        "Owner of render/geom/testscene.blood: I added closed_room and one instance at (100, 0, 60) for S11, outside my listed paths."
+      ],
+      "unfinished": [
+        "GPU fault cause unknown. Reading ruled out: queue overlap on the ray scene (gpu_stream.h:451 makes each queue wait for the other's last frame), out-of-range lamp grid, probe and cover indexes, and the new city data (the same files ran 2,706 reference frames cleanly). Since that clean run only two things had changed: a second bounce ray in gather.slang and the reference's start-up. I withdrew the second ray as the likelier suspect, but that is a suspicion, not a finding. An older rare fault is possible.",
+        "Arcades are too bright by day. In display-linear values, arcade back walls in view 4 read 0.031 and 0.041 live against 0.018 and 0.013 in the reference, so about 1.7 and 3 times. The S11 arcade part (under 2 %) is therefore NOT met; only the closed room is. The withdrawn second ray was meant to fix this and was never measured.",
+        "Whole-frame time was not measured on the final build. The last full-frame numbers predate the deeper puddles, the dimmer shops, the exposure change and the corner-normal fix.",
+        "Windscreens and rear glass still show speckle at close range (car-day.png, car-night.png). Lifting the ray start by 0.1 m did not cure it.",
+        "Car paint reflections look weak on the light car, and mirrors on the river were not checked. Headlamps light the road, but shadows cast from headlamps were not checked against the reference.",
+        "Night reference pictures are still noisy (450 samples), so lamp-shadow sharpness at night is judged by eye only.",
+        "Motion was judged from a few burst frames, with no visible ghosting or crawl; I made no measured comparison. No golden pictures were stored, only the S11 script and its scene commands.",
+        "Debug views mirror and wet are listed but draw nothing yet.",
+        "Pass budgets in render/passes.blood were updated by hand from the measurements."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/w2-R2/piazza-vittorio-rain-dusk.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/via-po-blue-hour-wet.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/via-po-night-wet.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/via-roma-wet.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/via-roma-day.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/via-roma-day-reference.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/live-vs-reference.jpg (made before the reference start-up fix: its second picture shows the old corrupt block)",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/car-day.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/car-night.png",
+        "/home/macs/Code/torinosimulator/captures/w2-R2/motion-night.png"
+      ],
+      "api": [
+        "pub fn Renderer.reference(mut r: Renderer, bounces: u32): 0 = off; restarts the accumulation and skips the first 8 frames",
+        "pub fn Renderer.reference_pictures(r: Renderer) -> u32",
+        "shaders: surface() takes float3 place (world position); probe_guess(f, at, n, rng) is the ray-verified probe lookup; spread_at(p, frame, salt) in light.slang",
+        "render/camera.blood: cascade(e, key, i, room), Held, ROOM, HELD_FOR",
+        "tests/golden/R2/leak.sh [OUT]: S11 closed-room check, exit 1 on failure"
+      ],
+      "numbers": [
+        "All at 2560x1440 output (1707x960 internal), RX 6750 XT, GPU ms, measured before the last look and leak changes",
+        "Via Po day, view 4, still: avg 8.48, p95 9.64, p99 9.98, max 10.05",
+        "Via Po night wet, view 4, still: avg 10.08, p95 11.62, p99 11.90, max 12.03. The average is under 11, with about 0.9 ms left for R3",
+        "Moving camera, day: avg 6.74, p99 7.92. Moving camera, night wet: avg 7.64, p99 9.16",
+        "Per pass, day / night wet, still: shadows 0.31/0.25, sky (async) 1.22/1.37, resolve 0.37/0.47, ao 0.38/0.38, shade 0.58/0.95, glass 0.25/0.28, rays 0.17/0.27, probes 0.73/0.82, cover 0.09/0.09, gi 1.70/2.20, gi_clean 0.51/0.51, mirror 1.10/1.20, mirror_clean 0.20/0.21, taa 0.40/0.40, fog 0.10/0.27, final 0.22/0.22",
+        "After the first leak fix (before the corner-normal fix): gi 1.70/2.19, gi_clean 0.58/0.58",
+        "S11 closed room: mean leak 0.002 %, worst patch 0.76 % (first measured at 8.7 % mean)"
+      ]
+    },
+    "air": {
+      "works": [
+        "STATE: two sets of work. (A) PUBLISHED with ws.py push (19 files under render/ and shaders/; `blood check` passed inside the push), and drawn on the GPU before publishing. (B) UNPUBLISHED, only in /home/macs/Code/torinosimulator/build/w2/R3/ws (12 files plus tests/golden/R3/scene.jsonl): see `unfinished`. GPU work stopped at about 20:55 because build/gpu.hold reserves the card while the user plays. It was still held at 21:35, and I did not bypass it.",
+        "Proof for A: lab runs through /tmp/claude-1000/s/421153787305/scratchpad/wave2-R3/go.sh with the scripts ten, sky, show, nat, perf and dyn (a private copy of game/, 2560x1440, --headless --fixed --mute). `blood test render actors`: `picked=26 executed=26 passed=26 failed=0` before the push. After the later edits: 27 passed for both packages, then 22 of 22 for render alone after the last edit.",
+        "A, sky: clouds for clear, partly, broken, overcast, rain, storm and fog, with temporal history and no comb artefact. The two cloud pictures now ride with the wind between updates. The cloud dome grows 8 rows a frame, the cloud shadow map renews 1/8 a frame and the sky cube one side a frame.",
+        "A, car paint: metallic base, flakes and clear coat, dents with per-pixel normals and torn primer, road dirt, rain beads. Lamps by class with separate left and right turn signals. Glass with tint and Fresnel, with fog applied once.",
+        "A, trees: crown-shaped normals, translucency, and autumn colour by tree and season. They are no longer black lumps, but the shaded side is still dark.",
+        "A, far facades: drawn surrounds, sills, shutters, sashes, string courses and shop fronts. Some panes have curtains, and rooms are lit at night.",
+        "A, Po: noise-based waves with flow and Fresnel. Waves too small for a pixel become roughness.",
+        "A, dynamic resolution: `size` is a share of `full`, held between Quality.scale_min and 1. It drops at once above target_ms (13.5) and rises 2 % after 30 good frames. Culling, GI and mirror history use the last frame's size. Forced with a 3 ms target in a moving 12-frame burst: no visible artefacts in the frames I opened. The control rule has a unit test.",
+        "A, lamps in fog and particles read R2's lamp grid instead of looping over all lamps. My merge conflicts with R2's light work in render/frame.blood and shaders/light/light.slang are resolved.",
+        "A, UI blur is a 20-tap spiral about 24 px wide at 1440 lines. It compiles, but I never looked at a UI panel with it.",
+        "Seen in the burst of the B workspace (captures/w2-R3/fx.jpg): lens drops in bonnet view, wet reflections, motion blur, spray, rear lamps, and autumn trees at day 318."
+      ],
+      "api": [
+        "render.Renderer has new public fields: `dynamic: bool = true`, `target_ms: f32 = 13.5`, `share: f32`, `full: (u32, u32)`. `size` can now change from frame to frame, so size history reads with `fx_of(f).prev_size`.",
+        "The Fx constants grew to 192 bytes (`cloud_step`, `cloud_turn`, `prev_size`). render/fx/fx.blood and shaders/fx/fx.slang must stay in the same order.",
+        "Unpublished: `open_sky(FrameData*, float3 world)` in shaders/fx/fx.slang gives the share of rain that reaches a place, from R2's cover map. `surface()` gains a last argument `open = 1`.",
+        "The actors/ API is unchanged. The game/ in my merged copy already calls vehicle_flags, blinking, wheel_effects, exhaust, Dents, Trails and Crowd."
+      ],
+      "numbers": [
+        "GPU ms avg / p99 at 2560x1440 output, 200 frames each, after merging R2's light and before the last history-size fix: view 01 5.49 / 6.30; view 07 broken cloud 5.49 / 6.17; view 04 night rain 9.15 / 11.62; car scene in storm 7.55 / 9.26. All are under 16.7 ms of GPU time. These are headless single views, not a drive with traffic.",
+        "Over S1 budget (avg, budget): sky 1.34-1.80 (0.8; S1.md gives 1.2 for sky and clouds together), shadows 1.21-1.69 (1.1), gi 0.46-1.44 (0.45), mirror up to 0.98 (0.7), probes up to 0.72 (0.6), cull1 0.18-0.24 (0.15), rays up to 0.26 (0.15), cover about 0.1 (0.05).",
+        "Within budget (avg, budget): resolve 0.28-0.48 (1.5), shade 0.25-0.88 (1.0), fog 0.10-0.34 (0.4), particles up to 0.08 (0.6), blur 0.12 (0.35), final 0.22 (0.5), TAA 0.41 (1.2).",
+        "The last B run reported `last GPU 25.93 ms` for its final frame. It ran at about the time the user's game started, so contention is likely, but I could not repeat it. Treat the cost of B as unknown.",
+        "shaders.pak in the workspace: 57 pipelines, 1,831,328 bytes."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/w2-R3/fx.jpg (from B: bonnet view in rain, chase in rain, autumn evening, wet night; the red car floats because my lab stage does not follow the ground)",
+        "/home/macs/Code/torinosimulator/captures/w2-R3/nat.jpg (published state: hills, Po, Mole by day and night, Porta Palatina, dusk)",
+        "/home/macs/Code/torinosimulator/captures/w2-R3/show.jpg (published state, including its faults: black dent, white smoke, blown-out ground)",
+        "/home/macs/Code/torinosimulator/captures/w2-R3/dyns.jpg (frames while the resolution changes)",
+        "/home/macs/Code/torinosimulator/captures/w2-R3/ab.jpg (close-up of the lens drops and spray before their last change)"
+      ],
+      "requests": [
+        "Integrator: when the user frees the GPU, finish set B before judging R3. Pull first, because other owners have published overlapping render and shader files since my last pull. Then rebuild shaders.pak and run one short frame with --check. The script /tmp/claude-1000/s/421153787305/scratchpad/wave2-R3/wait.sh waits for the hold to lift, then does the short frame, the views and the perf run. It is not running now.",
+        "Everyone: rebuild data/cooked/shaders.pak (`bash build/ws.sh OWNER bash tools/shaders.sh`) after pulling. The Fx block changed size, so an old pak does not match the new Blood code.",
+        "G: add three weathers to game/sky.blood and to SKIES. partly = cloud 0.42, haze_km 45, wind (3,1). broken = cloud 0.66, haze_km 28, wind (5,2). storm = rain 1, wet 1, puddle 1, cloud 1, haze_km 5, wind (11,4).",
+        "G: set `renderer.dynamic = false` for --fixed runs and goldens, because the render size follows GPU time and pictures would not repeat exactly.",
+        "R2: I edited gather.slang and mirror.slang so that history reads use the last frame's size; please keep that. Set B also starts rays 12 cm off car paint, because the ray scene has no dents. A flag for dented pixels would be more exact.",
+        "R2: gi, mirror and probes exceed their S1 budgets in night rain.",
+        "No changes needed in contract/, abi/, manifests, flake.nix or justfile."
+      ],
+      "unfinished": [
+        "B, part 1: drawn once (304 frames, overflow 0) and seen only in fx.jpg. Smoke and spray about five times dimmer, rays off dented paint, calmer near water, lighter leaves, dry stone less glossy, less violet dusk, facade modules dithered out from 244 to 256 m, LOD dither for moving things. The faults they target were not re-shot, so they are not proven fixed.",
+        "B, part 2: compiled only, never drawn. Rain, splashes and wetness kept out of arcades by the cover map (this adds buffer barriers), softer lens drops, wider and fainter spray, dimmer rear lamps.",
+        "Faults in the PUBLISHED state: dents turn black under overcast sky, tyre smoke is a glaring white block in rain, wet-looking glare on dry paving against the sun, speckled near water, rain falls inside arcades.",
+        "No --check run since the merge with R2's light. Before it, a 70-frame --check run gave `validation 0 messages`.",
+        "No golden pictures. tests/golden/R3/scene.jsonl is written (unpublished) but has never been run.",
+        "Not judged: the Alps to the north and west, cloud motion in a burst (captured, not opened), sparks, dust, falling leaves, exhaust and tyre marks close up, light shafts, tram glass, chrome, shop windows close up, UI blur behind panels.",
+        "LOD changes of static objects other than trees and facade modules still switch without a fade.",
+        "The ten standard views were not re-rendered as a set after these changes, only 03, 05, 07 and 08.",
+        "Sustained 60 FPS while driving with traffic was not measured."
+      ]
+    },
+    "city": {
+      "works": [
+        "STATE: source pushed with tools/ws.py push W2. New torino.world, torino_osm.world, shell.bin, city.geo, textures.pak, work/city2d.bin and leaf_* texture blocks were put in /home/macs/Code/torinosimulator/data/cooked by rename (21:10-21:11); the five main files compared equal with cmp to my tested copies. The previous five files are kept as hard links in /home/macs/Code/torinosimulator/build/w2/W2/old (about 2 GB): delete that folder once the new city has been accepted.",
+        "CHECKED ON THE CPU ONLY: build/gpu.hold went up at 20:55 (the user is playing a game) and was still up at 21:42, so I started no GPU program after that. Not yet seen in the real renderer: windows on court walls at street corners, terraces that span the whole gap, the plane bark, leaf roughness and pale stone colour changes, and the foot of Palazzo Madama in the moat. I saw the court walls and terraces in the CPU tracer (cook-mesh shoot); that tracer shows no textures. The Madama foot was added after the last picture.",
+        "Tests: blood check ok; cook.city 13/13 (2 new tests: street plates, closing of loose lanes), cook.mesh 14/14, world 11/11, traffic 26/26 run with the new city data linked in. cook.asset 9/9 was run before my last material changes.",
+        "New buildings: Duomo marble front with three doors, its bell tower with white top, San Lorenzo dome, Chapel of the Shroud dome, iron gates of Palazzo Reale (88 m, open for 12 m, with collision walls), mast on Torre Littoria. New wall kits: Palazzo Reale (tall windows with pediments), Torre Littoria (brick, wide windows), churches (pilasters, arched windows).",
+        "Palazzo Madama: the Juvarra front is on the west side in pale stone, and the brick is less red. It still looks orange in low sun.",
+        "Walls without windows: party and court walls that are seen from a street now get windows. The two bare arches beside Piazza Vittorio near (803,661) now have shops and mouldings. 20093 walls have modules, up from 15597.",
+        "Via Po and Piazza Vittorio: rails, slabs, kerbs, stop lines, zebras and yellow lanes are in. Kinks in the rails are smoothed. No words are painted across rails, and no blue parking lines on stone paving, in bus lanes or within 6.5 m of a track. Slabs between the blocks are now terraces with cornice and balusters.",
+        "Street items by rule (cook/city/items.blood), all but plates, tables and parasols with collision: 71 shelters, 192 cafe tables, 96 parasols, 62 planters, 11 kiosks, 95 container rows, 222 post boxes, 589 meters, 2609 signs, 1215 marble street plates. Shops come in four series with more names, and some have awnings.",
+        "Lanes: 0 open lanes through a wall or post (was 4), 0 open lanes without a way in or out inside the map (was 36). Most of that comes from closing the lanes that could not be linked: open lanes fell from 3190 to 3130. All 5 test routes are found.",
+        "Tram tracks from (785,814) to (695,941): distance between opposite tracks is now at least 2.97 m, median 3.01 m.",
+        "Trees: denser leaf cards for all species, lighter leaves. Ground floors of the avenue houses are stone instead of cream plaster."
+      ],
+      "api": [
+        "world/map.blood: PROP_SHELTER 71, PROP_TABLE 72, PROP_PARASOL 73, PROP_PLANTER 74, PROP_KIOSK 75, PROP_CONTAINERS 76, PROP_POST_BOX 77, PROP_METER 78, PROP_BOLLARD 79, PROP_SIGN 80 (variant = sign), PROP_PLATE 81 (variant = plate). They are in Map.street_props; World.load gives them posts.",
+        "cook/city/items.blood (new): place_items, close_gates, plate_of. cook/city/roads.blood: close_loose.",
+        "cook/mesh: landmark2.blood (new), LANDMARKS 12, DETAILS 62 (terrace, plinth, plate/0..59), kits R, L, S (indices 11..13), Kit.wall_mat, material M_WHITE_STONE 111, shop series 0..3.",
+        "File layouts are unchanged. docs/formats.md and docs/formats-geo.md describe the new kinds, kits and rules."
+      ],
+      "numbers": [
+        "Shell 3,568,717 triangles (limit 4 million); city.geo 371 MiB, 620,789 instances, 175,312 meshlets, fault 0",
+        "Last frame of each GPU run at 2560x1440 before the hold: 4.48, 5.16 and 6.22 ms, overflow 0. These are single frames, not a route measurement, and come from before the last 53,000 instances were added.",
+        "98.3 % of 100,081 open lane points on carriageway, 62 height steps (was 83), 2769 of 3130 open lanes reach each other, 400 open lanes under 9 m (was 405)",
+        "4.8 % of opposite track pieces in the whole city are still closer than 2.7 m; I did not check whether they are only junctions"
+      ],
+      "requests": [
+        "When build/gpu.hold is gone: render tests/views 01-10 and c01-c21 again from the shared data, drive a route for frame time and VRAM, and look at motion bursts. If the new city is bad, put the five files back from /home/macs/Code/torinosimulator/build/w2/W2/old.",
+        "Traffic owner: opposite tracks near (785,814) are now 3 m apart in the data, so your own copy may no longer need moving apart. About 60 more lanes carry LANE_CLOSED.",
+        "Render owner: walls that draw their own windows (courts, far walls) look flat close up; shutters and frames in shaders/material/surface.slang would help most in courtyards."
+      ],
+      "unfinished": [
+        "Not measured: VRAM, frame time over a route, and motion (bursts), because of the GPU hold.",
+        "Short lanes: 400 open lanes under 9 m remain, almost unchanged. 361 open lanes are still outside the main network.",
+        "No bollards are placed (the kind and mesh exist). Bicycles stand only where OpenStreetMap has racks. No extra slab wear, roof weathering or new monument models; most monuments still share one figure.",
+        "Large blank gables remain where a house stands above a lower neighbour, for example right of Torre Littoria in view c05. Some uncovered church and minor walls still show flat windows.",
+        "The grey canopy in view 7 is still there, now on posts, and I left it. The floating triangle and the gaps under balconies were not searched for one by one. The overhang at (380,333) looked normal in one CPU picture (c20).",
+        "At Palazzo Madama I found one gap, under the stone front in the moat, and closed it; I have no picture after that fix.",
+        "Views c06, c08, c10, c16, c19, c20 and c21 were placed with the CPU tracer. Their PNGs in captures/w2-W2, where present, are old and mostly show positions inside buildings. c12 and c18 have GPU pictures, but from before the last changes."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/w2-W2/04.png (Via Po, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/05.png (Piazza Vittorio, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/10.png (Vittorio corner, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/c04.png (Duomo and bell tower, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/c05.png (Torre Littoria and a blank gable, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/c13.png (Gran Madre, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/c17.png (gates and Palazzo Reale, GPU)",
+        "/home/macs/Code/torinosimulator/captures/w2-W2/c18.png (San Lorenzo dome, GPU)",
+        "/tmp/claude-1000/s/421153787305/scratchpad/wave2-W2/cpu_c06.png (cafe and terrace on Piazza Vittorio, CPU tracer)",
+        "/tmp/claude-1000/s/421153787305/scratchpad/wave2-W2/cpu_c08.png (street with cafes, CPU tracer)",
+        "/tmp/claude-1000/s/421153787305/scratchpad/wave2-W2/cpu_c21.png (Juvarra front of Palazzo Madama, CPU tracer)"
+      ]
+    },
+    "traffic": {
+      "works": [
+        "Everything below is published to the shared tree with ws.py push. 'blood check traffic rules tmrun game' says ok and 'blood build game.main --release -o build/torino' builds. The player will not see police, rivals and followers respond to traffic until owner G adds the glue in 'requests'; until then that behaviour is proven only in the harness.",
+        "Tests: 'blood test traffic' passes 31 of 31 in 14.7 s with no verdict cache (68 s before). The eight-seed tests now share one street net. 'blood test game rules' passes 51 of 51. New tests in rules/road_tests.blood cover queueing, passing with a siren, red lights, neighbour-lane routes, crossing cars, seed-free patrols, busts from a distance, a road block without a route, and wedged patrols.",
+        "Soak: 'bash tests/run/TM/soak.sh' runs 36 jobs in parallel: map faults, 8 town seeds with signals, 8 without, 16 runs on the real city, and all 17 missions with 3 seeds. Result: 36 ok, 0 failed. It exits non-zero on failure.",
+        "Standstills: the longest car wait on the real city in ten minutes is 146 s and the longest tram wait 44 s, against the reported 120 s and 212 s. So the tram problem is fixed and the longest car wait is still above 120 s. The shared map changed during this session and brought waits of 388 s near Corso Vittorio / Via Nizza; that is fixed. The cause was that others slipped in just as a long-waiting car's turn was renewed.",
+        "Net.faults(): 'build/tmrun faults' finds no fault on the real city, so no both-green or unguarded overlap pairs are left. No car entered a junction without leave in the soak. In the two Nuova runs two cars' boxes overlap by at most 0.11 m; there is none elsewhere.",
+        "Via Po and ZTL streets: residents, taxis, buses and vans with permits use them. Buses stop at stops and take on people. Arcades, crossings and stops have pedestrians and groups. Drivers vary, and show brake lights, indicators and occasional horns. Parked cars stand in kerb slots.",
+        "Police, rivals and followers respond to other traffic: they queue, stop at reds without a siren, pass with one, back off when stuck, and turn round. In 'build/tmrun live SEED MPS stop 240' a player who stops is caught in 13 to 15 of 16 chases, depending on heat.",
+        "Escape difficulty rises with heat. First outcome of 16 fleeing chases per heat, bust/escape: heat 1 4/10, heat 2 2/9, heat 3 5/4, heat 4 9/2, heat 5 9/2. The rest were undecided after 240 s. The fleeing driver is an automatic one, so the balance for a human is not tested.",
+        "Missions: patrols in a mission no longer depend on the game's seed. The automatic driver wins 136 of 136 missions on empty roads (17 missions, 8 seeds) and 95 of 102 in live traffic (6 seeds).",
+        "Two defects found and fixed late: a crash (integer overflow in Police.block when no route was found), and car bodies jumping. The jumps came mostly from one link under a bridge that rose 7.4 m in one metre, plus bodies spinning in turns made on the spot."
+      ],
+      "requests": [
+        "Owner G, game/sim.blood stage 3: set 'siren: v.lights & contract.LAMP_SIREN != 0' on the obstacles made from s.others, and pass Clock.rain.",
+        "Owner G, game/sim.blood, before rules.step: call s.traffic.boxes(net, player_pos, 320.0, ...) every tick, s.traffic.parked_boxes(net, player_pos, 260.0, ...) every 30 ticks, and s.traffic.red_lines(net, p, 45.0, ...) for the player and each car in s.others every 12 ticks. Turn all of them into rules.Body (red: true for the lines) in one preallocated Vec of about 2048 and call s.rules.meet(bodies). Working example: Street.tick in tests/run/TM/harness/live.blood. The shared game/sim.blood has no call to rules.meet yet.",
+        "World owner: link 9732 near (422,1258) takes its height from the bridge above it, 7.4 m too high. I guard against it in traffic/city.blood, but world.lane_at still returns the wrong height to everyone else. 13 more lanes climb more than one in four, the worst 0.52 m in one metre at link 10716 near (1354,461). 'build/tmrun faults' lists them.",
+        "World owner: give Router a search budget or let a search run over several ticks. One long search causes the frames above 1.2 ms.",
+        "World owner, map data: 13 neighbouring lane pairs are only 2.0 to 2.5 m apart, for example 1926/1927 and 2044/2045. Lanes 2357 and 2358 on Corso Vittorio overlap almost completely. Some lanes run through walls. Tram tracks are too close together between (785,814) and (695,941). Some links are up to 43 m long.",
+        "World owner, map data: crossing approaches share one signal group in places and need their own groups and heads. Taxi ranks are missing from the extract. Edge lanes are not LANE_MAIN, so traffic never leaves the map.",
+        "contract owner: named constants for the DO_* mission commands.",
+        "justfile owner: a recipe for 'bash tests/run/TM/soak.sh'."
+      ],
+      "unfinished": [
+        "The police, traffic and mission behaviour was judged in the harness and in top-down drawings, not in the rendered game, because the glue in game/sim.blood is not there yet.",
+        "Police cars can still overlap other cars. In 200 harness chases the deepest overlap was above 0.1 m in 31 and above 0.3 m in 14, with a maximum of 1.24 m. The cases I looked at were a traffic car braking too late beside a police car, or a patrol coming back into range inside a parked car. The second kind is now removed when the player cannot see it.",
+        "A stopping player is not always caught: 1 to 3 of 16 chases per heat ended in an escape or without a result.",
+        "Cars can still wait up to 146 s in a jam. The soak allows 240 s for a car and 150 s for a tram.",
+        "In live traffic the automatic driver still loses 7 of 102 missions. In the runs I listed these were mostly missions 6 and 7 (following and racing), through jams or a lost target.",
+        "Car bodies still jump now and then, by up to 0.58 m, at most 21 times in a ten-minute city run. In the chase runs the largest was 0.93 m, at a tight U-turn.",
+        "A turning van cuts a pavement corner in one place I saw in the drawings. Bus line 77 finds no route.",
+        "'blood lint traffic rules tmrun' still prints warnings and advice, mostly about save.blood and large copied structs. I did not clean them up.",
+        "With the 260 m parked radius and three view calls, a few frames still exceed the 1.2 ms budget (see numbers)."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/w2-T2/chase.png (top-down drawing, nine frames half a second apart: a police car, blue, comes round a standing car and boxes in the stopped player, red)",
+        "/home/macs/Code/torinosimulator/captures/w2-T2/po.png (top-down drawing of Via Po: buses, taxis, people under the arcades, a queue at the stop; made before the last traffic changes)",
+        "/home/macs/Code/torinosimulator/captures/w2-T2/nuova.png (top-down drawing near Via Nuova: kerb parking and closed pedestrian streets; made before the last traffic changes)"
+      ],
+      "api": [
+        "New in traffic: Traffic.boxes(t, net, p, r, mut out), Traffic.parked_boxes(t, net, p, r, mut out), Traffic.red_lines(mut t, net, p, r, mut out), Obstacle.siren, and Cars.nose (where a body points).",
+        "New in rules: rules.Body {pos, dir, vel, half_len, half_width, red, id}, Rules.meet(mut r, around: [Body]) to be called before step, rules.depth(a, b), Driver.body, Driver.mind, Driver.keep_out, Driver.go_back, Driver.left, Police.restart(seed).",
+        "Existing signatures of traffic and rules are kept. Without a call to Rules.meet the rules run, but police, rivals and followers do not see traffic.",
+        "Mission limits changed: mission 2 is 900 s (was 720) and mission 8 is 540 s (was 420). Traffic is thinner in missions 4 (0.7), 5, 6 and 10 (0.5).",
+        "Harness, built with 'blood build tmrun.main --release -o build/tmrun': 'live SEED MPS flee|stop|late|calm SECONDS' (env HEAT, TRACE, DUMP, AT), 'play FIRST LAST SEED [1]' (1 adds live traffic), 'city SEED TICKS X Z' (env JAMS), and 'faults', which now returns a real exit code and lists steep lanes.",
+        "Files changed: traffic/ (cars, traffic, city and the tests), rules/ (driver, police, pursuit, rules, missions, rules_tests, new road_tests), tests/run/TM/ (soak.sh, harness/main, harness/play, new harness/live)."
+      ],
+      "numbers": [
+        "Traffic, glue, rules and all views on the real map with 110 cars, 8 trams and 160 people: the mean per 60 Hz frame is at most 0.22 ms in any of 200 chase runs, against the budget of 1.2 ms.",
+        "Peak: the worst single frame is 3.4 ms. 455 frames in those 200 runs of up to four minutes are above 1.2 ms, a small fraction of a percent. The peaks I traced came from route searches.",
+        "Heap allocations in the measured ticks: 0 in all 200 runs.",
+        "Traffic alone in the soak, with about 200 vehicles: at most 66 us per 120 Hz tick.",
+        "Soak on the real city, 16 runs of ten minutes: longest car wait 146 s, longest tram wait 44 s, deepest car overlap 0.11 m, junction breaches 0.",
+        "'blood test traffic': 14.7 s without the verdict cache. The machine was lightly loaded."
+      ]
+    },
+    "extras": {
+      "works": [
+        "Published to the shared tree (sources compared identical, cooked files cmp-identical): data/cooked/extras.geo (30 MB), extras.pak (340 MiB), extras_sound.pak (63 MiB), docs/extras.md, cook/asset/{extras,extras_show,extras_tests}.blood, small edits in cook/asset/{main,texbuild}.blood, tools/gen/*, tools/tex/gen.py, data/manifest/gen.tsv, tests/run/A2/*. Nothing in the game loads the three cooked files yet, see requests.",
+        "`build/ws.sh A2 blood test cook.asset`: 'ok listed=0 picked=10 executed=10 passed=10 failed=0'. `blood check` after the last pull: 'ok: check'.",
+        "`build/ws.sh A2 python3 tests/run/A2/check.py`: 'ok: 123 licence rows, 115 sounds, 16.51 USD spent'. It checks a licence row for every raw file, peaks, loop joins (no click, no level jump), clip ids, and that extras_sound.pak holds exactly the clips in sound.tsv. It needs the dev shell for numpy.",
+        "55 meshes with four levels: 8 statues, 5 props, 4 stone wall pieces (portal, mask, cartouche, capital), 4 faded wall adverts, 4 whole shopfronts, 12 shop boards, 18 framed posters. The cook refuses a missing picture set, a prop that does not stand on y = 0, a wall piece inside the wall, or a coarse level of another size.",
+        "Statues, props, stone wall pieces and shopfronts were read back from the cooked extras.geo and viewed as CPU turntables with their pictures: full-detail models look right. Of the flat goods, 2 boards, 2 wall adverts and 1 poster were viewed that way; the source sheets of all of them were read for spelling.",
+        "Two faults found and fixed. gltfpack dropped texture coordinates (now -kv). Coarse levels smeared the picture across its islands (prep.py now makes levels 1 to 3 itself, repaints those triangles and measures the error of each level).",
+        "Pictures: shops2 (16 shop interiors at 1024 px), rooms2 (16 rooms at 512 px), a night version of both, and seven 2560x1440 key-art illustrations. The decoded textures were viewed.",
+        "Sound: 8 radio tracks, 4 looping themes (menu, chase, pursuit, results), 13 spot sounds and 90 voice lines (45 Italian, 45 English) for trams, radio hosts, police and missions. Stored gain brings clips to -23 LUFS and spot sounds to a -6 dB peak. All 90 cut lines were transcribed locally with whisper-cpp and compared with the script: no clipped or missing line found; the differences read as mishearings, mostly of names."
+      ],
+      "api": [
+        "cook.asset: pub extras_geo, check_extras, cook_extras, cook_show, EXTRAS_GEO, EXTRAS_PAK",
+        "New words `cook-asset extras` and `cook-asset extras-show`; both run only when named, so the default cook is unchanged",
+        "texbuild.blood: licensed_in, images_in, rects_in and write_images were split out for reuse, with no intended change for textures.pak. The existing tests pass, but textures.pak was not recooked to compare.",
+        "Sound ids: 41-52 music, 55-67 spot sounds, 80-169 voices; no overlap with sound.pak"
+      ],
+      "numbers": [
+        "fal spend: 16.51 USD estimated in total (data/raw/gen/spend.tsv)",
+        "Disk: about 2.3 GB for raw sources, build/extras and my cooked files, plus about 0.43 GB for the shared copies of the cooked files",
+        "Triangles, best to coarsest level: statue/rider 90000/40498/16200/5394, prop/toret 16000/7198/2880/1732, front/caffe 4403/2206/888/272, prop/flowers 45102/20268/15460/15458",
+        "Measured error of the coarsest level: statues 10-18 mm, toret 16 mm, portal 62 mm, flowers 143 mm, greens 248 mm",
+        "Loops: menu 94.8 s, chase 81.1 s, pursuit 91.5 s, results 71.1 s"
+      ],
+      "requests": [
+        "I / R3: add data/cooked/extras.geo to the geo list in game/main.blood and let render.Options take a second texture pack (extras.pak). Set names do not clash with textures.pak.",
+        "R3 / R2: use shops2 and rooms2 in place of shops and rooms, and sample shops2_night / rooms2_night when a window is lit. For rooms2 use log2(grad * 512) in room() in shaders/material/surface.slang.",
+        "S / G: sound/bank.blood stops at 41 clips. Read extras_sound.pak as a second bank or grow NAMES/CLIPS to 170, add the new songs to the station lists, play voices on the dialogue bus and lower music by 7 dB while one plays.",
+        "W2: place the models listed in docs/extras.md: statue/rider for horseman on Piazza San Carlo, prop/toret for toret, statue/faith and statue/religion at the Gran Madre, plus portals, posters, boards and shopfronts. A shopfront needs a hole 4.0 m wide, 3.6 m high and 1 m deep. Instance seeds that match interiors are in the document.",
+        "G: use art_menu, art_results and the five district pictures as illustrations only, never as gameplay. Show the text of tools/gen/voices.tsv as subtitles.",
+        "Owner of credits and asset fetching: read data/manifest/gen.tsv, add the licence text for code fal-commercial, and credit the voices as synthetic. These rows have generated: URLs and cannot be downloaded again, so data/raw/gen must be kept.",
+        "Owner of justfile: add a recipe for the rebuild commands at the end of docs/extras.md.",
+        "When build/gpu.hold is lifted, run `build/ws.sh A2 bash tests/run/A2/show.sh OUTDIR tests/run/A2/show.jsonl` to see every extra in the real renderer."
+      ],
+      "unfinished": [
+        "Not seen in the real renderer. The workspace guard reserved the GPU ('the user is playing a game. Do not run any GPU program'), so I ran none. The show scene was cooked and torino was built, but show.sh has never completed. Metal look, night windows, alpha edges, level changes in motion and frame cost are unproven.",
+        "Nobody has listened to the music, voices or spot sounds. They were checked only by level, peak, loop likeness (0.80-0.86) and transcription.",
+        "Radio Murazzi has two new songs, not three: the generator refused the third with content_policy_violation and I did not resubmit it.",
+        "No new plaster, porphyry or Luserna stone. One generated plaster was worse than the CC0 set; porphyry and Luserna were not generated.",
+        "Coarse levels look rough close up, and the flower and vegetable stalls stay heavy at distance (about 15 500 and 5 700 triangles), so place few of them.",
+        "Room depth pictures (.dep) were not made because the shader does not read them.",
+        "Generated siren and cobble-rolling sounds were rejected as poor. The game already has a procedural siren."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/w2-A2/geo_fronts.jpg",
+        "/home/macs/Code/torinosimulator/captures/w2-A2/all_statues.jpg",
+        "/home/macs/Code/torinosimulator/captures/w2-A2/geo_lods.jpg",
+        "/home/macs/Code/torinosimulator/captures/w2-A2/all_walls.jpg",
+        "/home/macs/Code/torinosimulator/captures/w2-A2/all_props.jpg",
+        "/home/macs/Code/torinosimulator/captures/w2-A2/rooms.jpg",
+        "/home/macs/Code/torinosimulator/captures/w2-A2/art.jpg"
+      ]
+    },
+    "look": {
+      "findings": [
+        {
+          "severity": "blocker",
+          "what": "The assigned capture set was NOT made: no ten views x four times of day, no twelve street positions in the real renderer, no driving bursts. The state published after 22:46 has no picture of the whole game.",
+          "where": "/home/macs/Code/torinosimulator/build/gpu.hold",
+          "evidence": "The hold was present from my first check (23:42) to my last (after 23:51). Its text: 'a test run faulted the GPU at 22:45:14 ... --script .../truth.jsonl ... --flags 32 ... only the integrator clears this.' build/guard/bin/flock exits 75 while it exists. I did not remove or bypass it.",
+          "cause": "GPU fault during the reference path tracer run (flags 32). The cause is unexplained.",
+          "fix": "The integrator should explain or fence off the reference mode, then clear the hold. After that, run the four scripts I left ready but never ran: reva_noon, reva_golden, reva_blue and reva_night.jsonl in /tmp/claude-1000/s/421153787305/scratchpad/review2 (ten views plus twelve positions each). Start with one short run. All findings below about real-renderer pictures come from the owners' and integrator's files, which I opened myself; each names its file."
+        },
+        {
+          "severity": "blocker",
+          "what": "Rain while driving looks broken: hundreds of hard white rectangles stand on the ground like confetti, lens drops are glass marbles with hard black edges, one tyre-smoke puff glows white, and the city turns near-monochrome under a white sky.",
+          "where": "captures/w2-G/crash/rain.png: x 0-2560, y 740-1440 (splashes); lens drops over the whole frame, also over the car and number plate; smoke near x 1080 y 1290",
+          "evidence": "Seen at full size (20:56 build). Mean luma 0.27, p99 1.00, saturation 0.11, measured with reva_meas.py. R3's private build of about the same time (captures/w2-R3/fx.jpg) has much softer splashes, but its lens drops are still hard discs.",
+          "cause": "Splash sprites are drawn as opaque quads that are too bright. The lens drops refract with a hard mask in chase view. R3 reports a dimmer version that is unpublished; my diff shows shaders/fx/fx.slang and particles.slang differ between the published tree and R3's workspace.",
+          "fix": "Merge R3's part B after a GPU check. Fade splashes by age, use a soft crown shape, cut brightness about 5x, and light them from the probes. Draw lens drops only in bonnet and cockpit view, or at a quarter of the count with soft edges."
+        },
+        {
+          "severity": "major",
+          "what": "Sky is visible straight through a house: bright blue slits run along the joint between the stone ground floor and the plaster storeys.",
+          "where": "captures/w2-int/views2/v06.png: x 0-1000, y 545-725. 4x crop: /tmp/claude-1000/s/421153787305/scratchpad/review2/crop3.png",
+          "evidence": "The crop shows a slit 3-4 px high in sky colour, broken only by the balcony brackets. This is gate G1 (holes), so the frame is rejected. My CPU trace of the newer 22:40 city.geo from the same position (captures/review2/B06.png and B06gap.png) shows no blue slit, but at 1200 px wide it may be too coarse to prove a fix.",
+          "cause": "Probably the ground-floor module ends a few cm below the string course, with no wall behind the joint.",
+          "fix": "Overlap the two modules by 5 cm, or keep a shell strip behind every storey joint. Add a cook test that shoots rays through each joint. Re-shoot view 6."
+        },
+        {
+          "severity": "major",
+          "what": "Streets and squares are empty. Via Po, Via Roma, Piazza San Carlo and Piazza Vittorio have no pedestrians, no cafe tables and almost no cars. Real Via Po and Via Roma are crowded. This is the largest gap to 2026 open-world games.",
+          "where": "captures/w2-int/views2/v01.png, v02.png, v04.png, v05.png and title.png (whole frame). captures/w2-R2/via-po-night-wet.png has five or six parked cars and no people.",
+          "evidence": "v01: 0 people and 0 cars in the largest cafe square of the city. v02: 0 and 0. v04: one distant vehicle. start.png shows about 8 people, so the actors do work.",
+          "cause": "Fixed cameras probably get a sparse population, or it is not yet spawned after 64 frames. The arcade interiors also have no props.",
+          "fix": "Fill the street within 60 m of a cut camera before the shot. Raise arcade and square density well above the 160 people now used. Place tables, parasols and planters in Piazza San Carlo and under the Via Po arcades. Make the title view busy."
+        },
+        {
+          "severity": "major",
+          "what": "The first minutes of play are dull. The start is in dark blue shade, facing a flat wall of repeated windows across bare paving, with a flat white car and no visible goal.",
+          "where": "captures/w2-int/views2/start.png (whole frame). In captures/w2-int/screens/driving.png, about 40 % of the frame is empty paving.",
+          "evidence": "The ground (x 0-2560, y 640-1440) is one unlit blue-grey slab field with a single stone type: no wear, stains, leaves or tyre marks. At this position neither Palazzo Madama nor Palazzo Reale is in view.",
+          "cause": "The start heading and the hour (minute 1000, day 290) put the square in shade.",
+          "fix": "Turn the start to frame Palazzo Madama or the Via Po axis with low sun on the car. Use an hour with sun on the ground. Add kerb dirt, drain stains and patched slabs."
+        },
+        {
+          "severity": "major",
+          "what": "Night is one flat orange-brown wash. Plaster, stone, sky and paint all take the same hue, and the arcades glow evenly like lit boxes, without pools of light.",
+          "where": "captures/w2-R2/via-po-night-wet.png (whole frame), car-night.png and motion-night.png; captures/w2-G/crash/night.png",
+          "evidence": "Mean saturation 0.65, 0.67, 0.71 and 0.73 (reva_meas.py). Mean luma of via-po-night-wet is 0.28, above the rubric's 0.08-0.20 for night. The white car reads tan.",
+          "cause": "Lamp colour is applied almost unadapted onto already yellow plaster, and lamp falloff inside the arcades is weak.",
+          "fix": "Adapt white balance about 60-70 % toward the lamps. Mix lamp temperatures (3000 K street, 2700 K arcade, 4000 K shops). Strengthen falloff so dark bays remain between lanterns. Lower night exposure about half a stop."
+        },
+        {
+          "severity": "major",
+          "what": "Shop windows are fake: blank frosted white or grey panes at night and dark empty panes by day. One room picture is a blurred, overexposed photo.",
+          "where": "captures/w2-R2/car-night.png: x 510-880 y 520-840, x 2100-2260 y 540-810, x 2400-2490 y 540-815. captures/w2-R2/via-po-night-wet.png: x 0-190 y 690-915 and x 2170-2275 y 710-880",
+          "evidence": "Seen at full size. The panes show no goods, depth or mannequins, although R2 says the shops were dimmed. This sits at eye level along the whole hero route.",
+          "cause": "Low-resolution or missing room pictures with too much emission. A2's shops2, rooms2 and shopfront sets are cooked, but A2 reports that nothing loads them.",
+          "fix": "Load extras.pak and extras.geo and replace the shop rooms. Clamp window luminance, add parallax and a lit display plane near the glass, and add door handles and stickers."
+        },
+        {
+          "severity": "major",
+          "what": "Sunlight clips to flat white in views toward or beside the sun, while shade stays dull. Sunlit Via Roma walls and the sky lose all detail.",
+          "where": "captures/w2-int/views2/v02.png (sky x 900-1450 y 0-600, walls x 0-880 y 0-300), v10.png and v01.png (upper right). captures/w2-R2/car-day.png: shutter x 1390-1690 y 400-840",
+          "evidence": "Pixels with all channels at 253 or more: v02 9.1 %, v10 10.1 %, v01 6.0 %, v08 5.5 %, car-day 3.8 %. The gate is 3 % outside sun and specular; v01 and v08 include the sun. R2's later via-roma-day.png is better on the walls but still 4.9 %.",
+          "cause": "In shaders/post/exposure.slang only 40 % of the bright pull is applied, and the glare around the sun is very wide.",
+          "fix": "Use local exposure (a bilateral or guided low-pass), or raise the bright pull to about 0.65, with a longer highlight shoulder. Narrow the sun halo by about half. Re-check v01, v02 and v10."
+        },
+        {
+          "severity": "major",
+          "what": "Palazzo Madama looks like a toy castle: a plain orange box with four small windows, plastic flat-shaded towers, and a brick texture that repeats in visible horizontal bands. The two roofs have a detached rim.",
+          "where": "captures/w2-int/views2/v03.png: body x 1100-2090 y 350-860, towers x 1180-1420 y 30-830 and x 1870-2090 y 200-860, roof rims y 40-100",
+          "evidence": "Seen at full size. The real building is dark, irregular red-brown brick with many openings, buttresses and putlog holes. This is the landmark of the start square.",
+          "cause": "Low-detail special model with one tiled brick material and no relief. The octagonal towers are shaded per facet.",
+          "fix": "Add openings, cornice bands, putlog holes and grime from height. Darken and desaturate the brick, with two blended scales and random offset. Close the roof rim. Finish the west Juvarra front before anything else here."
+        },
+        {
+          "severity": "major",
+          "what": "Trees read as cut-out cards: oversized flat leaves, hard split between acid green and black, one tree half dark and half luminous.",
+          "where": "captures/w2-int/views2/v03.png: x 880-1115 y 360-850. v07.png: x 0-2200 y 480-830. v08.png: x 0-530 y 455-740 and x 1900-2560 y 395-650",
+          "evidence": "At 200 % the leaf shapes are about 30-40 cm wide against the trunk. In v07 and v08 crowns are black blobs with torn edges and orange or green patches chosen per card.",
+          "cause": "Leaf cards are too large and too few. Translucency switches by card side, and season colour changes per card group rather than per crown.",
+          "fix": "Halve leaf size and double cards on the nearest level. Blend translucency by thickness. Tint per tree with small per-leaf variation. Add sky light to the shaded side, and use a better far impostor."
+        },
+        {
+          "severity": "major",
+          "what": "The hills beyond the river are smooth painted mounds, bare green without woods. The real Torino hill is dense dark forest with villas.",
+          "where": "captures/w2-int/views2/v05.png: x 710-1850 y 565-760. v04.png: x 1230-1335 y 640-770. v07.png: x 0-670 y 590-640 and x 1580-2560 y 550-650",
+          "evidence": "Seen at full size: soft gradients, no canopy texture or treeline, on the axis of Via Po and Piazza Vittorio, which are the hero shots.",
+          "cause": "The far terrain has one flat colour and no tree cover layer.",
+          "fix": "Add a forest material (canopy normals, crown noise, season colour) and billboard woods on the nearest slopes. Place Superga on the skyline."
+        },
+        {
+          "severity": "major",
+          "what": "The Po is blocky and noisy near the camera. Reflections break into rectangular stair-step patches and grain, and the shore walls and slopes are plain.",
+          "where": "captures/w2-int/views2/v08.png: x 1100-2560 y 1080-1440 (blocks), y 780-1000 (grain); bank x 1350-1850 y 680-760",
+          "evidence": "The 200 % crop (/tmp/claude-1000/s/421153787305/scratchpad/review2/crops.png, top middle) shows square blocks several pixels wide with hard edges and green patches between hits.",
+          "cause": "Reduced-resolution mirror result upsampled without edge filtering, with an abrupt switch between a screen hit and the fallback green.",
+          "fix": "Fade between hit and sky probe by confidence. Use a wider temporal and spatial filter for water, and a smooth fallback to the sky cube with Fresnel."
+        },
+        {
+          "severity": "major",
+          "what": "The bronze Emanuele Filiberto and the other statues are crude dolls, smooth like green plastic.",
+          "where": "captures/w2-int/views2/v01.png: x 2060-2275 y 435-635. v03.png: x 2310-2510 y 525-720",
+          "evidence": "The v01 rider is a ball head on a featureless body on a horse with balloon joints. The v03 figures are smooth, shiny green mannequins. W2 also says most monuments share one figure. Piazza San Carlo is recognised by this statue.",
+          "cause": "Placeholder meshes with a uniform glossy green material.",
+          "fix": "Swap in A2's scanned-quality rider and statue meshes from extras.geo. Use a dark bronze with patina only in the recesses, at roughness 0.4-0.6."
+        },
+        {
+          "severity": "major",
+          "what": "Cars look like clay models: uniform cream paint with little reflection in shade, black opaque rear glass, no driver visible in the rear view. Traffic includes futuristic supercars parked in Via Po instead of small Italian cars.",
+          "where": "captures/w2-int/views2/start.png: x 960-1610 y 690-1205. captures/w2-R2/car-day.png: x 270-1640 y 820-1310. captures/w2-R2/via-po-night-wet.png: x 1405-1505 y 785-840",
+          "evidence": "In start.png the tailgate and bumper have no readable environment reflection. In car-day.png the glass roof is split into a pale half and a speckled dark half.",
+          "cause": "Shaded paint gets only a blurred low-contrast probe. Glass rays are single and noisy, with a switch between hit and miss.",
+          "fix": "Trace or prefilter a sharper reflection for the clear coat at mid-roughness. Filter glass rays over time. Make rear glass 30-50 % transmissive with a visible driver. Weight the traffic mix to small hatchbacks, vans and taxis."
+        },
+        {
+          "severity": "minor",
+          "what": "The front car dent is a black burnt hole in overcast light.",
+          "where": "captures/w2-R3/dy.6.png: x 420-740 y 800-960; the same in every frame of captures/w2-R3/dyns.jpg",
+          "evidence": "Large black patch with dark flecks on a red bonnet, unlike bent metal. The build is from 20:52; R3 has an unpublished fix.",
+          "cause": "Reflection rays start inside the dented surface.",
+          "fix": "Merge and verify R3's ray start fix. Keep primer grey-brown and limited to creases."
+        },
+        {
+          "severity": "minor",
+          "what": "Narrow filler strips at house joints carry squeezed flat windows: slits running up through a pilaster, some at the wrong height.",
+          "where": "captures/w2-int/views2/start.png: x 595-615 and x 1020-1040, y 100-445. My own CPU pictures of the current city: captures/review2/A02.png x 725-750 y 80-430, and Bstart.png (three columns of slits)",
+          "evidence": "Seen in the real renderer and in the current city.geo with 'build/cook-mesh shoot'. In A02 the lowest dark opening is a full-height black slit beside barred windows.",
+          "cause": "The rule that adds windows to court and party walls near a street has no minimum width.",
+          "fix": "Skip openings on pieces narrower than about 2.5 m and render them as plain quoins or pilasters."
+        },
+        {
+          "severity": "minor",
+          "what": "Facade and paving repetition: every downpipe is an identical black rod that stops above the arcade. The same small square window and lantern repeat in every arch, the plaster colour is constant for hundreds of metres, and the paving pattern shows rows of identical veins and cracks.",
+          "where": "v04.png: pipes at x 575, 805, 1525, 1760 and 2300. start.png: x 875-1525 y 95-470. v02.png ground: x 0-2300 y 1000-1440 (the same short crack marks on a grid)",
+          "evidence": "Black rods end in mid-air at the arch line in v04, v05, v09, start and title.",
+          "cause": "One pipe module per bay group that stops at the storey joint. One slab texture without per-slab choice.",
+          "fix": "Paint pipes in the wall colour or copper, take them to the ground at piers, and use fewer. Vary plaster by house and by patch. Choose slab texture and rotation per slab."
+        },
+        {
+          "severity": "minor",
+          "what": "Road markings and rails have faults. Worn zebra stripes look like torn stickers with dark outlines. A tram rail is cut and shifted at the crossing. A manhole cover is half missing. A tram stop sign stands on the track bed.",
+          "where": "v07.png: x 0-880 y 1065-1390. v05.png: rail breaks x 1100-1160 y 1070-1140 and x 1490-1560 y 1070-1120, manhole x 1175-1255 y 1095-1115, sign x 1080-1135 y 865-1005",
+          "evidence": "200 % crop: /tmp/claude-1000/s/421153787305/scratchpad/review2/crop2.png (top right). The stop sign has its foot between kerb and rail.",
+          "cause": "A hard threshold in the wear mask plus a raised paint edge. Decals drawn over the rail without priority. Stop placed at lane offset 0.",
+          "fix": "Soften the wear mask and remove the paint height normal. Let rails and ironwork win over paint. Snap stop signs to the platform polygon."
+        },
+        {
+          "severity": "minor",
+          "what": "Motion and thin geometry artefacts: dotted shadow remnants and fringes around walking people, beaded and dashed tram wires, white dashes on walls, broken downpipes in the distance, and a painterly smear on far facades.",
+          "where": "v03.png: x 1780-1930 y 880-1025. v04.png: wire x 1200-1430 y 455-480, dashes x 1866 y 140-240, vista x 1140-1560 y 560-800. piazza-vittorio-rain-dusk.png: lamp reflections x 1455-1560 y 1220-1285 are square pixels",
+          "evidence": "200 % crops in crops.png and crop2.png. Judged on stills only; I could not record a burst.",
+          "cause": "History is rejected for skinned meshes and shadows without spatial cleanup. Sub-pixel wires have no width clamp. Mirror runs at reduced size. Internal render size is 1707x960 for a 2560 output.",
+          "fix": "Draw wires at a minimum of 1 px with alpha by true width. Give moving shadows a filter fallback. Clamp mirror highlights before denoising. Sharpen the upscale."
+        },
+        {
+          "severity": "minor",
+          "what": "The headlamp pool has a hard cut-out edge and starts well ahead of the car as two blobs.",
+          "where": "captures/w2-R2/car-night.png: x 0-610 y 1045-1420",
+          "evidence": "The edge goes from lit to unlit within a few blocky pixels (crop2.png, bottom right).",
+          "cause": "A hard cone test without falloff.",
+          "fix": "Use a smooth beam profile with a low-beam cutoff line and a soft near field."
+        },
+        {
+          "severity": "minor",
+          "what": "Standard views 7 and 10 do not show their subject. View 10 sits inside a parked SUV, and view 7 (Murazzi and water) shows road, a parapet and a lamp post but no river, with a grey flat roof hanging across the trees.",
+          "where": "v10.png (whole frame); v07.png: roof x 1355-2560 y 650-690",
+          "evidence": "v10 is 60-70 % black car interior.",
+          "cause": "Parked traffic spawns around the fixed camera. Camera 7 is too low behind the wall. The canopy is a generic map roof.",
+          "fix": "Keep a 4 m clear zone around script cameras and the posed car. Move view 7 to the quay. Give the canopy a real shelter model or remove it."
+        },
+        {
+          "severity": "minor",
+          "what": "The arcade fault of the 22:28 build (walls replaced by a fence-like band of flat shop panels, houses floating above it) was seen in the player's start. It is gone in the later pictures and in the current city.geo. It got past the checks, so it can return.",
+          "where": "captures/w2-int/screens/driving.png: x 480-2560 y 440-880. Fixed in captures/w2-int/views2/start.png and my captures/review2/Bstart.png",
+          "evidence": "Compared all three at full size. The start square now has arches along the whole front. I checked about ten outdoor street positions on the CPU, not the whole city.",
+          "cause": "Pier generation in cook/city/houses.blood (changed 22:31).",
+          "fix": "Add a cook test: every FACE_ARCADE run longer than 6 m must have arches or piers."
+        }
+      ],
+      "verified": [
+        "Workspace: python3 -I tools/ws.py new REV_A; then tools/shaders.sh there: 'data/cooked/shaders.pak: 57 pipelines, 1912000 bytes'.",
+        "blood build game.main --release: 'ok: built game.main -> build/torino'. cook.mesh.main also built. I did not run the test suites.",
+        "Nothing was run on the GPU, so no frame time, burst, flicker, ghosting-in-motion or LOD-pop claim is made. All such items remain untested by me.",
+        "Opened at full size: captures/w2-int/views2 v01-v10, start and title (22:39; nearest full-game set to the published state, but before R2's 22:46 shader edits); seven R2 pictures (22:46); w2-int/screens/driving and w2-int/fixed/start; w2-G/crash rain, chase2 and crash.4; w2-R3/dy.6. As contact sheets only: R2 live-vs-reference, G crash, hero and menus, w2-int screens, R3 fx and dyns.",
+        "CPU traces of the current city.geo (22:40) with build/cook-mesh shoot, saved in captures/review2. Outdoor and usable: A01, A02, A03, A04, A05, A06, A07, A08, A09, A11, A12, B06, B06side, B06gap, B11, Bstart. A10 fell inside a building and says nothing. These show geometry only: no textures, no game lighting, one time of day. The first set used guessed coordinates; six were inside buildings and five of those were replaced.",
+        "Good and close to shippable: Piazza Vittorio rain dusk (blue sky, lamp chains, wet reflections), wet bonnet view v09 (stone, drops, paint reflections), Mole and Via Verdi composition in v06, cornices, pediments and balconies, day sky and clouds, minimap and speedometer legibility, plate and logo design.",
+        "R2's reference picture sheet shows a magenta and black corrupted block in the Via Roma reference (live-vs-reference.jpg, second picture, top row). R2 says a later via-roma-day-reference.png is clean; I measured that file but did not open it.",
+        "Hold file still present at the end; I did not change it. Shared source was not edited."
+      ],
+      "scores": [
+        "Method: rubric 12.3, my judgement on owners' and integrator's pictures, late afternoon unless named. HUD-off frames drop UI, and frames without a car drop the car line; the sum is rescaled to 100. Pixel regions are in the findings. Accept needs 80, hero shots 88. No view passes. Noon, true golden hour, blue-hour rain and night were NOT scored for the ten views, because they were not rendered.",
+        "v01 Piazza San Carlo: 58 (light 11/22, materials 11/18, density 7/14, place 6/12, stability 8/10, grade 4.5/6). Gate risk: 6.0 % clipped, sun included",
+        "v02 Via Roma: 54 (11, 7.5, 4.5, 10, 6.5, 4.5). Fails gate G6: 9.1 % clipped",
+        "v03 Piazza Castello: 57 (15, 9.5, 7, 6, 5, 4.5)",
+        "v04 Via Po by day: 60 (12.5, 11, 4.5, 10, 6.5, 4.5). Hero shot, needs 88",
+        "v05 Piazza Vittorio by day: 68 (15, 9, 9.5, 10, 8, 4.5). Hero shot, needs 88",
+        "v06 Mole: 74 (15, 11.5, 11.5, 10, 8.5, 4.5), but REJECTED by gate G1: sky visible through the house",
+        "v07 Murazzi: 58 (15, 9.5, 4.5, 6, 8, 4.5). Shows no water",
+        "v08 Po: 47 (11, 7.5, 4.5, 6, 5, 4.5). Blocky water, 5.5 % clipped with the sun in frame",
+        "v09 wet bonnet view: 73 (15, 15.5, 9.5, 10, car 8/12, 6.5, 4.5)",
+        "v10 car close-up: not scored, camera is inside a parked car",
+        "Via Po night wet (R2 22:46): 67 (15.5, 13, 7, 10, 8, 1.5). The grade category fails its 60 % minimum",
+        "Piazza Vittorio rain dusk (R2 22:46): 76 (17, 13.5, 9, 10, 6.5, 6). Best picture of the set",
+        "Start of play (22:39): 65 (15, 9.5, 7, 8, car 9/12, 8, 4.5)",
+        "Driving in rain (G 20:56, with HUD): 52 (8.5, 11.5, 4.5, 8, car 5/12, 5, 3, UI 6/6)",
+        "Three strongest tells: empty streets; shop windows and landmarks that are placeholders at eye level; flat orange night and clipped or dull day exposure.",
+        "Against 2026 open-world games: architecture rhythm, sky and wet dusk are competitive in stills. Crowd density, vegetation, far hills, car paint, shop interiors and rain effects are clearly a generation behind."
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/review2/A01.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A02.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A03.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A04.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A05.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A06.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A07.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A08.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A09.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A11.png",
+        "/home/macs/Code/torinosimulator/captures/review2/A12.png",
+        "/home/macs/Code/torinosimulator/captures/review2/B06.png",
+        "/home/macs/Code/torinosimulator/captures/review2/B06gap.png",
+        "/home/macs/Code/torinosimulator/captures/review2/Bstart.png",
+        "/tmp/claude-1000/s/421153787305/scratchpad/review2/crops.png",
+        "/tmp/claude-1000/s/421153787305/scratchpad/review2/crop2.png",
+        "/tmp/claude-1000/s/421153787305/scratchpad/review2/crop3.png"
+      ]
+    },
+    "play": {
+      "findings": [
+        {
+          "severity": "blocker",
+          "what": "The shared build still has an unexplained GPU page fault on record, so the 60 FPS gate, validation layers, missed presents and real windowed play could not be tested in this review.",
+          "where": "/home/macs/Code/torinosimulator/build/gpu.hold",
+          "evidence": "The file was written at 22:45:14, before my runs, and was still there at every check up to 00:05. It names the run 'truth.jsonl ... --flags 32' from wave2-R2 and says not to run GPU programs. I obeyed it. I did not find the cause.",
+          "cause": "Unproven. I read render/frame, passes and slots and found nothing I can tie to the fault.",
+          "fix": "Find the cause by reading the code, starting with what --flags 32 turns on. The integrator then clears the hold, and the validation and three-route runs are done on the real build."
+        },
+        {
+          "severity": "major",
+          "what": "The default picture while driving is one stop (half the light) darker than intended, and the brightness slider barely changes it.",
+          "where": "game/show.blood:56, front/settings.blood:230",
+          "evidence": "From the code, not seen on screen. cam.ev_bias = (set.share(SET_BRIGHT) - 0.5) * 2.0, and share() is value/100. SET_BRIGHT runs -10..10 with default 0, so the bias is -1.0 EV by default and only -1.2 to -0.8 over the full slider. shaders/post/exposure.slang:41 multiplies by the resulting scale. Scripted held cameras use bias 0, so review pictures taken that way are about 1 EV brighter than normal play.",
+          "cause": "The formula was written for a 0..100 row, but the row is centred on 0.",
+          "fix": "Use for example cam.ev_bias = share(SET_BRIGHT) * 10.0, which gives -1 to +1 EV and 0 by default. Add a test that default settings give bias 0, then retake pictures with the normal driving camera."
+        },
+        {
+          "severity": "major",
+          "what": "In a chase, a player who stops is rammed by the police. The car can be wrecked, and he is wanted again and arrested up to three times until his money is 0.",
+          "where": "rules/police.blood:43 (Police.gather), rules/rules.blood (hit_police), game/sim.blood (Rules.meet is never called)",
+          "evidence": "9 runs: heat 1, 3 and 5 at three places, player touching nothing for 120 s. Player hit in 7 of 9. All 6 runs at heat 3 or 5 ended at damage 1.00; 4 of those ended with 2-3 arrests and money 1000 -> 0. The other 2, both at one place, had no arrest in 120 s and reached heat 5. The first logged hit was by a police car (id 0xc) with power 20205 to 61074. In a trial fix in my private copy, all 9 runs had no hits, damage 0.00 and at most one arrest.",
+          "cause": "Three things together. The police see the player's car as smaller than it is (half length 2.0, half width 0.72). They never get the traffic around them, because game/ does not call Rules.meet (only the TM harness does). A police car hitting a standing player counts as the player hitting the police, which raises heat again.",
+          "fix": "What I tried: call r.meet each tick with parked cars, traffic boxes and red lines as in tests/run/TM/harness/live.blood:34-63, and pass siren to the traffic obstacles; gather the player at half_len 2.6, half_width 1.1; set hit_police only if the player moves faster than 3 m/s. Meet alone was not enough (4 of 9 runs still hit). I did not test whether heat 3+ ramming of a moving player still feels right."
+        },
+        {
+          "severity": "major",
+          "what": "With more than one saved game, only one can be continued. The others can only be overwritten.",
+          "where": "Shelf.open in game/, Slots screen in front/ui.blood",
+          "evidence": "Run save3 started a new game in slot 2 and saved it. After relaunch, Continua loaded slot 1 (ui.slot 0, money 5000). Choosing a used slot always asks to overwrite.",
+          "cause": "Continua picks the save with the most played_s, and the slot screen has no load action.",
+          "fix": "Continua should load the save written last. Choosing a used slot should offer Continue as well as Overwrite."
+        },
+        {
+          "severity": "major",
+          "what": "The graphics quality preset does not change render scale, and many settings rows do nothing.",
+          "where": "game/options.blood:114, game/play.blood:334, front/settings.blood",
+          "evidence": "Run settings: Alta -> Media -> Bassa left render.scale at 0.6667. options.blood:114 always fills o.scale, so the test o.scale == 0.0 in play.blood:334 is never true. A grep of game, render, sound and rules finds no reader for SET_GI, SHADOWS, REFL, CLOUDS, LENS, LATENCY, MONO, CAPTIONS, VOL_VOICE, AUTO_BRAKE or PACE. An earlier grep found the same for ROUTE, WHEEL_ROT, UPSCALE, SHARP, TEXTURES, GEOM, SPEAKERS, OUTPUT and VISUAL_HORN.",
+          "cause": "The menu was built ahead of the features, and the command-line default hides the 'not given' value.",
+          "fix": "Keep o.scale at 0 when --scale is not given and resolve the preset in one place. Connect the other rows, or hide or mark them as not available."
+        },
+        {
+          "severity": "major",
+          "what": "'Ricomincia la missione' starts a different mission if the player looked at another one on the map during a mission.",
+          "where": "front/ui.blood, accept on the Map screen",
+          "evidence": "Run wrong: mission 1 running (dump w1: rules.mission 1, x 57.6). Escape, Mappa, select mission 2, Return, back, Ricomincia la missione. Dump w2: rules.mission 2, x 699.8. In captures/review2/B_wreck_mission.jpg (row 3 left) the pause screen already shows 'Il caffe delle sette' while mission 1 runs.",
+          "cause": "The map sets s.mission before it refuses to open a mission during a mission.",
+          "fix": "Set s.mission only when the mission is really opened, and let Retry use rules.mission."
+        },
+        {
+          "severity": "major",
+          "what": "Paid repair, taxi, deliveries and time trials exist in the rules but cannot be reached from the game.",
+          "where": "front/ui.blood, game/play.blood",
+          "evidence": "Grep: DO_REPAIR is never sent by a menu, DO_START is sent only for missions 1-12, and DO_RETRY_MARK is unused.",
+          "cause": "No user interface was made for these rules.",
+          "fix": "Add a repair row in the garage and places or menu rows that start missions 13-17, or take these features out of the texts."
+        },
+        {
+          "severity": "minor",
+          "what": "A wrecked car is not explained. In a mission the car stands dead while the clock runs, and the beginner hints still say 'Sterza' and 'Frena'.",
+          "where": "/home/macs/Code/torinosimulator/captures/review2/B_wreck_mission.jpg: row 1 left, row 2 left, row 3 middle and right",
+          "evidence": "Run lost: mission 2 at damage 1.00 stayed in phase 2 for at least 6000 ticks (50 s) with nothing on the HUD but the red car icon. By the code (game/play.blood:540-543) the reset prompt comes only after 3 s of holding the gas, and it does not mention the wreck. After the reset key in run wreck, damage was 0.00 at no cost.",
+          "cause": "There is no wreck state in the HUD or the mission rules.",
+          "fix": "When damage.wrecked(), show at once 'Auto distrutta' with the reset key and hide the beginner hints. Consider failing the mission."
+        },
+        {
+          "severity": "minor",
+          "what": "The performance gate cannot fail on missed presents or frame interval, and it says 'pass' when it measured no frames.",
+          "where": "tests/gates.json, game/perf.blood:125",
+          "evidence": "gates.json has missed_share 1.0, interval_p99_ms 0 and latency_p50_ms 0. In my first null-device runs route.summary.json said frames 0 and gate pass.",
+          "cause": "The limits are switched off and there is no minimum frame count.",
+          "fix": "Fail when there are too few frames, and set real limits for windowed runs (for example missed_share 0.01)."
+        },
+        {
+          "severity": "minor",
+          "what": "Garage wheel and tyre choices, and the photo rows for aperture, focus, grade, strength and driver, have no effect.",
+          "where": "front/screens.blood, game/, render/",
+          "evidence": "Grep: the values are only drawn as text. I found no reader in game or render, and no depth of field pass.",
+          "cause": "Not connected.",
+          "fix": "Connect them or hide them."
+        },
+        {
+          "severity": "minor",
+          "what": "One package test runs into its own time limit, and one play script is wrong.",
+          "where": "game test 'the autopilot drives the hero route whole'; tests/run/G/menus.jsonl id 52, 54, 59",
+          "evidence": "blood test: picked=269 passed=268 failed=1, 'case timed out after 30000 ms'. With --timeout=600 it passes (1389.6 m, damage 0.0). menus.jsonl: 'timed out: ui.screen == Title, but it is \"Quit\"'.",
+          "cause": "The test needs about 30 s. The script does not confirm the 'Salva ed esci' question, although the game behaves correctly.",
+          "fix": "Raise that test's limit or shorten the route, and add one Return to the script."
+        },
+        {
+          "severity": "minor",
+          "what": "Small first-hour roughness in menus and mission text.",
+          "where": "/home/macs/Code/torinosimulator/captures/review2/B_screens1.jpg and B_screens2.jpg",
+          "evidence": "After saving and returning to the title, focus stays on 'Nuova partita' although 'Continua' is now available. The mission countdown fades in over the brief text. Mission 1 speaks of no hurry, but the autopilot's 2:43 and 2:56 gave 'Nessuna medaglia'. Text is tiny at 300x900.",
+          "cause": "Focus is not reset when the menu rows change; the two fades overlap; the medal time is strict for a first mission.",
+          "fix": "Move focus to Continua when a save exists, finish the brief fade before the countdown, and loosen the bronze time of mission 1."
+        },
+        {
+          "severity": "minor",
+          "what": "Scripted runs that use the 'world' command cannot be replayed.",
+          "where": "game/trep.blood",
+          "evidence": "bust.trep, whose script set heat and place by 'world', differs at tick 120 on both replays (stored 16137275176676141084, now 11020022720451218076). win.trep, without world commands, gives the same 173 of 173 hashes twice.",
+          "cause": "Likely: world edits are not stored in the replay (there is no World record in game/trep.blood). Both replays agree with each other, so I do not think the simulation is random.",
+          "fix": "Store world edits in the replay, or refuse --record together with them."
+        }
+      ],
+      "verified": [
+        "METHOD: every play run below used the game in my private copy with a stub in place of the Vulkan backend (native/c/ts_gpu.c), because of the GPU hold. Logic, menus, HUD geometry, sound mixing and CPU work are real. The 3D picture, GPU time, driver cost and presentation are not. The pictures are the UI drawn in software on grey.",
+        "NOT TESTED: GPU ms avg/p95/p99, missed presents on a display, validation layers, async compute, the look of the 3D picture, real windowed play and resize, and the Windows exe under Wine (it would use the GPU).",
+        "NOT REACHED: the failed-mission results screen (my mission 2 run did not end within its wait), and buying a car, gamepad input and focus loss.",
+        "tools/shaders.sh: 57 pipelines, ok. blood check: ok. blood build game.main --release: ok.",
+        "blood test: 268 of 269 passed; the last passes with a longer time limit. blood lint: no errors, warnings only.",
+        "Windows cross-build of the unmodified game: ok, torino.exe 2.9 MB in 36 s. Not started.",
+        "Owner scripts on the stub: screens, crash, mission and hero had no failed step (hero asserts worst < 25 and damage < 0.05); menus failed through its own missing key press.",
+        "Injected keys from the title: Title, Main, Slots, Load, Drive, Pause, Map, Brief, Garage, Photo, Settings, Quit and Results (won) all drew. Save, relaunch and Continua restored money, place (about 5 m off, snapped to a lane) and time.",
+        "Mission 1 was won through the menus with the autopilot: 200 euro, saved, and back to free driving.",
+        "All four cars driven at full gas along Via Po into walls: no NaN, no falling through the ground, no tunnelling seen. stura hit at about 136 km/h, rolled onto its side and stayed there; holding T did not right it, but T was probably not the reset key. R did reset a wrecked monviso.",
+        "Replay: win.trep, 20816 ticks, 173 of 173 hashes equal in two separate runs.",
+        "CPU per frame, 60 s each at a paced 60 Hz on the stub, no Vulkan driver cost. Day: avg 1.76, p95 2.08, p99 2.28, max 2.95 ms. Night wet: 1.45, 1.74, 1.94, 2.53. Rain: 1.84, 2.21, 2.39, 2.89. 3599 frames each, within the CPU gate (avg 5, p99 8 ms).",
+        "Memory: 317 MB at the end of each route. A 10-minute simulated run grew from 324 to 452 MB, of which 115 MB matches the mix.wav the --mute test mode keeps in memory. I saw no other clear leak.",
+        "Pretended resizes to 1280x720, 3440x1440, 640x360, 3840x2160, 300x900 and back were accepted and the HUD scaled.",
+        "The shared source was not changed and nothing was pushed. My trial fixes were reverted in the private copy."
+      ],
+      "scores": [
+        "Menus, HUD and save flow: 7/10",
+        "Driving, collisions and simulation stability: 8/10 (from state dumps, not from feel)",
+        "Police chase: 3/10",
+        "Settings that do what they say: 3/10",
+        "CPU speed: 9/10 (stub, no driver cost)",
+        "GPU speed and stability: not scored, could not be tested"
+      ],
+      "images": [
+        "/home/macs/Code/torinosimulator/captures/review2/B_screens1.jpg",
+        "/home/macs/Code/torinosimulator/captures/review2/B_screens2.jpg",
+        "/home/macs/Code/torinosimulator/captures/review2/B_wreck_mission.jpg"
+      ]
+    }
+  },
+  "workflowProgress": [
+    {
+      "type": "workflow_phase",
+      "index": 1,
+      "title": "Build"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 2,
+      "title": "Review"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 1,
+      "label": "playable game",
+      "phaseIndex": 1,
+      "phaseTitle": "Build",
+      "agentId": "acf70fd69bee548c1",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798399875194,
+      "queuedAt": 1798399875187,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You own one part of TORINO / Sotto i portici, a realistic driving game set in the real centre of Torino, written in the Blood language with a custom Vulkan renderer. Repo: /home/macs/Code/torinosimulator. You are owner G. The bar is a top 2026 release: realistic, coherent, polished, never under 60 FPS at 2560x1440 on this Radeon RX 6750 XT.\n\nREAD FIRST: docs/ARCHITECTURE.md (sections that concern …",
+      "promptFramed": true,
+      "lastProgressAt": 1798406060403,
+      "tokens": 227499,
+      "toolCalls": 144,
+      "durationMs": 6185205,
+      "resultPreview": "{\"works\":[\"PUBLISHED: the full game (main, play, show, sim, scene, hear, town, profile, auto, way, fleet, trep, facts, script, perf) is in the shared tree. The last merged copy passes `blood check game`, builds with `blood build game.main --release -o build/torino`, and passes `blood test`: game 19/19, front 40/40, vehicle 43/43. IMPORTANT: from about 20:55 the GPU was reserved (build/gpu.hold, us…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 2,
+      "label": "light",
+      "phaseIndex": 1,
+      "phaseTitle": "Build",
+      "agentId": "a32168c652df7f6e6",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798399875195,
+      "queuedAt": 1798399875187,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You own one part of TORINO / Sotto i portici, a realistic driving game set in the real centre of Torino, written in the Blood language with a custom Vulkan renderer. Repo: /home/macs/Code/torinosimulator. You are owner R2. The bar is a top 2026 release: realistic, coherent, polished, never under 60 FPS at 2560x1440 on this Radeon RX 6750 XT.\n\nREAD FIRST: docs/ARCHITECTURE.md (sections that concern…",
+      "promptFramed": true,
+      "lastProgressAt": 1798408039951,
+      "tokens": 216699,
+      "toolCalls": 122,
+      "durationMs": 8163608,
+      "resultPreview": "{\"works\":[\"READ FIRST: one of my runs faulted the GPU at 22:44:43 (kernel: `[gfxhub] page fault ... Process torino`, `Faulty UTCL2 client ID: TCP (0x8)`, `RW: 0x0`; engine: `error 3: the GPU did not finish a frame in 10 s: device lost in frame 772`). There were three ring resets, and the guard put /home/macs/Code/torinosimulator/build/gpu.hold in place. I have run nothing on the GPU since and did …"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 3,
+      "label": "air, materials and effects",
+      "phaseIndex": 1,
+      "phaseTitle": "Build",
+      "agentId": "ae960be85421221c4",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798399875196,
+      "queuedAt": 1798399875187,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You own one part of TORINO / Sotto i portici, a realistic driving game set in the real centre of Torino, written in the Blood language with a custom Vulkan renderer. Repo: /home/macs/Code/torinosimulator. You are owner R3. The bar is a top 2026 release: realistic, coherent, polished, never under 60 FPS at 2560x1440 on this Radeon RX 6750 XT.\n\nREAD FIRST: docs/ARCHITECTURE.md (sections that concern…",
+      "promptFramed": true,
+      "lastProgressAt": 1798403775130,
+      "tokens": 222686,
+      "toolCalls": 118,
+      "durationMs": 3898786,
+      "resultPreview": "{\"works\":[\"STATE: two sets of work. (A) PUBLISHED with ws.py push (19 files under render/ and shaders/; `blood check` passed inside the push), and drawn on the GPU before publishing. (B) UNPUBLISHED, only in /home/macs/Code/torinosimulator/build/w2/R3/ws (12 files plus tests/golden/R3/scene.jsonl): see `unfinished`. GPU work stopped at about 20:55 because build/gpu.hold reserves the card while the…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 4,
+      "label": "city repair and detail",
+      "phaseIndex": 1,
+      "phaseTitle": "Build",
+      "agentId": "a712e96709a8fa6e8",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798399875196,
+      "queuedAt": 1798399875187,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You own one part of TORINO / Sotto i portici, a realistic driving game set in the real centre of Torino, written in the Blood language with a custom Vulkan renderer. Repo: /home/macs/Code/torinosimulator. You are owner W2. The bar is a top 2026 release: realistic, coherent, polished, never under 60 FPS at 2560x1440 on this Radeon RX 6750 XT.\n\nREAD FIRST: docs/ARCHITECTURE.md (sections that concern…",
+      "promptFramed": true,
+      "lastProgressAt": 1798404164090,
+      "tokens": 356094,
+      "toolCalls": 106,
+      "durationMs": 4287746,
+      "resultPreview": "{\"works\":[\"STATE: source pushed with tools/ws.py push W2. New torino.world, torino_osm.world, shell.bin, city.geo, textures.pak, work/city2d.bin and leaf_* texture blocks were put in /home/macs/Code/torinosimulator/data/cooked by rename (21:10-21:11); the five main files compared equal with cmp to my tested copies. The previous five files are kept as hard links in /home/macs/Code/torinosimulator/b…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 5,
+      "label": "traffic, police and missions",
+      "phaseIndex": 1,
+      "phaseTitle": "Build",
+      "agentId": "a2eedbc83ae67622b",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798399875197,
+      "queuedAt": 1798399875187,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You own one part of TORINO / Sotto i portici, a realistic driving game set in the real centre of Torino, written in the Blood language with a custom Vulkan renderer. Repo: /home/macs/Code/torinosimulator. You are owner T2. The bar is a top 2026 release: realistic, coherent, polished, never under 60 FPS at 2560x1440 on this Radeon RX 6750 XT.\n\nREAD FIRST: docs/ARCHITECTURE.md (sections that concern…",
+      "promptFramed": true,
+      "lastProgressAt": 1798411371516,
+      "tokens": 329748,
+      "toolCalls": 254,
+      "durationMs": 11495171,
+      "resultPreview": "{\"works\":[\"Everything below is published to the shared tree with ws.py push. 'blood check traffic rules tmrun game' says ok and 'blood build game.main --release -o build/torino' builds. The player will not see police, rivals and followers respond to traffic until owner G adds the glue in 'requests'; until then that behaviour is proven only in the harness.\",\"Tests: 'blood test traffic' passes 31 of…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 6,
+      "label": "made-to-order assets",
+      "phaseIndex": 1,
+      "phaseTitle": "Build",
+      "agentId": "a98ad4e7df66e0792",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798399875197,
+      "queuedAt": 1798399875188,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You own one part of TORINO / Sotto i portici, a realistic driving game set in the real centre of Torino, written in the Blood language with a custom Vulkan renderer. Repo: /home/macs/Code/torinosimulator. You are owner A2. The bar is a top 2026 release: realistic, coherent, polished, never under 60 FPS at 2560x1440 on this Radeon RX 6750 XT.\n\nREAD FIRST: docs/ARCHITECTURE.md (sections that concern…",
+      "promptFramed": true,
+      "lastProgressAt": 1798403315031,
+      "tokens": 194632,
+      "toolCalls": 191,
+      "durationMs": 3438680,
+      "resultPreview": "{\"works\":[\"Published to the shared tree (sources compared identical, cooked files cmp-identical): data/cooked/extras.geo (30 MB), extras.pak (340 MiB), extras_sound.pak (63 MiB), docs/extras.md, cook/asset/{extras,extras_show,extras_tests}.blood, small edits in cook/asset/{main,texbuild}.blood, tools/gen/*, tools/tex/gen.py, data/manifest/gen.tsv, tests/run/A2/*. Nothing in the game loads the thre…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 7,
+      "label": "review: look",
+      "phaseIndex": 2,
+      "phaseTitle": "Review",
+      "agentId": "aaa01cc2e65e37c14",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798411371538,
+      "queuedAt": 1798411371530,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are an independent reviewer of TORINO / Sotto i portici, a Blood and Vulkan driving game in /home/macs/Code/torinosimulator. You did not write it, and you may not change its source. Work in a private copy: python3 -I /home/macs/Code/torinosimulator/tools/ws.py new REV_X, then bash /home/macs/Code/torinosimulator/build/ws.sh REV_X bash -c '...', with X your letter. Never push. Run tools/shaders…",
+      "promptFramed": true,
+      "lastProgressAt": 1798411967915,
+      "tokens": 277497,
+      "toolCalls": 57,
+      "durationMs": 596376,
+      "resultPreview": "{\"findings\":[{\"severity\":\"blocker\",\"what\":\"The assigned capture set was NOT made: no ten views x four times of day, no twelve street positions in the real renderer, no driving bursts. The state published after 22:46 has no picture of the whole game.\",\"where\":\"/home/macs/Code/torinosimulator/build/gpu.hold\",\"evidence\":\"The hold was present from my first check (23:42) to my last (after 23:51). Its t…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 8,
+      "label": "review: play and speed",
+      "phaseIndex": 2,
+      "phaseTitle": "Review",
+      "agentId": "a2535a297f042915c",
+      "model": "claude-opus-5-6",
+      "state": "done",
+      "startedAt": 1798411371539,
+      "queuedAt": 1798411371530,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are an independent reviewer of TORINO / Sotto i portici, a Blood and Vulkan driving game in /home/macs/Code/torinosimulator. You did not write it, and you may not change its source. Work in a private copy: python3 -I /home/macs/Code/torinosimulator/tools/ws.py new REV_X, then bash /home/macs/Code/torinosimulator/build/ws.sh REV_X bash -c '...', with X your letter. Never push. Run tools/shaders…",
+      "promptFramed": true,
+      "lastProgressAt": 1798412768975,
+      "tokens": 112366,
+      "toolCalls": 71,
+      "durationMs": 1396078,
+      "resultPreview": "{\"findings\":[{\"severity\":\"blocker\",\"what\":\"The shared build still has an unexplained GPU page fault on record, so the 60 FPS gate, validation layers, missed presents and real windowed play could not be tested in this review.\",\"where\":\"/home/macs/Code/torinosimulator/build/gpu.hold\",\"evidence\":\"The file was written at 22:45:14, before my runs, and was still there at every check up to 00:05. It name…"
+    }
+  ],
+  "totalTokens": 1937221,
+  "totalToolCalls": 1063
+}

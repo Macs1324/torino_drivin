@@ -1,0 +1,71 @@
+// Motion blur after McGuire 2012 and Jimenez 2014: the largest motion of a tile decides how far each pixel looks.
+#include "../fx/fx.slang"
+//# pipe blur_tiles compute=blur_tiles
+//# pipe blur compute=blur
+
+static const uint TILE = 40;
+
+[shader("compute")] [numthreads(8, 8, 1)]
+void blur_tiles(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    uint2 n = (f.out_size + TILE - 1) / TILE;
+    if (any(id.xy >= n)) return;
+    float2 best = 0;
+    float most = -1;
+    for (uint y = 0; y < 14; y++) for (uint x = 0; x < 14; x++) {
+        float2 uv = (id.xy + (float2(x, y) + 0.5) / 14) * TILE / f.out_size;
+        float2 m = tex2d[IMG_MOTION][min(uint2(uv * f.size), f.size - 1)].rg * f.out_size;
+        float l = dot(m, m);
+        if (l > most) { most = l; best = m; }
+    }
+    rw_rg[FX_TILES][id.xy] = best;
+}
+
+// Motion of a pixel while the shutter is open, in output pixels, never more than 2 % of the picture's height.
+float2 open(FrameData* f, float2 m) {
+    m *= fx_of(f).shutter;
+    float l = length(m), most = f.out_size.y * 0.02;
+    return l > most ? m * most / l : m;
+}
+
+// a.x: the filtered picture.
+[shader("compute")] [numthreads(8, 8, 1)]
+void blur(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    if (any(id.xy >= f.out_size)) return;
+    Texture2D<float4> t = tex2d[pc.a.x];
+    int2 n = int2((f.out_size + TILE - 1) / TILE), k = int2(id.xy / TILE);
+    float2 wide = 0;
+    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
+        float2 m = tex2d[FX_TILES][clamp(k + int2(x, y), 0, n - 1)].rg;
+        if (dot(m, m) > dot(wide, wide)) wide = m;
+    }
+    wide = open(f, wide);
+    float3 c = t[id.xy].rgb;
+    float reach = length(wide);
+    // A smear of two pixels nobody sees, but its weights come from the small depth picture and would break up smooth edges.
+    float share = smoothstep(2, 6, reach);
+    if (share <= 0) { rw2d[FX_BLUR][id.xy] = float4(c, 1); return; }
+    float2 at = id.xy + 0.5, scale = float2(f.size) / f.out_size;
+    uint2 last = f.size - 1;
+    float d0 = f.near / max(tex2d[IMG_DEPTH][min(uint2(at * scale), last)].r, 1e-7);
+    float v0 = length(open(f, tex2d[IMG_MOTION][min(uint2(at * scale), last)].rg * f.out_size));
+    float weight = 1 / max(v0, 1) , j = ign(id.xy, f.frame) - 0.5;
+    float3 sum = c * weight;
+    // A short smear needs few looks.
+    uint N = uint(clamp(reach * 0.45 + 3, 4, 10));
+    for (uint i = 0; i < N; i++) {
+        float s = (i + 0.5 + j) / N - 0.5;
+        float2 p = at + wide * s;
+        if (any(p < 0) || any(p >= float2(f.out_size))) continue;
+        uint2 q = min(uint2(p * scale), last);
+        float d = f.near / max(tex2d[IMG_DEPTH][q].r, 1e-7), v = length(open(f, tex2d[IMG_MOTION][q].rg * f.out_size)), far = abs(s) * reach;
+        // Something in front smears over us; what is behind shows only where we ourselves move.
+        float front = saturate(1 - (d - d0) / (0.05 * d0)), back = saturate(1 - (d0 - d) / (0.05 * d0));
+        float w = front * saturate(1 - far / max(v, 0.5)) + back * saturate(1 - far / max(v0, 0.5)) + 2 * smoothstep(1.05, 0.95, far / max(v * 0.5, 0.5)) * smoothstep(1.05, 0.95, far / max(v0 * 0.5, 0.5));
+        w /= max(v, 1);
+        sum += t.SampleLevel(samplers[CLAMP], p / f.out_size, 0).rgb * w;
+        weight += w;
+    }
+    rw2d[FX_BLUR][id.xy] = float4(lerp(c, sum / weight, share), 1);
+}

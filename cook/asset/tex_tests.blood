@@ -1,0 +1,58 @@
+namespace cook.asset
+
+priv fn tiny() -> TexIndex {
+    let t = TexIndex {}
+    t.images.push(TexImage { name: "a.col", format: gpuabi.FMT_BC7_SRGB, width: 8, height: 8, mips: 4, bytes: 64 + 16 + 16 + 16, mean: [0.2, 0.3, 0.4] })
+    t.images.push(TexImage { name: "a.hgt", format: gpuabi.FMT_BC4, width: 8, height: 4, mips: 1, bytes: 16, mean: [1.0, 1.0, 1.0] })
+    t.sets.push(TexSet { name: "a", albedo: 1, height: 2 })
+    t.materials.push(gpuabi.GpuMaterial { albedo: 1, height: 2, tint: [0.1, 0.2, 0.3, 0.9], uv_scale: 0.5, model: 256 })
+    t.material_names.push("wall")
+    t.rects.push(TexRect { name: "a/x", image: 1, uv: [0.0, 0.25, 0.5, 1.0], metres: [0.52, 0.11] })
+    t.place()
+    t
+}
+
+test "a head comes back as it went in" {
+    let t = tiny()
+    let h = t.head()
+    assert head_bytes(h) == h.len()
+    assert t.data_base % 4096 == 0 && t.data_base >= h.len()
+    assert t.images[1].offset == 4096
+    let r = TexIndex.read(h, t.data_base + t.data_bytes)?
+    assert r.images.len() == 2 && r.images[0].name == "a.col" && r.images[0].bytes == 112 && r.images[0].mean[2] == 0.4
+    assert r.sets[0].height == 2 && r.sets[0].normal == 0
+    assert r.material("wall") == .Some(0) && r.materials[0].uv_scale == 0.5 && r.materials[0].tint[3] == 0.9
+    assert r.rects[0].name == "a/x" && r.rects[0].metres[1] == 0.11 && r.rects[0].uv[1] == 0.25
+}
+
+priv fn refused(h: [u8], size: u64) -> bool {
+    let t: Option<TexIndex> = try TexIndex.read(h, size)
+    t is .None
+}
+
+test "a damaged or short head is refused" {
+    let t = tiny()
+    let h = t.head()
+    assert refused(h, t.data_base + 10)
+    t.images[0].mips = 9
+    assert refused(t.head(), 1 << 20)
+    t = tiny()
+    t.sets[0].albedo = 3
+    assert refused(t.head(), 1 << 20)
+    h[300] = h[300] ^ 1
+    assert refused(h, 1 << 20)
+}
+
+test "level sizes round up to whole blocks" {
+    assert level_bytes(gpuabi.FMT_BC7, 1024, 512, 0) == 524288
+    assert level_bytes(gpuabi.FMT_BC7, 1024, 512, 10) == 16
+    assert level_bytes(gpuabi.FMT_BC4, 6, 6, 0) == 32
+}
+
+test "tables and colours" {
+    assert tsv("h\ti\na\tb\n", 2, "x")?[0][1] == "b"
+    assert (try tsv("h\na\tb\n", 1, "x")) is .Err(_)
+    let c = hex_colour("ff8000")?
+    assert c[0] == 1.0 && c[2] == 0.0 && c[1] > 0.215 && c[1] < 0.217
+    assert (try hex_colour("12345g")) is .Err(_)
+}

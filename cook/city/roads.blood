@@ -1,0 +1,933 @@
+/// The lane graph. Roads meet in clusters: the nodes inside one surveyed junction area, or a single node. Roads are
+/// joined into chains, chains are cut back to the edge of their clusters and get offset lanes, and every cluster
+/// gets curved links from the lanes that enter it to those that leave it.
+namespace cook.city
+
+/// Roads that continue each other. Points run forwards; a two-way chain also has lanes the other way.
+pub struct Chain {
+    pub pts: Vec<math.Vec2>
+    pub road: u32
+    pub two_way: bool
+    pub closed: bool
+    pub per_dir: u32
+    pub from: u32
+    pub to: u32
+}
+
+/// Lanes at one end of a chain, leftmost first.
+@derive(Copy)
+pub struct Arm { pub chain: u32, pub ins: u32, pub in_n: u32, pub outs: u32, pub out_n: u32, pub closed: bool }
+
+pub struct Graph {
+    pub chains: Vec<Chain> = []
+    /// Chain of each lane, or `NONE` for links.
+    pub chain_of: Vec<u32> = []
+    /// Arms by cluster.
+    pub arms: Vec<Vec<Arm>> = []
+    pub ring_of: Vec<u32> = []
+    /// Middle of each cluster.
+    pub middle: Vec<math.Vec2> = []
+    pub junction_of: Vec<u32> = []
+}
+
+const HIGH: f32 = 1000.0
+
+/// The driving surface at a point.
+pub fn road_y(w: world.World, p: math.Vec2) -> f32 {
+    let g = world.ground(w, p.x, p.y, HIGH)
+    if g.found { g.y } else { 0.0 }
+}
+
+pub fn drivable(w: world.World, p: math.Vec2) -> bool { world.ground(w, p.x, p.y, HIGH).flags & world.TRI_VEHICLE != 0 }
+
+pub fn node_key(p: math.Vec2) -> u64 {
+    (std.f32.round((p.x + 4096.0) * 64.0).to_u64() << 32) | std.f32.round((p.y + 4096.0) * 64.0).to_u64()
+}
+
+pub fn in_ring(pts: Vec<math.Vec2>, r: world.Ring, p: math.Vec2) -> bool {
+    let odd = false
+    for i in 0..r.count {
+        let a = pts[(r.first + i).to_u64()]
+        let b = pts[(r.first + (i + 1) % r.count).to_u64()]
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) { odd = !odd }
+    }
+    odd
+}
+
+pub fn line_length(p: Vec<math.Vec2>) -> f32 {
+    let s: f32 = 0.0
+    for i in 1..p.len() { s += p[i].distance(p[i - 1]) }
+    s
+}
+
+/// The part of a polyline between two distances.
+pub fn cut_line(p: Vec<math.Vec2>, from: f32, to: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let s: f32 = 0.0
+    for i in 1..p.len() {
+        let l = p[i].distance(p[i - 1])
+        if l < 1.0e-5 { continue }
+        if s + l > from && s < to {
+            if out.is_empty() { out.push(p[i - 1].lerp(p[i], std.f32.clamp((from - s) / l, 0.0, 1.0))) }
+            out.push(p[i - 1].lerp(p[i], std.f32.clamp((to - s) / l, 0.0, 1.0)))
+        }
+        s += l
+    }
+    out
+}
+
+/// Round the corners of a polyline with short curves.
+pub fn round_corners(p: Vec<math.Vec2>, reach: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [p[0]]
+    for i in 1..p.len() - 1 {
+        let a = p[i - 1].sub(p[i])
+        let b = p[i + 1].sub(p[i])
+        let la = a.length()
+        let lb = b.length()
+        if la < 1.0e-3 || lb < 1.0e-3 { continue }
+        let bend = a.dot(b) / (la * lb)
+        if bend < -0.9995 {
+            out.push(p[i])
+            continue
+        }
+        let c = std.f32.min(reach, std.f32.min(la, lb) * 0.45)
+        let q = p[i].add(a.scale(c / la))
+        let r = p[i].add(b.scale(c / lb))
+        for k in 0..5u32 {
+            let t = k.to_f32() / 4.0
+            out.push(q.lerp(p[i], t).lerp(p[i].lerp(r, t), t))
+        }
+    }
+    out.push(p[p.len() - 1])
+    out
+}
+
+/// The line `off` metres to the right.
+pub fn beside(p: Vec<math.Vec2>, off: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = Vec.with_capacity(p.len())
+    let n = p.len()
+    for i in 0..n {
+        let d = if i > 0 { p[i].sub(p[i - 1]).normalize_or_zero() } else { p[1].sub(p[0]).normalize_or_zero() }
+        let e = if i + 1 < n { p[i + 1].sub(p[i]).normalize_or_zero() } else { d }
+        let m = d.add(e).normalize_or_zero()
+        let k = off / std.f32.max(m.dot(d), 0.6)
+        out.push(math.Vec2 { x: p[i].x - m.y * k, y: p[i].y + m.x * k })
+    }
+    out
+}
+
+/// Points at most `step` apart, on the ground.
+/// Under a terrace or a bridge the road goes on below: of two surfaces the one that carries the line on is taken.
+pub fn drape(w: world.World, p: Vec<math.Vec2>, step: f32, lift: f32) -> Vec<math.Vec3> {
+    // Where the line starts under a roof, the other end says which level is meant.
+    let first = road_y(w, p[0])
+    let last = road_y(w, p[p.len() - 1])
+    if first > last + 3.0 + 0.2 * p[0].distance(p[p.len() - 1]) { first = follow(w, p[0], last) }
+    let out: Vec<math.Vec3> = [at3(p[0], first + lift)]
+    for i in 1..p.len() {
+        let l = p[i].distance(p[i - 1])
+        if l < 0.02 && i + 1 < p.len() { continue }
+        let n = std.num.max(std.f32.ceil(l / step).to_u32(), 1)
+        for k in 1..n + 1 {
+            let q = p[i - 1].lerp(p[i], k.to_f32() / n.to_f32())
+            out.push(at3(q, follow(w, q, out[out.len() - 1].y - lift) + lift))
+        }
+    }
+    out
+}
+
+/// Height of the road at `p` for a line that comes from height `y` close by.
+priv fn follow(w: world.World, p: math.Vec2, y: f32) -> f32 {
+    let top = road_y(w, p)
+    if top < y + 1.6 { return top }
+    let g = world.ground(w, p.x, p.y, y + 0.9)
+    if g.found && std.f32.abs(g.y - y) < std.f32.abs(top - y) && g.flags & world.TRI_WATER == 0 { g.y } else { top }
+}
+
+/// Takes the last roughness out of the open lanes: a street has no steps of its own, only the survey's.
+priv fn even_out(mut m: world.Map) {
+    for l in m.lanes {
+        if l.flags & world.LANE_CLOSED != 0 || l.count < 3 { continue }
+        let (a, n) = (l.first.to_u64(), l.count.to_u64())
+        let was: Vec<f32> = [m.lane_points[a + k].y for k in 0..n]
+        for _ in 0..24 {
+            let rough = false
+            for k in 1..n {
+                let run = m.lane_points[a + k].w - m.lane_points[a + k - 1].w
+                let rise = m.lane_points[a + k].y - m.lane_points[a + k - 1].y
+                let most = 0.10 + 0.15 * run
+                if std.f32.abs(rise) <= most { continue }
+                rough = true
+                // Both sides give way by a quarter of a metre at most, and joints to other lanes not at all.
+                let d = (std.f32.abs(rise) - most) * 0.5 * (if rise > 0.0 { 1.0 } else { -1.0 })
+                if k > 1 { m.lane_points[a + k - 1].y = std.f32.clamp(m.lane_points[a + k - 1].y + d, was[k - 1] - 0.25, was[k - 1] + 0.25) }
+                if k + 1 < n { m.lane_points[a + k].y = std.f32.clamp(m.lane_points[a + k].y - d, was[k] - 0.25, was[k] + 0.25) }
+            }
+            if !rough { break }
+        }
+    }
+}
+
+/// A lane steeper than any street of the centre is a flight of steps or a garden path in the survey.
+priv fn too_steep(m: world.Map, l: world.Lane) -> bool {
+    let n: u32 = 0
+    for k in l.first + 1..l.first + l.count {
+        let (q, p) = (m.lane_points[(k - 1).to_u64()], m.lane_points[k.to_u64()])
+        if std.f32.abs(p.y - q.y) > 0.16 + 0.17 * (p.w - q.w) { n += 1 }
+    }
+    n > 3
+}
+
+/// Two streets drawn side by side may lay lanes into each other. Both move apart until 2.8 m lie between their middles.
+priv fn part_lanes(w: world.World, g: Graph, mut m: world.Map) {
+    let n = m.lanes.len()
+    for _ in 0..3 {
+        let push: Vec<f32> = Vec.filled(n, 0.0)
+        for i in 0..n { for j in 0..n {
+            let (a, b) = (m.lanes[i], m.lanes[j])
+            if g.chain_of[i] == g.chain_of[j] || (a.flags | b.flags) & world.LANE_CLOSED != 0 { continue }
+            let o = m.lane_points[b.first.to_u64()]
+            let q = m.lane_points[a.first.to_u64()]
+            if std.f32.hypot(o.x - q.x, o.z - q.z) > a.len + b.len + 4.0 { continue }
+            let (side, hits, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
+            for k in a.first..a.first + a.count - 1 {
+                let (p, e) = (m.lane_points[k.to_u64()], m.lane_points[(k + 1).to_u64()])
+                let d = math.Vec2 { x: e.x - p.x, y: e.z - p.z }.normalize_or_zero()
+                let c = math.Vec2 { x: (p.x + e.x) * 0.5, y: (p.z + e.z) * 0.5 }
+                all += 1.0
+                for h in b.first..b.first + b.count - 1 {
+                    let (r, s) = (m.lane_points[h.to_u64()], m.lane_points[(h + 1).to_u64()])
+                    let (r2, s2) = (math.Vec2 { x: r.x, y: r.z }, math.Vec2 { x: s.x, y: s.z })
+                    if std.f32.abs(r.y - p.y) > 2.0 || std.f32.abs(s2.sub(r2).normalize_or_zero().dot(d)) < 0.96 { continue }
+                    let t = s2.sub(r2)
+                    let u = c.sub(r2).dot(t) / std.f32.max(t.length_sq(), 1.0e-6)
+                    if u < 0.0 || u > 1.0 { continue }
+                    let v = r2.add(t.scale(u)).sub(c)
+                    let x = d.x * v.y - d.y * v.x
+                    if std.f32.abs(x) < 2.7 { side += x; hits += 1.0; break }
+                }
+            }
+            if hits < 2.0 || hits < all * 0.4 { continue }
+            let x = side / hits
+            let more = std.f32.min((2.8 - std.f32.abs(x)) * 0.5, 0.7) * (if x > 0.0 { -1.0 } else { 1.0 })
+            if std.f32.abs(more) > std.f32.abs(push[i]) { push[i] = more }
+        } }
+        let moved = false
+        for i in 0..n {
+            if std.f32.abs(push[i]) < 0.05 { continue }
+            let l = m.lanes[i]
+            let old: Vec<math.Vec2> = [math.Vec2 { x: m.lane_points[k.to_u64()].x, y: m.lane_points[k.to_u64()].z } for k in l.first..l.first + l.count]
+            let q = beside(old, push[i])
+            let fine = clear_path(w, q)
+            for p in q { if !drivable(w, p) { fine = false } }
+            if !fine { continue }
+            moved = true
+            let s: f32 = 0.0
+            for k in 0..l.count {
+                let (a, was) = (q[k.to_u64()], m.lane_points[(l.first + k).to_u64()])
+                if k > 0 { let b = m.lane_points[(l.first + k - 1).to_u64()]; s += a.distance(math.Vec2 { x: b.x, y: b.z }) }
+                m.lane_points[(l.first + k).to_u64()] = math.Vec4 { x: a.x, y: follow(w, a, was.y), z: a.y, w: s }
+            }
+            m.lanes[i].len = s
+        }
+        if !moved { break }
+    }
+}
+
+/// Points at most 6 m apart, as `drape` lays them.
+priv fn drape_flat(p: Vec<math.Vec2>) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [p[0]]
+    for i in 1..p.len() {
+        let n = std.num.max(std.f32.ceil(p[i].distance(p[i - 1]) / 6.0).to_u32(), 1)
+        for k in 1..n + 1 { out.push(p[i - 1].lerp(p[i], k.to_f32() / n.to_f32())) }
+    }
+    out
+}
+
+pub fn sort_floats(mut v: Vec<f32>) { v.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } } }
+
+/// Free width to the left and right of a line: the median of what lies between it and the kerbs.
+pub fn strip(w: world.World, p: Vec<math.Vec2>) -> (f32, f32) {
+    let l: Vec<f32> = []
+    let r: Vec<f32> = []
+    let len = line_length(p)
+    let n = std.num.max((len / 8.0).to_u32(), 1)
+    for k in 0..n {
+        let s = (k.to_f32() + 0.5) * len / n.to_f32()
+        let q = cut_line(p, std.f32.max(s - 0.5, 0.0), s + 0.5)
+        if q.len() < 2 { continue }
+        let d = q[q.len() - 1].sub(q[0]).normalize_or_zero()
+        let m = q[0].lerp(q[q.len() - 1], 0.5)
+        if !drivable(w, m) { continue }
+        for side in 0..2u32 {
+            let g: f32 = if side == 0 { -1.0 } else { 1.0 }
+            let x: f32 = 0.5
+            while x < 10.0 && drivable(w, math.Vec2 { x: m.x - d.y * x * g, y: m.y + d.x * x * g }) { x += 0.5 }
+            if side == 0 { l.push(x - 0.25) } else { r.push(x - 0.25) }
+        }
+    }
+    if l.is_empty() { return (0.0, 0.0) }
+    sort_floats(mut l)
+    sort_floats(mut r)
+    (l[l.len() / 2], r[r.len() / 2])
+}
+
+priv struct Nodes { index: Map<u64, u32>, at: Vec<math.Vec2>, roads: Vec<Vec<u32>>, ends: Vec<(u32, u32)>, cluster: Vec<u32> }
+
+pub fn top(mut up: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while up[k.to_u64()] != k {
+        up[k.to_u64()] = up[up[k.to_u64()].to_u64()]
+        k = up[k.to_u64()]
+    }
+    k
+}
+
+pub fn usable(r: Road) -> bool { r.kind & 128 == 0 }
+
+pub fn road_line(raw: Raw, i: u32) -> Vec<math.Vec2> {
+    let r = raw.roads[i.to_u64()]
+    [raw.road_points[(r.first + k).to_u64()] for k in 0..r.count]
+}
+
+/// Number the road ends and say which cluster each belongs to.
+pub fn nodes_of(raw: Raw, mut g: Graph) -> Nodes {
+    let n = Nodes { index: Map.new(), at: [], roads: [], ends: [], cluster: [] }
+    for i in 0..raw.roads.len() {
+        let r = raw.roads[i]
+        let e: [u32; 2] = [0; 2]
+        for k in 0..2u64 {
+            let p = raw.road_points[(if k == 0 { r.first } else { r.first + r.count - 1 }).to_u64()]
+            if n.index.lookup(node_key(p)) is .Some(v) { e[k] = v } else {
+                e[k] = n.at.len().to_u32()
+                n.index.insert(node_key(p), e[k])
+                n.at.push(p)
+                n.roads.push([])
+            }
+            if usable(r) { n.roads[e[k].to_u64()].push(i.to_u32()) }
+        }
+        n.ends.push((e[0], e[1]))
+    }
+    let rings = raw.junction_rings.len().to_u32()
+    // Roundabouts and large squares keep their inner roads, or links would run straight over the island.
+    let round: Vec<bool> = [j.y > 20.0 for j in raw.junctions]
+    let inside_: Vec<u32> = Vec.filled(n.at.len(), world.NONE)
+    for i in 0..n.at.len() {
+        for r in 0..rings {
+            let j = raw.junctions[r.to_u64()]
+            if std.f32.hypot(j.x - n.at[i].x, j.z - n.at[i].y) < j.y * 3.0 + 5.0 && in_ring(raw.junction_points, raw.junction_rings[r.to_u64()], n.at[i]) {
+                inside_[i] = r
+                break
+            }
+        }
+        for q in n.roads[i] { if inside_[i] != world.NONE && raw.roads[q.to_u64()].kind == 2 { round[inside_[i].to_u64()] = true } }
+    }
+    // Union of nodes: those in one junction area, and those a few metres apart.
+    let up: Vec<u32> = [i.to_u32() for i in 0..n.at.len()]
+    let lead: Vec<u32> = Vec.filled(rings.to_u64(), world.NONE)
+    for i in 0..n.at.len() {
+        let r = inside_[i]
+        if r == world.NONE || round[r.to_u64()] { continue }
+        if lead[r.to_u64()] == world.NONE { lead[r.to_u64()] = i.to_u32() } else { up[top(mut up, i.to_u32()).to_u64()] = top(mut up, lead[r.to_u64()]) }
+    }
+    for i in 0..raw.roads.len() {
+        if !usable(raw.roads[i]) { continue }
+        if line_length(road_line(raw, i.to_u32())) < (if raw.roads[i].kind == 2 { 4.0 } else { 9.0 }) {
+            let a = top(mut up, n.ends[i].0)
+            let b = top(mut up, n.ends[i].1)
+            up[a.to_u64()] = b
+        }
+    }
+    // A road that begins in the middle of nowhere beside a junction belongs to it.
+    for i in 0..n.at.len() {
+        if n.roads[i].len() != 1 || near_edge(n.at[i]) { continue }
+        let best: f32 = 13.0
+        let pick = world.NONE
+        for j in 0..n.at.len() {
+            if j == i || n.roads[j].len() < 2 || n.ends[n.roads[i][0].to_u64()].0 == j || n.ends[n.roads[i][0].to_u64()].1 == j { continue }
+            if n.at[i].distance(n.at[j]) < best {
+                best = n.at[i].distance(n.at[j])
+                pick = j.to_u32()
+            }
+        }
+        if pick != world.NONE { up[top(mut up, i.to_u32()).to_u64()] = top(mut up, pick) }
+    }
+    let number: Vec<u32> = Vec.filled(n.at.len(), world.NONE)
+    let count: Vec<f32> = []
+    for i in 0..n.at.len() {
+        let t = top(mut up, i.to_u32()).to_u64()
+        if number[t] == world.NONE {
+            number[t] = g.arms.len().to_u32()
+            g.arms.push([])
+            g.ring_of.push(world.NONE)
+            g.middle.push(math.Vec2 {})
+            count.push(0.0)
+        }
+        let c = number[t].to_u64()
+        n.cluster.push(number[t])
+        g.middle[c] = g.middle[c].add(n.at[i])
+        count[c] += 1.0
+        if inside_[i] != world.NONE && !round[inside_[i].to_u64()] { g.ring_of[c] = inside_[i] }
+    }
+    for c in 0..count.len() { g.middle[c] = g.middle[c].scale(1.0 / count[c]) }
+    n
+}
+
+/// The road that simply continues `road` beyond `node`, or `NONE`.
+pub fn onward(raw: Raw, n: Nodes, g: Graph, road: u32, node: u32) -> u32 {
+    let c = n.cluster[node.to_u64()]
+    if n.roads[node.to_u64()].len() != 2 || g.ring_of[c.to_u64()] != world.NONE { return world.NONE }
+    let other = if n.roads[node.to_u64()][0] == road { n.roads[node.to_u64()][1] } else { n.roads[node.to_u64()][0] }
+    let a = raw.roads[road.to_u64()]
+    let b = raw.roads[other.to_u64()]
+    if other == road || a.name != b.name || a.lanes != b.lanes || a.dir != b.dir || a.access != b.access || a.kind != b.kind { return world.NONE }
+    if a.dir == 1 && (n.ends[road.to_u64()].1 == node) != (n.ends[other.to_u64()].0 == node) { return world.NONE }
+    if n.cluster[n.ends[other.to_u64()].0.to_u64()] == n.cluster[n.ends[other.to_u64()].1.to_u64()] { return world.NONE }
+    other
+}
+
+pub fn chains_of(raw: Raw, n: Nodes, mut g: Graph) {
+    let done: Vec<bool> = Vec.filled(raw.roads.len(), false)
+    for i in 0..raw.roads.len() {
+        let r = raw.roads[i]
+        if done[i] || !usable(r) { continue }
+        let ends = n.ends[i]
+        if n.cluster[ends.0.to_u64()] == n.cluster[ends.1.to_u64()] && line_length(road_line(raw, i.to_u32())) < 60.0 { continue }
+        // Back to where the chain starts, then forward.
+        let road = i.to_u32()
+        let node = ends.0
+        let steps: u32 = 0
+        while steps < 1000 {
+            let b = onward(raw, n, g, road, node)
+            if b == world.NONE || b == i { break }
+            road = b
+            node = if n.ends[b.to_u64()].0 == node { n.ends[b.to_u64()].1 } else { n.ends[b.to_u64()].0 }
+            steps += 1
+        }
+        let from = node
+        let pts: Vec<math.Vec2> = []
+        while road != world.NONE && !done[road.to_u64()] {
+            done[road.to_u64()] = true
+            let line = road_line(raw, road)
+            let ahead = n.ends[road.to_u64()].0 == node
+            if !ahead { line.reverse() }
+            for p in line { if pts.is_empty() || pts[pts.len() - 1].distance(p) > 0.01 { pts.push(p) } }
+            node = if ahead { n.ends[road.to_u64()].1 } else { n.ends[road.to_u64()].0 }
+            road = onward(raw, n, g, road, node)
+        }
+        if pts.len() < 2 { continue }
+        let closed = r.dir == 0 || r.access == 2 || r.access == 4 || r.kind == 5
+        let two_way = r.dir != 1
+        g.chains.push(Chain {
+            pts, road: i.to_u32(), two_way, closed, per_dir: if closed { 1 } else if two_way { std.num.max(r.lanes.to_u32() / 2, 1) } else { std.num.max(r.lanes.to_u32(), 1) }
+            from: n.cluster[from.to_u64()], to: n.cluster[node.to_u64()]
+        })
+    }
+}
+
+/// How far a chain must be cut back at its start to clear the cluster there.
+pub fn setback(raw: Raw, g: Graph, p: Vec<math.Vec2>, cluster: u32, arms: u32) -> f32 {
+    let len = line_length(p)
+    if arms <= 1 { return 0.0 }
+    let least: f32 = if arms == 2 { 2.0 } else { 5.0 }
+    let r = g.ring_of[cluster.to_u64()]
+    if r != world.NONE {
+        let ring = raw.junction_rings[r.to_u64()]
+        let s: f32 = 0.0
+        let at = s
+        while s < std.f32.min(len * 0.4, 40.0) {
+            let q = cut_line(p, s, s + 0.5)
+            if q.len() > 0 && in_ring(raw.junction_points, ring, q[0]) { at = s + 1.5 }
+            s += 0.5
+        }
+        least = std.f32.max(at, 3.0)
+    }
+    std.f32.min(least, len * 0.3)
+}
+
+const EDGE_X0: f32 = -1594.0
+const EDGE_X1: f32 = 1444.0
+const EDGE_Z0: f32 = -694.0
+const EDGE_Z1: f32 = 1794.0
+
+pub fn near_edge(p: math.Vec2) -> bool { p.x < EDGE_X0 + 2.0 || p.x > EDGE_X1 - 2.0 || p.y < EDGE_Z0 + 2.0 || p.y > EDGE_Z1 - 2.0 }
+
+/// The parts of a line inside the map.
+pub fn clip_line(p: Vec<math.Vec2>) -> Vec<Vec<math.Vec2>> {
+    let out: Vec<Vec<math.Vec2>> = []
+    let part: Vec<math.Vec2> = []
+    for i in 1..p.len() {
+        let a = p[i - 1]
+        let d = p[i].sub(a)
+        let lo: f32 = 0.0
+        let hi: f32 = 1.0
+        for s in [(a.x, d.x, EDGE_X0, EDGE_X1), (a.y, d.y, EDGE_Z0, EDGE_Z1)] {
+            if std.f32.abs(s.1) < 1.0e-6 {
+                if s.0 < s.2 || s.0 > s.3 { hi = -1.0 }
+                continue
+            }
+            let t0 = (s.2 - s.0) / s.1
+            let t1 = (s.3 - s.0) / s.1
+            lo = std.f32.max(lo, std.f32.min(t0, t1))
+            hi = std.f32.min(hi, std.f32.max(t0, t1))
+        }
+        if lo >= hi { continue }
+        if part.is_empty() { part.push(if lo == 0.0 { a } else { a.add(d.scale(lo)) }) }
+        part.push(if hi == 1.0 { p[i] } else { a.add(d.scale(hi)) })
+        if hi < 1.0 {
+            out.push(std.mem.take(mut part))
+        }
+    }
+    if part.len() > 1 { out.push(part.clone()) }
+    out
+}
+
+/// Cut roads and tram ways at the edge of the map.
+pub fn clip_ways(mut raw: Raw) {
+    let roads: Vec<Road> = []
+    let points: Vec<math.Vec2> = []
+    for i in 0..raw.roads.len() { for part in clip_line(road_line(raw, i.to_u32())) {
+        roads.push(Road { first: points.len().to_u32(), count: part.len().to_u32(), ..raw.roads[i] })
+        for q in part { points.push(q) }
+    } }
+    raw.roads = move roads
+    raw.road_points = move points
+    let ways: Vec<Way> = []
+    let track: Vec<math.Vec2> = []
+    for v in raw.ways { for part in clip_line([raw.way_points[(v.first + k).to_u64()] for k in 0..v.count]) {
+        ways.push(Way { first: track.len().to_u32(), count: part.len().to_u32(), ..v })
+        for q in part { track.push(q) }
+    } }
+    raw.ways = move ways
+    raw.way_points = move track
+}
+
+/// Build the whole graph into `m`, reading the ground from `w`.
+pub fn build_roads(raw: Raw, w: world.World, mut m: world.Map) -> Graph {
+    let g = Graph {}
+    let n = nodes_of(raw, mut g)
+    chains_of(raw, n, mut g)
+    let degree: Vec<u32> = Vec.filled(g.arms.len(), 0)
+    for c in g.chains {
+        degree[c.from.to_u64()] += 1
+        degree[c.to.to_u64()] += 1
+    }
+    for i in 0..g.chains.len() { lanes_of_chain(raw, w, degree, i, mut g, mut m) }
+    part_lanes(w, g, mut m)
+    let lanes = m.lanes.len()
+    let next: Vec<Vec<u32>> = [[] for _ in 0..lanes]
+    g.junction_of = Vec.filled(g.arms.len(), world.NONE)
+    for c in 0..g.arms.len() {
+        if g.arms[c].is_empty() { continue }
+        if g.arms[c].len() >= 3 { g.junction_of[c] = add_junction(raw, w, g, c, mut m) }
+        link_cluster(w, c, mut g, mut m, mut next)
+    }
+    join_gaps(w, mut g, mut m, mut next, false)
+    join_gaps(w, mut g, mut m, mut next, true)
+    for i in 0..next.len() {
+        m.lanes[i].next = m.nexts.len().to_u32()
+        m.lanes[i].nexts = next[i].len().to_u32()
+        for k in next[i] { m.nexts.push(k) }
+    }
+    // What still runs through a wall is no road.
+    for i in 0..m.lanes.len() {
+        let l = m.lanes[i]
+        if l.flags & world.LANE_CLOSED == 0 && !clear_path(w, [math.Vec2 { x: m.lane_points[k.to_u64()].x, y: m.lane_points[k.to_u64()].z } for k in l.first..l.first + l.count]) || l.flags & world.LANE_CLOSED == 0 && too_steep(m, l) { m.lanes[i].flags = l.flags | world.LANE_CLOSED }
+    }
+    close_loose(mut m)
+    even_out(mut m)
+    mark_main(mut m)
+    g
+}
+
+pub fn add_junction(raw: Raw, w: world.World, g: Graph, c: u64, mut m: world.Map) -> u32 {
+    let p = g.middle[c]
+    let first = m.junction_points.len().to_u32()
+    let radius: f32 = 6.0
+    if g.ring_of[c] != world.NONE {
+        let r = raw.junction_rings[g.ring_of[c].to_u64()]
+        p = math.Vec2 { x: raw.junctions[g.ring_of[c].to_u64()].x, y: raw.junctions[g.ring_of[c].to_u64()].z }
+        for k in r.first..r.first + r.count {
+            m.junction_points.push(raw.junction_points[k.to_u64()])
+            radius = std.f32.max(radius, p.distance(raw.junction_points[k.to_u64()]))
+        }
+    } else { for k in 0..8u32 {
+        let a = k.to_f32() * std.f32.PI / 4.0
+        m.junction_points.push(math.Vec2 { x: p.x + 6.0 * std.f32.cos(a), y: p.y + 6.0 * std.f32.sin(a) })
+    } }
+    m.junctions.push(world.Junction { pos: at3(p, road_y(w, p)), radius, ring: first, count: m.junction_points.len().to_u32() - first })
+    m.junctions.len().to_u32() - 1
+}
+
+pub fn lanes_of_chain(raw: Raw, w: world.World, degree: Vec<u32>, i: u64, mut g: Graph, mut m: world.Map) {
+    let c = g.chains[i].clone()
+    let r = raw.roads[c.road.to_u64()]
+    let a = setback(raw, g, c.pts, c.from, degree[c.from.to_u64()])
+    let back = c.pts.clone()
+    back.reverse()
+    let b = setback(raw, g, back, c.to, degree[c.to.to_u64()])
+    let line = round_corners(cut_line(c.pts, a, line_length(c.pts) - b), 6.0)
+    let free = strip(w, line)
+    let wide = free.0 + free.1
+    // A lane is 2.75 m wide at least; a street without room for all that the register counts has fewer, and parked cars.
+    let n = c.per_dir
+    while n > 1 && wide > 0.0 && wide / (if c.two_way { n * 2 } else { n }).to_f32() < 2.7 { n -= 1 }
+    let all = if c.two_way { n * 2 } else { n }
+    let width = if wide > 0.0 { std.f32.clamp(wide / all.to_f32(), 2.75, 3.25) } else { 3.0 }
+    // The survey line is the middle of the carriageway, give or take a parking row.
+    let shift = if wide > 0.0 && wide < 13.0 { std.f32.clamp((free.1 - free.0) * 0.5, -1.5, 1.5) } else { 0.0 }
+    let flags: u16 = 0
+    if r.access == 1 { flags = flags | world.LANE_ZTL }
+    if c.closed { flags = flags | world.LANE_CLOSED }
+    if r.kind == 1 { flags = flags | world.LANE_SIDE }
+    if r.kind == 2 { flags = flags | world.LANE_ROUNDABOUT }
+    if (degree[c.from.to_u64()] == 1 && near_edge(c.pts[0])) || (degree[c.to.to_u64()] == 1 && near_edge(c.pts[c.pts.len() - 1])) { flags = flags | world.LANE_EDGE }
+    let speed: f32 = if c.closed { 2.8 } else if r.kind == 1 || r.class >= 2 { 8.3 } else if r.kind == 2 { 7.0 } else { 13.9 }
+    let firsts: [u32; 2] = [0; 2]
+    for way in 0..(if c.two_way { 2u32 } else { 1u32 }) {
+        firsts[way.to_u64()] = m.lanes.len().to_u32()
+        for k in 0..n {
+            let off = if c.two_way { (k.to_f32() + 0.5) * width } else { (k.to_f32() - (n - 1).to_f32() * 0.5) * width }
+            let base = line.clone()
+            if way == 1 { base.reverse() }
+            let pts = beside(base, off + (if way == 0 { shift } else { -shift }))
+            // A gate post or a corner on the line: pass beside it if there is room.
+            if !c.closed && !clear_path(w, drape_flat(pts)) {
+                for more in [0.4f32, -0.4, 0.8, -0.8, 1.3, -1.3, 1.8, -1.8, 2.4, -2.4] {
+                    // Never into the lane that comes towards it.
+                    if c.two_way && more < -0.5 { continue }
+                    let q = beside(pts, more)
+                    if clear_path(w, drape_flat(q)) {
+                        pts = q
+                        break
+                    }
+                }
+            }
+            let id = m.lanes.len().to_u32()
+            let _ = m.add_lane(world.Lane {
+                width, speed, name: r.name, flags, class: if c.closed { 3 } else { std.num.min(r.class, 2) }
+                left: if k > 0 { id - 1 } else { world.NONE }, right: if k + 1 < n { id + 1 } else { world.NONE }
+            }, drape(w, pts, 6.0, 0.0))
+            g.chain_of.push(i.to_u32())
+        }
+    }
+    let f = Arm { chain: i.to_u32(), ins: firsts[1], in_n: if c.two_way { n } else { 0 }, outs: firsts[0], out_n: n, closed: c.closed }
+    g.arms[c.from.to_u64()].push(f)
+    g.arms[c.to.to_u64()].push(Arm { chain: i.to_u32(), ins: firsts[0], in_n: n, outs: firsts[1], out_n: if c.two_way { n } else { 0 }, closed: c.closed })
+}
+
+pub fn lane_start(m: world.Map, l: u32) -> (math.Vec2, math.Vec2) {
+    let k = m.lanes[l.to_u64()].first.to_u64()
+    let a = m.lane_points[k]
+    let b = m.lane_points[k + 1]
+    (math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero())
+}
+
+pub fn lane_end(m: world.Map, l: u32) -> (math.Vec2, math.Vec2) {
+    let k = (m.lanes[l.to_u64()].first + m.lanes[l.to_u64()].count - 1).to_u64()
+    let a = m.lane_points[k - 1]
+    let b = m.lane_points[k]
+    (math.Vec2 { x: b.x, y: b.z }, math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero())
+}
+
+/// Signed angle from `a` to `b`, positive to the right.
+pub fn turn_angle(a: math.Vec2, b: math.Vec2) -> f32 { std.f32.atan2(a.x * b.y - a.y * b.x, a.dot(b)) }
+
+const STRAIGHT: f32 = 0.61
+const BACK: f32 = 2.7
+
+/// Which lane pairs an arm of `n` lanes offers to an exit of `k` lanes. Left turns leave from the left lanes, right
+/// turns from the right ones, and lanes are never crossed inside the junction.
+priv fn pair_lanes(n: u32, k: u32, turn: u8, has_left: bool, has_straight: bool) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    if turn == 1 {
+        let c = std.num.min(k, if has_straight { 1 } else { std.num.max(n / 2, 1) })
+        for i in 0..std.num.min(c, n) { out.push((i, i)) }
+    } else if turn == 2 {
+        let c = std.num.min(k, if has_straight { 1 } else { std.num.max((n + 1) / 2, 1) })
+        for i in 0..std.num.min(c, n) { out.push((n - 1 - i, k - 1 - i)) }
+    } else {
+        let c = std.num.min(n, k)
+        let from = if has_left { n - c } else { 0 }
+        for i in 0..c { out.push((from + i, i)) }
+    }
+    out
+}
+
+pub fn link_cluster(w: world.World, c: u64, mut g: Graph, mut m: world.Map, mut next: Vec<Vec<u32>>) {
+    let arms = g.arms[c].clone()
+    let made: Vec<(u32, u32, u8)> = []
+    for a in arms {
+        if a.in_n == 0 { continue }
+        let dir = lane_end(m, a.ins).1
+        let has_left = false
+        let has_straight = false
+        let has_right = false
+        for b in arms {
+            if b.out_n == 0 || b.chain == a.chain || b.closed { continue }
+            let t = turn_angle(dir, lane_start(m, b.outs).1)
+            if std.f32.abs(t) < STRAIGHT { has_straight = true } else if t < 0.0 { if t > -BACK { has_left = true } } else if t < BACK { has_right = true }
+        }
+        let served: Vec<bool> = Vec.filled(a.in_n.to_u64(), false)
+        let best = world.NONE
+        let best_n: u32 = 1
+        let best_t: f32 = 10.0
+        for b in arms {
+            if b.out_n == 0 || b.chain == a.chain { continue }
+            let t = turn_angle(dir, lane_start(m, b.outs).1)
+            let turn: u8 = if std.f32.abs(t) < STRAIGHT { 0 } else if std.f32.abs(t) > BACK { 3 } else if t < 0.0 { 1 } else { 2 }
+            // The far carriageway of an avenue is no ordinary way on; U-turns are for dead ends.
+            if turn == 3 && arms.len() > 2 && (has_left || has_right || has_straight) { continue }
+            if !b.closed && std.f32.abs(t) < best_t {
+                best_t = std.f32.abs(t)
+                best = b.outs
+                best_n = b.out_n
+            }
+            for p in pair_lanes(a.in_n, b.out_n, if turn == 3 { 1 } else { turn }, has_left, has_straight) {
+                made.push((a.ins + p.0, b.outs + p.1, turn))
+                if !b.closed { served[p.0.to_u64()] = true }
+            }
+        }
+        if best != world.NONE {
+            for i in 0..a.in_n { if !served[i.to_u64()] { made.push((a.ins + i, best + std.num.min(i, best_n - 1), 0)) } }
+        } else if a.out_n > 0 && !(near_edge(g.middle[c]) && arms.len() == 1) { made.push((a.ins, a.outs, 3)) }
+    }
+    // Every lane that leaves needs a way in.
+    for b in arms {
+        for j in 0..b.out_n {
+            let has = false
+            let near: Option<(u32, u32, u8)> = .None
+            for q in made {
+                if q.1 == b.outs + j { has = true }
+                if q.1 >= b.outs && q.1 < b.outs + b.out_n { if near is .Some(o) {
+                    if gap(q.1, b.outs + j) < gap(o.1, b.outs + j) { near = .Some(q) }
+                } else { near = .Some(q) } }
+            }
+            if !has { if near is .Some(o) { made.push((o.0, b.outs + j, o.2)) } }
+        }
+    }
+    let junction = g.junction_of[c]
+    for q in made {
+        let a = lane_end(m, q.0)
+        let b = lane_start(m, q.1)
+        let la = m.lanes[q.0.to_u64()]
+        let lb = m.lanes[q.1.to_u64()]
+        let t = turn_angle(a.1, b.1)
+        let turn: u8 = if q.2 == 3 { 3 } else if std.f32.abs(t) < STRAIGHT { 0 } else if t < 0.0 { 1 } else { 2 }
+        let pts = clear_curve(w, a, b, turn)
+        let flags = ((la.flags | lb.flags) & (world.LANE_CLOSED | world.LANE_ZTL | world.LANE_ROUNDABOUT)) | world.LANE_LINK
+        let speed = std.f32.min(std.f32.min(la.speed, lb.speed), std.f32.max(bend_speed(pts), 2.5))
+        let id = m.add_lane(world.Lane { width: std.f32.min(la.width, lb.width), speed, junction, name: lb.name, flags, turn, class: std.num.max(la.class, lb.class) }, drape(w, pts, 3.0, 0.0))
+        g.chain_of.push(world.NONE)
+        next.push([q.1])
+        next[q.0.to_u64()].push(id)
+        m.lanes[q.0.to_u64()].junction = junction
+    }
+}
+
+/// Open lanes that end or begin inside the map a few metres from the street that carries them on: the survey draws the
+/// two pieces with a gap. A link closes it where the way is clear and paved.
+/// `bold` also takes sharp bends, for the few that nothing better serves.
+priv fn join_gaps(w: world.World, mut g: Graph, mut m: world.Map, mut next: Vec<Vec<u32>>, bold: bool) {
+    let n = m.lanes.len()
+    let fed: Vec<bool> = Vec.filled(n, false)
+    let leads: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n {
+        if shut(m.lanes[i]) { continue }
+        for k in next[i] { if !shut(m.lanes[k.to_u64()]) {
+            fed[k.to_u64()] = true
+            leads[i] = true
+        } }
+    }
+    let made: Vec<(u32, u32)> = []
+    for i in 0..n {
+        let l = m.lanes[i]
+        if shut(l) || l.flags & world.LANE_LINK != 0 { continue }
+        let e = lane_end(m, i.to_u32())
+        let s = lane_start(m, i.to_u32())
+        for way in 0..2u32 {
+            if way == 0 && (leads[i] || near_edge(e.0)) || way == 1 && (fed[i] || near_edge(s.0)) { continue }
+            let best: f32 = 48.0
+            let pick = world.NONE
+            for k in 0..n {
+                let o = m.lanes[k]
+                if k == i || shut(o) || o.flags & world.LANE_LINK != 0 || k.to_u32() == l.left || k.to_u32() == l.right { continue }
+                let from = if way == 0 { e } else { lane_end(m, k.to_u32()) }
+                let to = if way == 0 { lane_start(m, k.to_u32()) } else { s }
+                let d = to.0.distance(from.0)
+                if d > best || d < 1.0 { continue }
+                let on = to.0.sub(from.0).normalize_or_zero()
+                let least: f32 = if bold { -0.1 } else { 0.45 }
+                if on.dot(from.1) < least || on.dot(to.1) < least || from.1.dot(to.1) < (if bold { -0.35 } else { 0.2 }) { continue }
+                let path = curve(from, to, 0, 1.0)
+                let paved = true
+                for q in path { if !drivable(w, q) { paved = false } }
+                if !paved || !clear_path(w, path) { continue }
+                best = d
+                pick = k.to_u32()
+            }
+            if pick == world.NONE { continue }
+            let pair = if way == 0 { (i.to_u32(), pick) } else { (pick, i.to_u32()) }
+            if made.contains(pair) { continue }
+            made.push(pair)
+            leads[pair.0.to_u64()] = true
+            fed[pair.1.to_u64()] = true
+        }
+    }
+    for q in made {
+        let la = m.lanes[q.0.to_u64()]
+        let lb = m.lanes[q.1.to_u64()]
+        let pts = curve(lane_end(m, q.0), lane_start(m, q.1), 0, 1.0)
+        let id = m.add_lane(world.Lane { width: std.f32.min(la.width, lb.width), speed: std.f32.min(std.f32.min(la.speed, lb.speed), std.f32.max(bend_speed(pts), 2.5)), junction: la.junction, name: lb.name, flags: ((la.flags | lb.flags) & (world.LANE_ZTL | world.LANE_ROUNDABOUT)) | world.LANE_LINK, class: std.num.max(la.class, lb.class) }, drape(w, pts, 3.0, 0.0))
+        g.chain_of.push(world.NONE)
+        next.push([q.1])
+        next[q.0.to_u64()].push(id)
+    }
+}
+
+pub fn gap(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+/// A smooth path from one position and direction to another. Turning back needs a wide loop.
+pub fn curve(a: (math.Vec2, math.Vec2), b: (math.Vec2, math.Vec2), turn: u8, bow: f32) -> Vec<math.Vec2> {
+    let d = a.0.distance(b.0)
+    let k = if turn == 3 { std.f32.max(d * 0.8, 5.0) } else { d * (0.34 + 0.08 * std.f32.abs(turn_angle(a.1, b.1))) }
+    let p1 = a.0.add(a.1.scale(k * bow))
+    let p2 = b.0.sub(b.1.scale(k * bow))
+    let n = std.num.max(std.num.min(std.f32.ceil(d / 1.5).to_u32(), 24), 4)
+    let out: Vec<math.Vec2> = []
+    for i in 0..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let u = a.0.lerp(p1, t)
+        let v = p1.lerp(p2, t)
+        let x = p2.lerp(b.0, t)
+        out.push(u.lerp(v, t).lerp(v.lerp(x, t), t))
+    }
+    out
+}
+
+/// Whether nothing stands on a path, looking 0.7 m above the road.
+pub fn clear_path(w: world.World, p: Vec<math.Vec2>) -> bool {
+    for i in 1..p.len() {
+        let a = at3(p[i - 1], road_y(w, p[i - 1]) + 0.7)
+        let b = at3(p[i], road_y(w, p[i]) + 0.7)
+        if world.ray(w, a, b).is_some() { return false }
+    }
+    true
+}
+
+/// The curve of a link, bent tighter or wider if a wall stands in its way.
+priv fn clear_curve(w: world.World, a: (math.Vec2, math.Vec2), b: (math.Vec2, math.Vec2), turn: u8) -> Vec<math.Vec2> {
+    let first = curve(a, b, turn, 1.0)
+    if clear_path(w, first) { return first }
+    for k in [0.6f32, 1.4, 0.3, 1.9, 0.1, 2.5] {
+        let p = curve(a, b, turn, k)
+        if clear_path(w, p) { return p }
+    }
+    first
+}
+
+/// Speed for a sideways acceleration of 2.5 m/s2 in the tightest part.
+pub fn bend_speed(p: Vec<math.Vec2>) -> f32 {
+    let v: f32 = 30.0
+    for i in 1..p.len() - 1 {
+        let a = p[i].sub(p[i - 1])
+        let b = p[i + 1].sub(p[i])
+        let t = std.f32.abs(turn_angle(a, b))
+        if t > 1.0e-3 { v = std.f32.min(v, std.f32.sqrt(2.5 * (a.length() + b.length()) * 0.5 / t)) }
+    }
+    v
+}
+
+/// Closes open lanes that no open lane leads into, or that lead into none, away from the edge of the map. Closing one can
+/// strand the next, so this repeats.
+pub fn close_loose(mut m: world.Map) {
+    for _ in 0..60 {
+        let fed: Vec<bool> = Vec.filled(m.lanes.len(), false)
+        let leads: Vec<bool> = Vec.filled(m.lanes.len(), false)
+        for i in 0..m.lanes.len() {
+            let l = m.lanes[i]
+            if shut(l) { continue }
+            for k in l.next..l.next + l.nexts { let to = m.nexts[k.to_u64()].to_u64(); if !shut(m.lanes[to]) {
+                fed[to] = true
+                leads[i] = true
+            } }
+        }
+        let gone: u32 = 0
+        for i in 0..m.lanes.len() {
+            if shut(m.lanes[i]) { continue }
+            let a = lane_start(m, i.to_u32())
+            let b = lane_end(m, i.to_u32())
+            if (fed[i] || near_edge(a.0)) && (leads[i] || near_edge(b.0)) { continue }
+            m.lanes[i].flags = m.lanes[i].flags | world.LANE_CLOSED
+            gone += 1
+        }
+        if gone == 0 { return }
+    }
+}
+
+/// Flag the largest set of open lanes that can all reach each other, lane changes included.
+pub fn mark_main(mut m: world.Map) {
+    let n = m.lanes.len()
+    let after: Vec<Vec<u32>> = [[] for _ in 0..n]
+    let before: Vec<Vec<u32>> = [[] for _ in 0..n]
+    for i in 0..n {
+        let l = m.lanes[i]
+        if shut(l) { continue }
+        let to: Vec<u32> = [m.nexts[k.to_u64()] for k in l.next..l.next + l.nexts]
+        if l.left != world.NONE { to.push(l.left) }
+        if l.right != world.NONE { to.push(l.right) }
+        for q in to { if !shut(m.lanes[q.to_u64()]) {
+            after[i].push(q)
+            before[q.to_u64()].push(i.to_u32())
+        } }
+    }
+    // Kosaraju: finishing order forwards, then sweep backwards.
+    let seen: Vec<bool> = Vec.filled(n, false)
+    let step: Vec<u64> = Vec.filled(n, 0)
+    let order: Vec<u32> = []
+    let stack: Vec<u32> = []
+    for s in 0..n {
+        if seen[s] || shut(m.lanes[s]) { continue }
+        seen[s] = true
+        stack.push(s.to_u32())
+        while !stack.is_empty() {
+            let v = stack[stack.len() - 1].to_u64()
+            if step[v] < after[v].len() {
+                let to = after[v][step[v]]
+                step[v] += 1
+                if !seen[to.to_u64()] {
+                    seen[to.to_u64()] = true
+                    stack.push(to)
+                }
+            } else {
+                order.push(v.to_u32())
+                stack.truncate(stack.len() - 1)
+            }
+        }
+    }
+    let group: Vec<u32> = Vec.filled(n, world.NONE)
+    let size: Vec<u32> = []
+    let k = order.len()
+    while k > 0 {
+        k -= 1
+        if group[order[k].to_u64()] != world.NONE { continue }
+        let id = size.len().to_u32()
+        size.push(0)
+        stack.push(order[k])
+        group[order[k].to_u64()] = id
+        while !stack.is_empty() {
+            let v = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            size[id.to_u64()] += 1
+            for q in before[v.to_u64()] { if group[q.to_u64()] == world.NONE {
+                group[q.to_u64()] = id
+                stack.push(q)
+            } }
+        }
+    }
+    let best: u64 = 0
+    for i in 0..size.len() { if size[i] > size[best] { best = i } }
+    for i in 0..n { if size.len() > 0 && group[i] == best { m.lanes[i].flags = m.lanes[i].flags | world.LANE_MAIN } }
+}
+
+priv fn shut(l: world.Lane) -> bool { l.flags & world.LANE_CLOSED != 0 }

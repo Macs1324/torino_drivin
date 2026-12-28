@@ -1,0 +1,116 @@
+/// Model 4: the batches of two frames in a row on the shipped plans.
+namespace render.core
+
+@derive(Eq, Copy)
+enum PlanBug { None, DropWait, SwapWaits }
+
+@derive(Copy)
+struct PlanModel { async: bool, bug: PlanBug }
+
+const FRAMES: u64 = 2
+
+/// 0 not started, 1 running, 2 finished, for every batch of both frames.
+@derive(Eq, Copy, Hash)
+struct Queues { at: [u8; 8], broken: bool }
+
+@derive(Eq, Copy, Hash)
+enum QueueMove { Start(u8), Finish(u8), Rest }
+
+priv fn planned(m: PlanModel) -> Plan {
+    let p = frame_plan(m.async)
+    if m.bug is .DropWait { for b in mut p.batches { b.wait_a = 0; b.wait_b = 0 } }
+    // The early batch also waits for the late one.
+    if m.bug is .SwapWaits { p.batches[0].wait_a = 3 }
+    p
+}
+
+priv fn table(groups: u32, f: fn(u32) -> u32) -> u32 {
+    let all: u32 = 0
+    for i in 0..4u32 { if groups & 1u32 << i != 0 { all = all | f(1u32 << i) } }
+    all
+}
+
+priv fn may_start(p: Plan, s: Queues, i: u64) -> bool {
+    let n = p.count.to_u64()
+    let b = p.batches[i % n]
+    let frame = i / n * n
+    for w in [b.wait_a, b.wait_b] { if w != 0 && s.at[frame + w.to_u64() - 1] != 2 { return false } }
+    let first = true
+    for k in 0..i { if p.batches[k % n].queue == b.queue {
+        // A queue starts its batches in order, but may overlap them.
+        if s.at[k] == 0 { return false }
+        if k >= frame { first = false }
+    } }
+    // The bridge: a queue's first batch waits for the other queue's work of the last frame.
+    if first && frame > 0 { for k in frame - n..frame { if p.batches[k % n].queue != b.queue && s.at[k] != 2 { return false } } }
+    true
+}
+
+/// Data moves between queues only through waits. On one queue the barriers of the graph order it, which `Oracle` checks.
+priv fn races(p: Plan, s: Queues, i: u64) -> bool {
+    let n = p.count.to_u64()
+    let b = p.batches[i % n]
+    let reads = table(b.groups, group_reads)
+    let writes = table(b.groups, group_writes)
+    for k in 0..i {
+        let o = p.batches[k % n]
+        if o.queue == b.queue || s.at[k] == 2 { continue }
+        if table(o.groups, group_writes) & (reads | writes) != 0 || table(o.groups, group_reads) & writes != 0 { return true }
+    }
+    false
+}
+
+impl verify.Named<QueueMove> for PlanModel {
+    fn action_name(_m: Self, a: QueueMove) -> str { match a { .Start(i) => "batch $i starts", .Finish(i) => "batch $i finishes", .Rest => "rest" } }
+}
+
+impl verify.Model<Queues, QueueMove> for PlanModel {
+    fn init(_m: Self, mut out: Vec<Queues>) { out.push(Queues { at: [0; 8], broken: false }) }
+    fn actions(m: Self, s: Queues, mut out: Vec<QueueMove>) {
+        let total = planned(m).count * FRAMES.to_u8()
+        for i in 0..total { for a in [QueueMove.Start(i), QueueMove.Finish(i)] { if verify.Model.step(m, s, a).is_some() { out.push(a) } } }
+        if verify.Model.step(m, s, .Rest).is_some() { out.push(.Rest) }
+    }
+    fn step(m: Self, s: Queues, a: QueueMove) -> Option<Queues> {
+        let p = planned(m)
+        let n = s
+        match a {
+            .Start(i) => {
+                if s.at[i.to_u64()] != 0 || !may_start(p, s, i.to_u64()) { return .None }
+                if races(p, s, i.to_u64()) { n.broken = true }
+                n.at[i.to_u64()] = 1
+            }
+            .Finish(i) => {
+                if s.at[i.to_u64()] != 1 { return .None }
+                n.at[i.to_u64()] = 2
+            }
+            .Rest => { for i in 0..p.count.to_u64() * FRAMES { if s.at[i] != 2 { return .None } } }
+        }
+        .Some(n)
+    }
+    fn check(_m: Self, s: Queues, mut bad: Vec<verify.FailureId>) { if s.broken { bad.push(verify.FailureId.invariant("race", .Custom("read before its writer signals"))) } }
+}
+
+priv fn plan_proof(async: bool, bug: PlanBug) -> verify.Proof<QueueMove> {
+    verify.spec<PlanModel, Queues, QueueMove>(PlanModel { async, bug }).try_explore(.{ name: "plan", deadlock: true }).verdict
+}
+
+test "model 4: no batch reads before its writer signals, and none waits for ever" {
+    for async in [false, true] { plan_proof(async, .None).assert_proved() }
+}
+
+test "model 4: planted faults are caught" {
+    verify.assert_all_break([
+        verify.breaks("drop a wait", plan_proof(true, .DropWait), .{ op: .Some("race") }),
+        verify.breaks("swap wait order", plan_proof(true, .SwapWaits), .{ kind: .Some(.Deadlock) }),
+    ])
+}
+
+test "every plan runs each group once" {
+    for async in [false, true] {
+        let p = frame_plan(async)
+        let seen: u32 = 0
+        for i in 0..p.count.to_u64() { assert seen & p.batches[i].groups == 0; seen = seen | p.batches[i].groups }
+        assert seen == 15
+    }
+}

@@ -1,0 +1,66 @@
+/// Plain triangle meshes, before packing. Metres, y up, counter-clockwise seen from outside.
+namespace cook.mesh
+
+/// One material's triangles. `tangents.w` is the bitangent sign. `tangents` and `uvs` may be empty.
+pub struct RawMesh {
+    pub positions: Vec<math.Vec3> = []
+    pub normals: Vec<math.Vec3> = []
+    pub tangents: Vec<math.Vec4> = []
+    pub uvs: Vec<math.Vec2> = []
+    pub indices: Vec<u32> = []
+    pub material: u16 = 0
+}
+
+/// One level of detail: any number of parts.
+pub struct Model { pub parts: Vec<RawMesh> = [] }
+
+pub fn RawMesh.triangles(m: RawMesh) -> u64 { m.indices.len() / 3 }
+
+pub fn Model.triangles(m: Model) -> u64 {
+    let n: u64 = 0
+    for p in m.parts { n += p.triangles() }
+    n
+}
+
+pub fn Model.bounds(m: Model) -> math.Aabb {
+    let b = math.Aabb.EMPTY
+    for p in m.parts { for v in p.positions { b = b.expand(v) } }
+    b
+}
+
+/// Any unit tangent to `n`, continuous almost everywhere. The shader uses the same formula (`docs/formats-geo.md`).
+pub fn basis(n: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let s: f32 = if n.z < 0.0 { -1.0 } else { 1.0 }
+    let a = -1.0 / (s + n.z)
+    let b = n.x * n.y * a
+    (math.Vec3.new(1.0 + s * n.x * n.x * a, s * b, -s * n.x), math.Vec3.new(b, s + n.y * n.y * a, -n.y))
+}
+
+/// Tangents from positions and uvs, averaged per vertex. Falls back to `basis` where uvs are flat.
+pub fn RawMesh.make_tangents(mut m: RawMesh) {
+    let n = m.positions.len()
+    let t: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let b: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    if m.uvs.len() == n {
+        for k in 0..m.indices.len() / 3 {
+            let i = [m.indices[k * 3].to_u64(), m.indices[k * 3 + 1].to_u64(), m.indices[k * 3 + 2].to_u64()]
+            let e1 = m.positions[i[1]].sub(m.positions[i[0]])
+            let e2 = m.positions[i[2]].sub(m.positions[i[0]])
+            let d1 = m.uvs[i[1]].sub(m.uvs[i[0]])
+            let d2 = m.uvs[i[2]].sub(m.uvs[i[0]])
+            let det = d1.x * d2.y - d2.x * d1.y
+            if det.abs() < 1.0e-12 { continue }
+            let tt = e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det)
+            let bb = e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det)
+            for j in i { t[j] = t[j].add(tt); b[j] = b[j].add(bb) }
+        }
+    }
+    m.tangents = Vec.with_capacity(n)
+    for j in 0..n {
+        let nn = m.normals[j]
+        let p = t[j].sub(nn.scale(nn.dot(t[j]))).normalize_or_zero()
+        let q = if p.length_sq() > 0.5 { p } else { basis(nn).0 }
+        let sign: f32 = if nn.cross(q).dot(b[j]) < 0.0 { -1.0 } else { 1.0 }
+        m.tangents.push(q.extend(sign))
+    }
+}

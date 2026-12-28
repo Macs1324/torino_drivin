@@ -1,0 +1,51 @@
+namespace front
+
+test "every row is well formed and tabs are contiguous" {
+    let seen: u8 = 0
+    for i in 0..ROWS.to_u64() {
+        let r = TABLE[i]
+        assert r.lo < r.hi && r.step > 0 && r.start >= r.lo && r.start <= r.hi
+        assert r.kind is .Choice == (r.first != 0)
+        assert r.tab >= seen
+        seen = r.tab
+    }
+    let total: u8 = 0
+    for t in 0..TABS { total += row_count(t) }
+    assert total == ROWS && row_count(TAB_BINDS) == 0
+}
+
+test "the defaults are a named style and preset" {
+    let s = Settings.new()
+    assert s.get(SET_ASSIST) == 1 && s.get(SET_PRESET) == 2
+    s.nudge(SET_ABS, 1)
+    assert s.get(SET_ASSIST) == 3
+    s.nudge(SET_ASSIST, 1)
+    assert s.get(SET_ASSIST) == 0 && s.on(SET_ABS) && s.get(SET_TCS) == 2
+    s.set(SET_PRESET, 0)
+    assert s.get(SET_SHADOWS) == 0 && s.get(SET_CROWD) == 30 && s.get(SET_SCALE) == 50
+    s.nudge(SET_SHADOWS, 1)
+    assert s.get(SET_PRESET) == 4
+}
+
+test "any presses keep every value in range, and the file reads back" {
+    verify.property(seed: 3, trials: 200) { mut t: std.Tape =>
+        let s = Settings.new()
+        for _ in 0..30u32 { s.nudge(t.pick(ROWS.to_u64()).to_u8(), if t.bool() { 1 } else { -1 }) }
+        let good = true
+        for i in 0..ROWS.to_u64() {
+            // A style or preset may also stand one past its end, as "custom".
+            let spare: i16 = if i == SET_ASSIST.to_u64() || i == SET_PRESET.to_u64() { 1 } else { 0 }
+            good = good && s.v[i] >= TABLE[i].lo && s.v[i] <= TABLE[i].hi + spare
+        }
+        let b = std.bytes.Bytes.new()
+        s.save(mut b)
+        let r = Settings.read(b.to_str() ?? "")
+        for i in 0..ROWS.to_u64() { good = good && r.v[i] == s.v[i] }
+        good
+    }
+}
+
+test "a damaged settings file gives defaults" {
+    let s = Settings.read("tcs=99\nfoo=1\nabs\n=\nfov=x\nlang=1")
+    assert s.get(SET_TCS) == 2 && s.get(SET_FOV) == 0 && s.get(SET_LANG) == 1
+}

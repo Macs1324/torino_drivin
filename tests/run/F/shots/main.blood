@@ -1,0 +1,205 @@
+namespace shots
+
+const NAMES: [str; 36] = [
+    "boot", "first0", "first3", "first5", "title", "main", "slots", "load", "drive", "drive_night", "pause", "map", "map_places", "map_legend", "brief", "countdown", "results", "failed"
+    "garage", "settings", "settings_curve", "settings_gfx", "binds", "access", "photo", "credits", "quit", "modal_pad", "modal_keep", "modal_bind", "modal_swap", "modal_save", "first6", "first2", "pause_mission", "garage_buy"
+]
+
+/// `shots PACK MAP BACKDROPS OUT WIDTH HEIGHT LANG TEXT [NAME...]`
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, contract.pak.Bad, image.Error } {
+    let a = std.os.args()
+    if a.len() < 8 {
+        std.sys.Stdio.write_out("usage: shots PACK MAP BACKDROPS OUT WIDTH HEIGHT LANG TEXT [NAME...]\n")?
+        return
+    }
+    let w = (std.num.parse_u64(a[4]) ?? 1280).to_u32()
+    let h = (std.num.parse_u64(a[5]) ?? 720).to_u32()
+    let lang = (std.num.parse_u64(a[6]) ?? 0).to_i16()
+    let text = (std.num.parse_u64(a[7]) ?? 100).to_i16()
+    let file = std.sys.Fs.read(a[0])?
+    let map_file = std.sys.Fs.read(a[1])?
+    let day = Tex { w: 2560, h: 1440, ch: 3, data: std.sys.Fs.read("${a[2]}/day180.rgb")? }
+    let night = Tex { w: 2560, h: 1440, ch: 3, data: std.sys.Fs.read("${a[2]}/night.rgb")? }
+    let day_blur = Tex { w: 2560, h: 1440, ch: 3, data: std.sys.Fs.read("${a[2]}/day180_blur.rgb")? }
+    let night_blur = Tex { w: 2560, h: 1440, ch: 3, data: std.sys.Fs.read("${a[2]}/night_blur.rgb")? }
+    let tex: Vec<Tex> = [Tex { w: 1, h: 1, ch: 3, data: [255, 255, 255] }]
+    let probe = front.load(file)?
+    for i in 0..2u64 {
+        let page = probe.pages[i]
+        let t = probe.texels(file, i)?
+        tex.push(Tex { w: page.width, h: page.height, ch: 1, data: t.to_vec() })
+    }
+    tex.push(Tex { w: 2560, h: 1440, ch: 3, data: std.sys.Fs.read("${a[2]}/day0.rgb")? })
+    tex.push(Tex { w: 2560, h: 1440, ch: 3, data: std.sys.Fs.read("${a[2]}/day90.rgb")? })
+    for name in NAMES {
+        if a.len() > 8 {
+            let want = false
+            for i in 8..a.len() { want = want || a[i] == name }
+            if !want { continue }
+        }
+        let p = front.load(file)?
+        let m = front.load_map(map_file)?
+        let f = scene(name, move p, move m, lang, text, w, h)
+        let dark = name == "drive_night" || name == "title" || name == "main" || name == "garage" || name == "garage_buy"
+        let dst = Tex { w, h, ch: 3, data: [] }
+        let from = if dark { night } else { day }
+        for y in 0..h { for x in 0..w { for c in 0..3u32 { dst.data.push((from.at(x * 2560 / w, y * 1440 / h, c) * 255.0 + 0.5).to_u8()) } } }
+        raster(mut dst, f.pen.out, tex, if dark { night_blur } else { day_blur })
+        let rgba: Vec<u8> = []
+        for i in 0..(w * h).to_u64() {
+            for c in 0..3u64 { rgba.push(dst.data[i * 3 + c]) }
+            rgba.push(255)
+        }
+        let png = image.png_encode(image.Image { w, h, pixels: move rgba })?
+        std.sys.Fs.write("${a[3]}/${name}.png", png)?
+        std.sys.Stdio.write_out("${name}: ${f.pen.out.vertices.len()} vertices, ${f.pen.out.runs.len()} runs, ${f.pen.hits.len()} hits\n")?
+    }
+}
+
+priv fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// The state behind one picture, reached with real events where that is short, and set directly otherwise.
+fn scene(name: str, move p: front.Pack, move m: front.CityMap, lang: i16, text: i16, w: u32, h: u32) -> front.Front {
+    let set = front.Settings.new()
+    set.set(front.SET_LANG, lang)
+    set.set(front.SET_TEXT, text)
+    let v = front.View {}
+    let k = front.Know { slots: 3, cars: 3, places: 0b10_0100_1111, money: 18450, price: [0, 16000, 42000, 58000], mission: [2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 1, 1], car_at: v2(-190.0, -40.0) }
+    for i in 0..10u64 { k.place_at[i] = m.places[i] }
+    for i in 0..12u64 { k.mission_at[i] = m.places[i % 10].add(v2(90.0 - 25.0 * i.to_f32(), 60.0)) }
+    k.mission_at[0] = m.places[1].add(v2(40.0, 30.0))
+    k.car_at = m.places[0].add(v2(10.0, -60.0))
+    v.know = k
+    v.slots = [front.SlotInfo { used: true, place: 0, minutes: 372, done: 5 }, front.SlotInfo { used: true, place: 5, minutes: 48, done: 1 }, front.SlotInfo {}]
+    v.missions[0] = front.MissionInfo { minute: 1000.0, weather: 0, reward: 1200, best_ms: 187_420, medal: 2, goals: [240_000, 200_000, 170_000], objectives: 2 }
+    v.missions[1] = front.MissionInfo { minute: 415.0, weather: 3, reward: 900, best_ms: 251_300, medal: 3, objectives: 2 }
+    v.missions[3] = front.MissionInfo { minute: 1180.0, weather: 2, reward: 2400, objectives: 2 }
+    v.cars = [
+        front.CarInfo { power_kw: 51, mass_kg: 940, top_kmh: 162, to_100: 12.9, grip: 0.84, drive: 0 }, front.CarInfo { power_kw: 213, mass_kg: 1395, top_kmh: 252, to_100: 5.4, grip: 1.02, drive: 1 }
+        front.CarInfo { power_kw: 338, mass_kg: 1720, top_kmh: 281, to_100: 4.6, grip: 0.98, drive: 1 }, front.CarInfo { power_kw: 290, mass_kg: 2050, top_kmh: 230, to_100: 4.4, grip: 0.95, drive: 2 }
+    ]
+    v.route = [k.car_at, k.car_at.add(v2(28.0, -130.0)), m.places[1].add(v2(-60.0, 60.0)), m.places[1].add(v2(120.0, 40.0)), m.places[2]]
+    v.vram_mb = 4700
+    v.vram_max = 8188
+    v.saved = 4
+    v.loading = 0.62
+    v.place = 2
+    v.fact = 1
+    v.settled = 0.6
+    v.result = front.ResultInfo { time_ms: 174_860, medal: 2, metres: 2380.0, top: 24.6, damage: 0.04, reward: 1200, delta_ms: -12_560 }
+    let f = front.Front.new(move p, move m, set, front.Binds.new())
+    f.input.device = front.DEV_PAD
+    f.pen.slots = front.Slots { atlas: [1, 2, 0, 0], art: [3, 4, 3, 4, 3, 4] }
+    let flow = front.Flow { screen: .Main, world: false }
+    let live = front.Flow { screen: .Drive, world: true }
+    let hud = front.Hud {
+        speed: 17.4, revs: 0.63, gear: 3, heading: 0.21, objective: front.mission_text(0, 2), target_m: 1240.0, target: k.place_at[2], turn: front.TURN_RIGHT, turn_m: 140.0, turn_name: 40, station: 1
+    }
+    f.ui.route = 0
+    match name {
+        "boot" => {
+            flow.screen = .Boot
+            f.ui.boot = 0.7
+        }
+        "first0" | "first2" | "first3" | "first5" | "first6" => {
+            flow.screen = .FirstRun
+            f.ui.page = (std.num.parse_u64(name[5..6]) ?? 0).to_u8()
+        }
+        "title" => flow.screen = .Title
+        "main" => f.input.device = front.DEV_KEYS
+        "slots" => flow.screen = .Slots
+        "load" => {
+            flow.screen = .Load
+            v.know.slots = 1
+        }
+        "drive" | "drive_night" => {
+            flow = live
+            v.hud = hud
+            if name == "drive_night" {
+                flow.mission = true
+                f.ui.set.set(front.SET_HUD, 0)
+                v.hud = front.Hud { speed: 31.2, revs: 0.95, gear: 5, heading: 1.1, objective: front.mission_text(6, 2), target_m: 620.0, target: k.place_at[5], turn: front.TURN_LEFT, turn_m: 60.0, turn_name: 90, station: 0, heat: 2, seen: true, timed: true, timer_ms: 74_320, damage: 0.34, prompt: front.S_PROMPT_RESET, prompt_act: front.ACT_RESET, hold: 0.45, indicate: 1 }
+                v.note = front.Note { text: front.S_TOAST_DISCOVERED, insert: front.S_PLACE_GRANMADRE }
+                f.input.device = front.DEV_KEYS
+                f.ui.set.set(front.SET_COMPASS, 1)
+            } else {
+                v.line = front.S_FIRST_SUBS_SAMPLE
+                v.speaker = front.S_CAR_0
+            }
+        }
+        "pause" | "pause_mission" => {
+            flow = front.Flow { screen: .Pause, depth: 1, back: [.Drive, .Boot, .Boot], world: true, mission: name == "pause_mission" }
+            v.hud = hud
+        }
+        "map" | "map_places" | "map_legend" => {
+            flow = front.Flow { screen: .Map, depth: 1, back: [.Drive, .Boot, .Boot], world: true }
+            f.ui.map_at = k.car_at.add(v2(250.0, 60.0))
+            f.ui.map_tab = if name == "map" { 0 } else { if name == "map_places" { 1 } else { 2 } }
+            f.ui.focus[8] = if name == "map_legend" { 1 } else { 0 }
+            if name == "map_places" {
+                f.ui.map_span = 2600.0
+                f.ui.focus[8] = 4
+                f.ui.map_at = k.place_at[4]
+            }
+        }
+        "brief" => {
+            flow = front.Flow { screen: .Brief, depth: 1, back: [.Drive, .Boot, .Boot], world: true }
+            v.route = [k.mission_at[0], k.mission_at[0].add(v2(160.0, 50.0)), m_far(k)]
+        }
+        "countdown" => {
+            flow = front.Flow { screen: .Countdown, world: true, mission: true }
+            f.ui.count = 1.4
+            v.hud = front.Hud { revs: 0.4, objective: front.mission_text(0, 2), timed: false, station: 3 }
+        }
+        "results" | "failed" => {
+            flow = front.Flow { screen: .Results, world: true, mission: true }
+            f.ui.shown = 5.0
+            if name == "failed" { v.result = front.ResultInfo { failed: true, time_ms: 91_200, metres: 900.0, top: 30.0, damage: 0.71 } }
+        }
+        "garage" | "garage_buy" => {
+            flow.screen = .Garage
+            f.ui.garage.car = if name == "garage" { 1 } else { 2 }
+            f.ui.focus[12] = if name == "garage" { 1 } else { 4 }
+        }
+        "settings" | "settings_curve" | "settings_gfx" | "binds" | "access" => {
+            flow.screen = .Settings
+            f.ui.tab = if name == "settings" { front.TAB_GAME } else { if name == "settings_curve" { front.TAB_CONTROLS } else { if name == "settings_gfx" { front.TAB_GRAPHICS } else { if name == "binds" { front.TAB_BINDS } else { front.TAB_ACCESS } } } }
+            f.ui.focus[13] = if name == "settings" { 1 } else { if name == "settings_curve" { front.SET_LINEAR - front.first_row(front.TAB_CONTROLS) } else { if name == "settings_gfx" { front.SET_TEXTURES - front.first_row(front.TAB_GRAPHICS) } else { if name == "binds" { 4 } else { 2 } } } }
+        }
+        "photo" => {
+            flow = front.Flow { screen: .Photo, depth: 1, back: [.Drive, .Boot, .Boot], world: true }
+            f.ui.photo[10] = 3
+            f.ui.focus[14] = 1
+        }
+        "credits" => flow.screen = .Credits
+        "quit" => flow = front.Flow { screen: .Quit, depth: 1, back: [.Main, .Boot, .Boot] }
+        _ => {
+            flow.screen = .Settings
+            f.ui.tab = front.TAB_BINDS
+            f.ui.bind_act = 4
+            f.ui.bind_code = 1
+            f.ui.bind_to = 5
+            f.ui.video_left = 11.2
+            f.ui.trying = true
+            flow.modal = match name {
+                "modal_pad" => .PadLost
+                "modal_keep" => .KeepVideo
+                "modal_bind" => .Bind
+                "modal_swap" => .Swap
+                _ => .SaveFailed
+            }
+        }
+    }
+    f.ui.flow = flow
+    // Long enough for every movement to settle, short enough for the messages to stay.
+    let steps: u32 = if name == "credits" { 240 } else { 70 }
+    for _ in 0..steps {
+        f.frame(v.know, 1.0 / 60.0)
+        if name == "countdown" { f.ui.count = 1.4 }
+        if name == "boot" { f.ui.boot = 0.7 }
+        f.draw(v, w.to_f32(), h.to_f32())
+    }
+    move f
+}
+
+priv fn m_far(k: front.Know) -> math.Vec2 { k.place_at[2] }

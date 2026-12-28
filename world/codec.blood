@@ -1,0 +1,512 @@
+/// `Map` to bytes and back. Each record lists its fields once; the same list writes and reads.
+namespace world
+
+const S_VERT: u32 = 1
+const S_TRI: u32 = 2
+const S_CELL: u32 = 3
+const S_WALL: u32 = 4
+const S_VOLUME: u32 = 5
+const S_RING: u32 = 6
+const S_RING_POINT: u32 = 7
+const S_FACADE: u32 = 8
+const S_TREE: u32 = 9
+const S_PROP: u32 = 10
+const S_JUNCTION: u32 = 11
+const S_JUNCTION_POINT: u32 = 12
+const S_LANE: u32 = 13
+const S_LANE_POINT: u32 = 14
+const S_NEXT: u32 = 15
+const S_PLACE: u32 = 16
+/// Names one after another, each with a zero byte at its end.
+const S_NAMES: u32 = 17
+const S_GRID: u32 = 18
+const S_TRACK: u32 = 32
+const S_TRACK_POINT: u32 = 33
+const S_TRACK_NEXT: u32 = 34
+const S_SIGNALS: u32 = 35
+const S_HEAD: u32 = 36
+const S_STOP: u32 = 37
+const S_CROSSING: u32 = 38
+const S_TAG: u32 = 39
+const S_STREET_PROP: u32 = 40
+const S_WIRE: u32 = 41
+
+/// Moves fields between a record and `data`: appends them, or reads them from `at`.
+priv struct Port { writing: bool, data: std.bytes.Bytes, at: u64 = 0 }
+
+priv fn Port.w(mut p: Port, mut x: u32) {
+    if p.writing { p.data.push_u32_le(x) } else {
+        x = std.bytes.load_u32_le(p.data, p.at)
+        p.at += 4
+    }
+}
+
+priv fn Port.f(mut p: Port, mut x: f32) {
+    if p.writing { p.data.push_u32_le(std.f32.to_bits(x)) } else {
+        x = std.f32.from_bits(std.bytes.load_u32_le(p.data, p.at))
+        p.at += 4
+    }
+}
+
+priv fn Port.h(mut p: Port, mut x: u16) {
+    if p.writing { p.data.push_u16_le(x) } else {
+        x = std.bytes.load_u16_le(p.data, p.at)
+        p.at += 2
+    }
+}
+
+priv fn Port.b(mut p: Port, mut x: u8) {
+    if p.writing { p.data.push_byte(x) } else {
+        x = p.data.view_of()[p.at]
+        p.at += 1
+    }
+}
+
+/// `n` bytes that are always zero.
+priv fn Port.skip(mut p: Port, n: u64) {
+    if p.writing { for _ in 0..n { p.data.push_byte(0) } } else { p.at += n }
+}
+
+priv fn Port.v3(mut p: Port, mut x: math.Vec3) {
+    p.f(mut x.x)
+    p.f(mut x.y)
+    p.f(mut x.z)
+}
+
+priv trait Rec {
+    fn size() -> u32;
+    fn zero() -> Self;
+    fn go(mut x: Self, mut p: Port);
+}
+
+impl Rec for u32 {
+    fn size() -> u32 { 4 }
+    fn zero() -> u32 { 0 }
+    fn go(mut x: u32, mut p: Port) { p.w(mut x) }
+}
+
+impl Rec for math.Vec2 {
+    fn size() -> u32 { 8 }
+    fn zero() -> math.Vec2 { math.Vec2 {} }
+    fn go(mut x: math.Vec2, mut p: Port) {
+        p.f(mut x.x)
+        p.f(mut x.y)
+    }
+}
+
+impl Rec for math.Vec3 {
+    fn size() -> u32 { 12 }
+    fn zero() -> math.Vec3 { math.Vec3 {} }
+    fn go(mut x: math.Vec3, mut p: Port) { p.v3(mut x) }
+}
+
+impl Rec for math.Vec4 {
+    fn size() -> u32 { 16 }
+    fn zero() -> math.Vec4 { math.Vec4 {} }
+    fn go(mut x: math.Vec4, mut p: Port) {
+        p.f(mut x.x)
+        p.f(mut x.y)
+        p.f(mut x.z)
+        p.f(mut x.w)
+    }
+}
+
+impl Rec for Tri {
+    fn size() -> u32 { 20 }
+    fn zero() -> Tri { Tri {} }
+    fn go(mut x: Tri, mut p: Port) {
+        p.w(mut x.a)
+        p.w(mut x.b)
+        p.w(mut x.c)
+        p.f(mut x.roof)
+        p.b(mut x.surface)
+        p.b(mut x.flags)
+        p.b(mut x.mat)
+        p.skip(1)
+    }
+}
+
+impl Rec for Cell {
+    fn size() -> u32 { 16 }
+    fn zero() -> Cell { Cell {} }
+    fn go(mut x: Cell, mut p: Port) {
+        p.w(mut x.tri)
+        p.w(mut x.tris)
+        p.w(mut x.wall)
+        p.w(mut x.walls)
+    }
+}
+
+impl Rec for Wall {
+    fn size() -> u32 { 32 }
+    fn zero() -> Wall { Wall {} }
+    fn go(mut x: Wall, mut p: Port) {
+        p.f(mut x.ax)
+        p.f(mut x.az)
+        p.f(mut x.bx)
+        p.f(mut x.bz)
+        p.f(mut x.y0)
+        p.f(mut x.y1)
+        p.h(mut x.kind)
+        p.skip(2)
+        p.w(mut x.id)
+    }
+}
+
+impl Rec for Volume {
+    fn size() -> u32 { 48 }
+    fn zero() -> Volume { Volume {} }
+    fn go(mut x: Volume, mut p: Port) {
+        p.w(mut x.ring)
+        p.w(mut x.rings)
+        p.f(mut x.base)
+        p.f(mut x.soffit)
+        p.f(mut x.eaves)
+        p.f(mut x.area)
+        p.w(mut x.building)
+        p.w(mut x.src)
+        p.h(mut x.landmark)
+        p.h(mut x.flags)
+        p.b(mut x.floors)
+        p.b(mut x.epoch)
+        p.b(mut x.usage)
+        p.b(mut x.kit)
+        p.w(mut x.seed)
+        p.skip(4)
+    }
+}
+
+impl Rec for Ring {
+    fn size() -> u32 { 8 }
+    fn zero() -> Ring { Ring {} }
+    fn go(mut x: Ring, mut p: Port) {
+        p.w(mut x.first)
+        p.w(mut x.count)
+    }
+}
+
+impl Rec for Facade {
+    fn size() -> u32 { 56 }
+    fn zero() -> Facade { Facade {} }
+    fn go(mut x: Facade, mut p: Port) {
+        p.f(mut x.ax)
+        p.f(mut x.az)
+        p.f(mut x.bx)
+        p.f(mut x.bz)
+        p.f(mut x.ya)
+        p.f(mut x.yb)
+        p.f(mut x.low)
+        p.f(mut x.high)
+        p.f(mut x.soffit)
+        p.w(mut x.volume)
+        p.w(mut x.other)
+        p.w(mut x.seed)
+        p.b(mut x.kind)
+        p.b(mut x.kit)
+        p.b(mut x.floors)
+        p.b(mut x.epoch)
+        p.h(mut x.bays)
+        p.h(mut x.street)
+    }
+}
+
+impl Rec for Tree {
+    fn size() -> u32 { 32 }
+    fn zero() -> Tree { Tree {} }
+    fn go(mut x: Tree, mut p: Port) {
+        p.f(mut x.x)
+        p.f(mut x.y)
+        p.f(mut x.z)
+        p.f(mut x.height)
+        p.f(mut x.crown)
+        p.f(mut x.stem)
+        p.h(mut x.species)
+        p.h(mut x.flags)
+        p.w(mut x.seed)
+    }
+}
+
+impl Rec for Prop {
+    fn size() -> u32 { 28 }
+    fn zero() -> Prop { Prop {} }
+    fn go(mut x: Prop, mut p: Port) {
+        p.f(mut x.x)
+        p.f(mut x.y)
+        p.f(mut x.z)
+        p.f(mut x.yaw)
+        p.f(mut x.size)
+        p.h(mut x.kind)
+        p.h(mut x.variant)
+        p.w(mut x.link)
+    }
+}
+
+impl Rec for Wire {
+    fn size() -> u32 { 32 }
+    fn zero() -> Wire { Wire {} }
+    fn go(mut x: Wire, mut p: Port) {
+        p.v3(mut x.a)
+        p.v3(mut x.b)
+        p.f(mut x.sag)
+        p.w(mut x.kind)
+    }
+}
+
+impl Rec for Junction {
+    fn size() -> u32 { 24 }
+    fn zero() -> Junction { Junction {} }
+    fn go(mut x: Junction, mut p: Port) {
+        p.v3(mut x.pos)
+        p.f(mut x.radius)
+        p.w(mut x.ring)
+        p.w(mut x.count)
+    }
+}
+
+impl Rec for Lane {
+    fn size() -> u32 { 48 }
+    fn zero() -> Lane { Lane {} }
+    fn go(mut x: Lane, mut p: Port) {
+        p.w(mut x.first)
+        p.w(mut x.count)
+        p.f(mut x.len)
+        p.f(mut x.width)
+        p.f(mut x.speed)
+        p.w(mut x.next)
+        p.w(mut x.nexts)
+        p.w(mut x.left)
+        p.w(mut x.right)
+        p.w(mut x.junction)
+        p.h(mut x.name)
+        p.h(mut x.flags)
+        p.b(mut x.turn)
+        p.b(mut x.class)
+        p.h(mut x.group)
+    }
+}
+
+impl Rec for Place {
+    fn size() -> u32 { 20 }
+    fn zero() -> Place { Place {} }
+    fn go(mut x: Place, mut p: Port) {
+        p.v3(mut x.pos)
+        p.f(mut x.radius)
+        p.w(mut x.name)
+    }
+}
+
+impl Rec for Track {
+    fn size() -> u32 { 24 }
+    fn zero() -> Track { Track {} }
+    fn go(mut x: Track, mut p: Port) {
+        p.w(mut x.first)
+        p.w(mut x.count)
+        p.f(mut x.len)
+        p.w(mut x.next)
+        p.w(mut x.nexts)
+        p.w(mut x.flags)
+    }
+}
+
+impl Rec for Signals {
+    fn size() -> u32 { 12 }
+    fn zero() -> Signals { Signals {} }
+    fn go(mut x: Signals, mut p: Port) {
+        p.w(mut x.junction)
+        p.w(mut x.first)
+        p.w(mut x.groups)
+    }
+}
+
+impl Rec for Head {
+    fn size() -> u32 { 24 }
+    fn zero() -> Head { Head {} }
+    fn go(mut x: Head, mut p: Port) {
+        p.v3(mut x.pos)
+        p.f(mut x.yaw)
+        p.w(mut x.group)
+        p.w(mut x.kind)
+    }
+}
+
+impl Rec for Stop {
+    fn size() -> u32 { 24 }
+    fn zero() -> Stop { Stop {} }
+    fn go(mut x: Stop, mut p: Port) {
+        p.v3(mut x.pos)
+        p.w(mut x.track)
+        p.f(mut x.s)
+        p.w(mut x.name)
+    }
+}
+
+impl Rec for Crossing {
+    fn size() -> u32 { 12 }
+    fn zero() -> Crossing { Crossing {} }
+    fn go(mut x: Crossing, mut p: Port) {
+        p.w(mut x.lane)
+        p.f(mut x.s)
+        p.w(mut x.signalled)
+    }
+}
+
+impl Rec for LaneTag {
+    fn size() -> u32 { 12 }
+    fn zero() -> LaneTag { LaneTag {} }
+    fn go(mut x: LaneTag, mut p: Port) {
+        p.w(mut x.lane)
+        p.f(mut x.speed)
+        p.h(mut x.group)
+        p.h(mut x.turns)
+    }
+}
+
+priv fn put<T: Rec + std.Copy + std.Storable>(mut w: contract.pak.Writer, kind: u32, rows: Vec<T>) {
+    let p = Port { writing: true, data: std.bytes.Bytes.with_capacity(rows.len() * Rec.size<T>().to_u64()) }
+    for r in rows {
+        let x = r
+        x.go(mut p)
+    }
+    w.add(kind, Rec.size<T>(), p.data)
+}
+
+priv fn take<T: Rec + std.Copy + std.Storable>(t: contract.pak.Table, b: [u8], kind: u32) -> Vec<T> fails { contract.pak.Bad } {
+    let raw = t.section(b, kind, Rec.size<T>())?.to_vec()
+    let n = raw.len() / Rec.size<T>().to_u64()
+    let p = Port { writing: false, data: std.bytes.Bytes.from_vec(move raw) }
+    let out: Vec<T> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let x = Rec.zero<T>()
+        x.go(mut p)
+        out.push(x)
+    }
+    out
+}
+
+/// The city file: everything except what comes from OpenStreetMap.
+pub fn Map.write_city(m: Map) -> Vec<u8> {
+    let w = contract.pak.Writer.new()
+    put(mut w, S_VERT, m.verts)
+    put(mut w, S_TRI, m.tris)
+    put(mut w, S_CELL, m.cells)
+    put(mut w, S_WALL, m.walls)
+    put(mut w, S_VOLUME, m.volumes)
+    put(mut w, S_RING, m.rings)
+    put(mut w, S_RING_POINT, m.ring_points)
+    put(mut w, S_FACADE, m.facades)
+    put(mut w, S_TREE, m.trees)
+    put(mut w, S_PROP, m.props)
+    put(mut w, S_JUNCTION, m.junctions)
+    put(mut w, S_JUNCTION_POINT, m.junction_points)
+    put(mut w, S_LANE, m.lanes)
+    put(mut w, S_LANE_POINT, m.lane_points)
+    put(mut w, S_NEXT, m.nexts)
+    put(mut w, S_PLACE, m.places)
+    let text = std.bytes.Bytes.new()
+    for n in m.names {
+        text.push_str(n)
+        text.push_byte(0)
+    }
+    w.add(S_NAMES, 1, text)
+    let grid: Vec<u32> = [m.cols, m.rows]
+    put(mut w, S_GRID, grid)
+    contract.pak.Writer.finish(move w, MAGIC, VERSION, 0)
+}
+
+/// The OpenStreetMap file, under the ODbL. Flag 1 marks it.
+pub fn Map.write_osm(m: Map) -> Vec<u8> {
+    let w = contract.pak.Writer.new()
+    put(mut w, S_TRACK, m.tracks)
+    put(mut w, S_TRACK_POINT, m.track_points)
+    put(mut w, S_TRACK_NEXT, m.track_nexts)
+    put(mut w, S_SIGNALS, m.signals)
+    put(mut w, S_HEAD, m.heads)
+    put(mut w, S_STOP, m.stops)
+    put(mut w, S_CROSSING, m.crossings)
+    put(mut w, S_TAG, m.tags)
+    put(mut w, S_STREET_PROP, m.street_props)
+    put(mut w, S_WIRE, m.wires)
+    contract.pak.Writer.finish(move w, MAGIC, VERSION, 1)
+}
+
+pub fn Map.read(city: [u8], osm: [u8]) -> Map fails { contract.pak.Bad } {
+    let t = contract.pak.open(city, MAGIC, VERSION)?
+    let o = contract.pak.open(osm, MAGIC, VERSION)?
+    let grid: Vec<u32> = take(t, city, S_GRID)?
+    if grid.len() != 2 || grid[0] > COLS || grid[1] > ROWS { fail contract.pak.Bad { fault: .Range, kind: S_GRID } }
+    let m = Map {
+        cols: grid[0]
+        rows: grid[1]
+        verts: take(t, city, S_VERT)?
+        tris: take(t, city, S_TRI)?
+        cells: take(t, city, S_CELL)?
+        walls: take(t, city, S_WALL)?
+        volumes: take(t, city, S_VOLUME)?
+        rings: take(t, city, S_RING)?
+        ring_points: take(t, city, S_RING_POINT)?
+        facades: take(t, city, S_FACADE)?
+        trees: take(t, city, S_TREE)?
+        props: take(t, city, S_PROP)?
+        junctions: take(t, city, S_JUNCTION)?
+        junction_points: take(t, city, S_JUNCTION_POINT)?
+        lanes: take(t, city, S_LANE)?
+        lane_points: take(t, city, S_LANE_POINT)?
+        nexts: take(t, city, S_NEXT)?
+        places: take(t, city, S_PLACE)?
+        names: split_names(t.section(city, S_NAMES, 1)?)
+        tracks: take(o, osm, S_TRACK)?
+        track_points: take(o, osm, S_TRACK_POINT)?
+        track_nexts: take(o, osm, S_TRACK_NEXT)?
+        signals: take(o, osm, S_SIGNALS)?
+        heads: take(o, osm, S_HEAD)?
+        stops: take(o, osm, S_STOP)?
+        crossings: take(o, osm, S_CROSSING)?
+        tags: take(o, osm, S_TAG)?
+        street_props: take(o, osm, S_STREET_PROP)?
+        wires: take(o, osm, S_WIRE)?
+    }
+    for t in m.tags {
+        if t.lane >= m.lanes.len() { fail contract.pak.Bad { fault: .Range, kind: S_TAG } }
+        m.lanes[t.lane.to_u64()].group = t.group
+        if t.speed > 0.0 { m.lanes[t.lane.to_u64()].speed = t.speed }
+    }
+    if !m.sound() { fail contract.pak.Bad { fault: .Range, kind: 0 } }
+    m
+}
+
+/// Whether every index points inside its table, so that queries never trap.
+pub fn Map.sound(m: Map) -> bool {
+    let nv = m.verts.len()
+    let nt = m.tris.len()
+    let nw = m.walls.len()
+    let nl = m.lanes.len()
+    if m.cells.len() != (m.cols * m.rows).to_u64() { return false }
+    for t in m.tris { if t.a >= nv || t.b >= nv || t.c >= nv { return false } }
+    for c in m.cells {
+        if c.tri.to_u64() + c.tris.to_u64() > nt || c.wall.to_u64() + c.walls.to_u64() > nw { return false }
+    }
+    for l in m.lanes {
+        if l.count < 2 || l.first.to_u64() + l.count.to_u64() > m.lane_points.len() || l.next.to_u64() + l.nexts.to_u64() > m.nexts.len() { return false }
+        if l.name >= m.names.len() { return false }
+        if (l.left != NONE && l.left >= nl) || (l.right != NONE && l.right >= nl) || (l.junction != NONE && l.junction >= m.junctions.len()) { return false }
+    }
+    for n in m.nexts { if n >= nl { return false } }
+    for t in m.tracks {
+        if t.count < 2 || t.first.to_u64() + t.count.to_u64() > m.track_points.len() || t.next.to_u64() + t.nexts.to_u64() > m.track_nexts.len() { return false }
+    }
+    for n in m.track_nexts { if n >= m.tracks.len() { return false } }
+    for p in m.places { if p.name >= m.names.len() { return false } }
+    true
+}
+
+priv fn split_names(b: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 0 {
+            out.push(std.text.from_utf8_lossy(b[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}

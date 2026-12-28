@@ -1,0 +1,170 @@
+/// A way through the lanes as a line to follow: for the route on the map and for the autopilot.
+namespace game
+
+/// One step of the line, `s` metres from its start. `top` is the speed that the road and the bends ahead allow.
+@derive(Copy)
+pub struct Step { pub pos: math.Vec3 = math.Vec3 {}, pub s: f32 = 0.0, pub top: f32 = 13.9, pub lane: u32 = 0xffff_ffff }
+
+pub struct Way {
+    pub steps: Vec<Step> = []
+    pub lanes: Vec<u32> = []
+    /// None until the first use, then one.
+    priv router: Vec<world.Router> = []
+    priv leg: Vec<u32> = []
+}
+
+const STRIDE: f32 = 2.0
+
+pub fn Way.length(q: Way) -> f32 { if q.steps.is_empty() { 0.0 } else { q.steps[q.steps.len() - 1].s } }
+
+/// Lead from `from`, heading `dir`, over every point of `stops`. False when the lanes do not connect.
+pub fn Way.lead(mut q: Way, w: world.World, from: math.Vec3, dir: math.Vec3, stops: [math.Vec2]) -> bool {
+    q.steps.clear()
+    q.lanes.clear()
+    let .Some(here) = world.lane_near(w, from, dir) else { return false }
+    if q.router.is_empty() { q.router.push(world.Router.for_world(w)) }
+    let at = here.lane
+    let end = here.s
+    q.lanes.push(at)
+    for p in stops {
+        let .Some(to) = world.lane_near(w, math.Vec3.new(p.x, from.y, p.y), math.Vec3 {}) else { return false }
+        // The other side of the street serves as well, and is often much nearer.
+        let goal = to
+        world.route_with(w, mut q.router[0], at, to.lane, mut q.leg)
+        let far = q.leg_length(w)
+        if world.lane_near(w, to.pos, to.dir.scale(-1.0)) is .Some(o) {
+            if flat_gap(o.pos, to.pos) < 16.0 {
+                let keep = q.leg.len()
+                world.route_with(w, mut q.router[0], at, o.lane, mut q.leg)
+                let other = q.leg_length(w)
+                if keep == 0 || other > 0.0 && other < far - 30.0 { goal = o } else { world.route_with(w, mut q.router[0], at, to.lane, mut q.leg) }
+            }
+        }
+        if q.leg.is_empty() { return false }
+        for i in 1..q.leg.len() { q.lanes.push(q.leg[i]) }
+        at = goal.lane
+        end = goal.s
+    }
+    q.trace(w, here.s, end)
+    q.steps.len() > 1
+}
+
+fn Way.leg_length(q: Way, w: world.World) -> f32 {
+    let sum: f32 = 0.0
+    for l in q.leg { sum += w.map.lanes[l.to_u64()].len }
+    sum
+}
+
+/// Points every two metres along the lanes. Where the next lane is a neighbour, the line slides over within 30 m.
+fn Way.trace(mut q: Way, w: world.World, first: f32, last: f32) {
+    let i: u64 = 0
+    let n = q.lanes.len()
+    while i < n {
+        let run: u64 = 1
+        while i + run < n && beside(w, q.lanes[i + run - 1], q.lanes[i + run]) { run += 1 }
+        let len = w.map.lanes[q.lanes[i].to_u64()].len
+        let from = if i == 0 { std.f32.min(first / len, 1.0) } else { 0.0 }
+        let to = if i + run == n { last / w.map.lanes[q.lanes[n - 1].to_u64()].len } else { 1.0 }
+        if to > from {
+            let metres = (to - from) * len
+            let count = std.num.max((metres / STRIDE).to_u32(), 1)
+            for k in 0..count {
+                let u = from + (to - from) * k.to_f32() / count.to_f32()
+                let along = (u - from) / (to - from) * run.to_f32()
+                let lane = std.num.min(along.to_u64(), run - 1)
+                let a = world.lane_at(w, q.lanes[i + lane], u * w.map.lanes[q.lanes[i + lane].to_u64()].len)
+                let p = a.pos
+                if lane + 1 < run {
+                    // The last 30 m of a lane's share, or all of it, lead over.
+                    let share = metres / run.to_f32()
+                    let slide = std.f32.min(30.0, share) / share
+                    let t = ((along - lane.to_f32() - 1.0 + slide) / slide).clamp(0.0, 1.0)
+                    let b = world.lane_at(w, q.lanes[i + lane + 1], u * w.map.lanes[q.lanes[i + lane + 1].to_u64()].len)
+                    p = p.lerp(b.pos, t * t * (3.0 - 2.0 * t))
+                }
+                let s = if q.steps.is_empty() { 0.0 } else { q.length() + flat_gap(q.steps[q.steps.len() - 1].pos, p) }
+                if s == 0.0 || s > q.length() + 0.2 { q.steps.push(Step { pos: p, s, top: w.map.lanes[a.lane.to_u64()].speed, lane: a.lane }) }
+            }
+        }
+        i += run
+    }
+}
+
+fn beside(w: world.World, a: u32, b: u32) -> bool {
+    let l = w.map.lanes[a.to_u64()]
+    if l.left != b && l.right != b { return false }
+    for k in l.next..l.next + l.nexts { if w.map.nexts[k.to_u64()] == b { return false } }
+    true
+}
+
+/// Lower `top` to what bends allow with `side` m/s2 of grip and to what can still be braked with `brake` m/s2.
+pub fn Way.pace(mut q: Way, side: f32, brake: f32, most: f32) {
+    let n = q.steps.len()
+    if n < 3 { return }
+    for i in 0..n {
+        let (a, b, c) = (q.steps[i.saturating_sub(2)].pos, q.steps[i].pos, q.steps[std.num.min(i + 2, n - 1)].pos)
+        let k = bend(a, b, c).abs()
+        q.steps[i].top = std.f32.min(std.f32.min(q.steps[i].top, most), (side / std.f32.max(k, 1.0e-4)).sqrt())
+    }
+    for j in 1..n {
+        let i = n - 1 - j
+        let after = q.steps[i + 1]
+        q.steps[i].top = std.f32.min(q.steps[i].top, (after.top * after.top + 2.0 * brake * (after.s - q.steps[i].s)).sqrt())
+    }
+}
+
+/// Curvature through three points seen from above, positive to the right.
+fn bend(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let (ux, uz) = (b.x - a.x, b.z - a.z)
+    let (vx, vz) = (c.x - b.x, c.z - b.z)
+    let d = ux.hypot(uz) * vx.hypot(vz) * (c.x - a.x).hypot(c.z - a.z)
+    if d < 1.0e-6 { 0.0 } else { 2.0 * (ux * vz - uz * vx) / d }
+}
+
+/// The step nearest to `p`, looked for from `from` on over the next `reach` metres.
+pub fn Way.nearest(q: Way, p: math.Vec3, from: u64, reach: f32) -> u64 {
+    let best = from
+    let far: f32 = 1.0e9
+    let i = from
+    while i < q.steps.len() && q.steps[i].s < q.steps[from].s + reach {
+        let d = flat_gap(q.steps[i].pos, p)
+        if d < far {
+            far = d
+            best = i
+        }
+        i += 1
+    }
+    best
+}
+
+/// The place `s` metres along.
+pub fn Way.at(q: Way, s: f32, from: u64) -> math.Vec3 {
+    let i = from
+    while i + 1 < q.steps.len() && q.steps[i + 1].s < s { i += 1 }
+    if i + 1 >= q.steps.len() { return q.steps[q.steps.len() - 1].pos }
+    let (a, b) = (q.steps[i], q.steps[i + 1])
+    a.pos.lerp(b.pos, ((s - a.s) / std.f32.max(b.s - a.s, 0.01)).clamp(0.0, 1.0))
+}
+
+/// The next clear turn after `from`: metres to it and its angle in radians, positive to the right.
+pub fn Way.next_turn(q: Way, from: u64) -> Option<(f32, f32, u64)> {
+    let i = from
+    let sum: f32 = 0.0
+    let start: u64 = from
+    while i + 2 < q.steps.len() && q.steps[i].s < q.steps[from].s + 400.0 {
+        let (a, b, c) = (q.steps[i].pos, q.steps[i + 1].pos, q.steps[i + 2].pos)
+        let k = bend(a, b, c)
+        if k.abs() > 0.012 {
+            if sum == 0.0 || sum * k < 0.0 {
+                sum = 0.0
+                start = i
+            }
+            sum += k * (q.steps[i + 1].s - q.steps[i].s)
+        } else {
+            if sum.abs() > 0.6 { return .Some((q.steps[start].s - q.steps[from].s, sum, i)) }
+            sum = 0.0
+        }
+        i += 1
+    }
+    .None
+}

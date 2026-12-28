@@ -1,0 +1,238 @@
+/// Finding lanes and ways through the lane graph.
+namespace world
+
+/// A place on a lane: `s` metres along it, `side` metres to the right of its centreline.
+@derive(Copy)
+pub struct LanePos {
+    pub lane: u32 = 0
+    pub s: f32 = 0.0
+    pub side: f32 = 0.0
+    pub pos: math.Vec3 = math.Vec3 {}
+    /// Unit driving direction.
+    pub dir: math.Vec3 = math.Vec3 {}
+}
+
+/// The lane nearest to `pos` that runs roughly along `dir`. A zero `dir` accepts every direction.
+pub fn lane_near(w: World, pos: math.Vec3, dir: math.Vec3) -> Option<LanePos> {
+    let l = std.f32.sqrt(dir.x * dir.x + dir.z * dir.z)
+    if l < 1.0e-4 { nearest(w, pos, .None, 60.0) } else { nearest(w, pos, .Some(math.Vec2 { x: dir.x / l, y: dir.z / l }), 60.0) }
+}
+
+/// Distance grows with the angle, so a lane beside us wins over a crossing one that is closer.
+priv fn nearest(w: World, pos: math.Vec3, dir: Option<math.Vec2>, reach: f32) -> Option<LanePos> {
+    let best = reach
+    let pick: Option<Piece> = .None
+    // A piece may start up to half its length outside its cell, so look one cell further.
+    let r0 = std.f32.clamp((pos.z - MIN_Z - reach) / LANE_CELL - 1.0, 0.0, 83.0).to_u32()
+    let r1 = std.f32.clamp((pos.z - MIN_Z + reach) / LANE_CELL + 1.0, 0.0, 83.0).to_u32()
+    let c0 = std.f32.clamp((pos.x - MIN_X - reach) / LANE_CELL - 1.0, 0.0, 99.0).to_u32()
+    let c1 = std.f32.clamp((pos.x - MIN_X + reach) / LANE_CELL + 1.0, 0.0, 99.0).to_u32()
+    for r in r0..r1 + 1 {
+        for c in c0..c1 + 1 {
+            // Nothing filed here can be nearer than the cell itself, less half a piece.
+            let x0 = MIN_X + c.to_f32() * LANE_CELL
+            let z0 = MIN_Z + r.to_f32() * LANE_CELL
+            let gx = high(high(x0 - pos.x, pos.x - x0 - LANE_CELL), 0.0)
+            let gz = high(high(z0 - pos.z, pos.z - z0 - LANE_CELL), 0.0)
+            if std.f32.sqrt(gx * gx + gz * gz) - 8.0 > best { continue }
+            let at = (r * LANE_COLS + c).to_u64()
+            for i in w.piece_at[at]..w.piece_at[at + 1] {
+                let p = w.pieces[i.to_u64()]
+                let from = w.map.lanes[p.lane.to_u64()].first + p.at
+                let a = w.map.lane_points[from.to_u64()]
+                let b = w.map.lane_points[(from + 1).to_u64()]
+                let cost = std.f32.sqrt(flat_sq(a.x, a.z, b.x, b.z, pos.x, pos.z) + 0.25 * (a.y - pos.y) * (a.y - pos.y))
+                if dir is .Some(d) {
+                    let ex = b.x - a.x
+                    let ez = b.z - a.z
+                    let along = (ex * d.x + ez * d.y) / std.f32.sqrt(ex * ex + ez * ez + 1.0e-9)
+                    if along < 0.3 { continue }
+                    cost += (1.0 - along) * 6.0
+                }
+                if cost < best {
+                    best = cost
+                    pick = .Some(p)
+                }
+            }
+        }
+    }
+    let .Some(p) = pick else { return .None }
+    let from = w.map.lanes[p.lane.to_u64()].first + p.at
+    let a = w.map.lane_points[from.to_u64()]
+    let b = w.map.lane_points[(from + 1).to_u64()]
+    let ex = b.x - a.x
+    let ez = b.z - a.z
+    let l = std.f32.sqrt(ex * ex + ez * ez)
+    let u = std.f32.clamp(((pos.x - a.x) * ex + (pos.z - a.z) * ez) / (l * l + 1.0e-9), 0.0, 1.0)
+    .Some(LanePos {
+        lane: p.lane
+        s: a.w + (b.w - a.w) * u
+        side: ((pos.z - a.z) * ex - (pos.x - a.x) * ez) / (l + 1.0e-9)
+        pos: math.Vec3 { x: a.x + ex * u, y: a.y + (b.y - a.y) * u, z: a.z + ez * u }
+        dir: math.Vec3 { x: b.x - a.x, y: b.y - a.y, z: ez }.normalize_or_zero()
+    })
+}
+
+/// The point `s` metres along `lane`, clamped to its ends.
+pub fn lane_at(w: World, lane: u32, s: f32) -> LanePos {
+    let l = w.map.lanes[lane.to_u64()]
+    // Binary search for the last point at or before `s`.
+    let lo: u32 = 0
+    let hi = l.count - 1
+    while lo + 1 < hi {
+        let m = (lo + hi) / 2
+        if w.map.lane_points[(l.first + m).to_u64()].w <= s { lo = m } else { hi = m }
+    }
+    let a = w.map.lane_points[(l.first + lo).to_u64()]
+    let b = w.map.lane_points[(l.first + lo + 1).to_u64()]
+    let u = std.f32.clamp((s - a.w) / high(b.w - a.w, 1.0e-6), 0.0, 1.0)
+    LanePos {
+        lane
+        s: a.w + (b.w - a.w) * u
+        pos: math.Vec3 { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u }
+        dir: math.Vec3 { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }.normalize_or_zero()
+    }
+}
+
+@derive(Copy)
+priv struct Open { cost: f32, lane: u32 }
+
+/// Working memory for `route_with`: keep one and no search allocates after the first.
+pub struct Router {
+    priv open: Vec<Open> = []
+    priv cost: Vec<f32> = []
+    priv from: Vec<u32> = []
+    // Which search last wrote the entry, so nothing needs clearing.
+    priv stamp: Vec<u32> = []
+    priv search: u32 = 0
+    /// Target of the search under way, or `NONE`.
+    priv goal: u32 = NONE
+}
+
+pub fn Router.for_world(w: World) -> Router {
+    let n = w.map.lanes.len()
+    Router { open: Vec.with_capacity(n * 6), cost: Vec.filled(n, 0.0), from: Vec.filled(n, NONE), stamp: Vec.filled(n, 0) }
+}
+
+/// The quickest way from lane `from` to lane `to`: every lane driven, both included, junction links too.
+/// A lane may be followed by its left or right neighbour: change lanes there. Empty if there is none. Closed and limited-traffic lanes are used only when they save a lot.
+pub fn route(w: World, from: u32, to: u32, mut out: Vec<u32>) {
+    let r = Router.for_world(w)
+    route_with(w, mut r, from, to, mut out)
+}
+
+pub fn route_with(w: World, mut r: Router, from: u32, to: u32, mut out: Vec<u32>) {
+    r.begin(w, from, to)
+    while !r.step(w, 0xffff_ffff, mut out) {}
+}
+
+/// Starts a search that `step` carries on. One that was under way is dropped.
+pub fn Router.begin(mut r: Router, w: World, from: u32, to: u32) {
+    let n = w.map.lanes.len()
+    r.open.clear()
+    r.goal = NONE
+    if from.to_u64() >= n || to.to_u64() >= n || r.cost.len() != n { return }
+    r.search += 1
+    r.goal = to
+    r.cost[from.to_u64()] = 0.0
+    r.from[from.to_u64()] = NONE
+    r.stamp[from.to_u64()] = r.search
+    push(mut r.open, Open { cost: guess(w, from, w.map.lane_points[w.map.lanes[to.to_u64()].first.to_u64()]), lane: from })
+}
+
+/// Whether a search waits for more steps.
+pub fn Router.busy(r: Router) -> bool { r.goal != NONE }
+
+/// Looks at up to `budget` lanes more. True once the search is over: `out` then holds the way, empty if there is none.
+/// The answer does not depend on how the work is cut up. 200 lanes take about 0.05 ms.
+pub fn Router.step(mut r: Router, w: World, budget: u32, mut out: Vec<u32>) -> bool {
+    if r.goal == NONE { out.clear(); return true }
+    let to = r.goal
+    let goal = w.map.lane_points[w.map.lanes[to.to_u64()].first.to_u64()]
+    let left = budget
+    while !r.open.is_empty() {
+        if left == 0 { return false }
+        left -= 1
+        let o = pop(mut r.open)
+        if o.lane == to { break }
+        let l = w.map.lanes[o.lane.to_u64()]
+        let done = r.cost[o.lane.to_u64()]
+        if o.cost > done + guess(w, o.lane, goal) + 0.01 { continue }
+        for i in l.next..l.next + l.nexts {
+            let next = w.map.nexts[i.to_u64()]
+            reach(w, mut r, o.lane, next, done + time_of(w.map.lanes[next.to_u64()]), goal)
+        }
+        // The neighbour is as good as driven already.
+        if l.left != NONE { reach(w, mut r, o.lane, l.left, done + LANE_CHANGE, goal) }
+        if l.right != NONE { reach(w, mut r, o.lane, l.right, done + LANE_CHANGE, goal) }
+    }
+    out.clear()
+    r.goal = NONE
+    r.open.clear()
+    if r.stamp[to.to_u64()] != r.search { return true }
+    let at = to
+    while at != NONE {
+        out.push(at)
+        at = r.from[at.to_u64()]
+    }
+    out.reverse()
+    true
+}
+
+/// Seconds that one lane change is worth.
+const LANE_CHANGE: f32 = 1.5
+
+priv fn reach(w: World, mut r: Router, from: u32, next: u32, c: f32, goal: math.Vec4) {
+    let i = next.to_u64()
+    if r.stamp[i] == r.search && r.cost[i] <= c { return }
+    r.stamp[i] = r.search
+    r.cost[i] = c
+    r.from[i] = from
+    push(mut r.open, Open { cost: c + guess(w, next, goal), lane: next })
+}
+
+/// Seconds to drive a lane, longer where one should not be.
+priv fn time_of(l: Lane) -> f32 {
+    let t = l.len / high(l.speed, 2.0) + (if l.turn == 1 { 2.0 } else if l.turn == 3 { 12.0 } else { 0.0 })
+    if l.flags & LANE_CLOSED != 0 { t * 6.0 } else if l.flags & LANE_ZTL != 0 { t * 2.0 } else { t }
+}
+
+/// Never more than the true time: straight line at the highest speed limit in the city.
+priv fn guess(w: World, lane: u32, goal: math.Vec4) -> f32 {
+    let l = w.map.lanes[lane.to_u64()]
+    let e = w.map.lane_points[(l.first + l.count - 1).to_u64()]
+    let dx = e.x - goal.x
+    let dz = e.z - goal.z
+    std.f32.sqrt(dx * dx + dz * dz) / 25.0
+}
+
+priv fn push(mut h: Vec<Open>, x: Open) {
+    h.push(x)
+    let i = h.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if h[up].cost <= h[i].cost { break }
+        let t = h[up]
+        h[up] = h[i]
+        h[i] = t
+        i = up
+    }
+}
+
+priv fn pop(mut h: Vec<Open>) -> Open {
+    let top = h[0]
+    let n = h.len() - 1
+    h[0] = h[n]
+    h.truncate(n)
+    let i: u64 = 0
+    while i * 2 + 1 < n {
+        let k = i * 2 + 1
+        if k + 1 < n && h[k + 1].cost < h[k].cost { k += 1 }
+        if h[i].cost <= h[k].cost { break }
+        let t = h[k]
+        h[k] = h[i]
+        h[i] = t
+        i = k
+    }
+    top
+}

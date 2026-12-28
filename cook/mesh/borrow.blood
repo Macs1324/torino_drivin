@@ -1,0 +1,72 @@
+/// Takes finished meshes from another `TGEO` file, so that the city can place them like its own.
+namespace cook.mesh
+
+/// Copies mesh `name` of `from` with every material and texture set it uses, and returns its index here.
+/// A material is copied once and keeps its name after `extra/`. `None` if `from` has no such mesh.
+pub fn Library.borrow(mut l: Library, from: Geo, name: str) -> Option<u32> {
+    if l.index.lookup(name) is .Some(at) { return .Some(at) }
+    let .Some(at) = l.geo.borrow(from, name) else { return .None }
+    l.index.insert(name.clone(), at)
+    .Some(at)
+}
+
+pub fn Geo.borrow(mut g: Geo, from: Geo, name: str) -> Option<u32> {
+    let .Some(src) = from.find(name) else { return .None }
+    let m = from.meshes[src.to_u64()]
+    // Levels may share meshlets, so the range is found first and copied once.
+    let (lo, hi): (u64, u64) = (0xffff_ffff_ffff, 0)
+    for k in 0..4u64 { let (a, n) = lod_range(m, k); if n > 0 { lo = std.num.min(lo, a); hi = std.num.max(hi, a + n) } }
+    if lo >= hi { return .None }
+    let at = g.meshes.len().to_u32()
+    let shift = g.meshlets.len().to_u32()
+    for i in lo..hi {
+        let q = from.meshlets[i]
+        let (nv, nt) = ((q.counts & 255).to_u64(), (q.counts >> 8 & 255).to_u64())
+        let mat = g.borrow_material(from, (q.counts >> 16).to_u64())
+        let (v, t) = (g.vertices.len().to_u32(), g.triangles.len().to_u32())
+        for k in 0..nv { g.vertices.push(from.vertices[q.vertex_off.to_u64() + k]) }
+        for k in 0..nt { g.triangles.push(from.triangles[q.tri_off.to_u64() + k]) }
+        g.meshlets.push(gpuabi.GpuMeshlet { vertex_off: v, tri_off: t, counts: q.counts & 0xffff | mat << 16, mesh: at, ..q })
+    }
+    for k in 0..4 { m.first_meshlet[k] = if lod_range(m, k).1 > 0 { m.first_meshlet[k] - lo.to_u32() + shift } else { shift } }
+    g.meshes.push(m)
+    g.mesh_names.push(name.clone())
+    .Some(at)
+}
+
+priv fn Geo.borrow_material(mut g: Geo, from: Geo, i: u64) -> u32 {
+    let name = "extra/${from.material_names[i]}"
+    for k in 0..g.material_names.len() { if g.material_names[k] == name { return k.to_u32() } }
+    let m = from.materials[i]
+    let set = [m.albedo, m.normal, m.arm, m.height]
+    for k in 0..4u64 { set[k] = if set[k] == NO_TEXTURE { NO_TEXTURE } else { g.texture(from.texture_names[set[k].to_u64()]) } }
+    g.materials.push(gpuabi.GpuMaterial { albedo: set[0], normal: set[1], arm: set[2], height: set[3], ..m })
+    g.material_names.push(name)
+    g.materials.len().to_u32() - 1
+}
+
+test "a borrowed mesh keeps its shape, materials and levels" {
+    provide { Meshopt } {
+        let a = Geo.new()
+        a.add_materials()
+        a.add("one", pack(prop(10, 0).done().parts, PackOptions {}), 0)
+        a.add("two", pack(prop(14, 0).done().parts, PackOptions {}), 0)
+        let g = Geo.new()
+        g.add_materials()
+        g.add("own", pack_single(prop(11, 0).done(), PackOptions {}), 0)
+        let .Some(i) = g.borrow(a, "two") else { assert false; return }
+        assert i == 1 && g.mesh_names[1] == "two" && g.first_fault() == 0
+        assert g.borrow(a, "three") is .None
+        for k in 0..4u64 {
+            let (x, n) = lod_range(a.meshes[1], k)
+            let (y, m) = lod_range(g.meshes[1], k)
+            assert n == m && n > 0
+            for j in 0..n {
+                let (p, q) = (a.meshlets[x + j], g.meshlets[y + j])
+                assert p.counts & 0xffff == q.counts & 0xffff && q.mesh == 1
+                assert g.material_names[(q.counts >> 16).to_u64()] == "extra/${a.material_names[(p.counts >> 16).to_u64()]}"
+                for v in 0..(p.counts & 255) { assert vertex_position(a.vertices[(p.vertex_off + v).to_u64()], a.meshes[1]).distance(vertex_position(g.vertices[(q.vertex_off + v).to_u64()], g.meshes[1])) == 0.0 }
+            }
+        }
+    }
+}

@@ -1,0 +1,147 @@
+/// Thin helpers over the bridge: errors, buffers, pipelines from the shader pak, and loading through the ring.
+namespace render.core
+
+/// `code` is the bridge's return code, 0 when the renderer itself refused something.
+pub struct Failed { pub what: str, pub code: i32 = 0 }
+
+pub fn must(code: i32, what: str) needs { native.Native } fails { Failed } {
+    if code != native.OK { fail Failed { what: "$what gave $code: ${native.error_text()}", code } }
+}
+
+pub fn make_buffer(slot: u32, bytes: u64, flags: u32, name: str) -> u64 needs { native.Native } fails { Failed } {
+    let at: [u64; 1] = [0]
+    must(native.Native.buffer_create(slot, gpuabi.BufferDesc { bytes: std.num.max(bytes, 16u64), flags }, mut at), name)?
+    native.Native.name(gpuabi.KIND_BUFFER, slot, name)
+    at[0]
+}
+
+pub fn make_image(slot: u32, d: gpuabi.ImageDesc, name: str) needs { native.Native } fails { Failed } {
+    must(native.Native.image_create(slot, gpuabi.ImageDesc { sampled_index: slot, storage_index: slot, ..d }), name)?
+    native.Native.name(gpuabi.KIND_IMAGE, slot, name)
+}
+
+/// The pipelines of shaders.pak. A pipeline's slot is its place in the pak plus 1.
+pub struct Pipelines { priv names: Map<str, u32>, priv offsets: Map<str, u32> }
+
+pub fn Pipelines.load(pak: [u8]) -> Pipelines needs { native.Native } fails { Failed, contract.pak.Bad } {
+    let t = contract.pak.open(pak, [84, 83, 80, 86], 1)?
+    let names = t.section(pak, 1, 1)?
+    let descs = t.section(pak, 2, 64)?
+    let spans = t.section(pak, 3, 8)?
+    let words = t.section(pak, 4, 4)?
+    let fields = t.section(pak, 5, 1)?
+    // An older pak has no section 6 and fails here, too.
+    if contract.pak.u32_at(t.section(pak, 6, 4)?, 0) != LAYOUT_STAMP {
+        fail Failed { what: "shaders.pak and this program disagree about the data blocks. Run tools/shaders.sh, then build again" }
+    }
+    let r = Pipelines { names: Map.new(), offsets: Map.new() }
+    let slot: u32 = 0
+    for line in std.text.from_utf8_lossy(names).split("\n") {
+        if line.len() == 0 { continue }
+        let row = descs[slot.to_u64() * 64..slot.to_u64() * 64 + 64]
+        let d = gpuabi.PipelineDesc {
+            kind: contract.pak.u32_at(row, 0), color_count: contract.pak.u32_at(row, 4), depth_format: contract.pak.u32_at(row, 8), cull: contract.pak.u32_at(row, 12), color_format: [contract.pak.u32_at(row, 16), contract.pak.u32_at(row, 20), contract.pak.u32_at(row, 24), contract.pak.u32_at(row, 28)]
+            blend: contract.pak.u32_at(row, 32), depth_test: contract.pak.u32_at(row, 36), depth_write: contract.pak.u32_at(row, 40), topology: contract.pak.u32_at(row, 44), push_bytes: contract.pak.u32_at(row, 48), subgroup: contract.pak.u32_at(row, 52)
+        }
+        let from = contract.pak.u32_at(spans, slot.to_u64() * 8).to_u64() * 4
+        let n = contract.pak.u32_at(spans, slot.to_u64() * 8 + 4).to_u64() * 4
+        slot += 1
+        must(native.Native.pipeline_create(slot, d, words[from..from + n]), "pipeline $line")?
+        native.Native.name(gpuabi.KIND_PIPELINE, slot, line)
+        r.names.insert(line.clone(), slot)
+    }
+    for line in std.text.from_utf8_lossy(fields).split("\n") {
+        let name = ""
+        for word in line.split(" ") { if name == "" { name = word.clone() } else { r.offsets.insert(name.clone(), std.num.parse_u32(word) ?? 0) } }
+    }
+    r
+}
+
+pub fn Pipelines.slot(p: Pipelines, name: str) -> u32 fails { Failed } {
+    p.names.lookup(name) ?? fail Failed { what: "shaders.pak has no pipeline $name" }
+}
+
+pub fn Pipelines.offset(p: Pipelines, field: str) -> Option<u32> { p.offsets.lookup(field) }
+
+@derive(Copy)
+struct Move { image: bool, slot: u32, at: u64, from: u64, bytes: u32, mip: u32, w: u32, h: u32 }
+
+/// Collects data for buffers and images and sends it a ring-full at a time.
+pub struct Loader {
+    pub staging: std.bytes.Bytes
+    priv moves: Vec<Move>
+    priv room: u64
+}
+
+pub fn Loader.new(ring_bytes: u64) -> Loader { Loader { staging: std.bytes.Bytes.with_capacity(ring_bytes), moves: [], room: ring_bytes } }
+
+/// The most bytes one piece may have.
+pub fn Loader.piece(l: Loader) -> u64 { l.room }
+
+/// Makes room for `bytes`, sending what waits if it must. The caller then appends exactly `bytes` to `staging`.
+pub fn Loader.reserve(mut l: Loader, mut g: Graph, mut f: Frames, bytes: u64) needs { native.Native } fails { Failed } {
+    assert bytes <= l.room
+    while l.staging.len() % 256 != 0 { l.staging.push_byte(0) }
+    if l.staging.len() + bytes > l.room { l.flush(mut g, mut f)? }
+}
+
+/// The last `bytes` of `staging` go to `at` in a buffer.
+pub fn Loader.to_buffer(mut l: Loader, slot: u32, at: u64, bytes: u64) {
+    if bytes != 0 { l.moves.push(Move { image: false, slot, at, from: l.staging.len() - bytes, bytes: bytes.to_u32(), mip: 0, w: 0, h: 0 }) }
+}
+
+pub fn Loader.to_image(mut l: Loader, slot: u32, mip: u32, w: u32, h: u32, bytes: u64) {
+    l.moves.push(Move { image: true, slot, at: 0, from: l.staging.len() - bytes, bytes: bytes.to_u32(), mip, w, h })
+}
+
+pub fn Loader.flush(mut l: Loader, mut g: Graph, mut f: Frames) needs { native.Native } fails { Failed } {
+    if l.moves.is_empty() { l.staging.clear(); return }
+    begin_waiting(mut f)?
+    must(native.Native.upload(0, l.staging), "upload")?
+    g.reset(0)
+    g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+    g.begin(1)
+    for m in l.moves {
+        if m.image { g.copy_to_image(m.from, m.slot, m.mip, 0, m.w, m.h) } else { g.copy_buffer(0, m.from, m.slot, m.at, m.bytes) }
+    }
+    g.end()
+    submit(mut g, mut f)?
+    l.moves.clear()
+    l.staging.clear()
+}
+
+/// Opens a frame, however long the window takes to be ready. For loading and tools.
+pub fn begin_waiting(mut f: Frames) -> gpuabi.FrameInfo needs { native.Native } fails { Failed } {
+    let info = gpuabi.FrameInfo {}
+    loop {
+        if try_begin(mut f, mut info)? == native.OK { return info }
+    }
+}
+
+/// One `begin_frame`, run through the frame protocol. Returns OK, SKIP or RESIZED.
+pub fn try_begin(mut f: Frames, mut info: gpuabi.FrameInfo) -> i32 needs { native.Native } fails { Failed } {
+    let code = native.Native.begin_frame(mut info)
+    let act = if code == native.OK { FrameAct.Began { frame: info.frame, completed: info.completed_frame } } else {
+        if code == native.SKIP || code == native.RESIZED { FrameAct.Passed(f.completed) } else { FrameAct.Lost }
+    }
+    f = frames_step(f, act) ?? fail Failed { what: "begin_frame $code said frame ${info.frame}, completed ${info.completed_frame}, after ${f.frame} and ${f.completed}" }
+    if f.phase is .Lost { fail Failed { what: "begin_frame gave $code: ${native.error_text()}", code } }
+    code
+}
+
+pub fn submit(mut g: Graph, mut f: Frames) needs { native.Native } fails { Failed } {
+    // While things load, every frame shows the same picture.
+    if g.splash != 0 {
+        g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+        g.begin(1)
+        g.present(g.splash)
+        g.end()
+    }
+    must(native.Native.submit(g.cmds, g.data), "submit")?
+    f = frames_step(f, .Submitted) ?? fail Failed { what: "submit without an open frame" }
+}
+
+pub fn drain(mut f: Frames) needs { native.Native } fails { Failed } {
+    must(native.Native.idle(), "idle")?
+    f = frames_step(f, .Drained) ?? fail Failed { what: "idle inside a frame" }
+}

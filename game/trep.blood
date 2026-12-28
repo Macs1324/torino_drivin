@@ -1,0 +1,135 @@
+/// Replays: the start of a run, every tick's input, and the hash of the city every 120 ticks (docs/ARCHITECTURE.md 9.3).
+///
+/// A `.trep` file is a pak container with magic `TREP`:
+///   1 START  JSON of `Start`, its save on the second line
+///   2 RUN    40 B: how often u32, then the `TickInput` in field order and 4 B of padding
+///   3 HASH   8 B each: `Sim.fingerprint` after ticks 120, 240 and so on
+namespace game
+
+const TREP_VERSION: u32 = 1
+
+@derive(Copy)
+struct Stretch { n: u32, i: contract.TickInput }
+
+pub struct Trep {
+    /// Keep what is played.
+    pub on: bool = false
+    pub start: Start = Start {}
+    priv runs: Vec<Stretch> = []
+    pub hashes: Vec<u64> = []
+    /// Reading position.
+    priv at: u64 = 0
+    priv used: u32 = 0
+    /// The first hash that came out differently: its number, what was stored and what came.
+    pub broke: Option<(u64, u64, u64)> = .None
+    pub playing: bool = false
+    pub checked: u64 = 0
+}
+
+/// A new run begins. The tape holds the last one only.
+pub fn Trep.begin(mut t: Trep, s: Start) {
+    if t.playing || !t.on { return }
+    t.start = Start { save: copy_save(s.save), ..s }
+    t.runs.clear()
+    t.hashes.clear()
+}
+
+pub fn Trep.keep(mut t: Trep, i: contract.TickInput) {
+    if !t.on || t.playing { return }
+    let n = t.runs.len()
+    if n > 0 { if t.runs[n - 1].i == i { t.runs[n - 1].n += 1; return } }
+    t.runs.push(Stretch { n: 1, i })
+}
+
+/// After every tick: store or compare the hash.
+pub fn Trep.mark(mut t: Trep, s: Sim) {
+    if s.tick == 0 || s.tick % 120 != 0 || !(t.on || t.playing) { return }
+    let k = s.tick.to_u64() / 120 - 1
+    if t.playing {
+        if k < t.hashes.len() && t.broke.is_none() && k >= t.checked {
+            if t.hashes[k] != s.hash { t.broke = .Some((k, t.hashes[k], s.hash)) } else { t.checked = k + 1 }
+        }
+    } else if k == t.hashes.len() { t.hashes.push(s.hash) }
+}
+
+/// The next input of a replay, or None at its end.
+pub fn Trep.next(mut t: Trep) -> Option<contract.TickInput> {
+    if t.at >= t.runs.len() { return .None }
+    let r = t.runs[t.at]
+    t.used += 1
+    if t.used >= r.n {
+        t.used = 0
+        t.at += 1
+    }
+    .Some(r.i)
+}
+
+pub fn Trep.ticks(t: Trep) -> u64 {
+    let n: u64 = 0
+    for r in t.runs { n += r.n.to_u64() }
+    n
+}
+
+pub fn Trep.write(t: Trep) -> Vec<u8> {
+    let s = t.start
+    let head = "{\"seed\":${s.seed},\"cars\":${s.cars},\"trams\":${s.trams},\"people\":${s.people},\"per_line\":${s.per_line},\"player\":${s.player},\"density\":${s.density.to_bits()}}\n"
+    head.push(s.save.to_json())
+    let w = contract.pak.Writer.new()
+    w.add(1, 1, std.bytes.of_str(head))
+    let b = std.bytes.Bytes.new()
+    for r in t.runs {
+        let i = r.i
+        b.push_u32_le(r.n)
+        for x in [i.steer, i.look_x, i.look_y] { b.push_u16_le(x.to_u16()) }
+        for x in [i.throttle, i.brake, i.clutch] { b.push_u16_le(x) }
+        b.push_u32_le(i.buttons)
+        b.push_u32_le(i.cmd)
+        for x in [i.a, i.b, i.c, i.d] { b.push_u32_le(x.to_u32()) }
+    }
+    w.add(2, 40, b)
+    let h = std.bytes.Bytes.new()
+    for x in t.hashes { h.push_u64_le(x) }
+    w.add(3, 8, h)
+    contract.pak.Writer.finish(move w, b"TREP", TREP_VERSION, 0)
+}
+
+pub fn Trep.read(b: [u8]) -> Trep fails { contract.pak.Bad, Bad } {
+    let p = contract.pak.open(b, b"TREP", TREP_VERSION)?
+    let text = std.text.from_utf8_lossy(p.section(b, 1, 1)?)
+    let cut = text.find("\n") ?? fail Bad { why: "a replay without a start" }
+    let v = std.json.Value.parse(text[..cut]) catch { _ => fail Bad { why: "the start of the replay is not JSON" } }
+    let .Some(save) = rules.Save.from_json(std.bytes.of_str(text[cut + 1..])) else { fail Bad { why: "the replay's save cannot be read" } }
+    let t = Trep { playing: true }
+    let seed: u64 = 1
+    if v.get_view("seed") is .Some(q) { seed = q.as_u64() ?? 1 }
+    t.start = Start { seed, cars: count(v, "cars") ?? 0, trams: count(v, "trams") ?? 0, people: count(v, "people") ?? 0, per_line: count(v, "per_line") ?? 0, save: move save, player: flag(v, "player"), density: std.f32.from_bits(count(v, "density") ?? 0) }
+    let r = p.section(b, 2, 40)?
+    for k in 0..r.len() / 40 {
+        let at = k * 40
+        let i = contract.TickInput {
+            steer: contract.pak.i16_at(r, at + 4), look_x: contract.pak.i16_at(r, at + 6), look_y: contract.pak.i16_at(r, at + 8), throttle: contract.pak.u16_at(r, at + 10), brake: contract.pak.u16_at(r, at + 12)
+            clutch: contract.pak.u16_at(r, at + 14), buttons: contract.pak.u32_at(r, at + 16), cmd: contract.pak.u32_at(r, at + 20)
+            a: signed(r, at + 24), b: signed(r, at + 28), c: signed(r, at + 32), d: signed(r, at + 36)
+        }
+        t.runs.push(Stretch { n: contract.pak.u32_at(r, at), i })
+    }
+    let h = p.section(b, 3, 8)?
+    for k in 0..h.len() / 8 { t.hashes.push(contract.pak.u64_at(h, k * 8)) }
+    t
+}
+
+fn signed(b: [u8], at: u64) -> i32 { contract.pak.u32_at(b, at).to_i32() }
+
+test "a replay reads back what was played" {
+    let t = Trep { on: true }
+    t.begin(Start { seed: 9, density: 0.35, save: rules.Save { money: 12, x: 3.5 } })
+    for k in 0..300u32 { t.keep(contract.TickInput { steer: -7, throttle: if k < 100 { 65535 } else { 0 }, cmd: if k == 5 { 100 } else { 0 }, d: -3, buttons: 0x8000_0001 }) }
+    t.hashes.push(0xffee_ddcc_bbaa_9988)
+    let q = Trep.read(t.write())?
+    assert q.start.seed == 9 && q.start.density == 0.35f32 && q.start.save.money == 12 && q.ticks() == 300 && q.hashes == t.hashes
+    for k in 0..300u32 {
+        let .Some(i) = q.next() else { assert false; return }
+        assert i.steer == -7 && i.d == -3 && i.buttons == 0x8000_0001 && (i.throttle == 65535) == (k < 100) && (i.cmd == 100) == (k == 5)
+    }
+    assert q.next().is_none()
+}

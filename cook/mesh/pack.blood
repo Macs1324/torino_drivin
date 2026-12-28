@@ -1,0 +1,274 @@
+/// Turns raw meshes into the `TGEO` records: four LODs, meshlets, quantised vertices.
+namespace cook.mesh
+
+const MAX_VERTS: u64 = 64
+const MAX_TRIS: u64 = 64
+const SIMPLIFY_ABSOLUTE: u32 = 4
+const SIMPLIFY_PRUNE: u32 = 8
+const SIMPLIFY_PERMISSIVE: u32 = 32
+const SIMPLIFY_LOCK_BORDER: u32 = 1
+
+@repr(C) @derive(Copy)
+pub struct MoMeshlet { vertex_offset: u32 = 0, triangle_offset: u32 = 0, vertex_count: u32 = 0, triangle_count: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct MoBounds {
+    center: [f32; 3]
+    radius: f32
+    cone_apex: [f32; 3]
+    cone_axis: [f32; 3]
+    cone_cutoff: f32
+    cone_s8: [i8; 4]
+}
+
+/// The meshoptimizer calls. A `main` or test that packs writes `provide { cook.mesh.Meshopt } { .. }`.
+pub shareable extern service Meshopt {
+    fn weld(@ptr mut dst: [u32], @ptr idx: [u32], index_count: u64, @ptr vertices: [f32], vertex_count: u64, vertex_size: u64) -> u64 = "meshopt_generateVertexRemap"
+    fn bound(index_count: u64, max_v: u64, max_t: u64) -> u64 = "meshopt_buildMeshletsBound"
+    fn build(@ptr mut out: [MoMeshlet], @ptr mut verts: [u32], @ptr mut tris: [u8], @ptr idx: [u32], index_count: u64, @ptr pos: [math.Vec3], vertex_count: u64, stride: u64, max_v: u64, max_t: u64, cone: f32) -> u64 = "meshopt_buildMeshlets"
+    fn tidy(@ptr mut verts: [u32], @ptr mut tris: [u8], tri_count: u64, vertex_count: u64) = "meshopt_optimizeMeshlet"
+    fn bounds(@ptr verts: [u32], @ptr tris: [u8], tri_count: u64, @ptr pos: [math.Vec3], vertex_count: u64, stride: u64) -> MoBounds = "meshopt_computeMeshletBounds"
+    fn simplify(@ptr mut dst: [u32], @ptr idx: [u32], index_count: u64, @ptr pos: [math.Vec3], vertex_count: u64, stride: u64, @ptr attr: [f32], attr_stride: u64, @ptr weights: [f32], attr_count: u64, @ptr lock: Option<[u8]>, target: u64, error: f32, options: u32, @ptr mut result: [f32]) -> u64 = "meshopt_simplifyWithAttributes"
+}
+
+pub struct PackOptions {
+    /// Largest error of LOD 1, 2 and 3 in metres. Also capped at a share of the mesh radius.
+    pub max_error: [f32; 3] = [0.008, 0.035, 0.14]
+    /// Wanted share of the triangles of the level it is made from.
+    pub ratio: [f32; 3] = [0.5, 0.2, 0.06]
+    /// 0 picks the finest scale that fits. Tiles that must join pass 1/128.
+    pub scale: f32 = 0.0
+    /// Used only when `scale` is given.
+    pub origin: math.Vec3 = math.Vec3 {}
+    /// Keep open edges where they are, for pieces that must meet their neighbours at every LOD.
+    pub lock_border: bool = false
+}
+
+/// One mesh ready for `Geo.add`. Offsets start at 0. `source` maps each output vertex to its input:
+/// the index into the vertices of all parts of its level, one after the other.
+pub struct Packed {
+    pub mesh: gpuabi.GpuMesh
+    pub meshlets: Vec<gpuabi.GpuMeshlet> = []
+    pub vertices: Vec<gpuabi.GpuVertex> = []
+    pub triangles: Vec<u32> = []
+    pub source: Vec<u32> = []
+}
+
+priv fn snorm(x: f32, top: f32) -> i32 { (x.clamp(-1.0, 1.0) * top).round().to_i32() }
+
+priv fn lo16(x: i32) -> u32 { x.to_i16().to_u16().to_u32() }
+
+pub fn pair(lo: i32, hi: i32) -> u32 { lo16(lo) | lo16(hi) << 16 }
+
+/// Octahedral normal, two snorm16.
+pub fn oct_encode(n: math.Vec3) -> u32 {
+    let k = 1.0 / (n.x.abs() + n.y.abs() + n.z.abs()).max(1.0e-20)
+    let x = n.x * k
+    let y = n.y * k
+    if n.z < 0.0 {
+        let ox = (1.0 - y.abs()) * (if x < 0.0 { -1.0 } else { 1.0 })
+        let oy = (1.0 - x.abs()) * (if y < 0.0 { -1.0 } else { 1.0 })
+        return pair(snorm(ox, 32767.0), snorm(oy, 32767.0))
+    }
+    pair(snorm(x, 32767.0), snorm(y, 32767.0))
+}
+
+priv fn low(v: u32) -> f32 { (v & 0xffff).to_u16().to_i16().to_f32() }
+
+priv fn high(v: u32) -> f32 { (v >> 16).to_u16().to_i16().to_f32() }
+
+pub fn oct_decode(v: u32) -> math.Vec3 {
+    let x = low(v) / 32767.0
+    let y = high(v) / 32767.0
+    let z = 1.0 - x.abs() - y.abs()
+    let t = (-z).max(0.0)
+    math.Vec3.new(x + (if x >= 0.0 { -t } else { t }), y + (if y >= 0.0 { -t } else { t }), z).normalize_or_zero()
+}
+
+pub fn vertex_encode(p: math.Vec3, n: math.Vec3, t: math.Vec4, uv: math.Vec2, origin: math.Vec3, scale: f32) -> gpuabi.GpuVertex {
+    let q = p.sub(origin).scale(1.0 / scale)
+    let nn = oct_decode(oct_encode(n))
+    let (b1, b2) = basis(nn)
+    let turn = (t.truncate().dot(b2).atan2(t.truncate().dot(b1)) / std.f32.TAU + 1.0).fract()
+    let angle = (turn * 32768.0).round().to_u32() & 0x7fff
+    let sign: u32 = if t.w < 0.0 { 0x8000 } else { 0 }
+    gpuabi.GpuVertex {
+        pos_xy: pair(q.x.round().to_i32(), q.y.round().to_i32())
+        pos_z_tangent: lo16(q.z.round().to_i32()) | (angle | sign) << 16
+        normal: oct_encode(n)
+        uv: uv.x.to_f16().to_bits().to_u32() | uv.y.to_f16().to_bits().to_u32() << 16
+    }
+}
+
+pub fn vertex_position(v: gpuabi.GpuVertex, m: gpuabi.GpuMesh) -> math.Vec3 {
+    math.Vec3.new(m.origin[0] + low(v.pos_xy) * m.scale, m.origin[1] + high(v.pos_xy) * m.scale, m.origin[2] + low(v.pos_z_tangent) * m.scale)
+}
+
+pub fn vertex_tangent(v: gpuabi.GpuVertex) -> math.Vec4 {
+    let (b1, b2) = basis(oct_decode(v.normal))
+    let (s, c) = ((v.pos_z_tangent >> 16 & 0x7fff).to_f32() / 32768.0 * std.f32.TAU).sin_cos()
+    b1.scale(c).add(b2.scale(s)).extend(if v.pos_z_tangent >> 31 != 0 { -1.0 } else { 1.0 })
+}
+
+pub fn vertex_uv(v: gpuabi.GpuVertex) -> math.Vec2 {
+    math.Vec2.new(std.f16.from_bits((v.uv & 0xffff).to_u16()).to_f32(), std.f16.from_bits((v.uv >> 16).to_u16()).to_f32())
+}
+
+/// Packs one level and makes three more by simplification.
+pub fn pack(parts: [RawMesh], o: PackOptions) -> Packed needs { Meshopt } {
+    let w = Work.new(bounds_of(parts), o)
+    w.level(parts, 0, 0.0)
+    w.simplified(parts, 1, o)
+    w.finish()
+}
+
+/// Packs authored levels, finest first, at most four. `errors[i]` is the error of level `i + 1` in metres.
+/// Missing levels are simplified from the last one given.
+pub fn pack_levels(levels: [Model], errors: [f32; 3], o: PackOptions) -> Packed needs { Meshopt } {
+    assert levels.len() > 0 && levels.len() <= 4
+    let w = Work.new(levels[0].bounds(), o)
+    for i in 0..levels.len() { w.level(levels[i].parts, i, if i == 0 { 0.0 } else { errors[i - 1] }) }
+    if levels.len() < 4 { w.simplified(levels[levels.len() - 1].parts, levels.len(), o) }
+    w.finish()
+}
+
+priv fn bounds_of(parts: [RawMesh]) -> math.Aabb {
+    let b = math.Aabb.EMPTY
+    for p in parts { for v in p.positions { b = b.expand(v) } }
+    b
+}
+
+struct Work {
+    out: Packed
+    origin: math.Vec3
+    scale: f32
+    errors: [f32; 4]
+}
+
+priv fn Work.new(b: math.Aabb, o: PackOptions) -> Work {
+    assert !b.is_empty() && b.is_finite()
+    let half = b.max.sub(b.min).scale(0.5)
+    let auto = o.scale == 0.0
+    let origin = if auto { b.min.add(half) } else { o.origin }
+    let scale = if auto { (half.length() / 32767.0).max(1.0e-7) } else { o.scale }
+    let mesh = gpuabi.GpuMesh { origin: [origin.x, origin.y, origin.z], scale }
+    Work { out: Packed { mesh }, origin, scale, errors: [0.0; 4] }
+}
+
+priv fn Work.finish(move w: Work) -> Packed {
+    let Work { out, errors, .. } = move w
+    out.mesh.lod_error = [errors[1], errors[2].max(errors[3] * 0.25).max(errors[1])]
+    out
+}
+
+priv fn Work.level(mut w: Work, parts: [RawMesh], lod: u64, error: f32) needs { Meshopt } {
+    let first = w.out.meshlets.len().to_u32()
+    let base: u32 = 0
+    for p in parts {
+        w.cluster(p, p.indices, base)
+        base += p.positions.len().to_u32()
+    }
+    w.close(lod, first, error)
+}
+
+priv fn Work.close(mut w: Work, lod: u64, first: u32, error: f32) {
+    let count = w.out.meshlets.len().to_u32() - first
+    assert count < 65536
+    w.out.mesh.first_meshlet[lod] = first
+    w.out.mesh.meshlet_count[lod / 2] = w.out.mesh.meshlet_count[lod / 2] | count << (if lod % 2 == 0 { 0 } else { 16 })
+    w.errors[lod] = error
+}
+
+/// Levels `from..4`, each made from `parts` and never finer than the one before.
+priv fn Work.simplified(mut w: Work, parts: [RawMesh], from: u64, o: PackOptions) needs { Meshopt } {
+    let radius = w.scale * 32767.0
+    let options = SIMPLIFY_ABSOLUTE | SIMPLIFY_PRUNE | SIMPLIFY_PERMISSIVE | (if o.lock_border { SIMPLIFY_LOCK_BORDER } else { 0 })
+    let now: Vec<Vec<u32>> = []
+    for p in parts { now.push(p.indices.clone()) }
+    let attrs: Vec<Vec<f32>> = []
+    for p in parts { attrs.push(attributes(p)) }
+    for lod in from..4 {
+        let first = w.out.meshlets.len().to_u32()
+        let limit = o.max_error[lod - 1].min(radius * 0.02 * (1 << (lod - 1) * 2).to_f32())
+        let worst = w.errors[lod - 1]
+        let base: u32 = 0
+        for i in 0..parts.len() {
+            let n = parts[i].positions.len()
+            let want = (parts[i].indices.len().to_f32() * o.ratio[lod - 1] / 3.0).max(1.0).to_u64() * 3
+            let dst: Vec<u32> = Vec.filled(now[i].len(), 0)
+            let result: [f32; 1] = [0.0]
+            let kept = if now[i].len() > want {
+                Meshopt.simplify(mut dst, now[i], now[i].len(), parts[i].positions, n, 12, attrs[i], 20, [0.4, 0.4, 0.4, 0.05, 0.05], 5, .None, want, limit, options, mut result)
+            } else { now[i].len() }
+            if now[i].len() > want { dst.truncate(kept); now[i] = move dst }
+            worst = worst.max(result[0])
+            w.cluster(parts[i], now[i], base)
+            base += n.to_u32()
+        }
+        w.close(lod, first, worst.min(limit))
+    }
+}
+
+/// Five floats a vertex: normal, then uv.
+priv fn attributes(p: RawMesh) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(p.positions.len() * 5)
+    for i in 0..p.positions.len() {
+        let n = p.normals[i]
+        let uv = if p.uvs.is_empty() { math.Vec2.ZERO } else { p.uvs[i] }
+        out.push(n.x); out.push(n.y); out.push(n.z); out.push(uv.x); out.push(uv.y)
+    }
+    out
+}
+
+/// Splits `indices` into meshlets and appends their vertices, triangles and bounds.
+priv fn Work.cluster(mut w: Work, p: RawMesh, indices: [u32], base: u32) needs { Meshopt } {
+    if indices.is_empty() { return }
+    let n = p.positions.len()
+    let room = Meshopt.bound(indices.len(), MAX_VERTS, MAX_TRIS)
+    let sets: Vec<MoMeshlet> = Vec.filled(room, MoMeshlet {})
+    let verts: Vec<u32> = Vec.filled(room * MAX_VERTS, 0)
+    let tris: Vec<u8> = Vec.filled(room * MAX_TRIS * 3, 0)
+    let count = Meshopt.build(mut sets, mut verts, mut tris, indices, indices.len(), p.positions, n, 12, MAX_VERTS, MAX_TRIS, 0.25)
+    for k in 0..count {
+        let s = sets[k]
+        let v0 = s.vertex_offset.to_u64()
+        let v1 = v0 + s.vertex_count.to_u64()
+        let t0 = s.triangle_offset.to_u64()
+        let t1 = t0 + s.triangle_count.to_u64() * 3
+        Meshopt.tidy(mut verts.items.slice_mut(v0, v1), mut tris.items.slice_mut(t0, t1), s.triangle_count.to_u64(), s.vertex_count.to_u64())
+        let b = Meshopt.bounds(verts.view_of()[v0..v1], tris.view_of()[t0..t1], s.triangle_count.to_u64(), p.positions, n, 12)
+        let vertex_off = w.out.vertices.len().to_u32()
+        let tri_off = w.out.triangles.len().to_u32()
+        for i in v0..v1 {
+            let j = verts[i].to_u64()
+            let t = if p.tangents.is_empty() { basis(p.normals[j]).0.extend(1.0) } else { p.tangents[j] }
+            let uv = if p.uvs.is_empty() { math.Vec2.ZERO } else { p.uvs[j] }
+            w.out.vertices.push(vertex_encode(p.positions[j], p.normals[j], t, uv, w.origin, w.scale))
+            w.out.source.push(base + verts[i])
+        }
+        for i in 0..s.triangle_count.to_u64() {
+            w.out.triangles.push(tris[t0 + i * 3].to_u32() | tris[t0 + i * 3 + 1].to_u32() << 8 | tris[t0 + i * 3 + 2].to_u32() << 16)
+        }
+        let c = math.Vec3.new(b.center[0], b.center[1], b.center[2]).sub(w.origin).scale(1.0 / w.scale)
+        let radius = (b.radius / w.scale + 2.0).ceil().min(65535.0).to_u32()
+        w.out.meshlets.push(gpuabi.GpuMeshlet {
+            vertex_off, tri_off
+            counts: s.vertex_count | s.triangle_count << 8 | p.material.to_u32() << 16
+            centre_xy: pair(c.x.round().to_i32(), c.y.round().to_i32())
+            centre_z_radius: lo16(c.z.round().to_i32()) | radius << 16
+            cone: byte(b.cone_s8[0], 0) | byte(b.cone_s8[1], 8) | byte(b.cone_s8[2], 16) | byte(b.cone_s8[3], 24)
+        })
+    }
+}
+
+priv fn byte(x: i8, at: u32) -> u32 { x.to_u8().to_u32() << at }
+
+/// One level only, used at every distance: for ground and shell tiles.
+pub fn pack_single(m: Model, o: PackOptions) -> Packed needs { Meshopt } {
+    let w = Work.new(m.bounds(), o)
+    w.level(m.parts, 0, 0.0)
+    for i in 1..4 { w.out.mesh.first_meshlet[i] = w.out.mesh.first_meshlet[0] }
+    let n = w.out.mesh.meshlet_count[0] & 0xffff
+    w.out.mesh.meshlet_count = [n | n << 16, n | n << 16]
+    w.finish()
+}

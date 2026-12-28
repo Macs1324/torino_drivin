@@ -1,0 +1,152 @@
+/// Model 7: the shipped `mission_step` against a player who pauses, retries and quits at will.
+namespace rules
+
+const BRIEF: MissionPlan = MissionPlan { steps: 3, countdown: 2, limit: 4 }
+
+@derive(Eq, Copy)
+enum RunFault { None, PayOnRetry, TimerInPause, PayTwice, NoLimit }
+
+/// A `steady` player does not restart a mission halfway, so it must end by itself.
+@derive(Copy)
+struct RunModel { fault: RunFault, steady: bool = false }
+
+/// `wins` and `pays` count modulo 3. `froze` is the clock when the pause began.
+@derive(Eq, Copy, Hash)
+struct Play { m: MissionRun, wins: u8, pays: u8, froze: u32 }
+
+impl verify.Named<MissionAct> for RunModel {
+    fn action_name(_m: Self, a: MissionAct) -> str {
+        match a {
+            .Start(i) => "start $i", .Tick => "tick", .Reach(mark) => if mark { "checkpoint" } else { "objective" }, .Break => "fail", .Pause => "pause"
+            .Resume => "resume", .Retry => "retry", .RetryMark => "retry from checkpoint", .Pay => "pay", .Quit => "quit"
+        }
+    }
+}
+
+impl verify.Model<Play, MissionAct> for RunModel {
+    fn init(_m: Self, mut out: Vec<Play>) { out.push(Play { m: MissionRun {}, wins: 0, pays: 0, froze: 0 }) }
+
+    fn actions(m: Self, s: Play, mut out: Vec<MissionAct>) {
+        for a in [MissionAct.Start(1), .Tick, .Reach(false), .Reach(true), .Break, .Pause, .Resume, .Retry, .RetryMark, .Pay, .Quit] {
+            if m.steady && a is .Retry && s.m.phase is .Countdown | .Run { continue }
+            if verify.Model.step(m, s, a).is_some() { out.push(a) }
+        }
+    }
+
+    fn step(m: Self, s: Play, a: MissionAct) -> Option<Play> {
+        let k = if m.fault is .NoLimit { MissionPlan { limit: 0, ..BRIEF } } else { BRIEF }
+        let n = s
+        if m.fault is .TimerInPause && a is .Tick && s.m.paused {
+            n.m.clock = std.num.min(s.m.clock + 1, 9)
+            return .Some(n)
+        }
+        if m.fault is .NoLimit && a is .Tick && s.m.phase is .Run && s.m.clock >= 5 { return .Some(s) }
+        if m.fault is .PayTwice && a is .Pay && s.m.phase is .Won {
+            n.m.owed = false
+            n.pays = (s.pays + 1) % 3
+            return .Some(n)
+        }
+        let .Some(x) = mission_step(s.m, k, a) else { return .None }
+        n.m = x
+        if a is .Reach(_) && x.phase is .Won { n.wins = (s.wins + 1) % 3 }
+        if a is .Pay { n.pays = (s.pays + 1) % 3 }
+        if a is .Retry && m.fault is .PayOnRetry { n.pays = (s.pays + 1) % 3 }
+        n.froze = if a is .Pause { s.m.clock } else { if x.paused { s.froze } else { 0 } }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: Play, mut broken: Vec<verify.FailureId>) {
+        // Every win is paid once: at once owed, afterwards equal.
+        let due: u8 = if s.m.owed { (s.pays + 1) % 3 } else { s.pays }
+        if due != s.wins { broken.push(verify.FailureId.invariant("mission", .Custom("reward exactly once"))) }
+        if s.m.paused && s.m.clock != s.froze { broken.push(verify.FailureId.invariant("mission", .Custom("timer ran in pause"))) }
+        if s.m.phase is .Run && s.m.clock >= BRIEF.limit { broken.push(verify.FailureId.invariant("mission", .Custom("limit passed"))) }
+        if s.m.step >= BRIEF.steps || (s.m.phase is .Free && s.m != MissionRun {}) { broken.push(verify.FailureId.invariant("mission", .Custom("range"))) }
+        if !can_leave(s.m) { broken.push(verify.FailureId.invariant("mission", .Custom("no way back to free roam"))) }
+    }
+}
+
+/// Paying what is owed and quitting leads to free roam from everywhere.
+priv fn can_leave(m: MissionRun) -> bool {
+    if m.phase is .Free { return true }
+    let paid = mission_step(m, BRIEF, .Pay) ?? m
+    if mission_step(paid, BRIEF, .Quit) is .Some(n) { n == MissionRun {} } else { false }
+}
+
+@derive(Eq, Copy, Hash)
+enum PlayAt { Playing, Over, Owed, Paid }
+
+@derive(Eq, Copy, Hash)
+enum PlayLaw { Tick, Resume, Pay }
+
+/// Fair for a steady player: time passes, a pause ends, a won mission is paid. The player need not do anything else.
+impl verify.Temporal<Play, MissionAct, PlayAt, PlayLaw> for RunModel {
+    fn law(_m: Self, a: MissionAct) -> Option<PlayLaw> {
+        match a { .Tick => .Some(PlayLaw.Tick), .Resume => .Some(PlayLaw.Resume), .Pay => .Some(PlayLaw.Pay), _ => .None }
+    }
+    fn law_bit(_m: Self, l: PlayLaw) -> u8 { match l { .Tick => 0, .Resume => 1, .Pay => 2 } }
+    fn holds(_m: Self, p: PlayAt, s: Play) -> bool {
+        match p {
+            .Playing => s.m.phase is .Run | .Countdown
+            .Over => s.m.phase is .Won | .Failed | .Free
+            .Owed => s.m.owed
+            .Paid => !s.m.owed
+        }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<PlayAt>>, mut fair: Vec<verify.Fairness<PlayLaw>>) {
+        props.push(.LeadsTo { trigger: PlayAt.Playing, response: PlayAt.Over })
+        props.push(.LeadsTo { trigger: PlayAt.Owed, response: PlayAt.Paid })
+        for l in [PlayLaw.Tick, PlayLaw.Resume, PlayLaw.Pay] { fair.push(.Strong { law: l }) }
+    }
+}
+
+impl verify.Statechart for Play {
+    fn chart_nodes() -> Vec<verify.ChartNode> {
+        [verify.ChartNode { id: n.clone(), label: n.clone(), mark: if n == "Free" { verify.ChartMark.Initial } else { verify.ChartMark.Plain }, targets: [], via: "" }
+            for n in ["Free", "Countdown", "Run", "Paused", "Won", "Failed"]]
+    }
+    fn chart_id(s: Self) -> str {
+        if s.m.paused { return "Paused" }
+        match s.m.phase { .Free => "Free", .Countdown => "Countdown", .Run => "Run", .Won => "Won", .Failed => "Failed" }
+    }
+}
+
+test "model 7: a win is paid exactly once, the clock stands still in pause, and every run ends" {
+    let m = RunModel { fault: .None }
+    let sp = verify.spec<RunModel, Play, MissionAct>(m)
+    let found = sp.try_explore(.{ name: "mission", deadlock: true })
+    found.verdict.assert_proved()
+    let chart = verify.Spec.render_statechart(m, "mission", found)
+    assert chart.contains("PROVED") && !chart.contains("unreachable")
+    let steady = verify.spec<RunModel, Play, MissionAct>(RunModel { fault: .None, steady: true })
+    steady.liveness(steady.explore(.{ name: "mission", deadlock: true }), .{ name: "mission" })
+}
+
+test "model 7: planted faults are caught" {
+    let retry = verify.spec<RunModel, Play, MissionAct>(RunModel { fault: .PayOnRetry })
+    let pause = verify.spec<RunModel, Play, MissionAct>(RunModel { fault: .TimerInPause })
+    let twice = verify.spec<RunModel, Play, MissionAct>(RunModel { fault: .PayTwice })
+    let limit = verify.spec<RunModel, Play, MissionAct>(RunModel { fault: .NoLimit })
+    verify.assert_all_break([
+        verify.breaks("pay on retry", retry.try_explore(.{ name: "mission" }).verdict, .{ op: .Some("mission") }),
+        verify.breaks("timer in pause", pause.try_explore(.{ name: "mission" }).verdict, .{ op: .Some("mission") }),
+        verify.breaks("pay twice", twice.try_explore(.{ name: "mission" }).verdict, .{ op: .Some("mission") }),
+        verify.breaks("no time limit", limit.try_explore(.{ name: "mission" }).verdict, .{ op: .Some("mission") }),
+    ])
+}
+
+test "a checkpoint keeps the clock and the objective" {
+    let k = MissionPlan { steps: 3, countdown: 2, limit: 0 }
+    let m = MissionRun {}
+    for a in [MissionAct.Start(4), .Tick, .Tick, .Tick, .Tick, .Tick, .Reach(true), .Tick, .Break, .RetryMark, .Tick, .Tick] {
+        let .Some(n) = mission_step(m, k, a) else { assert false
+            return }
+        m = n
+    }
+    assert m.phase is .Run && m.step == 1 && m.clock == 3 && m.mission == 4
+}
+
+test "medals" {
+    assert medal(10_400, 10_000) == 3 && medal(10_401, 10_000) == 2 && medal(11_200, 10_000) == 2
+    assert medal(12_500, 10_000) == 1 && medal(12_501, 10_000) == 0
+}

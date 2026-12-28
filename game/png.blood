@@ -1,0 +1,65 @@
+/// A small PNG writer.
+namespace game
+
+fn crc_table() -> [u32; 256] {
+    let t: [u32; 256] = [0; 256]
+    for i in 0..256u32 {
+        let c = i
+        for _ in 0..8u32 { c = if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 } }
+        t[i.to_u64()] = c
+    }
+    t
+}
+
+fn chunk(mut out: std.bytes.Bytes, table: [u32; 256], kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_str(kind)
+    out.push_bytes(data)
+    let c: u32 = 0xffff_ffff
+    for x in out.view_of()[from..out.len()] { c = c >> 8 ^ table[((c ^ x.to_u32()) & 255).to_u64()] }
+    out.push_u32_be(c ^ 0xffff_ffff)
+}
+
+/// 8-bit RGB from RGBA, top row first.
+pub fn png(w: u64, h: u64, rgba: [u8]) -> Vec<u8> {
+    let table = crc_table()
+    let raw = std.bytes.Bytes.with_capacity((w * 3 + 1) * h)
+    for y in 0..h {
+        // Filter 2 stores the difference to the row above, which packs photographs far better than plain bytes.
+        raw.push_byte(if y == 0 { 0u8 } else { 2 })
+        for x in 0..w { for c in 0..3u64 {
+            let at = (y * w + x) * 4 + c
+            raw.push_byte(if y == 0 { rgba[at] } else { ((rgba[at].to_u32() + 256 - rgba[at - w * 4].to_u32()) & 255).to_u8() })
+        } }
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len() / 2)
+    out.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(h.to_u32())
+    head.push_bytes([8, 2, 0, 0, 0])
+    chunk(mut out, table, "IHDR", head)
+    chunk(mut out, table, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 3))
+    chunk(mut out, table, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The part of an RGBA picture `wide` pixels wide that begins at `x`, `y`.
+pub fn cut_out(px: [u8], wide: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for row in y..y + h {
+        let a = (row.to_u64() * wide.to_u64() + x.to_u64()) * 4
+        for b in px[a..a + w.to_u64() * 4] { out.push(b) }
+    }
+    out
+}
+
+test "a picture survives the round trip" {
+    let w: u64 = 17
+    let h: u64 = 9
+    let px: Vec<u8> = []
+    for i in 0..w * h { for c in 0..4u64 { px.push(((i * 37 + c * 91) % 256).to_u8()) } }
+    let back = image.decode(png(w, h, px), image.Caps {})?
+    assert back.w.to_u64() == w && back.h.to_u64() == h
+}

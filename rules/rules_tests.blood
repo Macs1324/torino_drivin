@@ -1,0 +1,357 @@
+/// The rules as a whole on small flat worlds: every mission from start to pay, what makes them fail,
+/// money, cameras, and a chase round a block.
+namespace rules
+
+/// Flat ground with a square of two-way roads, 300 m a side, its first corner at `at`.
+priv fn block_world() -> world.World {
+    let m = world.Map.flat(0.0, 64, 64)
+    let x0 = world.MIN_X + 100.0
+    let z0 = world.MIN_Z + 100.0
+    let c = [math.Vec3 { x: x0, y: 0.0, z: z0 }, math.Vec3 { x: x0 + 300.0, y: 0.0, z: z0 }, math.Vec3 { x: x0 + 300.0, y: 0.0, z: z0 + 300.0 }, math.Vec3 { x: x0, y: 0.0, z: z0 + 300.0 }]
+    for i in 0..4u64 {
+        let _ = m.add_lane(world.Lane { speed: 13.9, flags: world.LANE_MAIN, next: i.to_u32(), nexts: 1 }, [c[i], c[(i + 1) % 4]])
+        m.nexts.push((i.to_u32() + 1) % 4)
+    }
+    // A tall building fills the block, so that a corner hides what is behind it.
+    for i in 0..4u64 {
+        let a = c[i].add(math.Vec3 { x: if i == 0 || i == 3 { 12.0 } else { -12.0 }, y: 0.0, z: if i < 2 { 12.0 } else { -12.0 } })
+        let k = (i + 1) % 4
+        let b = c[k].add(math.Vec3 { x: if k == 0 || k == 3 { 12.0 } else { -12.0 }, y: 0.0, z: if k < 2 { 12.0 } else { -12.0 } })
+        m.add_wall(world.Wall { ax: a.x, az: a.z, bx: b.x, bz: b.z, y0: 0.0, y1: 20.0 })
+    }
+    m.index()
+    world.World.of(m)
+}
+
+priv fn still(x: f32, z: f32) -> RulesInput {
+    RulesInput { player: contract.VehicleView { id: 1, pose: contract.Pose { pos: math.Vec3 { x, y: 0.0, z }, rot: math.Quat.IDENTITY } } }
+}
+
+priv fn please(a: i32, b: i32, c: i32) -> contract.TickInput { contract.TickInput { cmd: contract.CMD_MISSION, a, b, c } }
+
+priv struct Told { won: u32 = 0, medal: u8 = 0, euro: u32 = 0, lost: u8 = 0, refused: u32 = 0, saves: u32 = 0, fines: u32 = 0, cars: u32 = 0 }
+
+priv fn hear(mut t: Told, out: [RulesCmd]) {
+    for c in out {
+        match c {
+            .Won { medal, euro, .. } => {
+                t.won += 1
+                t.medal = medal
+                t.euro += euro
+            }
+            .Lost { why, .. } => t.lost = why
+            .Refused(_) => t.refused += 1
+            .SaveNow => t.saves += 1
+            .Fine { euro, .. } => t.fines += euro
+            .SetCar { .. } => t.cars += 1
+            _ => {}
+        }
+    }
+}
+
+/// One tick at `i` with an order; collects what the rules ask for.
+priv fn once(mut r: Rules, w: world.World, i: RulesInput, cmd: contract.TickInput, mut t: Told) {
+    let out: Vec<RulesCmd> = []
+    step(mut r, w, i, [], cmd, mut out)
+    hear(mut t, out)
+}
+
+/// Start mission `id` and wait for the countdown to end.
+priv fn started(mut r: Rules, w: world.World, id: u8, mut t: Told) {
+    once(mut r, w, still(0.0, 0.0), please(DO_START, id.to_i32(), 0), mut t)
+    for _ in 0..400u32 { if r.run.phase is .Countdown { once(mut r, w, still(0.0, 0.0), contract.TickInput {}, mut t) } }
+}
+
+/// Be at every objective in turn until the mission ends.
+priv fn finish(mut r: Rules, w: world.World, mut t: Told) {
+    for _ in 0..4000u32 {
+        if !(r.run.phase is .Run) { return }
+        let o = r.play.objectives[r.run.step.to_u64()]
+        let i = still(o.x, o.z)
+        i.has_tram = o.goal is .CatchTram | .BeatTram
+        i.tram = if o.goal is .CatchTram { i.player.pose.pos } else { math.Vec3 { x: 5000.0, y: 0.0, z: 0.0 } }
+        once(mut r, w, i, contract.TickInput {}, mut t)
+    }
+}
+
+test "every mission can be finished in order, pays once in full, and opens the next" {
+    let w = block_world()
+    let r = Rules.new(w, 1, Save {})
+    let first = r.save.money
+    let sum: u32 = 0
+    for id in 1u8..LAST + 1 {
+        let next = id + 1
+        assert id >= STORY || !r.is_open(next)
+        let t = Told {}
+        started(mut r, w, id, mut t)
+        assert r.run.phase is .Run
+        assert r.view().objective > 0
+        finish(mut r, w, mut t)
+        assert t.won == 1 && t.lost == 0
+        assert t.medal == 3 && t.saves >= 1
+        sum += t.euro
+        assert r.save.money == first + sum
+        once(mut r, w, still(0.0, 0.0), please(DO_QUIT, 0, 0), mut t)
+        assert r.run.phase is .Free
+    }
+    assert r.save.done == 0xfff
+    assert r.save.fares == 1
+    assert r.save.deliveries == 1
+    // The story alone pays for the cheapest car, not for all of them.
+    assert sum > PRICES[1] && sum < PRICES[1] + PRICES[2] + PRICES[3]
+    // Again for a fifth.
+    let t = Told {}
+    started(mut r, w, 1, mut t)
+    finish(mut r, w, mut t)
+    assert t.euro == 70
+}
+
+test "missions fail for the reasons they give" {
+    let w = block_world()
+    let r = Rules.new(w, 1, Save { done: 0xfff })
+    let t = Told {}
+    // Too slow.
+    started(mut r, w, 2, mut t)
+    for _ in 0..r.play.limit_s.to_u32() * 120 + 2 { once(mut r, w, still(0.0, 0.0), contract.TickInput {}, mut t) }
+    assert t.lost == LOST_TIME
+    // Again from the start, then too rough: hard braking over and over.
+    once(mut r, w, still(0.0, 0.0), please(DO_RETRY, 0, 0), mut t)
+    assert r.run.phase is .Countdown && r.run.step == 0
+    t.lost = 0
+    for k in 0..6000u32 {
+        let i = still(0.0, 0.0)
+        let phase = k % 240
+        i.player.vel = math.Vec3 { x: 0.0, y: 0.0, z: if phase < 120 { -8.0 * phase.to_f32() / 120.0 } else { -8.0 * (240 - phase).to_f32() / 120.0 } }
+        once(mut r, w, i, contract.TickInput {}, mut t)
+        if t.lost != 0 { break }
+    }
+    assert t.lost == LOST_ROUGH
+    once(mut r, w, still(0.0, 0.0), please(DO_QUIT, 0, 0), mut t)
+    // Damage.
+    t.lost = 0
+    started(mut r, w, 4, mut t)
+    once(mut r, w, RulesInput { damage: 0.2, ..still(0.0, 0.0) }, contract.TickInput {}, mut t)
+    assert t.lost == LOST_DAMAGE
+    once(mut r, w, still(0.0, 0.0), please(DO_QUIT, 0, 0), mut t)
+    // An offence nobody saw still spoils the third mission.
+    t.lost = 0
+    started(mut r, w, 3, mut t)
+    for _ in 0..12u32 { once(mut r, w, RulesInput { ran_red: true, ..still(0.0, 0.0) }, contract.TickInput {}, mut t) }
+    assert t.lost == LOST_OFFENCE
+    once(mut r, w, still(0.0, 0.0), please(DO_QUIT, 0, 0), mut t)
+    // The tram was first.
+    t.lost = 0
+    started(mut r, w, 5, mut t)
+    once(mut r, w, RulesInput { has_tram: true, ..still(0.0, 0.0) }, contract.TickInput {}, mut t)
+    assert r.run.step == 1
+    let o = r.play.objectives[1]
+    once(mut r, w, RulesInput { has_tram: true, tram: math.Vec3 { x: o.x, y: 0.0, z: o.z }, ..still(0.0, 0.0) }, contract.TickInput {}, mut t)
+    assert t.lost == LOST_TRAM
+    // Back to the checkpoint: the tram is caught already.
+    once(mut r, w, still(0.0, 0.0), please(DO_RETRY_MARK, 0, 0), mut t)
+    assert r.run.step == 1
+}
+
+test "a pause stops the clock" {
+    let w = block_world()
+    let r = Rules.new(w, 1, Save {})
+    let t = Told {}
+    started(mut r, w, 1, mut t)
+    once(mut r, w, still(0.0, 0.0), please(DO_PAUSE, 0, 0), mut t)
+    let was = r.run.clock
+    for _ in 0..600u32 { once(mut r, w, still(0.0, 0.0), contract.TickInput {}, mut t) }
+    assert r.run.clock == was
+    once(mut r, w, still(0.0, 0.0), please(DO_RESUME, 0, 0), mut t)
+    once(mut r, w, still(0.0, 0.0), contract.TickInput {}, mut t)
+    assert r.run.clock > was
+}
+
+test "cars and colours cost money and are kept" {
+    let w = block_world()
+    let r = Rules.new(w, 1, Save { money: PRICES[1] + PAINT_PRICE })
+    let t = Told {}
+    let here = still(0.0, 0.0)
+    once(mut r, w, here, please(DO_BUY, 2, 0), mut t)
+    assert t.refused == 1
+    once(mut r, w, here, please(DO_DRIVE, 1, 0), mut t)
+    assert t.refused == 2
+    once(mut r, w, here, please(DO_BUY, 1, 0), mut t)
+    assert r.save.cars[1].owned && r.save.car == 1 && r.save.money == PAINT_PRICE
+    once(mut r, w, here, please(DO_BUY, 1, 0), mut t)
+    assert t.refused == 3
+    once(mut r, w, here, please(DO_PAINT, 1, 7), mut t)
+    assert r.save.cars[1].paint == 7 && r.save.money == 0
+    // Going back to a colour already bought is free, a new one is not.
+    once(mut r, w, here, please(DO_PAINT, 1, 0), mut t)
+    assert r.save.cars[1].paint == 0
+    once(mut r, w, here, please(DO_PAINT, 1, 7), mut t)
+    assert r.save.cars[1].paint == 7
+    once(mut r, w, here, please(DO_PAINT, 1, 8), mut t)
+    assert t.refused == 4
+    // Numbers from outside never trap.
+    for a in [-1i32, 0, 4, 99, 2_000_000_000] { for b in [-5i32, 300, 2_000_000_000] {
+        once(mut r, w, here, please(DO_BUY, a, b), mut t)
+        once(mut r, w, here, please(DO_PAINT, a, b), mut t)
+        once(mut r, w, here, please(DO_DRIVE, a, b), mut t)
+        once(mut r, w, here, please(DO_START, b, a), mut t)
+        once(mut r, w, here, please(a, b, a), mut t)
+    } }
+}
+
+test "the camera takes its picture on weekday mornings, once per visit" {
+    let m = world.Map.flat(0.0, 8, 8)
+    let x = world.MIN_X + 30.0
+    let z = world.MIN_Z + 30.0
+    let _ = m.add_lane(world.Lane { speed: 13.9, flags: world.LANE_ZTL }, [math.Vec3 { x, y: 0.0, z }, math.Vec3 { x: x + 50.0, y: 0.0, z }])
+    m.index()
+    let w = world.World.of(m)
+    // 17 October 2026 is a Saturday.
+    assert weekday(290) == 5
+    for (day, minute, fined) in [(290u16, 500.0f32, false), (292, 500.0, true), (292, 700.0, false), (293, 449.0, false)] {
+        let r = Rules.new(w, 1, Save { money: 1000 })
+        let t = Told {}
+        for k in 0..240u32 {
+            let i = still(x + k.to_f32() * 0.1, z)
+            i.player.pose.rot = math.Quat.from_rotation_y(-1.5708)
+            i.time.day_of_year = day
+            i.time.minute = minute
+            once(mut r, w, i, contract.TickInput {}, mut t)
+        }
+        assert t.fines == (if fined { CAMERA_FINE } else { 0 })
+        assert r.save.money == 1000 - t.fines
+    }
+}
+
+test "police cars catch a player who stops, and lose nobody else's money"(seed: u64) {
+    let w = block_world()
+    let r = Rules.new(w, seed, Save { money: 5000 })
+    let t = Told {}
+    let out: Vec<RulesCmd> = Vec.with_capacity(64)
+    let me = Driver { way: Vec.with_capacity(64), ..Driver {} }
+    me.place(w, 0, 20.0)
+    me.way.clear()
+    for _ in 0..12u32 { for l in 0..4u32 { me.way.push(l) } }
+    let caught: u32 = 0
+    let chased: u32 = 0
+    for k in 0..120 * 400u32 {
+        if caught > 0 && r.pursuit.phase is .Clear { break }
+        let i = RulesInput { player: me.view(1, 0, 0, 0) }
+        let hit: Vec<contract.SimEvent> = []
+        if r.seen && chased == 0 { hit.push(contract.SimEvent { kind: contract.EVT_IMPACT, id: 1, other: POLICE_ID, power: 9000.0, pos: me.pos.add(me.dir.scale(2.0)) }) }
+        out.clear()
+        step(mut r, w, i, hit, contract.TickInput {}, mut out)
+        hear(mut t, out)
+        if r.pursuit.wanted() { chased += 1 }
+        if r.pursuit.phase is .Busted && caught == 0 { caught = k }
+        for u in r.police.units {
+            if !u.d.on { continue }
+            assert std.f32.is_finite(u.d.pos.x) && std.f32.is_finite(u.d.pos.z)
+            assert u.d.v <= 60.0
+        }
+        // Flee for five seconds, then give up.
+        me.follow(w, r.police.tops, if chased < 600 { 16.0 } else { 0.0 })
+    }
+    assert chased > 600
+    assert caught > 0
+    assert r.save.busts == 1
+    assert t.fines >= BUST_FINE && t.fines <= 5 * BUST_FINE
+}
+
+test "being hit is no offence, driving into somebody is" {
+    let w = block_world()
+    let p = math.Vec3 { x: world.MIN_X + 200.0, y: 0.0, z: world.MIN_Z + 100.0 }
+    for (vz, at, guilty) in [(-8.0f32, -2.0f32, true), (-8.0, 2.0, false), (0.0, -2.0, false), (8.0, 2.0, true)] {
+        let r = Rules.new(w, 3, Save {})
+        let out: Vec<RulesCmd> = Vec.with_capacity(64)
+        let i = still(p.x, p.z)
+        i.player.id = 1
+        i.player.vel = math.Vec3 { x: 0.0, y: 0.0, z: vz }
+        let blow = contract.SimEvent { kind: contract.EVT_IMPACT, id: 1, other: POLICE_ID, power: 9000.0, pos: math.Vec3 { x: p.x, y: 0.0, z: p.z + at } }
+        for k in 0..12u32 {
+            let none: Vec<contract.SimEvent> = []
+            // The blow stops the car: the speed before it is what counts.
+            if k == 10 {
+                i.player.vel = math.Vec3 {}
+                step(mut r, w, i, [blow], contract.TickInput {}, mut out)
+            } else { step(mut r, w, i, none, contract.TickInput {}, mut out) }
+        }
+        assert r.does.hit_police == guilty
+        // Two others among themselves are no business of the player.
+        blow.id = 77
+        for _ in 0..12u32 { step(mut r, w, i, [blow], contract.TickInput {}, mut out) }
+        assert !r.does.hit_police
+    }
+}
+
+test "a player who stands is boxed in and never touched" (seed: u64) {
+    let w = block_world()
+    let r = Rules.new(w, seed, Save { money: 5000 })
+    let out: Vec<RulesCmd> = Vec.with_capacity(64)
+    let me = Driver { way: Vec.with_capacity(64), ..Driver {} }
+    me.place(w, 0, 60.0)
+    r.pursuit = Pursuit { phase: .Pursuit, points: 200, heat: 5 }
+    r.police.known = me.pos
+    r.police.age = 0.0
+    let busted = false
+    let least: f32 = 100.0
+    for _ in 0..120 * 90u32 {
+        out.clear()
+        step(mut r, w, RulesInput { player: me.view(1, 0, 0, 0) }, [], contract.TickInput {}, mut out)
+        if r.pursuit.phase is .Busted { busted = true }
+        if busted && r.pursuit.phase is .Clear { break }
+        // The car itself, as large as it is.
+        let car = Body { pos: me.pos, dir: me.dir, half_len: 2.2, half_width: 0.9 }
+        for u in r.police.units { if u.d.on { least = std.f32.min(least, -depth(car, u.d.body(9))) } }
+    }
+    assert busted
+    assert least > 0.0
+    assert least < 3.5
+}
+
+test "a tick of the rules allocates nothing" {
+    let w = block_world()
+    let r = Rules.new(w, 3, Save {})
+    let out: Vec<RulesCmd> = Vec.with_capacity(64)
+    let i = still(world.MIN_X + 200.0, world.MIN_Z + 100.0)
+    i.player.vel = math.Vec3 { x: 0.0, y: 0.0, z: -6.0 }
+    let e = [contract.SimEvent { kind: contract.EVT_IMPACT, id: i.player.id, other: POLICE_ID, power: 9000.0, pos: i.player.pose.pos.add(math.Vec3 { x: 0.0, y: 0.0, z: -2.0 }) }]
+    let from: u64 = 0
+    for k in 0..12_000u32 {
+        if k == 2400 { from = std.perf.heap_allocs() }
+        out.clear()
+        step(mut r, w, i, e, contract.TickInput {}, mut out)
+    }
+    assert std.perf.heap_allocs() - from == 0
+}
+
+priv fn has(words: [Line], k: u16) -> bool {
+    for l in words { if l.key == k { return !l.it.is_empty() && !l.en.is_empty() } }
+    false
+}
+
+test "missions are well formed and speak both languages" {
+    let all = missions()
+    let words = lines()
+    assert all.len() == 15
+    for id in 1u8..LAST + 1 {
+        assert has(words, text_title(id))
+        if id <= STORY { assert has(words, text_summary(id)) }
+        let .Some(i) = find(all, id) else {
+            assert id == TAXI || id == DELIVERY
+            assert has(words, text_objective(id, 0))
+            continue
+        }
+        let m = all[i]
+        assert m.id == id && m.pay > 0 && m.author_s > 0 && !m.objectives.is_empty()
+        assert m.limit_s == 0 || m.limit_s > m.author_s
+        assert m.rivals <= 3
+        for o in m.objectives { assert has(words, text_objective(id, o.text)) }
+        // Every text is used by some objective.
+        for k in 0..8u8 { if id <= STORY && has(words, text_objective(id, k)) {
+            let used = false
+            for o in m.objectives { if o.text == k { used = true } }
+            assert used || m.terms.lawful || m.terms.damage > 0.0 || m.terms.gentle || m.terms.no_cameras
+        } }
+    }
+    for l in words { for k in words { assert l.key != k.key || l.en == k.en } }
+}

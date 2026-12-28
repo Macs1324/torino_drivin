@@ -1,0 +1,1365 @@
+/// Cars and trams on the lane graph. Longitudinal control is IDM, lane choice is MOBIL, and a
+/// junction link is entered only with a grant: conflicts clear, right of way given, room to leave.
+/// So a granted vehicle can always clear the junction, and a junction never fills up.
+///
+/// Every column has a fixed length and a vehicle keeps its row for life. Nothing here allocates
+/// after `Traffic.new`.
+namespace traffic
+
+pub const MODE_FREE: u8 = 0
+pub const MODE_DRIVE: u8 = 1
+/// Halted at a tram stop.
+pub const MODE_DWELL: u8 = 2
+pub const MODE_PARK_IN: u8 = 3
+pub const MODE_PARK_OUT: u8 = 4
+pub const NO_LINE: u16 = 0xffff
+
+/// Lanes planned ahead and remembered behind. Wide crossings are chains of ten short links.
+pub const AHEAD: u32 = 16
+const BEHIND: u32 = 16
+/// `Entry.who` at or above this is an obstacle, not a vehicle.
+const OBSTACLE: u32 = 0x4000_0000
+const DT: f32 = 1.0 / 120.0
+/// Rails closer than this to the start of a road leave no room for a car before them.
+pub const TIGHT: f32 = 7.0
+/// Vehicles decide ten times a second, one twelfth of them each tick.
+const DECIDE: u32 = 12
+const STILL: f32 = 0.3
+/// How far cars move over for a siren.
+const ASIDE: f32 = 0.5
+const MIN_GAP: f32 = 2.0
+/// A driver brakes for yellow if this is enough.
+const SOFT_STOP: f32 = 3.0
+
+pub struct Cars {
+    pub mode: Vec<u8> = []
+    pub kind: Vec<u8> = []
+    /// Row number plus a generation in the high half, never repeated for a row.
+    pub id: Vec<u32> = []
+    pub model: Vec<u16> = []
+    pub paint: Vec<u16> = []
+    pub lane: Vec<u32> = []
+    /// Distance of the front bumper along `lane`.
+    pub s: Vec<f32> = []
+    pub v: Vec<f32> = []
+    pub a: Vec<f32> = []
+    pub len: Vec<f32> = []
+    pub temper: Vec<Temper> = []
+    /// Allowed in restricted streets.
+    pub permit: Vec<bool> = []
+    /// Seconds until this driver moves off, and until the horn may sound again.
+    pub react: Vec<f32> = []
+    pub hush: Vec<f32> = []
+    /// The lane this driver indicates towards, and for how long already.
+    pub wish: Vec<u32> = []
+    pub shown: Vec<f32> = []
+    pub route: Vec<u32> = []
+    pub trail: Vec<u32> = []
+    /// How many lanes of `route` are granted.
+    pub held: Vec<u8> = []
+    /// Side offset runs from `lat0` to `lat1` while the front axle's odometer covers `turn_len` from `turn_at`.
+    pub lat0: Vec<f32> = []
+    pub lat1: Vec<f32> = []
+    pub turn_at: Vec<f32> = []
+    pub turn_len: Vec<f32> = []
+    pub odo: Vec<f32> = []
+    /// The lane being left during a lane change, or `NONE`.
+    pub leaving: Vec<u32> = []
+    /// Seconds at the head of the queue with right to ask, and seconds without moving.
+    pub wait: Vec<f32> = []
+    pub still: Vec<f32> = []
+    /// Time since the way ahead was granted.
+    pub since: Vec<f32> = []
+    /// The last answer to `ask`: 0 yes, 1 red, 2 way taken, 3 no room beyond, 4 tram block, 5 people crossing.
+    pub why: Vec<u8> = []
+    pub timer: Vec<f32> = []
+    pub slot: Vec<u32> = []
+    pub stop: Vec<u32> = []
+    /// Row of `Net.lines` for trams and buses, otherwise `NO_LINE`.
+    pub line: Vec<u16> = []
+    pub line_at: Vec<u32> = []
+    pub lights: Vec<u16> = []
+    pub pitch: Vec<f32> = []
+    pub roll: Vec<f32> = []
+    /// Curvature under the wheelbase, 1/m, positive to the right.
+    pub bend: Vec<f32> = []
+    /// Where the body points. It follows the line through both axles, but no faster than wheels can turn a car; zero
+    /// until the car has moved.
+    pub nose: Vec<math.Vec3> = []
+}
+
+priv fn Cars.with_rows(n: u64) -> Cars {
+    let w = n * AHEAD.to_u64()
+    Cars {
+        mode: Vec.filled(n, MODE_FREE), kind: Vec.filled(n, LANE_CAR), id: Vec.filled(n, 0), model: Vec.filled(n, 0), paint: Vec.filled(n, 0)
+        lane: Vec.filled(n, NONE), s: Vec.filled(n, 0.0), v: Vec.filled(n, 0.0), a: Vec.filled(n, 0.0), len: Vec.filled(n, 0.0)
+        temper: Vec.filled(n, Temper {}), permit: Vec.filled(n, false), react: Vec.filled(n, 0.0), hush: Vec.filled(n, 0.0), wish: Vec.filled(n, NONE), shown: Vec.filled(n, 0.0)
+        route: Vec.filled(w, NONE), trail: Vec.filled(w, NONE), held: Vec.filled(n, 0)
+        lat0: Vec.filled(n, 0.0), lat1: Vec.filled(n, 0.0), turn_at: Vec.filled(n, 0.0), turn_len: Vec.filled(n, 1.0), odo: Vec.filled(n, 0.0)
+        leaving: Vec.filled(n, NONE), wait: Vec.filled(n, 0.0), still: Vec.filled(n, 0.0), since: Vec.filled(n, 0.0), why: Vec.filled(n, 0), timer: Vec.filled(n, 0.0)
+        slot: Vec.filled(n, NONE), stop: Vec.filled(n, NONE), line: Vec.filled(n, NO_LINE), line_at: Vec.filled(n, 0)
+        lights: Vec.filled(n, 0), pitch: Vec.filled(n, 0.0), roll: Vec.filled(n, 0.0), bend: Vec.filled(n, 0.0), nose: Vec.filled(n, math.Vec3 {})
+    }
+}
+
+/// Something other than traffic on the road: the player, police, a wreck. A box centred on `pos`.
+@derive(Copy)
+pub struct Obstacle {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub half_len: f32 = 2.2
+    pub half_width: f32 = 0.9
+    /// Traffic ahead of a siren slows down and keeps to its right.
+    pub siren: bool = false
+}
+
+/// Who watches: traffic appears and vanishes only where this eye cannot see it.
+@derive(Copy)
+pub struct Focus {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub eye: math.Vec3 = math.Vec3 {}
+    pub look: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+    /// Cosine of half the horizontal field of view.
+    pub cos_half: f32 = 0.6
+}
+
+@derive(Copy)
+pub struct Clock {
+    pub tick: u32 = 0
+    /// Late-night flashing amber and fewer cars.
+    pub night: bool = false
+    pub density: f32 = 1.0
+    /// 0 to 1: drivers leave more room, and fewer people are about.
+    pub rain: f32 = 0.0
+}
+
+/// One vehicle or obstacle on one lane. A negative `front` is a granted vehicle still on its way.
+@derive(Copy)
+struct Entry { next: u32, who: u32, front: f32, rear: f32, v: f32 }
+
+/// One waiting vehicle that others must let through: everybody in its way, or when only the street
+/// beyond is `full`, those who would take the next room there.
+@derive(Copy)
+struct Favour { who: u32, link: u32, left: f32, full: bool }
+
+const NO_FAVOUR: Favour = Favour { who: NONE, link: NONE, left: 0.0, full: false }
+
+@derive(Copy)
+struct Lead { gap: f32, v: f32, who: u32 }
+
+const NO_LEAD: Lead = Lead { gap: 1000.0, v: 0.0, who: NONE }
+
+pub struct Traffic {
+    pub cars: Cars = Cars {}
+    pub signals: Vec<Signal> = []
+    pub colours: Vec<u8> = []
+    pub blocks: Vec<Block> = []
+    pub people: People = People {}
+    /// 1 taken, 2 kept free for a neighbour's manoeuvre, one per `Net.slots`.
+    pub slots: Vec<u8> = []
+    pub slot_look: Vec<u32> = []
+    /// Vehicles that crossed a stop line without a grant. Always 0, or the net is unsound.
+    pub breaches: u32 = 0
+    pub max_cars: u32 = 210
+    pub max_near: u32 = 60
+    /// Rows at the end of the car rows that belong to buses.
+    pub buses: u32 = 0
+    pub tick: u32 = 0
+    priv sirens: u32 = 0
+    priv rng: std.rand.Rng = std.rand.seeded(1)
+    priv head: Vec<u32> = []
+    priv used: Vec<u32> = []
+    priv entries: Vec<Entry> = []
+    priv favours: Vec<Favour> = []
+    priv calls: Vec<SignalAct> = []
+    /// The junction that each controller serves, and how long its all-red has been drawn out.
+    priv serves: Vec<u32> = []
+    priv drawn: Vec<u8> = []
+    priv road_asked: Vec<f32> = []
+    priv turn_time: Vec<f32> = []
+    priv in_road: Vec<u8> = []
+    priv in_tram: Vec<u8> = []
+    priv hits: Vec<Hit> = []
+    priv next_unpark: f32 = 1.0
+    priv live: u32 = 0
+    /// Cars that stand long, as counted on this round and on the last one.
+    priv standing: u32 = 0
+    priv jam: u32 = 0
+    /// Links that a tram link of the same junction crosses.
+    priv on_rails: Vec<bool> = []
+}
+
+/// Rows for `max_cars` cars, buses among them, and `trams` trams.
+pub fn Traffic.new(net: Net, seed: u64, max_cars: u32, trams: u32, people: u32) -> Traffic {
+    let rows = (max_cars + trams).to_u64()
+    let buses: u32 = 0
+    for l in net.lines { if l.bus { buses += BUSES_PER_LINE } }
+    let t = Traffic {
+        cars: Cars.with_rows(rows)
+        people: people_rows(people.to_u64(), net)
+        rng: std.rand.seeded(seed)
+        head: Vec.filled(net.lanes.len(), NONE)
+        used: Vec.with_capacity(net.lanes.len())
+        entries: Vec.with_capacity(rows * 24 + 512)
+        colours: Vec.filled(net.groups.to_u64(), contract.SIG_RED)
+        blocks: Vec.filled(net.junctions.to_u64(), Block {})
+        favours: Vec.filled(net.junctions.to_u64(), NO_FAVOUR)
+        calls: Vec.filled(net.signals.len(), SignalAct {})
+        serves: Vec.filled(net.signals.len(), NONE)
+        drawn: Vec.filled(net.signals.len(), 0)
+        road_asked: Vec.filled(net.junctions.to_u64(), 100.0)
+        turn_time: Vec.filled(net.junctions.to_u64(), 0.0)
+        in_road: Vec.filled(net.junctions.to_u64(), 0)
+        in_tram: Vec.filled(net.junctions.to_u64(), 0)
+        hits: Vec.with_capacity(256)
+        max_cars
+        buses: std.num.min(buses, max_cars / 4)
+    }
+    // Start the junctions out of step with each other.
+    for i in 0..net.signals.len() {
+        let roads = net.signals[i].plan.time.roads.to_u64()
+        t.signals.push(Signal { next: (t.rng.below(roads)).to_u8(), phase: .AllRed, t: 0 })
+    }
+    for l in net.lanes {
+        if l.is_link() && l.group != NONE { t.serves[net.group_signal[l.group.to_u64()].to_u64()] = l.junction }
+        let hit = false
+        if l.is_link() && l.kind == LANE_CAR && l.junction != NONE && net.blocked[l.junction.to_u64()] {
+            for k in l.rel_at..l.rel_at + l.rel_n {
+                let r = net.rels[k.to_u64()]
+                if r.kind & REL_CROSS != 0 && net.lanes[r.other.to_u64()].kind == LANE_TRAM { hit = true }
+            }
+        }
+        t.on_rails.push(hit)
+    }
+    for s in net.slots {
+        t.slots.push(if s.taken { 1 } else { 0 })
+        let m = random_model(mut t.rng)
+        if m == MODEL_VAN || m == MODEL_MOPED { m = MODEL_HATCH }
+        if s.rank { m = MODEL_TAXI }
+        let paint = random_paint(mut t.rng, m)
+        t.slot_look.push(m.to_u32() | (paint.to_u32() << 16))
+    }
+    t
+}
+
+// ---- who is where -------------------------------------------------------------------------------
+
+priv fn put(mut t: Traffic, lane: u32, who: u32, front: f32, rear: f32, v: f32) {
+    let l = lane.to_u64()
+    if t.head[l] == NONE { t.used.push(lane) }
+    t.entries.push(Entry { next: t.head[l], who, front, rear, v })
+    t.head[l] = t.entries.len().to_u32() - 1
+}
+
+/// Rebuild the lane lists: every lane a vehicle stands on or has been granted.
+priv fn fill_lists(mut t: Traffic, net: Net, obstacles: [Obstacle]) {
+    for l in t.used { t.head[l.to_u64()] = NONE }
+    t.used.clear()
+    t.entries.clear()
+    for i in 0..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        let who = i.to_u32()
+        let lane = t.cars.lane[i]
+        let front = t.cars.s[i]
+        let rear = front - t.cars.len[i]
+        let v = t.cars.v[i]
+        put(mut t, lane, who, front, rear, v)
+        let base = i * BEHIND.to_u64()
+        let back: f32 = 0.0
+        for k in 0..BEHIND.to_u64() {
+            if rear + back >= 0.0 { break }
+            let p = t.cars.trail[base + k]
+            if p == NONE { break }
+            back += net.lanes[p.to_u64()].len
+            put(mut t, p, who, front + back, rear + back, v)
+        }
+        let on = net.lanes[lane.to_u64()].len
+        for k in 0..t.cars.held[i].to_u64() {
+            let n = t.cars.route[base + k]
+            put(mut t, n, who, front - on, rear - on, v)
+            on += net.lanes[n.to_u64()].len
+        }
+        let old = t.cars.leaving[i]
+        if old != NONE {
+            let k = net.lanes[old.to_u64()].len / net.lanes[lane.to_u64()].len
+            put(mut t, old, who, front * k, front * k - t.cars.len[i], v)
+        }
+    }
+    for k in 0..obstacles.len() { put_obstacle(mut t, net, obstacles[k], OBSTACLE + k.to_u32()) }
+}
+
+/// An obstacle stands on every lane whose vehicles it would touch.
+priv fn put_obstacle(mut t: Traffic, net: Net, o: Obstacle, who: u32) {
+    let hits = std.mem.take(mut t.hits)
+    net.near(o.pos, o.half_len + 3.0, LANE_CAR | LANE_TRAM, mut hits)
+    for h in hits {
+        let l = net.lanes[h.lane.to_u64()]
+        let d = net.at(h.lane, h.s).dir
+        let along = (o.dir.x * d.x + o.dir.z * d.z).abs()
+        let aside = (o.dir.x * d.z - o.dir.z * d.x).abs()
+        let reach_side = o.half_width * along + o.half_len * aside + (if l.kind == LANE_TRAM { 1.3 } else { 1.05 })
+        if h.dist > reach_side { continue }
+        let reach = o.half_len * along + o.half_width * aside
+        put(mut t, h.lane, who, h.s + reach, h.s - reach, o.vel.x * d.x + o.vel.z * d.z)
+    }
+    t.hits = hits
+}
+
+// ---- looking ahead ------------------------------------------------------------------------------
+
+priv fn closer(best: Lead, gap: f32, e: Entry) -> Lead { if gap < best.gap { Lead { gap, v: e.v, who: e.who } } else { best } }
+
+/// The nearest vehicle in front of position `s` on `lane`, also on lanes that run along with it.
+/// `off` is the distance from the asking front to the start of `lane`.
+priv fn lead_on(t: Traffic, net: Net, me: u32, lane: u32, off: f32, best_in: Lead) -> Lead {
+    let best = best_in
+    let e = t.head[lane.to_u64()]
+    while e != NONE {
+        let x = t.entries[e.to_u64()]
+        e = x.next
+        if x.who == me { continue }
+        let front = off + x.front
+        if front > 0.0 || (front == 0.0 && x.who > me) { best = closer(best, off + x.rear, x) }
+    }
+    let l = net.lanes[lane.to_u64()]
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind & REL_ALONG == 0 { continue }
+        let q = t.head[r.other.to_u64()]
+        while q != NONE {
+            let x = t.entries[q.to_u64()]
+            q = x.next
+            if x.who == me || x.front <= r.b0 || x.rear >= r.b1 { continue }
+            let front = off + along_map(r, x.front)
+            if front > 0.0 || (front == 0.0 && x.who > me) { best = closer(best, off + along_map(r, x.rear), x) }
+        }
+    }
+    best
+}
+
+/// A place on the other lane, as a place on mine.
+priv fn along_map(r: Rel, b: f32) -> f32 {
+    if b <= r.b0 { return r.a0 + b - r.b0 }
+    if b >= r.b1 { return r.a1 + b - r.b1 }
+    r.a0 + (b - r.b0) * (r.a1 - r.a0) / std.f32.max(r.b1 - r.b0, 0.01)
+}
+
+/// The nearest vehicle behind `s` on `lane`: the distance to its front, and its speed.
+priv fn chaser_on(t: Traffic, net: Net, me: u32, lane: u32, s: f32) -> Lead {
+    let best = NO_LEAD
+    let e = t.head[lane.to_u64()]
+    while e != NONE {
+        let x = t.entries[e.to_u64()]
+        e = x.next
+        if x.who != me && x.front <= s { best = closer(best, s - x.front, x) }
+    }
+    let l = net.lanes[lane.to_u64()]
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind & REL_ALONG == 0 { continue }
+        let q = t.head[r.other.to_u64()]
+        while q != NONE {
+            let x = t.entries[q.to_u64()]
+            q = x.next
+            if x.who == me || x.front <= r.b0 || x.rear >= r.b1 { continue }
+            let f = along_map(r, x.front)
+            if f <= s { best = closer(best, s - f, x) }
+        }
+    }
+    best
+}
+
+/// IDM. The gap term is unbounded below; the caller limits it.
+priv fn idm(b: Body, v: f32, v0: f32, lead: Lead) -> f32 {
+    let r = v / v0
+    let free = if r < 1.0 { b.accel * (1.0 - r * r * r * r) } else { std.f32.max(b.accel * (1.0 - r * r), -b.brake) }
+    if lead.gap >= 1000.0 { return free }
+    let want = MIN_GAP + std.f32.max(0.0, v * b.headway + v * (v - lead.v) / (2.0 * (b.accel * b.brake).sqrt()))
+    let q = want / std.f32.max(lead.gap, 0.1)
+    free - b.accel * q * q
+}
+
+/// The acceleration that brings speed to 0 exactly `d` metres ahead.
+priv fn glide(b: Body, v: f32, d: f32) -> f32 {
+    if d <= 0.05 { return -b.hard }
+    let want = (2.0 * b.brake * 0.6 * d).sqrt()
+    std.f32.clamp((want - v) * 3.0, -b.hard, b.accel)
+}
+
+// ---- junctions ----------------------------------------------------------------------------------
+
+priv fn colour_of(t: Traffic, group: u32) -> u8 { if group == NONE { contract.SIG_OFF } else { t.colours[group.to_u64()] } }
+
+/// Whether general traffic, or a driver with a permit, may use this lane.
+priv fn open_to(l: Lane, permit: bool) -> bool { l.flags & LANE_CLOSED == 0 && (permit || l.flags & LANE_PERMIT == 0) }
+
+/// Whether `link` is one of those `who` needs to get across the junction ahead.
+priv fn on_way(t: Traffic, net: Net, who: u32, link: u32) -> bool {
+    let base = who.to_u64() * AHEAD.to_u64()
+    for k in 0..AHEAD.to_u64() {
+        let n = t.cars.route[base + k]
+        if n == NONE || !net.lanes[n.to_u64()].is_link() { return false }
+        if n == link { return true }
+    }
+    false
+}
+
+/// Whether `who` may use `link` now as far as other vehicles go.
+priv fn way_clear(t: Traffic, net: Net, me: u32, link: u32, wait: f32) -> bool {
+    let l = net.lanes[link.to_u64()]
+    // A tram waits for nobody's favour.
+    let favour = if l.junction == NONE || l.kind == LANE_TRAM { NO_FAVOUR } else { t.favours[l.junction.to_u64()] }
+    let soft = favour.full
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind == REL_SWING && t.cars.line[me.to_u64()] != NO_LINE && taken(t, me, r.other, r.b1 + 1.0, false) { return false }
+        if r.kind & REL_CROSS == 0 { continue }
+        let merge = r.kind & REL_ALONG != 0
+        let o = net.lanes[r.other.to_u64()]
+        if favour.who != NONE && favour.who != me && (merge || !soft) && on_way(t, net, favour.who, r.other) { return false }
+        let e = t.head[r.other.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            // A metre more for the tail that swings wide.
+            if x.who == me || x.rear >= r.b1 + 1.0 || (merge && x.rear >= r.b0) { continue }
+            // On a plain road that my rails cross, who can still halt before them does.
+            if !o.is_link() && !merge && x.front + x.v * x.v / (2.0 * SOFT_STOP) < r.b0 && !(x.who < OBSTACLE && t.cars.held[x.who.to_u64()] > 0) { continue }
+            // A parked obstacle beside my path is no reason to wait; one in my path is my leader.
+            if x.who >= OBSTACLE && (x.v.abs() < 0.5 || x.front < r.b0) { continue }
+            return false
+        }
+        if o.prio > l.prio && !gives_way(t, net, me, r.other, wait) { return false }
+    }
+    true
+}
+
+/// Whether the traffic heading for the stronger link `other` leaves a gap.
+priv fn gives_way(t: Traffic, net: Net, me: u32, other: u32, wait: f32) -> bool {
+    let o = net.lanes[other.to_u64()]
+    let colour = colour_of(t, o.group)
+    if colour == contract.SIG_RED || colour == contract.SIG_YELLOW { return true }
+    let need: f32 = if wait > 12.0 { 2.5 } else { 4.0 }
+    for k in o.prev_at..o.prev_at + o.prev_n {
+        let p = net.prev[k.to_u64()]
+        let from = net.lanes[p.to_u64()]
+        let e = t.head[p.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            let d = from.len - x.front
+            if x.who == me || d < 0.0 || x.v < 0.5 { continue }
+            if x.who < OBSTACLE && t.cars.route[x.who.to_u64() * AHEAD.to_u64()] != other { continue }
+            let too_late = x.v * x.v > 2.0 * SOFT_STOP * std.f32.max(d, 0.1)
+            if too_late || (wait <= 20.0 && d < need * x.v) { return false }
+        }
+    }
+    true
+}
+
+/// Whether somebody else, or some bus, is on `lane` with his tail before `to`.
+priv fn taken(t: Traffic, me: u32, lane: u32, to: f32, buses: bool) -> bool {
+    let e = t.head[lane.to_u64()]
+    while e != NONE {
+        let x = t.entries[e.to_u64()]
+        e = x.next
+        if x.who == me || x.who >= OBSTACLE || x.rear >= to { continue }
+        if !buses || t.cars.line[x.who.to_u64()] != NO_LINE { return true }
+    }
+    false
+}
+
+/// Whether nobody is where `lane` runs across the start or the end of another one, from `s` on.
+priv fn brush_clear(t: Traffic, net: Net, me: u32, lane: u32, s: f32) -> bool {
+    let l = net.lanes[lane.to_u64()]
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        let o = net.lanes[r.other.to_u64()]
+        if r.kind == REL_SWING && s == 0.0 && taken(t, me, r.other, r.b1 + 1.0, true) { return false }
+        if r.kind != REL_CROSS || o.kind != l.kind || r.a1 < s { continue }
+        // Links matter for the way out of a lane, not for the way in.
+        if o.is_link() && s == 0.0 { continue }
+        // Whoever has the favour for a link that sweeps over my way out goes first.
+        if o.is_link() && o.junction != NONE {
+            let f = t.favours[o.junction.to_u64()]
+            if f.who != NONE && f.who != me && !f.full && t.cars.still[f.who.to_u64()] > t.cars.still[me.to_u64()] && on_way(t, net, f.who, r.other) { return false }
+        }
+        // Whoever is about to come out onto the start of the other counts, a queue at its end does not.
+        let early: f32 = if o.is_link() || r.b0 < o.len * 0.5 { 100.0 } else { 0.0 }
+        let e = t.head[r.other.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            if x.who == me || x.rear >= r.b1 + 0.5 { continue }
+            // Whoever has leave to drive on from its line is as good as there.
+            let coming = x.who < OBSTACLE && t.cars.held[x.who.to_u64()] > 0
+            if x.front > r.b0 - early || coming { return false }
+        }
+    }
+    true
+}
+
+/// The part of a lane that cars queue on: up to its stop line, where that lies well before the end.
+priv fn usable(l: Lane) -> f32 { if l.kind == LANE_CAR && l.hold > 3.0 && l.len - l.hold > 14.0 { l.len - l.hold } else { l.len } }
+
+/// Free road on `lane` behind everything that is there or on its way, if it all had to stop.
+priv fn room_on(t: Traffic, net: Net, me: u32, lane: u32) -> f32 {
+    let l = net.lanes[lane.to_u64()]
+    let limit = usable(l)
+    // The hindmost standing vehicle limits the room, the others queue behind it.
+    limit = still_rear(t, me, t.head[lane.to_u64()], limit, .None)
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind & REL_ALONG != 0 { limit = still_rear(t, me, t.head[r.other.to_u64()], limit, .Some(r)) }
+    }
+    let queue = queued(t, me, t.head[lane.to_u64()], limit, .None)
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind & REL_ALONG != 0 { queue += queued(t, me, t.head[r.other.to_u64()], limit, .Some(r)) }
+    }
+    limit - queue
+}
+
+priv fn still_rear(t: Traffic, me: u32, first: u32, limit_in: f32, r: Option<Rel>) -> f32 {
+    let limit = limit_in
+    let e = first
+    while e != NONE {
+        let x = t.entries[e.to_u64()]
+        e = x.next
+        if x.who == me || x.v > 1.0 || x.front <= 0.0 { continue }
+        let rear = x.rear
+        if r is .Some(q) {
+            if x.front <= q.b0 || x.rear >= q.b1 { continue }
+            rear = along_map(q, x.rear)
+        }
+        limit = std.f32.min(limit, rear)
+    }
+    limit
+}
+
+priv fn queued(t: Traffic, me: u32, first: u32, limit: f32, r: Option<Rel>) -> f32 {
+    let sum: f32 = 0.0
+    let e = first
+    while e != NONE {
+        let x = t.entries[e.to_u64()]
+        e = x.next
+        if x.who == me { continue }
+        let rear = x.rear
+        if r is .Some(q) {
+            if x.rear >= q.b1 || x.front <= q.b0 { continue }
+            rear = along_map(q, x.rear)
+        }
+        // Vehicles that will leave the lane anyway still count: they may have to stop at its end.
+        if rear < limit { sum += x.front - x.rear + MIN_GAP + 0.5 }
+    }
+    sum
+}
+
+@derive(Copy, Eq)
+enum Answer { Yes, Red, Busy, Full, Block, Walkers }
+
+priv fn Answer.code(a: Answer) -> u8 { match a { .Yes => 0, .Red => 1, .Busy => 2, .Full => 3, .Block => 4, .Walkers => 5 } }
+
+/// What a vehicle leaves free before it when it stops in a queue. Buses creep up closer.
+priv fn room_behind(t: Traffic, i: u64) -> f32 { if t.cars.line[i] != NO_LINE { 1.5 } else { 2.7 } }
+
+/// Whether the tail of somebody who stands beyond the junction still blocks the way that `link` shares with his.
+priv fn tail_left(t: Traffic, net: Net, me: u32, link: u32) -> bool {
+    let l = net.lanes[link.to_u64()]
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind != REL_ALONG || net.lanes[r.other.to_u64()].kind != l.kind { continue }
+        let e = t.head[r.other.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            if x.who < OBSTACLE && x.who != me && x.front > r.b1 && x.rear < r.b1 && t.cars.still[x.who.to_u64()] > 2.0 { return true }
+        }
+    }
+    false
+}
+
+/// Ask for every link from `route[k]` up to a lane with room to stand in. `d` is the distance to
+/// the stop line.
+priv fn ask(mut t: Traffic, net: Net, i: u64, k_in: u32, d: f32) -> Answer {
+    let me = i.to_u32()
+    let base = i * AHEAD.to_u64()
+    let v = t.cars.v[i]
+    let need = t.cars.len[i] + room_behind(t, i)
+    let tram = t.cars.kind[i] == LANE_TRAM
+    let k = k_in
+    let last: u32 = 0
+    if k == 0 {
+        let own = t.cars.lane[i]
+        if !brush_clear(t, net, me, own, t.cars.s[i]) || !rails_free(t, net, own, t.cars.s[i], 1000.0) { return .Busy }
+    }
+    while last == 0 {
+        let link = t.cars.route[base + k.to_u64()]
+        let l = net.lanes[link.to_u64()]
+        let colour = colour_of(t, l.group)
+        // A chain may pass several controllers: all of them must know.
+        if k > k_in { call_signal(mut t, net, l.group) }
+        if colour == contract.SIG_RED { return .Red }
+        // Whoever stood at the line through the green for want of a gap still clears it on yellow.
+        let last_go = k == k_in && v < 1.0 && d < 2.0 && t.cars.wait[i] > 2.5 && t.cars.why[i] != 1
+        if colour == contract.SIG_YELLOW && !last_go && v * v <= 2.0 * SOFT_STOP * std.f32.max(d, 0.1) { return .Red }
+        if l.tight {
+            let e = t.head[link.to_u64()]
+            while e != NONE {
+                let x = t.entries[e.to_u64()]
+                e = x.next
+                if x.who != me && x.rear < l.len { return .Busy }
+            }
+        }
+        for z in l.zebra_at..l.zebra_at + l.zebra_n {
+            let x = net.zebras[z.to_u64()]
+            if x.s < 6.0 && t.people.on[x.index.to_u64()] > 0 && v < 1.0 { return .Walkers }
+        }
+        if l.junction != NONE && net.blocked[l.junction.to_u64()] {
+            let j = l.junction.to_u64()
+            if tram {
+                if block_step(t.blocks[j], .TramAsk) is .Some(b) { t.blocks[j] = b }
+                if block_step(t.blocks[j], .TramEnter).is_none() { return .Block }
+            } else if t.on_rails[link.to_u64()] {
+                t.road_asked[j] = 0.0
+                if block_step(t.blocks[j], .RoadEnter).is_none() { return .Block }
+            }
+        }
+        if !way_clear(t, net, me, link, t.cars.wait[i]) { return .Busy }
+        if !tram && tail_left(t, net, me, link) { return .Full }
+        if k + 1 >= AHEAD || t.cars.route[base + k.to_u64() + 1] == NONE {
+            last = k + 1
+            break
+        }
+        if net.lanes[t.cars.route[base + k.to_u64() + 1].to_u64()].is_link() {
+            k += 1
+            continue
+        }
+        // Tracks come in short pieces: add up the free ones beyond the junction.
+        let q = k + 1
+        let total: f32 = 0.0
+        let more = true
+        while more {
+            let n = t.cars.route[base + q.to_u64()]
+            if !brush_clear(t, net, me, n, 0.0) || !rails_free(t, net, n, 0.0, TIGHT) { return .Busy }
+            let room = room_on(t, net, me, n)
+            // Nobody comes to stand on rails.
+            if !tram && total == 0.0 { need = t.cars.len[i] + room_behind(t, i) + rails_first(net, n) }
+            if tram || !net.lanes[n.to_u64()].through { total += room }
+            if total >= need {
+                last = q + 1
+                break
+            }
+            if room < usable(net.lanes[n.to_u64()]) - 0.1 || q + 1 >= AHEAD { return .Full }
+            q += 1
+            let after = t.cars.route[base + q.to_u64()]
+            if after == NONE {
+                if !tram { return .Full }
+                last = q
+                break
+            }
+            more = !net.lanes[after.to_u64()].is_link()
+        }
+        k = q
+    }
+    let on = net.lanes[t.cars.lane[i].to_u64()].len
+    let front = t.cars.s[i]
+    for q in 0..last.to_u64() {
+        let n = t.cars.route[base + q]
+        let l = net.lanes[n.to_u64()]
+        if q >= t.cars.held[i].to_u64() {
+            put(mut t, n, me, front - on, front - on - t.cars.len[i], v)
+            if l.is_link() && l.junction != NONE && net.blocked[l.junction.to_u64()] {
+                let j = l.junction.to_u64()
+                if tram { if block_step(t.blocks[j], .TramEnter) is .Some(b) { t.blocks[j] = b } } else {
+                    if t.on_rails[n.to_u64()] { if block_step(t.blocks[j], .RoadEnter) is .Some(b) { t.blocks[j] = b } }
+                }
+            }
+        }
+        on += l.len
+    }
+    t.cars.held[i] = last.to_u8()
+    t.cars.since[i] = 0.0
+    if v < STILL { t.cars.react[i] = t.cars.temper[i].react }
+    .Yes
+}
+
+/// How far the rails reach that cross right after the start of a lane.
+priv fn rails_first(net: Net, lane: u32) -> f32 {
+    let l = net.lanes[lane.to_u64()]
+    let far: f32 = 0.0
+    if !l.crossed || l.kind != LANE_CAR { return far }
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind == REL_CROSS && r.a0 < TIGHT && r.a1 < l.len * 0.6 && net.lanes[r.other.to_u64()].kind == LANE_TRAM { far = std.f32.max(far, r.a1) }
+    }
+    far
+}
+
+/// Distance to halt at before rails that a slow queue ahead leaves no room behind.
+priv fn rails_kept(t: Traffic, net: Net, i: u64, lane: u32, off: f32, v: f32, lead: Lead) -> f32 {
+    let halt: f32 = 1000.0
+    if lead.v > 2.0 || t.cars.kind[i] != LANE_CAR { return halt }
+    let l = net.lanes[lane.to_u64()]
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind != REL_CROSS || net.lanes[r.other.to_u64()].kind != LANE_TRAM { continue }
+        let d = off + r.a0 - 0.8
+        if d < -0.4 || v * v > 2.0 * SOFT_STOP * std.f32.max(d, 0.1) { continue }
+        if lead.gap > off + r.a0 - 1.0 && lead.gap < off + r.a1 + t.cars.len[i] + 1.0 { halt = std.f32.min(halt, d + 1.2) }
+    }
+    halt
+}
+
+/// Tell the locks who has left, by counting who is still there.
+priv fn settle_blocks(mut t: Traffic, net: Net) {
+    for j in 0..t.blocks.len() {
+        t.in_road[j] = 0
+        t.in_tram[j] = 0
+        t.road_asked[j] += DT
+    }
+    for lane in t.used {
+        let l = net.lanes[lane.to_u64()]
+        if !l.is_link() || l.junction == NONE || !net.blocked[l.junction.to_u64()] { continue }
+        let j = l.junction.to_u64()
+        let e = t.head[lane.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            if x.who >= OBSTACLE || x.rear >= l.len { continue }
+            if l.kind == LANE_TRAM { t.in_tram[j] += 1 } else { if t.on_rails[lane.to_u64()] { t.in_road[j] += 1 } }
+        }
+    }
+    for j in 0..t.blocks.len() {
+        if !net.blocked[j] { continue }
+        while t.blocks[j].cars > t.in_road[j] { if block_step(t.blocks[j], .RoadLeave) is .Some(b) { t.blocks[j] = b } }
+        while t.blocks[j].trams > t.in_tram[j] { if block_step(t.blocks[j], .TramLeave) is .Some(b) { t.blocks[j] = b } }
+        // How long the turn has lasted, or how long the block has been shut for a tram that does not come.
+        let shut = t.blocks[j].phase is .Closing && t.blocks[j].cars == 0
+        t.turn_time[j] = if t.blocks[j].phase is .Turn || shut { t.turn_time[j] + DT } else { 0.0 }
+        if shut && t.turn_time[j] > 8.0 {
+            if block_step(t.blocks[j], .TramQuit) is .Some(b) { t.blocks[j] = b }
+            t.turn_time[j] = 0.0
+        }
+        if t.blocks[j].phase is .Turn && (t.road_asked[j] > 1.0 || t.turn_time[j] > 8.0) {
+            if block_step(t.blocks[j], .RoadIdle) is .Some(b) { t.blocks[j] = b }
+        }
+    }
+}
+
+/// Note that somebody wants group `group` to be green.
+priv fn call_signal(mut t: Traffic, net: Net, group: u32) {
+    if group == NONE { return }
+    let k = net.group_signal[group.to_u64()].to_u64()
+    let s = net.signals[k]
+    let g = group - s.first
+    let c = t.calls[k]
+    for r in 0..s.plan.time.roads { if (s.plan.green[r.to_u64()] >> g) & 1 == 1 { c.roads = c.roads | (1u8 << r) } }
+    if s.plan.time.tram && (s.plan.green[STAGE_TRAM.to_u64()] >> g) & 1 == 1 { c.tram = true }
+    if s.plan.time.ped && (s.plan.green[STAGE_PED.to_u64()] >> g) & 1 == 1 { c.ped = true }
+    t.calls[k] = c
+}
+
+/// Whether a car is on a link of junction `j`. A wide crossing takes longer to clear than any plan allows.
+priv fn someone_inside(t: Traffic, net: Net, j: u32) -> bool {
+    if j == NONE { return false }
+    for i in 0..t.max_cars.to_u64() {
+        if t.cars.mode[i] == MODE_FREE || t.cars.still[i] > 2.0 { continue }
+        let l = net.lanes[t.cars.lane[i].to_u64()]
+        if l.is_link() && l.junction == j { return true }
+    }
+    false
+}
+
+priv fn step_signals(mut t: Traffic, net: Net, night: bool) {
+    for k in 0..net.signals.len() {
+        let s = net.signals[k]
+        // The next stage starts once whoever is still inside has left, or after a few seconds.
+        if t.signals[k].phase is .AllRed && t.signals[k].t + 1 >= s.plan.time.all_red && t.drawn[k] < 40 && someone_inside(t, net, t.serves[k]) {
+            t.drawn[k] += 1
+            continue
+        }
+        if !(t.signals[k].phase is .AllRed) { t.drawn[k] = 0 }
+        let a = SignalAct { night: night && s.plan.time.roads == 2 && !s.plan.time.tram && !s.plan.rails, ..t.calls[k] }
+        if signal_step(t.signals[k], s.plan.time, a) is .Some(n) { t.signals[k] = n }
+        t.calls[k] = SignalAct {}
+        for g in 0..s.plan.groups { t.colours[(s.first + g).to_u64()] = signal_colour(t.signals[k], s.plan, g) }
+    }
+}
+
+// ---- driving ------------------------------------------------------------------------------------
+
+priv fn quintic(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    x * x * x * (10.0 + x * (6.0 * x - 15.0))
+}
+
+/// Side offset of the point `back` metres behind the front bumper.
+priv fn aside(t: Traffic, i: u64, back: f32) -> f32 {
+    t.cars.lat0[i] + (t.cars.lat1[i] - t.cars.lat0[i]) * quintic((t.cars.odo[i] - back - t.cars.turn_at[i]) / t.cars.turn_len[i])
+}
+
+priv fn Traffic.turning(t: Traffic, i: u64) -> bool { t.cars.lat0[i] != t.cars.lat1[i] }
+
+/// Decide this vehicle's acceleration for the next tenth of a second.
+priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: Vec<contract.SimEvent>, clock: Clock) {
+    if t.cars.mode[i] == MODE_DWELL {
+        t.cars.a[i] = 0.0
+        t.cars.timer[i] -= 0.1
+        t.cars.lights[i] = contract.LAMP_BRAKE | (if t.cars.timer[i] > 2.0 { contract.LAMP_RIGHT } else { contract.LAMP_LEFT })
+        if t.cars.timer[i] <= 0.0 { t.cars.mode[i] = MODE_DRIVE }
+        return
+    }
+    let me = i.to_u32()
+    let who = t.cars.temper[i]
+    let b = body_of(t.cars.model[i])
+    b.headway *= who.space * (1.0 + 0.3 * clock.rain)
+    b.accel *= who.pep * (1.0 - 0.15 * clock.rain)
+    let zeal = who.zeal * (1.0 - 0.1 * clock.rain)
+    let service = t.cars.line[i] != NO_LINE
+    let v = t.cars.v[i]
+    let base = i * AHEAD.to_u64()
+    let lane = t.cars.lane[i]
+    let l = net.lanes[lane.to_u64()]
+    let look = v * v / (2.0 * b.brake) * 1.4 + v * b.headway + 25.0
+    let v0 = l.speed * zeal
+    let lead = NO_LEAD
+    let acc = b.accel
+    let halt: f32 = 1000.0
+    let halt_who: u32 = NONE
+    let off_start = -t.cars.s[i]
+    let off = off_start
+    let at = lane
+    let k: u32 = 0
+    let queue_head = false
+    while off < look {
+        let c = net.lanes[at.to_u64()]
+        lead = lead_on(t, net, me, at, off, lead)
+        for z in c.zebra_at..c.zebra_at + c.zebra_n {
+            let zebra = net.zebras[z.to_u64()]
+            let d = off + zebra.s - 2.2
+            if d < -0.4 || t.people.on[zebra.index.to_u64()] == 0 { continue }
+            if v * v <= 2.0 * 5.0 * std.f32.max(d, 0.1) { halt = std.f32.min(halt, d + MIN_GAP - 0.5) }
+        }
+        if !c.is_link() && c.crossed { halt = std.f32.min(halt, std.f32.min(rails_ahead(t, net, me, at, off, v), rails_kept(t, net, i, at, off, v, lead))) }
+        if t.cars.mode[i] == MODE_DRIVE && service {
+            for q in c.stop_at..c.stop_at + c.stop_n {
+                let d = off + net.stops[q.to_u64()].s
+                if d > -1.0 && q != t.cars.stop[i] {
+                    acc = std.f32.min(acc, glide(b, v, d))
+                    if d < 0.4 && v < 0.2 {
+                        t.cars.stop[i] = q
+                        t.cars.mode[i] = MODE_DWELL
+                        t.cars.timer[i] = (if b.len > 20.0 { 15.0f32 } else { 9.0 }) + t.rng.unit_f32() * 10.0
+                        t.cars.v[i] = 0.0
+                        t.cars.a[i] = 0.0
+                        return
+                    }
+                    if d > 0.0 { halt = std.f32.min(halt, d + MIN_GAP) }
+                    queue_head = true
+                }
+            }
+            if queue_head { break }
+        }
+        off += c.len
+        if k >= AHEAD { break }
+        let n = t.cars.route[base + k.to_u64()]
+        if n == NONE { break }
+        let nl = net.lanes[n.to_u64()]
+        // Slow down in time for a slower lane.
+        let d = std.f32.max(off, 0.0)
+        v0 = std.f32.min(v0, (nl.speed * nl.speed * zeal * zeal + 2.0 * 0.7 * b.brake * d).sqrt())
+        if nl.is_link() {
+            let line = off - 0.8 - c.hold
+            let held = k < t.cars.held[i].to_u32()
+            // A tram that has all its lights keeps them until it is through. Behind a standing car it asks for none.
+            let calls = if t.cars.kind[i] == LANE_TRAM { lead.gap > line || lead.v > STILL } else { !held }
+            if line < 60.0 && calls { call_signal(mut t, net, nl.group) }
+            if held && k == 0 && off > 0.0 && !l.is_link() {
+                // Give the grant back when the light turns and stopping is easy, or when stuck before the line.
+                let colour = colour_of(t, nl.group)
+                let turned = (colour == contract.SIG_YELLOW || colour == contract.SIG_RED) && v * v <= 2.0 * SOFT_STOP * std.f32.max(line, 0.1)
+                // The lists keep the old claim until the next tick, which errs on the safe side.
+                t.cars.since[i] += 0.1
+                turned = turned && !(colour == contract.SIG_YELLOW && t.cars.wait[i] > 2.5 && t.cars.since[i] < 2.0)
+                // A tram whose tail is still in the junction behind goes on when it can: giving up would shut both.
+                let astride = t.cars.kind[i] == LANE_TRAM && t.cars.s[i] < t.cars.len[i]
+                if !astride && (turned || (v < STILL && t.cars.still[i] > 2.0 && t.cars.since[i] > 2.0)) {
+                    t.cars.held[i] = 0
+                    held = false
+                }
+            }
+            if !held {
+                let answer = Answer.Full
+                // Behind somebody who stands there is nothing to ask for.
+                if line < v * v / (2.0 * b.brake) + v * 1.0 + 6.0 && (lead.gap > line || lead.v > STILL) {
+                    answer = ask(mut t, net, i, k, line)
+                    t.cars.why[i] = answer.code()
+                    // While it waits for room, only those who would take that room are held up. At a red light it holds up nobody.
+                    if nl.junction != NONE && t.favours[nl.junction.to_u64()].who == me {
+                        if answer is .Red && !patient(t, i) { t.favours[nl.junction.to_u64()].who = NONE } else { t.favours[nl.junction.to_u64()].full = answer is .Red | .Block || (answer is .Full && t.cars.still[i] < 60.0) }
+                    }
+                }
+                if !(answer is .Yes) {
+                    halt = std.f32.min(halt, line + 1.2)
+                    if line < 8.0 && lead.gap > line {
+                        if !(answer is .Red) { t.cars.wait[i] += 0.1 }
+                        // After a long red the first to stand is also the first to go.
+                        if answer is .Busy | .Full && t.cars.wait[i] > (if t.cars.still[i] > 30.0 { 0.5f32 } else { if nl.group == NONE { 15.0 } else { 2.5 } }) && nl.junction != NONE {
+                            let j = nl.junction.to_u64()
+                            // Whoever has stood much longer than the holder comes first.
+                            let holder = t.favours[j].who
+                            let longer = if holder == NONE || holder == me { 0.0 } else { t.cars.still[i] - t.cars.still[holder.to_u64()] }
+                            if holder == NONE || (longer > 8.0 && t.cars.still[i] > 25.0) || (longer > 0.0 && t.favours[j].full && answer is .Busy) { t.favours[j] = Favour { who: me, link: n, left: 15.0, full: answer is .Full } }
+                        }
+                        // The way ahead stays shut: take another street that has room.
+                        if k == 0 && !service && ((answer is .Full && t.cars.still[i] > 8.0 && t.cars.wait[i] > 6.0) || (answer is .Busy && t.cars.still[i] > 30.0 && t.cars.wait[i] > 25.0)) {
+                            if t.cars.wait[i] % 5.0 < 0.1 { other_way(mut t, net, i) }
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        at = n
+        k += 1
+    }
+    // Until the nose is clear of the lane being left, its vehicles still count.
+    let old = t.cars.leaving[i]
+    if old != NONE && aside(t, i, 0.0).abs() > 0.8 {
+        lead = lead_on(t, net, me, old, off_start * net.lanes[old.to_u64()].len / l.len, lead)
+    }
+    if t.cars.mode[i] == MODE_PARK_IN {
+        let place = net.slots[t.cars.slot[i].to_u64()]
+        acc = std.f32.min(acc, glide(b, v, place.s - t.cars.s[i]))
+        v0 = std.f32.min(v0, std.f32.max(3.0, (9.0 + 2.0 * 1.2 * std.f32.max(place.s - t.cars.s[i] - 18.0, 0.0)).sqrt()))
+    }
+    if t.cars.mode[i] == MODE_PARK_OUT { v0 = 3.5 }
+    if t.sirens > 0 && !service && !l.is_link() && t.cars.mode[i] == MODE_DRIVE { if give_way(mut t, net, i, obstacles, b, v) { v0 = std.f32.min(v0, 3.0) } }
+    v0 = std.f32.max(v0, 0.5)
+    acc = std.f32.min(acc, idm(b, v, v0, lead))
+    if obstacles.len() > 0 && scrapes(t, net, i, b, v, obstacles) { acc = -b.hard }
+    if halt < 1000.0 { acc = std.f32.min(acc, idm(b, v, v0, Lead { gap: halt, v: 0.0, who: halt_who })) }
+    if v < STILL { t.cars.still[i] += 0.1 } else { t.cars.still[i] = 0.0 }
+    t.cars.hush[i] = std.f32.max(t.cars.hush[i] - 0.1, 0.0)
+    let sounds = if t.cars.hush[i] > 0.0 { 0.0 } else { horn(t, i, b, v, acc, lead) }
+    if sounds > 0.0 {
+        let p = net.at(lane, t.cars.s[i]).pos
+        ev.push(contract.SimEvent { kind: if b.len > 20.0 { contract.EVT_TRAM_BELL } else { contract.EVT_HORN }, id: t.cars.id[i], tick: clock.tick, pos: p, power: sounds })
+        t.cars.hush[i] = 5.0 + 12.0 * t.rng.unit_f32()
+    }
+    if t.cars.react[i] > 0.0 {
+        t.cars.react[i] -= 0.1
+        acc = std.f32.min(acc, 0.0)
+    }
+    t.cars.a[i] = std.f32.clamp(acc, -b.hard, b.accel)
+    let front = t.point_at(net, i, b.overhang).dir
+    let back = t.point_at(net, i, std.f32.min(b.overhang + b.wheelbase, 9.0)).dir
+    t.cars.bend[i] = (front.z * back.x - front.x * back.z) / std.f32.min(b.wheelbase, 8.0)
+    set_lights(mut t, net, i)
+    if t.cars.wish[i] != NONE { t.cars.shown[i] += 0.1 }
+    if !service && t.cars.mode[i] == MODE_DRIVE && !t.turning(i) && !l.is_link() && t.cars.held[i] == 0 {
+        if (clock.tick / DECIDE + me) % 5 == 0 { choose_lane(mut t, net, i, b, v, v0, lead, halt) }
+        t.cars.timer[i] -= 0.1
+        if t.cars.timer[i] < 0.0 && !t.turning(i) { seek_slot(mut t, net, i, b) }
+    }
+}
+
+/// A bus that has stood long keeps the room it waits for through a red light, else cars would always fill it first.
+/// So does anybody else after a minute and a half.
+pub fn patient(t: Traffic, i: u64) -> bool { t.cars.kind[i] == LANE_CAR && t.cars.still[i] > (if t.cars.line[i] != NO_LINE { 25.0f32 } else { 90.0 }) }
+
+/// Whether tram `x` stands at a stop line before rails `r` and has no leave to go on.
+priv fn waits_at(t: Traffic, net: Net, x: Entry, r: Rel) -> bool {
+    let o = net.lanes[r.other.to_u64()]
+    x.who < OBSTACLE && x.v < 0.1 && t.cars.held[x.who.to_u64()] == 0 && x.front < r.b0 && x.front > o.len - o.hold - 3.0
+}
+
+/// Whether no tram is on or near rails that cross `lane` between `from` and `to`.
+priv fn rails_free(t: Traffic, net: Net, lane: u32, from: f32, to: f32) -> bool {
+    let l = net.lanes[lane.to_u64()]
+    if !l.crossed || l.kind != LANE_CAR { return true }
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        if r.kind & REL_CROSS == 0 || r.a0 < from || r.a0 >= to || net.lanes[r.other.to_u64()].kind != LANE_TRAM { continue }
+        let e = t.head[r.other.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            if x.front > r.b0 - 6.0 - 4.0 * x.v && x.rear < r.b1 && !waits_at(t, net, x, r) { return false }
+        }
+    }
+    true
+}
+
+/// Distance to halt at before rails that cross a road outside any junction. Trams come first; a tram
+/// only waits for cars already on its rails.
+priv fn rails_ahead(t: Traffic, net: Net, me: u32, lane: u32, off: f32, v: f32) -> f32 {
+    let l = net.lanes[lane.to_u64()]
+    let halt: f32 = 1000.0
+    for k in l.rel_at..l.rel_at + l.rel_n {
+        let r = net.rels[k.to_u64()]
+        let o = net.lanes[r.other.to_u64()]
+        let both = o.kind == LANE_TRAM && l.kind == LANE_TRAM
+        if r.kind & REL_CROSS == 0 || (o.kind == l.kind && !both) { continue }
+        let d = off + r.a0 - 0.8
+        if d < -0.4 || v * v > 2.0 * 5.0 * std.f32.max(d, 0.1) { continue }
+        let e = t.head[r.other.to_u64()]
+        while e != NONE {
+            let x = t.entries[e.to_u64()]
+            e = x.next
+            // Between a junction and rails right behind it there is no room to wait: who comes out goes on
+            // over the rails, unless the tram is there already.
+            let early: f32 = if o.kind == LANE_TRAM {
+                if r.a0 < TIGHT { 1.0 + x.v * x.v / 2.4 } else { 6.0 + 4.0 * x.v }
+            } else { if r.b0 < TIGHT { 100.0 } else { 0.5 } }
+            // A car that has stopped short of the rails lets the tram pass.
+            if !both && l.kind == LANE_TRAM && x.who < OBSTACLE && x.front < r.b0 && t.cars.still[x.who.to_u64()] > 1.5 { continue }
+            if o.kind == LANE_TRAM && !both && t.cars.still[me.to_u64()] > 1.5 && r.a0 < TIGHT && (x.v > 0.1 || x.who >= OBSTACLE || t.cars.held[x.who.to_u64()] > 0) { early = 6.0 + 4.0 * x.v }
+            // Of two trams the first there goes first, else the lower number.
+            if both { early = if x.who < me { 10.0 + 3.0 * x.v } else { 0.0 } }
+            if x.who != me && x.front > r.b0 - early && x.rear < r.b1 && !((both || l.kind == LANE_CAR) && t.cars.held[me.to_u64()] > 0 && waits_at(t, net, x, r)) { halt = std.f32.min(halt, d + 1.2) }
+        }
+    }
+    halt
+}
+
+/// How loudly this driver sounds the horn now, 0 for not at all. Nobody hoots at a queue or at a red light.
+priv fn horn(t: Traffic, i: u64, b: Body, v: f32, acc: f32, lead: Lead) -> f32 {
+    if lead.who == NONE { return 0.0 }
+    let who = t.cars.temper[i]
+    let still = t.cars.still[i]
+    if lead.who >= OBSTACLE {
+        // Trams ring at whoever stands on the rails ahead of them.
+        if b.len > 20.0 { return if (v > 1.0 && lead.gap < v * 4.0) || (lead.gap < 8.0 && still > 2.0) { 1.0 } else { 0.0 } }
+        if lead.gap < 8.0 && still > (if who.loud { 3.0f32 } else { 8.0 }) { return if who.loud { 1.0 } else { 0.6 } }
+        // Somebody cut in.
+        if v > 4.0 && acc < -5.0 && lead.gap < v * 0.9 { return 1.0 }
+        return 0.0
+    }
+    // The car in front has leave to go and dreams on, or halts in the open street.
+    let k = lead.who.to_u64()
+    if b.len > 20.0 || lead.gap > 5.0 || still < 2.5 || t.cars.v[k] > STILL { return 0.0 }
+    if t.cars.held[k] > 0 && t.cars.since[k] > 2.5 && who.loud { return 0.4 }
+    0.0
+}
+
+/// Whether vehicle `i` is about to touch an obstacle that is no leader: something that stands across the edge of its
+/// lane, or drives in from the side.
+priv fn scrapes(t: Traffic, net: Net, i: u64, b: Body, v: f32, obstacles: [Obstacle]) -> bool {
+    let here = net.at(t.cars.lane[i], t.cars.s[i]).pos
+    let ahead = 0.4 + v * 0.12 + v * v / (2.0 * b.hard)
+    for o in obstacles {
+        if flat(o.pos, here) > ahead + o.half_len + b.len { continue }
+        let q = t.box_of(net, i, 0)
+        let len = if b.len > 20.0 { b.len / TRAM_SECTIONS.to_f32() } else { b.len }
+        let now = cut(q, len * 0.5, b.width * 0.5, o, 0.0)
+        for k in 1..4u32 {
+            let d = cut(q, len * 0.5, b.width * 0.5, o, ahead * k.to_f32() / 3.0)
+            if d > -0.06 && d > now + 0.04 { return true }
+            // In a bend the nose swings to where the lane leads.
+            let on = ahead * k.to_f32() / 3.0
+            if t.cars.bend[i].abs() < 0.03 || t.cars.s[i] + on > net.lanes[t.cars.lane[i].to_u64()].len { continue }
+            let p = net.at(t.cars.lane[i], t.cars.s[i] + on)
+            let e = cut(Spot { pos: p.pos.sub(p.dir.scale(len * 0.5)), dir: p.dir }, len * 0.5, b.width * 0.5, o, 0.0)
+            if e > -0.06 && e > now + 0.04 { return true }
+        }
+    }
+    false
+}
+
+/// How deep a box, moved `on` metres forward, lies in an obstacle; negative is the gap.
+priv fn cut(q: Spot, hl: f32, hw: f32, o: Obstacle, on: f32) -> f32 {
+    let x = o.pos.x - q.pos.x - q.dir.x * on
+    let z = o.pos.z - q.pos.z - q.dir.z * on
+    let c = (q.dir.x * o.dir.x + q.dir.z * o.dir.z).abs()
+    let s = (q.dir.x * o.dir.z - q.dir.z * o.dir.x).abs()
+    let least = hl + o.half_len * c + o.half_width * s - (x * q.dir.x + z * q.dir.z).abs()
+    least = std.f32.min(least, hw + o.half_len * s + o.half_width * c - (z * q.dir.x - x * q.dir.z).abs())
+    least = std.f32.min(least, o.half_len + hl * c + hw * s - (x * o.dir.x + z * o.dir.z).abs())
+    std.f32.min(least, o.half_width + hl * s + hw * c - (z * o.dir.x - x * o.dir.z).abs())
+}
+
+/// Slow down and keep right while a siren comes up from behind. True while it does.
+priv fn give_way(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], b: Body, v: f32) -> bool {
+    let here = net.at(t.cars.lane[i], t.cars.s[i])
+    let near = false
+    for o in obstacles {
+        if !o.siren { continue }
+        let dx = here.pos.x - o.pos.x
+        let dz = here.pos.z - o.pos.z
+        let ahead = dx * here.dir.x + dz * here.dir.z
+        if ahead > 0.0 && dx * dx + dz * dz < 45.0 * 45.0 && o.dir.x * here.dir.x + o.dir.z * here.dir.z > 0.3 { near = true }
+    }
+    if t.turning(i) || t.cars.held[i] > 0 { return near }
+    let to: f32 = if near { ASIDE } else { 0.0 }
+    if t.cars.lat1[i] == to { return near }
+    t.cars.lat0[i] = t.cars.lat1[i]
+    t.cars.lat1[i] = to
+    t.cars.turn_at[i] = t.cars.odo[i] - b.overhang
+    t.cars.turn_len[i] = std.f32.max(7.0, v * 1.5)
+    near
+}
+
+priv fn set_lights(mut t: Traffic, net: Net, i: u64) {
+    let was = t.cars.lights[i]
+    let on: u16 = was & contract.LAMP_LOW
+    // Off a little later than on, so the lamps do not flicker. In a long wait some rest their foot.
+    let press: f32 = if was & contract.LAMP_BRAKE != 0 { -0.2 } else { -0.7 }
+    if t.cars.v[i] < STILL { if !t.cars.temper[i].rests || t.cars.still[i] < 9.0 { on = on | contract.LAMP_BRAKE } } else if t.cars.a[i] < press { on = on | contract.LAMP_BRAKE }
+    let side: f32 = 0.0
+    if t.cars.wish[i] != NONE { side = if t.cars.wish[i] == net.lanes[t.cars.lane[i].to_u64()].right { 1.0 } else { -1.0 } } else if t.turning(i) && (t.cars.lat1[i] - t.cars.lat0[i]).abs() > ASIDE + 0.01 { side = t.cars.lat1[i] - t.cars.lat0[i] } else {
+        let l = net.lanes[t.cars.lane[i].to_u64()]
+        let n = if l.is_link() { t.cars.lane[i] } else { t.cars.route[i * AHEAD.to_u64()] }
+        if n != NONE && net.lanes[n.to_u64()].is_link() && (l.is_link() || l.len - t.cars.s[i] < 45.0) {
+            let k = net.lanes[n.to_u64()]
+            let a = net.at(n, 0.0).dir
+            let z = net.at(n, k.len).dir
+            let turn = a.x * z.z - a.z * z.x
+            if turn.abs() > 0.4 { side = turn }
+        }
+    }
+    if t.cars.temper[i].vague && t.cars.mode[i] == MODE_DRIVE { side = 0.0 }
+    if side > 0.3 { on = on | contract.LAMP_RIGHT }
+    if side < -0.3 { on = on | contract.LAMP_LEFT }
+    t.cars.lights[i] = on
+}
+
+/// MOBIL: change lanes when it is safe for the new follower and worth it for everyone.
+priv fn choose_lane(mut t: Traffic, net: Net, i: u64, b: Body, v: f32, v0: f32, lead: Lead, halt: f32) {
+    let me = i.to_u32()
+    let lane = t.cars.lane[i]
+    let l = net.lanes[lane.to_u64()]
+    let s = t.cars.s[i]
+    if s < b.len + 4.0 || l.len - s < 25.0 + std.f32.max(12.0, v * 2.5) || lead.gap < 0.65 * std.f32.max(12.0, v * 2.5) || t.cars.lat1[i] != 0.0 {
+        t.cars.wish[i] = NONE
+        return
+    }
+    let now = idm(b, v, v0, lead)
+    let best: f32 = 0.2
+    let pick: u32 = NONE
+    for n in [l.left, l.right] {
+        if n == NONE { continue }
+        let o = net.lanes[n.to_u64()]
+        if !open_to(o, t.cars.permit[i]) { continue }
+        let s2 = s * o.len / l.len
+        let ahead = lead_on(t, net, me, n, -s2, NO_LEAD)
+        let behind = chaser_on(t, net, me, n, s2)
+        if ahead.gap < 3.0 || behind.gap - b.len < 3.0 { continue }
+        let theirs = idm(b, behind.v, std.f32.max(o.speed, 1.0), Lead { gap: behind.gap - b.len, v, who: me })
+        if behind.who != NONE && theirs < -b.brake { continue }
+        let gain = idm(b, v, std.f32.max(o.speed * t.cars.temper[i].zeal, 0.5), ahead) - now
+        if behind.who != NONE { gain -= 0.2 * std.f32.max(0.0, b.accel - theirs) * 0.5 }
+        gain += if n == l.right { 0.2 } else { -0.2 }
+        if gain > best {
+            best = gain
+            pick = n
+        }
+    }
+    // Indicate for a second, then look once more and go.
+    if pick != t.cars.wish[i] {
+        t.cars.wish[i] = pick
+        t.cars.shown[i] = 0.0
+    }
+    if pick == NONE || t.cars.shown[i] < 0.9 { return }
+    t.cars.wish[i] = NONE
+    let here = net.at(lane, s)
+    let h = net.project(pick, here.pos)
+    t.cars.leaving[i] = lane
+    t.cars.lane[i] = pick
+    t.cars.s[i] = h.s
+    t.cars.lat0[i] = h.side
+    t.cars.lat1[i] = 0.0
+    t.cars.turn_at[i] = t.cars.odo[i] - b.overhang
+    t.cars.turn_len[i] = std.f32.max(12.0, v * 2.5)
+    t.cars.route[i * AHEAD.to_u64()] = NONE
+    put(mut t, pick, me, h.s, h.s - b.len, v)
+    plan(mut t, net, i)
+}
+
+/// Drivers who want to park take the next free place on their lane with free space behind it.
+priv fn seek_slot(mut t: Traffic, net: Net, i: u64, b: Body) {
+    let l = net.lanes[t.cars.lane[i].to_u64()]
+    if l.slot_n < 2 || b.len > 4.8 || t.cars.lat1[i] != 0.0 { return }
+    let taxi = t.cars.model[i] == MODEL_TAXI
+    let v = t.cars.v[i]
+    for k in l.slot_at + 1..l.slot_at + l.slot_n {
+        let q = net.slots[k.to_u64()]
+        if q.s - t.cars.s[i] < 20.0 + v * v / 2.0 { continue }
+        if q.rank != taxi || t.slots[k.to_u64()] != 0 || t.slots[k.to_u64() - 1] != 0 { continue }
+        t.slots[k.to_u64()] = 2
+        t.slots[k.to_u64() - 1] = 2
+        t.cars.slot[i] = k
+        t.cars.mode[i] = MODE_PARK_IN
+        t.cars.wish[i] = NONE
+        t.cars.lat0[i] = 0.0
+        t.cars.lat1[i] = q.side
+        t.cars.turn_len[i] = 10.0
+        t.cars.turn_at[i] = t.cars.odo[i] + (q.s - t.cars.s[i]) - b.overhang - b.wheelbase - 10.0
+        return
+    }
+}
+
+/// Extend the route to `AHEAD` lanes. A `NONE` in it marks where planning restarts.
+priv fn plan(mut t: Traffic, net: Net, i: u64) {
+    let base = i * AHEAD.to_u64()
+    let at = t.cars.lane[i]
+    let gone = false
+    for k in 0..AHEAD.to_u64() {
+        let n = t.cars.route[base + k]
+        if gone || n == NONE {
+            gone = true
+            n = if at == NONE { NONE } else { if links_before(t, net, i, k) >= 6 { way_out(net, at, t.cars.permit[i]) } else { pick_next(mut t, net, i, at) } }
+            t.cars.route[base + k] = n
+        }
+        at = n
+    }
+}
+
+/// How many links in a row lead up to place `k` of the plan.
+priv fn links_before(t: Traffic, net: Net, i: u64, k: u64) -> u32 {
+    if t.cars.kind[i] == LANE_TRAM { return 0 }
+    let n: u32 = 0
+    for q in 0..k {
+        if !net.lanes[t.cars.route[i * AHEAD.to_u64() + k - 1 - q].to_u64()].is_link() { return n }
+        n += 1
+    }
+    if net.lanes[t.cars.lane[i].to_u64()].is_link() { n + 1 } else { n }
+}
+
+/// The next lane on the shortest way off a junction, so that nobody circles inside a ring of links.
+priv fn way_out(net: Net, at: u32, permit: bool) -> u32 {
+    let l = net.lanes[at.to_u64()]
+    let best = NONE
+    let least: u8 = 255
+    for k in l.next_at..l.next_at + l.next_n {
+        let o = net.lanes[net.next[k.to_u64()].to_u64()]
+        if !open_to(o, permit) || o.out >= least { continue }
+        least = o.out
+        best = net.next[k.to_u64()]
+    }
+    if best == NONE && l.next_n > 0 { net.next[l.next_at.to_u64()] } else { best }
+}
+
+/// Plan anew, a few times over, until there is room on the first road beyond the junction.
+priv fn other_way(mut t: Traffic, net: Net, i: u64) {
+    let base = i * AHEAD.to_u64()
+    for _ in 0..8 {
+        for q in 0..AHEAD.to_u64() { t.cars.route[base + q] = NONE }
+        plan(mut t, net, i)
+        for q in 0..AHEAD.to_u64() {
+            let n = t.cars.route[base + q]
+            if n == NONE { break }
+            if net.lanes[n.to_u64()].is_link() { continue }
+            if room_on(t, net, i.to_u32(), n) > t.cars.len[i] + 3.0 { return }
+            break
+        }
+    }
+}
+
+priv fn pick_next(mut t: Traffic, net: Net, i: u64, at: u32) -> u32 {
+    let l = net.lanes[at.to_u64()]
+    if l.next_n == 0 { return NONE }
+    if t.cars.line[i].to_u64() < net.lines.len() {
+        let line = net.lines[t.cars.line[i].to_u64()]
+        for k in 0..line.count {
+            if net.line_lanes[(line.at + k).to_u64()] != at { continue }
+            if line.open && k + 1 == line.count { return NONE }
+            return net.line_lanes[(line.at + (k + 1) % line.count).to_u64()]
+        }
+        return NONE
+    }
+    let total: u32 = 0
+    for k in l.next_at..l.next_at + l.next_n { total += way_weight(t, net, i.to_u32(), net.next[k.to_u64()]) }
+    if total == 0 { return net.next[l.next_at.to_u64()] }
+    let r = t.rng.below(total.to_u64()).to_u32()
+    for k in l.next_at..l.next_at + l.next_n {
+        let w = way_weight(t, net, i.to_u32(), net.next[k.to_u64()])
+        if r < w { return net.next[k.to_u64()] }
+        r -= w
+    }
+    NONE
+}
+
+/// How often a way is taken: main roads more, a street that is full seldom, dead ends and closed streets never.
+priv fn way_weight(t: Traffic, net: Net, me: u32, n: u32) -> u32 {
+    let permit = t.cars.permit[me.to_u64()]
+    let l = net.lanes[n.to_u64()]
+    let land = if l.is_link() && l.next_n > 0 { net.lanes[net.next[l.next_at.to_u64()].to_u64()] } else { l }
+    if !open_to(l, permit) || !open_to(land, permit) { return 0 }
+    // Turning back on the spot is for those who have no other way.
+    if land.next_n == 0 || (l.tight && l.len < 9.0) { return 1 }
+    let w = 2 + l.prio.to_u32()
+    if land.is_link() || room_on(t, net, me, if l.is_link() { net.next[l.next_at.to_u64()] } else { n }) > 9.0 { w * 6 } else { w }
+}
+
+/// Move one vehicle for one tick.
+priv fn advance(mut t: Traffic, net: Net, i: u64) {
+    let v = t.cars.v[i] + t.cars.a[i] * DT
+    if v < 0.02 && t.cars.a[i] <= 0.0 { v = 0.0 }
+    t.cars.v[i] = v
+    t.cars.s[i] += v * DT
+    t.cars.odo[i] += v * DT
+    let base = i * AHEAD.to_u64()
+    let len = net.lanes[t.cars.lane[i].to_u64()].len
+    if t.cars.s[i] > len {
+        let n = t.cars.route[base]
+        if n == NONE {
+            drop_car(mut t, i)
+            return
+        }
+        if t.cars.held[i] > 0 { t.cars.held[i] -= 1 } else { if net.lanes[n.to_u64()].is_link() { t.breaches += 1 } }
+        for k in 1..BEHIND.to_u64() { t.cars.trail[base + BEHIND.to_u64() - k] = t.cars.trail[base + BEHIND.to_u64() - k - 1] }
+        t.cars.trail[base] = t.cars.lane[i]
+        t.cars.s[i] -= len
+        t.cars.lane[i] = n
+        for k in 1..AHEAD.to_u64() { t.cars.route[base + k - 1] = t.cars.route[base + k] }
+        t.cars.route[base + AHEAD.to_u64() - 1] = NONE
+        t.cars.wait[i] = 0.0
+        t.cars.stop[i] = NONE
+        plan(mut t, net, i)
+    }
+    let rear = t.cars.odo[i] - t.cars.len[i]
+    if t.turning(i) && rear > t.cars.turn_at[i] + t.cars.turn_len[i] {
+        t.cars.lat0[i] = t.cars.lat1[i]
+        t.cars.leaving[i] = NONE
+        if t.cars.mode[i] == MODE_PARK_OUT {
+            let k = t.cars.slot[i].to_u64()
+            t.slots[k] = 0
+            t.slots[k + 1] = 0
+            t.cars.slot[i] = NONE
+            t.cars.mode[i] = MODE_DRIVE
+        }
+    }
+    if t.cars.mode[i] == MODE_PARK_IN && v == 0.0 {
+        let k = t.cars.slot[i].to_u64()
+        if (net.slots[k].s - t.cars.s[i]).abs() < 0.8 {
+            t.slots[k - 1] = 0
+            t.slots[k] = 1
+            t.slot_look[k] = t.cars.model[i].to_u32() | (t.cars.paint[i].to_u32() << 16)
+            t.cars.slot[i] = NONE
+            t.cars.mode[i] = MODE_FREE
+            t.live -= 1
+        }
+    }
+}
+
+/// Remove a vehicle and everything it had reserved.
+priv fn drop_car(mut t: Traffic, i: u64) {
+    if t.cars.mode[i] == MODE_FREE { return }
+    let k = t.cars.slot[i].to_u64()
+    if t.cars.mode[i] == MODE_PARK_IN {
+        t.slots[k] = 0
+        t.slots[k - 1] = 0
+    }
+    if t.cars.mode[i] == MODE_PARK_OUT {
+        t.slots[k] = 0
+        t.slots[k + 1] = 0
+    }
+    for j in 0..t.favours.len() { if t.favours[j].who == i.to_u32() { t.favours[j].who = NONE } }
+    t.cars.mode[i] = MODE_FREE
+    if t.cars.kind[i] == LANE_CAR && t.cars.line[i] == NO_LINE { t.live -= 1 }
+}

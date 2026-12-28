@@ -1,0 +1,736 @@
+/// The big single buildings, from the measurements in geodata.md section 7. Every one has its origin on the ground
+/// under the middle of its plan and shows its front towards +z. `site` puts it on the map.
+namespace cook.mesh
+
+pub const LANDMARKS: u64 = 15
+
+pub fn landmark_name(i: u64) -> str { (["landmark/mole", "landmark/madama", "landmark/san_carlo", "landmark/santa_cristina", "landmark/gran_madre", "landmark/porta_nuova", "landmark/duomo", "landmark/campanile", "landmark/san_lorenzo", "landmark/sindone", "landmark/reale_gates", "landmark/littoria_mast", "landmark/cappuccini", "landmark/superga", "landmark/regina"][i]).clone() }
+
+pub fn landmark(i: u64, d: u64) -> Build {
+    if i == 0 { mole(d) } else if i == 1 { madama(d) } else if i == 2 { church(true, d) } else if i == 3 { church(false, d) } else if i == 4 { gran_madre(d) } else if i == 5 { porta_nuova(d) }
+    else if i == 6 { duomo_front(d) } else if i == 7 { campanile(d) } else if i == 8 { san_lorenzo(d) } else if i == 9 { sindone(d) } else if i == 10 { reale_gates(d) } else if i == 11 { littoria_mast(d) } else if i == 12 { cappuccini(d) } else if i == 13 { superga(d) } else { villa_regina(d) }
+}
+
+/// Where a landmark stands: the middle of its survey outline in world x and z, its ground, and how far it is turned
+/// to the left, in degrees.
+pub fn site(i: u64) -> math.Transform {
+    let at: Vec<[f32; 4]> = [[628.27, 252.18, -10.03, 241.0], [28.84, 16.45, 0.59, 242.0], [-271.93, 463.41, -0.88, 152.0], [-243.54, 475.26, -0.87, 152.0], [1084.32, 997.92, -15.2, 227.0], [-520.8, 963.7, 0.05, 152.0]
+        [-0.75, -250.45, 0.1, 244.3], [17.6, -275.6, 0.1, 244.3], [-26.0, -102.6, -0.2, 242.0], [60.2, -222.1, 0.0, 244.3], [34.0, -80.5, 0.45, -27.7], [-98.7, 71.2, 83.4, 62.0], [961.7, 1301.2, 42.2, 225.0], [6511.0, -960.0, 430.1, 289.4], [1801.1, 1491.3, 53.6, 230.0]]
+    let p = at[i]
+    turn_to(p[0], p[2], p[1], p[3] * std.f32.PI / 180.0)
+}
+
+/// Plaster colour of a landmark, for its instance.
+pub fn landmark_tint(i: u64) -> u32 { if i == 5 { tint(206, 178, 138) } else if i == 2 || i == 3 { tint(214, 194, 152) } else if i == 8 { tint(212, 200, 172) } else if i == 12 { tint(226, 206, 164) } else if i == 13 { tint(228, 208, 160) } else if i == 14 { tint(222, 204, 166) } else { 0xffff_ffff } }
+
+/// One storey of a front: a row of equal bays with a window each, posts between them and an entablature on top.
+struct Order {
+    wall: u16
+    trim: u16
+    y0: f32
+    y1: f32
+    /// Half the width of the opening, its sill above `y0` and its springing or top above `y0`. 0 half width: no openings.
+    open: f32
+    sill: f32
+    spring: f32
+    round: bool = true
+    /// 0 nothing between bays, 1 flat pilasters, 2 engaged columns, 3 free columns 1.6 m before the wall.
+    post: u8 = 1
+    r: f32 = 0.35
+    /// Height and depth of the entablature.
+    ent: f32 = 1.0
+    out: f32 = 0.6
+    glass: u16 = 15
+    rows: u64 = 4
+}
+
+priv fn entablature(h: f32, out: f32, d: u64) -> Vec<math.Vec2> {
+    if d >= 2 { return [v2(0.05, -h), v2(0.05, -h * 0.4), v2(out, -h * 0.12), v2(out, 0.0), v2(-0.3, 0.06)] }
+    [v2(0.0, -h), v2(0.05, -h), v2(0.05, -h * 0.82), v2(0.09, -h * 0.80), v2(0.09, -h * 0.66), v2(0.13, -h * 0.63), v2(0.03, -h * 0.6), v2(0.03, -h * 0.36), v2(0.12, -h * 0.32), v2(0.14, -h * 0.26), v2(out * 0.78, -h * 0.22), v2(out * 0.78, -h * 0.12), v2(out * 0.9, -h * 0.07), v2(out, -h * 0.02), v2(out, 0.0), v2(-0.3, 0.06)]
+}
+
+/// A wall of `bays` bays centred on x = 0 with its face at z = 0.
+pub fn Build.front(mut b: Build, o: Order, w: f32, bays: u64, d: u64) {
+    let p = w / bays.to_f32()
+    let seg = segments(18, d)
+    let top = o.y1 - o.ent
+    for i in 0..bays {
+        let x0 = -w * 0.5 + p * i.to_f32()
+        let m = x0 + p * 0.5
+        if o.open <= 0.0 { b.quad(o.wall, v3(x0, o.y0, 0.0), v3(x0 + p, o.y0, 0.0), v3(x0 + p, top, 0.0), v3(x0, top, 0.0)); continue }
+        let h = Hole { x0: m - o.open, x1: m + o.open, y0: o.y0 + o.sill, spring: o.y0 + o.spring, rise: if o.round { o.open } else { 0.0 } }
+        b.pierced(o.wall, x0, x0 + p, o.y0, top, 0.0, h, 0.35, seg)
+        b.card(o.glass, v3(h.x0, h.y0, -0.3), v3(h.x1, h.y0, -0.3), v3(h.x1, h.top(), -0.3), v3(h.x0, h.top(), -0.3), math.Vec3.Z)
+        if d < 3 { b.surround(o.trim, h, 0.0, seg, band((o.open * 0.24).min(0.34), 0.07)) }
+        if d < 2 {
+            for j in 1..o.rows { let y = h.y0 + (h.top() - h.y0) * j.to_f32() / o.rows.to_f32(); b.cuboid(M_FRAME, v3(h.x0, y - 0.03, -0.3), v3(h.x1, y + 0.03, -0.24), F_BACK) }
+            b.cuboid(M_FRAME, v3(m - 0.05, h.y0, -0.3), v3(m + 0.05, h.top(), -0.22), F_BACK)
+            if o.sill > 0.5 { b.hood(o.trim, h.x0 - 0.2, h.x1 + 0.2, h.y0 - 0.12, 0.0, [v2(0.0, -0.1), v2(0.08, -0.04), v2(0.16, 0.0), v2(0.16, 0.08), v2(0.0, 0.1)]) }
+        }
+    }
+    if o.post == 0 { return }
+    for i in 0..=bays {
+        let x = -w * 0.5 + p * i.to_f32()
+        let e = if i == 0 { o.r } else if i == bays { -o.r } else { 0.0 }
+        if o.post == 1 {
+            b.cuboid(o.trim, v3(x + e - o.r, o.y0, 0.0), v3(x + e + o.r, top, 0.12), F_BACK | F_BOTTOM | F_TOP)
+            if d < 3 {
+                b.cuboid(o.trim, v3(x + e - o.r * 1.2, o.y0, 0.0), v3(x + e + o.r * 1.2, o.y0 + o.r * 0.9, 0.2), F_BACK | F_BOTTOM)
+                b.cuboid(o.trim, v3(x + e - o.r * 1.22, top - o.r * 0.9, 0.0), v3(x + e + o.r * 1.22, top, 0.2), F_BACK)
+            }
+        } else { b.capital_column(o.trim, x + e, if o.post == 3 { 1.6 } else { o.r * 0.55 }, o.y0, top, o.r, d) }
+    }
+}
+
+/// A column with leaves on its capital.
+pub fn Build.capital_column(mut b: Build, mat: u16, x: f32, z: f32, y0: f32, y1: f32, r: f32, d: u64) {
+    let c = r * 2.1
+    if d >= 3 { b.column(mat, x, z, y0, y1, r, d); return }
+    let keep = b.xf
+    b.xf = keep.mul(move_to(x, 0.0, z))
+    b.cuboid(mat, v3(-r * 1.38, y0, -r * 1.38), v3(r * 1.38, y0 + r * 0.4, r * 1.38), F_BOTTOM)
+    let (a, top) = (y0 + r * 0.4, y1 - c)
+    b.lathe(mat, [v2(r * 1.32, a), v2(r * 1.34, a + r * 0.12), v2(r * 1.14, a + r * 0.26), v2(r * 1.18, a + r * 0.38), v2(r, a + r * 0.56), v2(r * 0.98, a + (top - a) * 0.4), v2(r * 0.86, top - r * 0.16), v2(r * 0.96, top - r * 0.1), v2(r * 0.86, top)], [20u64, 12, 8][d], false)
+    b.xf = keep.mul(move_to(x, y1 - c, z))
+    b.lathe(mat, [v2(r * 0.86, 0.0), v2(r * 0.95, c * 0.3), v2(r * 1.0, c * 0.6), v2(r * 1.35, c * 0.9)], if d == 0 { 14 } else { 8 }, false)
+    b.cuboid(mat, v3(-r * 1.35, c * 0.88, -r * 1.35), v3(r * 1.35, c, r * 1.35), 0)
+    if d == 0 {
+        for row in 0..2 { for i in 0..8 {
+            let e = ring((i.to_f32() + row.to_f32() * 0.5) * std.f32.TAU / 8.0)
+            let y = c * (0.02 + 0.34 * row.to_f32())
+            b.tube(mat, [e.scale(r * 0.92).add(v3(0.0, y, 0.0)), e.scale(r * 1.02).add(v3(0.0, y + c * 0.3, 0.0)), e.scale(r * 1.3).add(v3(0.0, y + c * 0.36, 0.0))], [r * 0.2, r * 0.17, r * 0.05], 4)
+        } }
+    }
+    b.xf = keep
+}
+
+/// Corners of a rectangle at height `y`, ordered for a moulding that faces outwards.
+priv fn around(w: f32, dp: f32, y: f32) -> Vec<math.Vec3> { [v3(-w * 0.5, y, dp * 0.5), v3(w * 0.5, y, dp * 0.5), v3(w * 0.5, y, -dp * 0.5), v3(-w * 0.5, y, -dp * 0.5)] }
+
+/// A storey all the way round a block `w` by `dp`, closed on top.
+pub fn Build.block(mut b: Build, o: Order, w: f32, dp: f32, nx: u64, nz: u64, d: u64) {
+    let keep = b.xf
+    for i in 0..4 {
+        let flat = i % 2 == 0
+        b.xf = keep.mul(turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI)).mul(move_to(0.0, 0.0, if flat { dp * 0.5 } else { w * 0.5 }))
+        b.front(o, if flat { w } else { dp }, if flat { nx } else { nz }, d)
+    }
+    b.xf = keep
+    let e = if o.post == 3 { 3.2 + o.r * 2.6 } else if o.post == 2 { o.r * 2.2 } else { 0.24 }
+    b.sweep(o.trim, around(w + e, dp + e, o.y1), true, math.Vec3.Y, entablature(o.ent, o.out, d))
+    b.quad(M_ZINC, v3(-(w + e) * 0.5, o.y1, (dp + e) * 0.5), v3((w + e) * 0.5, o.y1, (dp + e) * 0.5), v3((w + e) * 0.5, o.y1, -(dp + e) * 0.5), v3(-(w + e) * 0.5, o.y1, -(dp + e) * 0.5))
+    { b.quad(o.wall, v3(-(w + e) * 0.5, o.y1 - o.ent, -(dp + e) * 0.5), v3((w + e) * 0.5, o.y1 - o.ent, -(dp + e) * 0.5), v3((w + e) * 0.5, o.y1 - o.ent, (dp + e) * 0.5), v3(-(w + e) * 0.5, o.y1 - o.ent, (dp + e) * 0.5)) }
+}
+
+/// Balusters under a rail along a path, posts at its points.
+pub fn Build.balustrade(mut b: Build, mat: u16, path: [math.Vec3], h: f32, d: u64) {
+    for i in 0..path.len() {
+        let p = path[i]
+        b.cuboid(mat, v3(p.x - 0.24, p.y, p.z - 0.24), v3(p.x + 0.24, p.y + h + 0.06, p.z + 0.24), F_BOTTOM)
+        if i + 1 == path.len() { break }
+        let q = path[i + 1]
+        let along = q.sub(p)
+        let len = along.length()
+        let keep = b.xf
+        b.xf = keep.mul(turn_to(p.x, p.y, p.z, -along.z.atan2(along.x)))
+        b.cuboid(mat, v3(0.0, h - 0.16, -0.15), v3(len, h, 0.15), 0)
+        b.cuboid(mat, v3(0.0, 0.0, -0.15), v3(len, 0.12, 0.15), F_BOTTOM)
+        if d < 2 {
+            let n = (len / 0.36).to_u64()
+            for j in 1..n {
+                let x = len * j.to_f32() / n.to_f32()
+                if d == 0 { let k2 = b.xf; b.xf = k2.mul(move_to(x, 0.0, 0.0)); b.lathe(mat, [v2(0.06, 0.12), v2(0.05, h * 0.25), v2(0.095, h * 0.42), v2(0.045, h * 0.7), v2(0.06, h - 0.16)], 6, false); b.xf = k2 }
+                else { b.cuboid(mat, v3(x - 0.05, 0.12, -0.05), v3(x + 0.05, h - 0.16, 0.05), F_TOP | F_BOTTOM) }
+            }
+        } else { b.quad(mat, v3(0.0, 0.12, 0.0), v3(len, 0.12, 0.0), v3(len, h - 0.16, 0.0), v3(0.0, h - 0.16, 0.0)); b.quad(mat, v3(len, 0.12, 0.0), v3(0.0, 0.12, 0.0), v3(0.0, h - 0.16, 0.0), v3(len, h - 0.16, 0.0)) }
+        b.xf = keep
+    }
+}
+
+/// A robed figure `h` high on a plinth; `s` picks the pose.
+pub fn Build.statue(mut b: Build, mat: u16, x: f32, y: f32, z: f32, h: f32, s: u32, d: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(turn_to(x, y, z, (s % 5).to_f32() * 0.3 - 0.6)).mul(math.Transform.from_scale(v3(h, h, h)))
+    let n = segments(14, d)
+    b.cuboid(mat, v3(-0.2, 0.0, -0.2), v3(0.2, 0.08, 0.2), F_BOTTOM)
+    b.lathe(mat, [v2(0.17, 0.08), v2(0.16, 0.2), v2(0.13, 0.4), v2(0.12, 0.55), v2(0.15, 0.7), v2(0.15, 0.78), v2(0.06, 0.83), v2(0.05, 0.86)], n, false)
+    let k2 = b.xf
+    b.xf = k2.mul(move_to(0.0, 0.85, 0.015))
+    b.lathe(mat, oval(0.062, 0.15, if d < 2 { 6 } else { 4 }), if d < 2 { 8 } else { 5 }, false)
+    b.xf = k2
+    if d < 3 {
+        let up: f32 = if s % 3 == 0 { 0.32 } else { -0.1 }
+        b.tube(mat, [v3(0.13, 0.76, 0.0), v3(0.24, 0.66 + up * 0.4, 0.05), v3(0.25 + up * 0.1, 0.66 + up, 0.14)], [0.04, 0.034, 0.025], 5)
+        b.tube(mat, [v3(-0.13, 0.76, 0.0), v3(-0.21, 0.6, 0.06), v3(-0.08, 0.52, 0.15)], [0.04, 0.034, 0.025], 5)
+        if d < 2 { for i in 0..5 { let a = 0.5 + i.to_f32() * 0.5; let e = ring(-a); b.tube(mat, [e.scale(0.13).add(v3(0.0, 0.6, 0.0)), e.scale(0.165).add(v3(0.0, 0.1, 0.0))], [0.016, 0.03], 4) } }
+    }
+    b.xf = keep
+}
+
+/// Triangular gable over an entablature: `w` wide, `rise` high, its face at `z`.
+pub fn Build.gable(mut b: Build, wall: u16, trim: u16, w: f32, y: f32, z: f32, rise: f32, out: f32, d: u64) {
+    let e = w * 0.5 + out * 0.8
+    let q: Vec<math.Vec2> = if d < 2 { [v2(0.38, -0.5), v2(0.38, out), v2(0.24, out), v2(0.18, out * 0.8), v2(0.02, out * 0.75), v2(-0.05, 0.16), v2(-0.2, 0.1), v2(-0.2, 0.0)] } else { [v2(0.38, -0.5), v2(0.38, out), v2(0.0, out * 0.75), v2(-0.2, 0.0)] }
+    b.sweep(trim, [v3(e, y, z), v3(0.0, y + rise, z), v3(-e, y, z)], false, math.Vec3.Z, q)
+    b.plate(wall, [v2(-e, y), v2(e, y), v2(0.0, y + rise)], z)
+}
+
+/// Half width of the Mole's dome at height `y` above the ground.
+priv fn dome_half(y: f32) -> f32 {
+    let p: Vec<(f32, f32)> = [(47.8, 17.0), (55.0, 16.0), (65.0, 13.8), (75.0, 10.3), (82.5, 6.4)]
+    for i in 1..p.len() {
+        if y <= p[i].0 || i + 1 == p.len() {
+            let t = (y - p[i - 1].0) / (p[i].0 - p[i - 1].0)
+            // Slopes from the neighbours keep the outline smooth.
+            let s0 = if i > 1 { (p[i].1 - p[i - 2].1) / (p[i].0 - p[i - 2].0) } else { -0.08 }
+            let s1 = if i + 1 < p.len() { (p[i + 1].1 - p[i - 1].1) / (p[i + 1].0 - p[i - 1].0) } else { -0.56 }
+            let l = p[i].0 - p[i - 1].0
+            let (t2, t3) = (t * t, t * t * t)
+            return p[i - 1].1 * (2.0 * t3 - 3.0 * t2 + 1.0) + s0 * l * (t3 - 2.0 * t2 + t) + p[i].1 * (3.0 * t2 - 2.0 * t3) + s1 * l * (t3 - t2)
+        }
+    }
+    0.0
+}
+
+priv fn mole(d: u64) -> Build {
+    let b = Build {}
+    let s = M_CONCRETE
+    // Nobody gets close to what is above the ground floor.
+    let far = std.num.min(d + 1, 3)
+    let base = Order { wall: s, trim: M_STONE, y0: 0.0, y1: 10.2, open: 1.35, sill: 0.0, spring: 5.6, post: 2, r: 0.52, ent: 1.5, out: 0.8, glass: M_GLASS }
+    b.block(Order { y0: -2.0, y1: 1.2, open: 0.0, post: 0, ent: 0.4, out: 0.15, ..base }, 51.6, 44.6, 1, 1, 3)
+    b.block(Order { y0: 1.2, ..base }, 49.4, 42.4, 11, 9, d)
+    // The temple front over the entrance.
+    let keep = b.xf
+    b.xf = move_to(0.0, 0.0, 21.2)
+    b.cuboid(s, v3(-11.0, -2.0, 0.0), v3(11.0, 1.2, 4.6), F_BACK)
+    for i in 0..5 { b.cuboid(M_STONE, v3(-10.0, -2.0, 4.6), v3(10.0, 1.2 - 0.2 * (i + 1).to_f32(), 4.6 + 0.36 * (i + 1).to_f32()), F_BACK | F_BOTTOM) }
+    for i in 0..8 { b.capital_column(M_STONE, -9.8 + 2.8 * i.to_f32(), 3.6, 1.2, 9.4, 0.55, d) }
+    b.cuboid(s, v3(-10.6, 8.9, 0.0), v3(10.6, 10.2, 4.3), F_BACK)
+    b.sweep(M_STONE, [v3(-10.6, 10.6, 0.0), v3(-10.6, 10.6, 4.3), v3(10.6, 10.6, 4.3), v3(10.6, 10.6, 0.0)], false, math.Vec3.Y, entablature(1.7, 0.7, d))
+    b.gable(s, M_STONE, 21.2, 10.7, 4.35, 3.9, 0.7, d)
+    b.quad(M_ZINC, v3(11.0, 10.7, 4.3), v3(11.0, 10.7, -3.0), v3(0.0, 14.7, -3.0), v3(0.0, 14.7, 4.3))
+    b.quad(M_ZINC, v3(-11.0, 10.7, -3.0), v3(-11.0, 10.7, 4.3), v3(0.0, 14.7, 4.3), v3(0.0, 14.7, -3.0))
+    b.xf = keep
+    b.block(Order { y0: 10.2, y1: 19.6, open: 1.2, sill: 1.6, spring: 5.2, r: 0.45, ent: 1.3, ..base }, 46.0, 39.6, 11, 9, far)
+    b.block(Order { y0: 19.6, y1: 23.0, open: 0.8, sill: 0.8, spring: 2.0, round: false, post: 1, r: 0.4, ent: 0.7, out: 0.45, rows: 2, ..base }, 43.5, 38.6, 11, 9, far)
+    b.block(Order { y0: 23.0, y1: 32.4, open: 1.15, sill: 1.4, spring: 5.4, r: 0.44, ent: 1.3, ..base }, 38.6, 36.8, 9, 9, far)
+    b.block(Order { y0: 32.4, y1: 36.2, open: 0.9, sill: 0.7, spring: 2.2, round: false, post: 1, r: 0.4, ent: 0.8, out: 0.5, rows: 2, ..base }, 37.4, 36.0, 9, 9, far)
+    // The drum with three half-round windows a side.
+    b.block(Order { y0: 36.2, y1: 47.77, open: 4.3, sill: 1.0, spring: 3.6, post: 2, r: 0.6, ent: 1.9, out: 1.0, rows: 5, ..base }, 36.2, 35.6, 3, 3, far)
+    b.balustrade(s, [v3(-18.6, 47.8, 18.4), v3(18.6, 47.8, 18.4), v3(18.6, 47.8, -18.4), v3(-18.6, 47.8, -18.4), v3(-18.6, 47.8, 18.4)], 1.1, d + 1)
+    // Dome: four convex faces with ribs.
+    let nu: u64 = [16u64, 10, 6, 4][d]
+    let nv: u64 = [20u64, 12, 8, 5][d]
+    for i in 0..4 {
+        b.xf = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI)
+        b.sheet(M_MOLE, nu, nv) { u, v =>
+            let y = 47.8 + 34.7 * v
+            let (h, x) = (dome_half(y), u * 2.0 - 1.0)
+            v3(x * h, y, h + 0.055 * h * (1.0 - x * x))
+        }
+        if d < 3 {
+            // Stone ribs, five to a face, and the corner between two faces.
+            let ribs: u64 = if d < 2 { 7 } else { 2 }
+            for r in 0..ribs {
+                let x = if ribs == 2 { r.to_f32() * 2.0 - 1.0 } else { -1.0 + r.to_f32() / 3.0 }
+                let corner = r == 0 || r + 1 == ribs
+                if r + 1 == ribs { continue }
+                let path: Vec<math.Vec3> = []
+                for j in 0..=nv { let y = 47.8 + 34.7 * j.to_f32() / nv.to_f32(); let h = dome_half(y); path.push(v3(x * h, y, h + 0.055 * h * (1.0 - x * x))) }
+                b.tube(M_MOLE, path, [if corner { 0.42 } else { 0.24 }, 0.2], if d == 0 { 6 } else { 4 })
+            }
+            // Rows of small dormers.
+            for row in 0..4 {
+                let y = 52.5 + 7.0 * row.to_f32()
+                let h = dome_half(y)
+                for c in 0..6 {
+                    let x = -0.8333 + c.to_f32() / 3.0
+                    let z = h + 0.055 * h * (1.0 - x * x)
+                    b.cuboid(M_MOLE, v3(x * h - 0.45, y - 0.2, z - 1.0), v3(x * h + 0.45, y + 1.3, z + 0.12), F_BACK | F_BOTTOM)
+                    b.cuboid(M_GLASS, v3(x * h - 0.3, y, z + 0.12), v3(x * h + 0.3, y + 1.1, z + 0.14), F_BACK)
+                }
+            }
+        }
+    }
+    b.xf = math.Transform.IDENTITY
+    // The little temple, two storeys of columns.
+    let t = Order { wall: s, trim: M_STONE, y0: 82.2, y1: 86.6, open: 0.62, sill: 0.0, spring: 2.6, post: 3, r: 0.26, ent: 0.7, out: 0.45, rows: 2 }
+    b.block(Order { y0: 81.2, y1: 82.4, open: 0.0, post: 0, ent: 0.5, out: 0.35, ..t }, 13.6, 13.6, 1, 1, 3)
+    b.block(Order { y0: 82.4, ..t }, 8.6, 8.6, 5, 5, far)
+    b.balustrade(s, [v3(-6.0, 86.6, 6.0), v3(6.0, 86.6, 6.0), v3(6.0, 86.6, -6.0), v3(-6.0, 86.6, -6.0), v3(-6.0, 86.6, 6.0)], 1.0, d + 1)
+    b.block(Order { y0: 86.6, y1: 91.0, ..t }, 6.6, 6.6, 5, 5, far)
+    // Lantern: rings of columns getting smaller, then the spire.
+    let y: f32 = 91.0
+    let r: f32 = 3.9
+    for i in 0..3 {
+        let h: f32 = [6.6f32, 5.6, 4.6][i]
+        let q = segments(24, d)
+        b.xf = move_to(0.0, y, 0.0)
+        b.lathe(M_STONE, [v2(r + 0.35, 0.0), v2(r + 0.35, 0.5), v2(r * 0.68, 0.5), v2(r * 0.68, h - 0.9)], q, false)
+        b.lathe(M_STONE, [v2(r * 0.68, h - 0.9), v2(r + 0.2, h - 0.9), v2(r + 0.2, h - 0.35), v2(r + 0.5, h - 0.2), v2(r + 0.5, h), v2(r * 0.8, h + 0.25)], q, false)
+        b.xf = math.Transform.IDENTITY
+        let n: u64 = if d < 2 { 12 } else { 8 }
+        for j in 0..n { let e = ring(j.to_f32() * std.f32.TAU / n.to_f32()).scale(r); if d < 3 { b.column(M_STONE, e.x, e.z, y + 0.5, y + h - 0.9, 0.2, d + 1) } }
+        y += h
+        r *= 0.74
+    }
+    b.xf = move_to(0.0, 0.0, 0.0)
+    b.lathe(M_STONE, [v2(2.4, y), v2(2.0, y + 1.6), v2(1.65, 113.0)], 8, true)
+    let r0: f32 = 1.55
+    for i in 0..10 {
+        let (a, c) = (113.0 + 4.9 * i.to_f32(), 113.0 + 4.9 * (i + 1).to_f32())
+        let r1 = r0 - 0.13
+        b.lathe(M_STONE, [v2(r0, a), v2(r1, c - 0.7), v2(r1 + 0.42, c - 0.45), v2(r1 + 0.42, c - 0.15), v2(r1 * 0.95, c)], 8, true)
+        if d < 2 { for j in 0..8 { let e = ring((j.to_f32() + 0.5) * std.f32.TAU / 8.0).scale(r1 + 0.36); b.tube(M_IRON, [v3(e.x, c - 0.15, e.z), v3(e.x, c + 0.6, e.z)], [0.03], 4) } }
+        r0 = r1 * 0.95
+    }
+    b.lathe(M_GOLD, [v2(0.3, 162.0), v2(0.12, 163.2), v2(0.4, 163.5), v2(0.4, 163.9), v2(0.0, 164.4)], 8, false)
+    for i in 0..12 {
+        let (sn, cs) = (i.to_f32() * std.f32.TAU / 12.0).sin_cos()
+        let long: f32 = if i % 3 == 0 { 1.45 } else { 0.85 }
+        b.tube(M_GOLD, [v3(0.0, 166.0, 0.0), v3(cs * long, 166.0 + sn * long, 0.0)], [0.2, 0.02], 4)
+    }
+    b
+}
+
+/// Juvarra's front of 1721 with the medieval castle behind it.
+priv fn madama(d: u64) -> Build {
+    let b = Build {}
+    let (w, half): (f32, f32) = (62.3, 6.15)
+    let p = w / 9.0
+    let m = M_JUVARRA
+    // The stone front, one plane for the sides and one 1.6 m further out for the middle three bays.
+    for part in 0..3 {
+        let (cx, n, z): (f32, u64, f32) = if part == 0 { (-p * 3.0, 3, half) } else if part == 1 { (0.0, 3, half + 1.6) } else { (p * 3.0, 3, half) }
+        let keep = b.xf
+        b.xf = move_to(cx, 0.0, z)
+        let wide = p * 3.0
+        b.front(Order { wall: m, trim: m, y0: -1.0, y1: 7.6, open: 1.6, sill: 0.9, spring: 4.5, post: 0, ent: 0.0, rows: 4, glass: M_GLASS }, wide, n, d)
+        // Deep joints of the base.
+        if d < 2 { for j in 1..11 { let y = 0.6 * j.to_f32(); for k in 0..4 { let x = -wide * 0.5 + p * k.to_f32(); let (x0, x1) = ((x - 1.75).max(-wide * 0.5), (x + 1.75).min(wide * 0.5)); b.cuboid(m, v3(x0, y + 0.04, 0.0), v3(x1, y + 0.56, 0.07), F_BACK) } } }
+        b.front(Order { wall: m, trim: m, y0: 7.6, y1: 25.28, open: 1.78, sill: 0.9, spring: 8.2, post: if part == 1 { 2 } else { 1 }, r: if part == 1 { 0.84 } else { 0.72 }, ent: 2.6, rows: 6, glass: M_GLASS }, wide, n, d)
+        for k in 0..3 {
+            let x = -p + p * k.to_f32()
+            let r = Rect { x0: x - 0.95, x1: x + 0.95, y0: 18.6, y1: 20.8 }
+            b.cuboid(M_GLASS, v3(r.x0, r.y0, 0.0), v3(r.x1, r.y1, 0.02), F_BACK)
+            if d < 3 { b.sweep(m, [v3(r.x1, r.y0, 0.0), v3(r.x1, r.y1, 0.0), v3(r.x0, r.y1, 0.0), v3(r.x0, r.y0, 0.0)], true, math.Vec3.Z, band(0.28, 0.12)) }
+            if d < 2 {
+                // The sash of the small window, a keystone with a mask, and a garland on each side of it.
+                b.cuboid(M_FRAME, v3(x - 0.04, r.y0, 0.02), v3(x + 0.04, r.y1, 0.06), F_BACK)
+                b.cuboid(M_FRAME, v3(r.x0, 19.7, 0.02), v3(r.x1, 19.78, 0.06), F_BACK)
+                b.cuboid(m, v3(x - 0.34, 16.9, 0.0), v3(x + 0.34, 18.35, 0.34), F_BACK)
+                b.xf = b.xf.mul(move_to(x, 17.55, 0.34)); b.lathe(m, [v2(0.0, -0.42), v2(0.2, -0.3), v2(0.3, 0.05), v2(0.24, 0.32), v2(0.0, 0.44)], 10, false); b.xf = move_to(cx, 0.0, z)
+                for s in [-1.0f32, 1.0] {
+                    let path: Vec<math.Vec3> = []
+                    for k2 in 0..=6 { let t = k2.to_f32() / 6.0; path.push(v3(x + s * (0.4 + 1.75 * t), 18.05 - 1.5 * t * (1.55 - t) + 0.55 * t, 0.12)) }
+                    b.tube(m, path, [0.07, 0.12, 0.16, 0.18, 0.16, 0.12, 0.07], 6)
+                }
+            }
+            b.balustrade(m, [v3(x - 1.7, 7.65, 0.55), v3(x + 1.7, 7.65, 0.55)], 1.0, d)
+            b.cuboid(m, v3(x - 1.95, 7.3, 0.0), v3(x + 1.95, 7.65, 0.8), F_BACK)
+        }
+        if d < 3 { for k in 0..4 {
+            let x = (-wide * 0.5 + p * k.to_f32()).clamp(-wide * 0.5 + 0.9, wide * 0.5 - 0.9)
+            b.cuboid(m, v3(x - 0.86, 2.0, 0.1), v3(x + 0.86, 6.1, 0.22), F_BACK)
+            b.xf = move_to(cx + x, 4.0, z + 0.22)
+            if d < 2 {
+                // A shield before crossed lances, and a helmet over it.
+                for s in [-1.0f32, 1.0] { b.tube(m, [v3(-s * 0.7, -1.6, 0.05), v3(s * 0.7, 1.5, 0.05)], [0.06, 0.05], 5) }
+                b.sheet(m, 8, 6) { u, v => let a = (u - 0.5) * 2.0; v3(a * 0.52 * (1.0 - 0.55 * (1.0 - v) * (1.0 - v)), -0.85 + 1.5 * v, 0.3 * (1.0 - a * a) * (0.35 + 0.65 * (v * 3.14159).sin()) + 0.03) }
+                b.xf = move_to(cx + x, 4.95, z + 0.36); b.lathe(m, [v2(0.0, -0.3), v2(0.27, -0.26), v2(0.3, 0.0), v2(0.2, 0.26), v2(0.0, 0.36)], 10, false)
+            }
+            b.xf = move_to(cx, 0.0, z)
+        } }
+        b.xf = keep
+    }
+    for s in [-1.0f32, 1.0] { b.xf = turn_to(s * p * 1.5, 0.0, half + 0.8, s * std.f32.HALF_PI); b.quad(m, v3(-0.8, -1.0, 0.0), v3(0.8, -1.0, 0.0), v3(0.8, 22.7, 0.0), v3(-0.8, 22.7, 0.0)) }
+    // Sides and back of the front block.
+    let sides = Order { wall: m, trim: m, y0: -1.0, y1: 25.28, open: 1.2, sill: 9.8, spring: 16.0, post: 1, r: 0.7, ent: 2.6, rows: 6 }
+    for s in [-1.0f32, 1.0] { b.xf = turn_to(s * w * 0.5, 0.0, 0.0, s * std.f32.HALF_PI); b.front(sides, half * 2.0, 2, d) }
+    b.xf = turn_to(0.0, 0.0, -half, std.f32.PI)
+    b.front(Order { open: 0.0, ..sides }, w, 9, d)
+    b.xf = math.Transform.IDENTITY
+    let (x, x2, z) = (w * 0.5 + 0.12, p * 1.5 + 0.9, half + 1.6 + 1.3)
+    b.sweep(m, [v3(-x, 25.28, half + 0.14), v3(-x2, 25.28, half + 0.14), v3(-x2, 25.28, z), v3(x2, 25.28, z), v3(x2, 25.28, half + 0.14), v3(x, 25.28, half + 0.14), v3(x, 25.28, -half - 0.14), v3(-x, 25.28, -half - 0.14)], true, math.Vec3.Y, entablature(2.6, 1.15, d))
+    b.quad(M_ZINC, v3(-x, 25.3, half + 0.14), v3(x, 25.3, half + 0.14), v3(x, 25.3, -half), v3(-x, 25.3, -half))
+    b.quad(M_ZINC, v3(-x2, 25.3, z), v3(x2, 25.3, z), v3(x2, 25.3, half), v3(-x2, 25.3, half))
+    b.quad(m, v3(-x2, 22.7, half), v3(x2, 22.7, half), v3(x2, 22.7, z), v3(-x2, 22.7, z))
+    // Balustrade; its vases and figures are instances of their own (`figures` in land.blood).
+    let rail: Vec<math.Vec3> = []
+    for i in 0..12u32 { if i == 4 { rail.push(v3(-x2, 25.3, half + 0.1)) }; if i == 8 { rail.push(v3(x2, 25.3, half + 0.1)) }; let q = madama_post(i); rail.push(v3(q.x, 25.3, q.z)) }
+    rail.push(v3(x, 25.3, -half))
+    b.balustrade(m, rail, 1.7, d)
+    for i in 0..12u32 { let q = madama_post(i); b.cuboid(m, v3(q.x - 0.42, 25.3, q.z - 0.42), v3(q.x + 0.42, q.y, q.z + 0.42), F_BOTTOM) }
+    // Its foot in the moat.
+    b.cuboid(M_OLD_BRICK, v3(-w * 0.5, -5.2, -half), v3(w * 0.5, -0.9, half), F_TOP | F_BOTTOM)
+    b.xf = move_to(0.0, 0.0, -half - 20.0)
+    b.castle(d)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// Top of the `i`th of twelve posts on the balustrade of Palazzo Madama, in the landmark's frame.
+pub fn madama_post(i: u32) -> math.Vec3 {
+    let (x, x2) = (62.3f32 * 0.5 + 0.12, 62.3f32 / 6.0 + 0.9)
+    if i >= 4 && i < 8 { return v3(-x2 + x2 * 2.0 * (i - 4).to_f32() / 3.0, 27.1, 8.95) }
+    let t = (if i < 4 { i } else { 11 - i }).to_f32() / 3.4
+    let q = -x + (x - x2) * t
+    v3(if i < 4 { q } else { -q }, 27.1, 6.25)
+}
+
+/// One window of the old castle: where its middle and foot are, its size, and what fills it.
+@derive(Copy)
+struct Eye { x: f32, y: f32, w: f32, h: f32, blind: bool, cross: bool }
+
+/// A wall of the castle `w` wide seen from outside, its face at z = 0, with irregular rows of openings.
+priv fn Build.castle_side(mut b: Build, w: f32, top: f32, seed: u32, d: u64) {
+    let n = (w / 4.6).to_u32()
+    let eyes: Vec<Eye> = []
+    for i in 0..n {
+        let x = -w * 0.5 + w * (i.to_f32() + 0.5) / n.to_f32()
+        for row in 0..4u32 {
+            let h = dice(seed, i, row)
+            // Openings were cut and walled up over six centuries.
+            if h % 9 == 0 { continue }
+            let (y, ww, hh): (f32, f32, f32) = if row == 0 { (0.7, 0.8, 0.9) } else if row == 1 { (3.6, 1.35, 2.7) } else if row == 2 { (10.2, 1.7, 3.7) } else { (16.7, 1.05, 1.5) }
+            let j = (unit(h >> 4) - 0.5) * 0.9
+            eyes.push(Eye { x: x + j, y: y + (unit(h >> 9) - 0.5) * 0.5, w: ww * (0.88 + 0.24 * unit(h >> 6)), h: hh, blind: h % 7 == 1, cross: row == 2 || row == 1 && h % 3 == 0 })
+        }
+    }
+    let holes: Vec<Rect> = [Rect { x0: e.x - e.w * 0.5, x1: e.x + e.w * 0.5, y0: e.y, y1: e.y + e.h } for e in eyes]
+    b.wall(M_OLD_BRICK, Rect { x0: -w * 0.5, x1: w * 0.5, y0: -5.2, y1: top }, 0.0, holes)
+    for i in 0..eyes.len() {
+        let (e, r) = (eyes[i], holes[i])
+        b.recess(M_OLD_BRICK, M_OLD_BRICK, r, 0.0, if e.blind { 0.14 } else { 0.62 }, if e.blind { 0 } else { F_BACK })
+        if d >= 3 { if !e.blind { b.card(M_GLASS, v3(r.x0, r.y0, -0.3), v3(r.x1, r.y0, -0.3), v3(r.x1, r.y1, -0.3), v3(r.x0, r.y1, -0.3), math.Vec3.Z) }; continue }
+        if !e.blind {
+            b.card(M_GLASS, v3(r.x0, r.y0, -0.55), v3(r.x1, r.y0, -0.55), v3(r.x1, r.y1, -0.55), v3(r.x0, r.y1, -0.55), math.Vec3.Z)
+            b.cuboid(M_FRAME_DARK, v3(r.x0, r.y0, -0.55), v3(r.x0 + 0.08, r.y1, -0.47), F_BACK)
+            b.cuboid(M_FRAME_DARK, v3(r.x1 - 0.08, r.y0, -0.55), v3(r.x1, r.y1, -0.47), F_BACK)
+            if e.cross {
+                b.cuboid(M_STONE, v3(e.x - 0.09, r.y0, -0.5), v3(e.x + 0.09, r.y1, -0.14), F_BACK)
+                b.cuboid(M_STONE, v3(r.x0, r.y0 + e.h * 0.6, -0.5), v3(r.x1, r.y0 + e.h * 0.6 + 0.16, -0.14), F_BACK)
+            } else if d < 2 { b.cuboid(M_IRON, v3(e.x - 0.02, r.y0, -0.3), v3(e.x + 0.02, r.y1, -0.26), F_BACK) }
+        }
+        if d < 2 {
+            // A relieving arch of upright bricks and a stone sill.
+            let c = Hole { x0: r.x0 - 0.06, x1: r.x1 + 0.06, y0: r.y1 + 0.02, spring: r.y1 + 0.02, rise: e.w * 0.24 }
+            let arc: Vec<math.Vec3> = [q.extend(0.0) for q in c.curve(if d == 0 { 8 } else { 4 })]
+            b.sweep(M_OLD_BRICK, arc, false, math.Vec3.Z, [v2(0.26, 0.0), v2(0.26, 0.07), v2(0.0, 0.07), v2(0.0, 0.0)])
+            b.cuboid(M_STONE, v3(r.x0 - 0.12, r.y0 - 0.14, 0.0), v3(r.x1 + 0.12, r.y0, 0.1), F_BACK)
+        }
+    }
+    // Buttresses with sloping heads, between the windows.
+    let buttress: Vec<math.Vec2> = [v2(-1.5, -5.2), v2(-0.95, 1.2), v2(-0.95, 7.0), v2(0.0, 8.7)]
+    for i in 0..=n {
+        let h = dice(seed, i, 77)
+        if i % 2 == 1 || i == 0 && w > 41.0 { continue }
+        let x = (-w * 0.5 + w * i.to_f32() / n.to_f32()).clamp(-w * 0.5 + 0.6, w * 0.5 - 0.6)
+        let up = 0.85 + 0.5 * unit(h)
+        for j in 0..3 {
+            let (p, q) = (buttress[j], buttress[j + 1])
+            let (y0, y1) = (if p.y > 0.0 { p.y * up } else { p.y }, if q.y > 0.0 { q.y * up } else { q.y })
+            b.quad(M_OLD_BRICK, v3(x - 0.6, y0, -p.x), v3(x + 0.6, y0, -p.x), v3(x + 0.6, y1, -q.x), v3(x - 0.6, y1, -q.x))
+            b.quad(M_OLD_BRICK, v3(x - 0.6, y0, 0.0), v3(x - 0.6, y0, -p.x), v3(x - 0.6, y1, -q.x), v3(x - 0.6, y1, 0.0))
+            b.quad(M_OLD_BRICK, v3(x + 0.6, y0, -p.x), v3(x + 0.6, y0, 0.0), v3(x + 0.6, y1, 0.0), v3(x + 0.6, y1, -q.x))
+        }
+    }
+    if d < 3 {
+        for y in [8.95f32, 15.6] { b.moulding(M_OLD_BRICK, -w * 0.5, w * 0.5, y, 0.0, [v2(0.0, 0.0), v2(0.1, 0.05), v2(0.16, 0.12), v2(0.16, 0.22), v2(0.0, 0.3)]) }
+        // Small arches on corbels carry the eaves.
+        let m = (w / 0.95).to_u64()
+        for i in 0..=m { let x = -w * 0.5 + w * i.to_f32() / m.to_f32(); b.cuboid(M_OLD_BRICK, v3((x - 0.17).max(-w * 0.5), top - 1.75, 0.0), v3((x + 0.17).min(w * 0.5), top - 0.85, 0.34), F_BACK) }
+        b.cuboid(M_OLD_BRICK, v3(-w * 0.5, top - 0.85, 0.0), v3(w * 0.5, top - 0.3, 0.36), F_BACK)
+        b.moulding(M_OLD_BRICK, -w * 0.5, w * 0.5, top, 0.36, [v2(0.0, -0.3), v2(0.12, -0.22), v2(0.12, -0.1), v2(0.24, 0.0)])
+    }
+}
+
+/// The castle of the Acaja behind Juvarra's front: brick walls 43 by 40 m, four towers of sixteen sides, tiled roofs down to the eaves.
+priv fn Build.castle(mut b: Build, d: u64) {
+    let (w, dp, top): (f32, f32, f32) = (43.3, 40.1, 22.1)
+    let at = b.xf
+    for i in 0..4u32 {
+        let flat = i % 2 == 0
+        b.xf = at.mul(turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI)).mul(move_to(0.0, 0.0, if flat { dp * 0.5 } else { w * 0.5 }))
+        if i == 0 { b.quad(M_OLD_BRICK, v3(-w * 0.5, 0.0, 0.0), v3(w * 0.5, 0.0, 0.0), v3(w * 0.5, top, 0.0), v3(-w * 0.5, top, 0.0)) } else { b.castle_side(if flat { w } else { dp }, top, 50 + i, d) }
+    }
+    b.xf = at
+    // The roof runs past the walls and has a boarded underside, so nothing shows between them.
+    let (ex, ez, ey): (f32, f32, f32) = (w * 0.5 + 0.95, dp * 0.5 + 0.95, top - 0.02)
+    let (rx, ry): (f32, f32) = (8.0, 28.6)
+    b.quad(M_ROOF, v3(-ex, ey, ez), v3(ex, ey, ez), v3(rx, ry, 0.0), v3(-rx, ry, 0.0))
+    b.quad(M_ROOF, v3(ex, ey, -ez), v3(-ex, ey, -ez), v3(-rx, ry, 0.0), v3(rx, ry, 0.0))
+    b.face(M_ROOF, [v3(ex, ey, ez), v3(ex, ey, -ez), v3(rx, ry, 0.0)])
+    b.face(M_ROOF, [v3(-ex, ey, -ez), v3(-ex, ey, ez), v3(-rx, ry, 0.0)])
+    b.quad(M_FRAME_DARK, v3(-ex, ey, -ez), v3(ex, ey, -ez), v3(ex, ey, ez), v3(-ex, ey, ez))
+    b.sweep(M_ROOF, around(ex * 2.0, ez * 2.0, ey), true, math.Vec3.Y, [v2(0.0, -0.16), v2(0.05, -0.16), v2(0.05, 0.04), v2(-0.1, 0.06)])
+    if d < 3 { b.tube(M_ROOF, [v3(-rx - 0.2, ry, 0.0), v3(rx + 0.2, ry, 0.0)], [0.16], 6); for q in [v3(ex, ey, ez), v3(-ex, ey, ez), v3(ex, ey, -ez), v3(-ex, ey, -ez)] { b.tube(M_ROOF, [q, v3(if q.x > 0.0 { rx } else { -rx }, ry, 0.0)], [0.14], 5) } }
+    for c in [(-9.0f32, 6.5f32), (4.0, -7.0), (12.0, 5.0), (-3.0, -9.5)] {
+        b.cuboid(M_OLD_BRICK, v3(c.0 - 0.6, 23.5, c.1 - 0.45), v3(c.0 + 0.6, 28.4, c.1 + 0.45), F_BOTTOM)
+        b.cuboid(M_ROOF, v3(c.0 - 0.75, 28.4, c.1 - 0.6), v3(c.0 + 0.75, 28.6, c.1 + 0.6), 0)
+    }
+    for c in 0..4u32 {
+        // The two of the Middle Ages at the back stand free; the two Roman ones rise behind the front.
+        let (tx, tz, high): (f32, f32, f32) = if c == 0 { (-21.0, -21.1, 31.2) } else if c == 1 { (22.9, -20.8, 31.2) } else if c == 2 { (-13.8, 15.3, 29.6) } else { (13.7, 14.9, 29.6) }
+        b.xf = at.mul(turn_to(tx, 0.0, tz, std.f32.PI / 16.0))
+        b.tower(5.0, high, 90 + c, d)
+    }
+    b.xf = at
+}
+
+/// A tower of sixteen sides on a splayed foot, with a gallery on corbels and a low tiled cone.
+priv fn Build.tower(mut b: Build, r: f32, high: f32, seed: u32, d: u64) {
+    let at = b.xf
+    b.lathe(M_OLD_BRICK, [v2(r + 0.9, -5.2), v2(r + 0.35, 0.4), v2(r, 2.6), v2(r, high - 2.6)], 16, true)
+    b.lathe(M_OLD_BRICK, [v2(r, high - 2.6), v2(r + 0.42, high - 1.9), v2(r + 0.42, high + 1.0)], 16, true)
+    // A tiled cone with its own eaves and underside.
+    b.lathe(M_FRAME_DARK, [v2(r - 0.5, high + 0.98), v2(r + 1.05, high + 0.86)], 16, true)
+    b.lathe(M_ROOF, [v2(r + 1.05, high + 0.86), v2(r + 1.05, high + 1.02), v2(r * 0.5, high + 2.9), v2(0.0, high + 4.9)], 16, true)
+    if d < 3 { b.lathe(M_STONE, [v2(0.2, high + 4.6), v2(0.12, high + 5.2), v2(0.2, high + 5.4), v2(0.0, high + 6.2)], 8, false) }
+    if d >= 3 { return }
+    for y in [8.6f32, 15.4, 22.0] { b.lathe(M_OLD_BRICK, [v2(r, y), v2(r + 0.13, y + 0.07), v2(r + 0.13, y + 0.2), v2(r, y + 0.3)], 16, true) }
+    let half = (std.f32.PI / 16.0).cos()
+    for i in 0..16u32 {
+        let face = at.mul(turn_to(0.0, 0.0, 0.0, (i.to_f32() + 0.5) * std.f32.TAU / 16.0 + std.f32.HALF_PI))
+        b.xf = face.mul(move_to(0.0, 0.0, (r + 0.42) * half))
+        // Gallery windows and the corbels under them.
+        b.cuboid(M_DARK, v3(-0.36, high - 0.85, 0.0), v3(0.36, high + 0.45, 0.015), F_BACK)
+        if d < 2 {
+            b.sweep(M_OLD_BRICK, [v3(0.36, high - 0.85, 0.0), v3(0.36, high + 0.45, 0.0), v3(-0.36, high + 0.45, 0.0), v3(-0.36, high - 0.85, 0.0)], true, math.Vec3.Z, band(0.14, 0.09))
+            for k in 0..3 { let x = -0.66 + 0.66 * k.to_f32(); b.cuboid(M_OLD_BRICK, v3(x - 0.14, high - 2.75, -0.42), v3(x + 0.14, high - 1.9, -0.02), F_BACK) }
+        }
+        b.xf = face.mul(move_to(0.0, 0.0, r * half))
+        for row in 0..4u32 {
+            let h = dice(seed, i, row)
+            if (i + row) % 2 == 1 || h % 5 == 0 { continue }
+            let y = 3.6 + 6.6 * row.to_f32() + unit(h) * 0.6
+            let tall: f32 = if row == 1 || row == 2 { 2.3 } else { 1.3 }
+            let hole = Hole { x0: -0.42, x1: 0.42, y0: y, spring: y + tall, rise: 0.42 }
+            let seg: u64 = if d == 0 { 8 } else { 4 }
+            let c: Vec<math.Vec2> = [v2(-0.42, y), v2(0.42, y)]
+            for q in hole.curve(seg) { c.push(q) }
+            b.plate(M_GLASS, c, 0.012)
+            b.surround(M_OLD_BRICK, hole, 0.0, seg, band(0.2, 0.13))
+            b.cuboid(M_STONE, v3(-0.62, y - 0.16, 0.0), v3(0.62, y, 0.18), F_BACK)
+            if d == 0 { b.cuboid(M_STONE, v3(-0.05, y, 0.0), v3(0.05, y + tall + 0.35, 0.08), F_BACK) }
+        }
+    }
+    b.xf = at
+}
+
+/// The two churches at the end of Piazza San Carlo. `tower`: San Carlo Borromeo with its bell tower, else Santa Cristina.
+priv fn church(tower: bool, d: u64) -> Build {
+    let b = Build {}
+    let deep: f32 = if tower { 38.0 } else { 32.6 }
+    let nave: f32 = if tower { 16.91 } else { 17.92 }
+    let m = if tower { M_ROMA } else { M_STONE }
+    let front = deep * 0.5
+    // Nave and roof.
+    b.xf = move_to(0.0, 0.0, -1.5)
+    b.block(Order { wall: M_PLASTER, trim: M_TRIM, y0: -1.0, y1: nave, open: 0.9, sill: 10.5, spring: 14.0, post: 1, r: 0.5, ent: 1.0, out: 0.5, rows: 3 }, 18.6, deep - 3.0, 3, 6, d)
+    let (e, z0, z1): (f32, f32, f32) = (9.8, -deep * 0.5 + 1.0, deep * 0.5 - 1.4)
+    b.quad(M_ROOF, v3(e, nave, z1), v3(e, nave, z0), v3(0.0, nave + 4.2, z0), v3(0.0, nave + 4.2, z1))
+    b.quad(M_ROOF, v3(-e, nave, z0), v3(-e, nave, z1), v3(0.0, nave + 4.2, z1), v3(0.0, nave + 4.2, z0))
+    b.face(M_PLASTER, [v3(e, nave, z0), v3(-e, nave, z0), v3(0.0, nave + 4.2, z0)])
+    // Front screen: the lower order is wider than the upper.
+    b.xf = move_to(0.0, 0.0, front - 1.6)
+    b.cuboid(m, v3(-10.0, -1.0, -1.4), v3(10.0, 10.4, 0.6), F_BOTTOM)
+    b.cuboid(m, v3(-7.6, 10.4, -1.4), v3(7.6, 20.0, 0.3), F_BOTTOM)
+    b.cuboid(M_STONE, v3(-10.4, -1.0, 0.0), v3(10.4, 0.7, 1.9), F_BACK | F_BOTTOM)
+    for i in 0..4 { b.cuboid(M_STONE, v3(-2.6, -1.0, 1.9), v3(2.6, 0.7 - 0.17 * (i + 1).to_f32(), 1.9 + 0.32 * (i + 1).to_f32()), F_BACK | F_BOTTOM) }
+    let shaft = if tower { m } else { M_GRANITE }
+    let low: Vec<f32> = if tower { [9.2, 7.7, 5.0, 3.5] } else { [9.1, 7.2, 5.3, 3.4] }
+    for x in low { for s in [-1.0f32, 1.0] { b.capital_column(shaft, s * x, 1.05, 0.7, 8.9, 0.46, d) } }
+    b.sweep(m, [v3(-10.0, 10.4, -1.4), v3(-10.0, 10.4, 1.4), v3(-2.7, 10.4, 1.4), v3(-2.7, 10.4, 1.15), v3(2.7, 10.4, 1.15), v3(2.7, 10.4, 1.4), v3(10.0, 10.4, 1.4), v3(10.0, 10.4, -1.4)], false, math.Vec3.Y, entablature(1.5, 0.75, d))
+    b.quad(M_ZINC, v3(-10.0, 10.42, 1.4), v3(10.0, 10.42, 1.4), v3(10.0, 10.42, -1.4), v3(-10.0, 10.42, -1.4))
+    b.quad(m, v3(-10.0, 8.9, 0.5), v3(10.0, 8.9, 0.5), v3(10.0, 8.9, 1.4), v3(-10.0, 8.9, 1.4))
+    let high: Vec<f32> = if tower { [6.9, 5.5, 3.6] } else { [6.8, 4.9, 3.2] }
+    for x in high { for s in [-1.0f32, 1.0] { b.capital_column(shaft, s * x, 0.65, 11.0, 18.4, 0.38, d) } }
+    b.cuboid(m, v3(-7.7, 10.4, 0.2), v3(7.7, 11.0, 1.15), F_BACK | F_BOTTOM)
+    b.sweep(m, [v3(-7.6, 20.0, -1.4), v3(-7.6, 20.0, 1.0), v3(7.6, 20.0, 1.0), v3(7.6, 20.0, -1.4)], false, math.Vec3.Y, entablature(1.6, 0.75, d))
+    b.quad(m, v3(-7.6, 18.4, 0.2), v3(7.6, 18.4, 0.2), v3(7.6, 18.4, 1.0), v3(-7.6, 18.4, 1.0))
+    b.gable(m, m, 15.2, 20.1, 1.0, 3.7, 0.7, d)
+    for s in [-1.0f32, 1.0] { if s > 0.0 { b.quad(M_ZINC, v3(8.0, 20.1, 1.0), v3(8.0, 20.1, -1.4), v3(0.0, 23.9, -1.4), v3(0.0, 23.9, 1.0)) } else { b.quad(M_ZINC, v3(-8.0, 20.1, -1.4), v3(-8.0, 20.1, 1.0), v3(0.0, 23.9, 1.0), v3(0.0, 23.9, -1.4)) } }
+    // Door with its own small temple front.
+    let door = Hole { x0: -1.25, x1: 1.25, y0: 0.7, spring: 5.0 }
+    b.cuboid(M_SHOP_WOOD, v3(-1.25, 0.7, 0.6), v3(1.25, 5.0, 0.63), F_BACK)
+    b.surround(M_MARBLE, door, 0.6, 1, band(0.42, 0.2))
+    b.xf = move_to(0.0, 0.0, front - 1.0)
+    b.head(M_MARBLE, if tower { HEAD_TRIANGLE } else { HEAD_CURVED }, Rect { x0: -1.5, x1: 1.5, y0: 0.7, y1: 5.3 }, std.num.min(d, 2))
+    // The oval window.
+    b.xf = move_to(0.0, 0.0, front - 1.6)
+    let ovals: Vec<math.Vec3> = []
+    let n = segments(32, d)
+    for i in 0..n { let (s, c) = (std.f32.TAU * i.to_f32() / n.to_f32()).sin_cos(); ovals.push(v3(1.35 * c, 15.0 + 1.95 * s, 0.3)) }
+    b.sweep(M_MARBLE, ovals, true, math.Vec3.Z, [v2(0.55, 0.0), v2(0.55, 0.16), v2(0.3, 0.26), v2(0.06, 0.16), v2(0.0, 0.0)])
+    b.plate(M_GLASS, [v2(q.x, q.y) for q in ovals], 0.33)
+    if d < 2 { for i in 0..4u32 { let (s, c) = (std.f32.PI * i.to_f32() / 4.0).sin_cos(); b.tube(M_IRON, [v3(-1.33 * c, 15.0 - 1.93 * s, 0.36), v3(1.33 * c, 15.0 + 1.93 * s, 0.36)], [0.035], 4) } }
+    if !tower { b.text(M_IRON, "CHRISTINAE", 0.0, 9.6, 1.24, 0.45, 0.07); }
+    // On the skyline: candelabra on one, figures on the other, a cross on both.
+    for s in [-1.0f32, 1.0] {
+        if !tower {
+            for i in 0..3 {
+                let x = 7.0 - 1.8 * i.to_f32()
+                b.xf = move_to(s * x, 20.1 + (7.6 - x) * 0.48, front - 1.4)
+                b.cuboid(m, v3(-0.35, 0.0, -0.35), v3(0.35, 0.9, 0.35), F_BOTTOM)
+                b.lathe(m, [v2(0.28, 0.9), v2(0.12, 1.2), v2(0.3, 1.7), v2(0.12, 2.1), v2(0.2, 2.5), v2(0.1, 3.0), v2(0.24, 3.3), v2(0.0, 4.2)], segments(10, d), false)
+            }
+            b.xf = move_to(0.0, 0.0, front - 1.6)
+        }
+    }
+    b.xf = move_to(0.0, 23.7, front - 1.4)
+    b.lathe(m, [v2(0.8, 0.0), v2(0.7, 0.9), v2(0.4, 1.3), v2(0.3, 2.2), v2(0.0, 2.4)], 8, true)
+    b.cross(2.3, 2.6)
+    if tower {
+        // Bell tower, set back on the side towards the other church.
+        let t = Order { wall: M_PLASTER, trim: M_TRIM, y0: -1.0, y1: 26.0, open: 0.0, sill: 0.0, spring: 0.0, post: 1, r: 0.5, ent: 0.9, out: 0.45 }
+        b.xf = move_to(-7.2, 0.0, -deep * 0.5 + 6.0)
+        b.block(t, 5.7, 5.4, 1, 1, d)
+        b.block(Order { y0: 26.0, y1: 30.5, ..t }, 5.4, 5.1, 1, 1, d)
+        b.block(Order { y0: 30.5, y1: 38.0, open: 0.85, sill: 1.2, spring: 4.4, glass: M_SHOP_BLACK, rows: 1, ..t }, 5.2, 4.9, 1, 1, d)
+        for i in 0..4 {
+            let k = b.xf
+            b.xf = k.mul(turn_to(0.0, 28.2, 0.0, i.to_f32() * std.f32.HALF_PI)).mul(move_to(0.0, 0.0, 2.72))
+            b.disc(M_WHITE, 1.15, 0.05, segments(28, d))
+            b.cuboid(M_IRON, v3(-0.05, -0.05, 0.05), v3(0.05, 0.85, 0.09), F_BACK)
+            b.cuboid(M_IRON, v3(-0.05, -0.05, 0.05), v3(0.6, 0.05, 0.09), F_BACK)
+            b.xf = k
+        }
+        let k = b.xf
+        b.xf = k.mul(move_to(0.0, 38.0, 0.0))
+        b.lathe(M_PLASTER, [v2(2.3, 0.0), v2(2.2, 2.2), v2(2.5, 2.3), v2(2.5, 2.6)], 8, true)
+        b.lathe(M_ZINC, [v2(2.45, 2.6), v2(2.3, 3.8), v2(1.7, 5.0), v2(1.0, 5.8), v2(0.9, 6.0)], segments(16, d), false)
+        b.lathe(M_PLASTER, [v2(0.95, 6.0), v2(0.9, 7.9), v2(1.15, 8.0), v2(1.15, 8.2)], 8, true)
+        b.lathe(M_ZINC, [v2(1.1, 8.2), v2(0.7, 9.0), v2(0.15, 9.9), v2(0.0, 10.3)], segments(12, d), false)
+        b.cross(10.1, 1.9)
+    }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// An iron cross standing at height `y`.
+pub fn Build.cross(mut b: Build, y: f32, h: f32) {
+    b.tube(M_IRON, [v3(0.0, y, 0.0), v3(0.0, y + h, 0.0)], [0.06], 5)
+    b.tube(M_IRON, [v3(-h * 0.3, y + h * 0.66, 0.0), v3(h * 0.3, y + h * 0.66, 0.0)], [0.06], 5)
+}
+
+/// Gran Madre di Dio: a round temple on a podium, seen from the bridge at the foot of the steps.
+priv fn gran_madre(d: u64) -> Build {
+    let b = Build {}
+    let (top, w, dp): (f32, f32, f32) = (6.33, 43.7, 50.0)
+    let m = M_STONE
+    let podium = Order { wall: m, trim: m, y0: -3.0, y1: top, open: 0.0, sill: 0.0, spring: 0.0, post: 1, r: 0.7, ent: 0.9, out: 0.45 }
+    b.xf = move_to(0.0, 0.0, -7.9)
+    b.block(podium, w, dp, 7, 8, d)
+    // Steps between two cheeks.
+    b.xf = move_to(0.0, 0.0, 17.1)
+    let n: u64 = if d < 2 { 30 } else if d == 2 { 12 } else { 4 }
+    for i in 0..n {
+        let t = (i + 1).to_f32() / n.to_f32()
+        b.quad(m, v3(-10.5, top * (1.0 - t), 15.8 * t), v3(10.5, top * (1.0 - t), 15.8 * t), v3(10.5, top * (1.0 - t) + top / n.to_f32(), 15.8 * t), v3(-10.5, top * (1.0 - t) + top / n.to_f32(), 15.8 * t))
+        b.quad(m, v3(-10.5, top * (1.0 - t), 15.8 * t + 15.8 / n.to_f32()), v3(10.5, top * (1.0 - t), 15.8 * t + 15.8 / n.to_f32()), v3(10.5, top * (1.0 - t), 15.8 * t), v3(-10.5, top * (1.0 - t), 15.8 * t))
+    }
+    for s in [-1.0f32, 1.0] {
+        b.cuboid(m, v3(s * 12.2 - 1.7, -3.0, 0.0), v3(s * 12.2 + 1.7, 3.6, 15.8), F_BACK | F_BOTTOM)
+        b.cuboid(m, v3(s * 12.2 - 1.9, 3.6, 9.6), v3(s * 12.2 + 1.9, 4.4, 15.9), 0)
+    }
+    // Portico of six columns with two more behind each end.
+    b.xf = move_to(0.0, 0.0, 9.0)
+    for i in 0..6 { b.capital_column(m, -9.2 + 3.68 * i.to_f32(), 7.2, top, 18.7, 0.72, d) }
+    for s in [-1.0f32, 1.0] { for z in [3.4f32, 0.0] { b.capital_column(m, s * 9.2, z, top, 18.7, 0.72, d) } }
+    b.cuboid(m, v3(-10.1, 18.7, -4.0), v3(10.1, 21.6, 8.0), F_BACK)
+    b.sweep(m, [v3(-10.1, 21.88, -4.0), v3(-10.1, 21.88, 8.0), v3(10.1, 21.88, 8.0), v3(10.1, 21.88, -4.0)], false, math.Vec3.Y, entablature(3.1, 1.0, d))
+    if d < 2 { b.text(M_IRON, "ORDO POPVLVSQVE TAVRINVS OB ADVENTVM REGIS", 0.0, 20.35, 8.08, 0.52, 0.08) }
+    b.gable(m, m, 20.2, 21.95, 8.0, 4.6, 0.95, d)
+    b.quad(M_ZINC, v3(10.9, 21.95, 8.0), v3(10.9, 21.95, -9.0), v3(0.0, 26.8, -9.0), v3(0.0, 26.8, 8.0))
+    b.quad(M_ZINC, v3(-10.9, 21.95, -9.0), v3(-10.9, 21.95, 8.0), v3(0.0, 26.8, 8.0), v3(0.0, 26.8, -9.0))
+    // Rotunda, dome with steps, lantern.
+    b.xf = move_to(0.0, 0.0, -10.7)
+    let q = segments(64, d)
+    b.lathe(m, [v2(15.6, top), v2(15.6, top + 1.2), v2(15.0, top + 1.4), v2(15.0, 21.0), v2(15.3, 21.2), v2(15.3, 22.6), v2(16.0, 23.1), v2(16.0, 23.4), v2(14.9, 23.6), v2(14.9, 27.9), v2(15.3, 28.2), v2(15.7, 28.7), v2(15.7, 29.08), v2(14.6, 29.1)], q, false)
+    b.lathe(m, [v2(14.6, 29.1), v2(14.6, 29.7), v2(13.9, 29.7), v2(13.9, 30.3), v2(13.1, 30.3), v2(13.1, 30.9), v2(12.4, 30.9)], q, false)
+    let cap: Vec<math.Vec2> = []
+    for i in 0..=8 { let a = 0.98 - 0.72 * i.to_f32() / 8.0; cap.push(v2(14.95 * a.sin(), 22.6 + 14.95 * a.cos())) }
+    b.lathe(M_CONCRETE, cap, q, false)
+    let y = 22.6 + 14.95 * (0.26f32).cos()
+    b.lathe(m, [v2(4.1, y - 0.6), v2(4.1, y + 0.5), v2(3.7, y + 0.6), v2(3.7, y + 2.6), v2(4.0, y + 2.8), v2(4.0, y + 3.1), v2(2.2, y + 3.9), v2(0.0, y + 4.3)], segments(24, d), false)
+    if d < 3 {
+        for i in 0..12 {
+            let k = b.xf
+            b.xf = k.mul(turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.TAU / 12.0)).mul(move_to(0.0, 0.0, 3.72))
+            b.cuboid(M_GLASS, v3(-0.55, y + 0.9, -0.06), v3(0.55, y + 2.3, 0.03), F_BACK)
+            b.xf = k
+        }
+        // Niches and pilasters round the wall.
+        for i in 0..20 {
+            let a = i.to_f32() * std.f32.TAU / 20.0
+            if a.cos() > 0.62 { continue }
+            let k = b.xf
+            b.xf = k.mul(turn_to(0.0, 0.0, 0.0, a)).mul(move_to(0.0, 0.0, 14.95))
+            b.cuboid(m, v3(-0.6, top + 1.4, 0.0), v3(0.6, 21.0, 0.28), F_BACK)
+            b.xf = k
+        }
+    }
+    b.cross(y + 4.2, 2.2)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// The station front on Corso Vittorio: two four-storey wings and the great glazed arch of the hall between them.
+priv fn porta_nuova(d: u64) -> Build {
+    let b = Build {}
+    let w = Order { wall: M_PLASTER, trim: M_TRIM, y0: -1.0, y1: 8.4, open: 1.75, sill: 0.0, spring: 5.2, post: 1, r: 0.55, ent: 0.9, out: 0.5, rows: 4, glass: M_SHOP_GLASS }
+    for s in [-1.0f32, 1.0] {
+        b.xf = move_to(s * 40.1, 0.0, 0.0)
+        let top: f32 = if s < 0.0 { 25.4 } else { 26.16 }
+        let k = (top - 8.4) / 17.4
+        b.block(w, 50.0, 24.0, 10, 5, d)
+        b.block(Order { y0: 8.4, y1: 8.4 + 6.4 * k, open: 1.0, sill: 1.1, spring: 3.7, r: 0.4, ent: 0.7, out: 0.35, glass: M_GLASS, ..w }, 49.6, 23.6, 10, 5, d)
+        b.block(Order { y0: 8.4 + 6.4 * k, y1: 8.4 + 12.2 * k, open: 0.95, sill: 1.0, spring: 3.4, r: 0.36, ent: 0.7, out: 0.35, glass: M_GLASS, ..w }, 49.4, 23.4, 10, 5, d)
+        b.block(Order { y0: 8.4 + 12.2 * k, y1: top, open: 0.8, sill: 0.8, spring: 2.7, round: false, r: 0.34, ent: 1.2, out: 0.9, glass: M_GLASS, rows: 3, ..w }, 49.2, 23.2, 10, 5, d)
+        b.balustrade(M_TRIM, [v3(-24.6, top, 11.6), v3(-12.3, top, 11.6), v3(0.0, top, 11.6), v3(12.3, top, 11.6), v3(24.6, top, 11.6)], 1.1, d)
+        b.quad(M_ROOF, v3(-24.0, top + 0.1, 11.0), v3(24.0, top + 0.1, 11.0), v3(16.0, top + 4.0, 0.0), v3(-16.0, top + 4.0, 0.0))
+        b.quad(M_ROOF, v3(24.0, top + 0.1, -11.0), v3(-24.0, top + 0.1, -11.0), v3(-16.0, top + 4.0, 0.0), v3(16.0, top + 4.0, 0.0))
+        b.face(M_ROOF, [v3(24.0, top + 0.1, 11.0), v3(24.0, top + 0.1, -11.0), v3(16.0, top + 4.0, 0.0)])
+        b.face(M_ROOF, [v3(-24.0, top + 0.1, -11.0), v3(-24.0, top + 0.1, 11.0), v3(-16.0, top + 4.0, 0.0)])
+    }
+    // The hall: an arch of glass and iron in a thick round frame.
+    b.xf = move_to(0.0, 0.0, 12.0)
+    let seg = segments(48, d)
+    let arch = Hole { x0: -13.2, x1: 13.2, y0: 8.6, spring: 18.0, rise: 13.2 }
+    b.pierced(M_PLASTER, -16.0, 16.0, 8.4, arch.spring + 0.1, 0.0, Hole { rise: 0.0, ..arch }, 0.0, 1)
+    let shell: Vec<math.Vec3> = arch.path(seg, 0.0)
+    b.sweep(M_PLASTER, shell, false, math.Vec3.Z, [v2(2.8, -1.0), v2(2.8, 0.0), v2(2.6, 0.35), v2(2.1, 0.35), v2(2.0, 0.12), v2(1.0, 0.12), v2(0.9, 0.3), v2(0.4, 0.3), v2(0.3, 0.1), v2(0.0, 0.1), v2(0.0, -1.2)])
+    if d < 3 { for i in 0..17 { let a = std.f32.PI * (i.to_f32() + 0.5) / 17.0; let (s, c) = a.sin_cos(); let k = b.xf; b.xf = k.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(a - std.f32.HALF_PI), v3(14.7 * c, 18.0 + 14.7 * s, 0.12))); b.cuboid(M_TRIM, v3(-0.42, -0.5, 0.0), v3(0.42, 0.5, 0.16), F_BACK); b.xf = k } }
+    let glass: Vec<math.Vec2> = [v2(-13.2, 8.6), v2(13.2, 8.6)]
+    for p in arch.curve(seg) { glass.push(p) }
+    b.plate(M_GLASS, glass, -1.0)
+    if d < 3 {
+        // Mullions: posts, two decks and a fan of rays.
+        for i in 0..11 { let x = -12.0 + 2.4 * i.to_f32(); let h = (13.2 * 13.2 - x * x).max(0.0).sqrt(); b.cuboid(M_GATE, v3(x - 0.11, 8.6, -1.0), v3(x + 0.11, 18.0 + (if i % 2 == 1 { h } else { h * 0.55 }), -0.7), F_BACK) }
+        for y in [8.6f32, 13.2, 17.8, 22.4, 26.8] { let h = if y < 18.0 { 13.2 } else { (13.2 * 13.2 - (y - 18.0) * (y - 18.0)).max(0.0).sqrt() }; b.cuboid(M_GATE, v3(-h, y - 0.14, -1.0), v3(h, y + 0.14, -0.62), F_BACK) }
+        for r in [6.6f32] { let path: Vec<math.Vec3> = []; for i in 0..=24 { let (s, c) = (std.f32.PI * i.to_f32() / 24.0).sin_cos(); path.push(v3(r * c, 18.0 + r * s, -0.8)) }; b.tube(M_GATE, path, [0.13], 5) }
+        // The clock.
+        b.xf = move_to(0.0, 24.6, 11.4)
+        b.disc(M_GATE, 1.75, 0.0, segments(36, d))
+        b.disc(M_WHITE, 1.5, 0.05, segments(36, d))
+        b.cuboid(M_IRON, v3(-0.07, -0.1, 0.05), v3(0.07, 1.2, 0.1), F_BACK)
+        b.cuboid(M_IRON, v3(-0.1, -0.09, 0.05), v3(0.85, 0.09, 0.1), F_BACK)
+        for i in 0..12 { let (s, c) = (std.f32.TAU * i.to_f32() / 12.0).sin_cos(); b.cuboid(M_IRON, v3(1.3 * c - 0.06, 1.3 * s - 0.06, 0.05), v3(1.3 * c + 0.06, 1.3 * s + 0.06, 0.08), F_BACK) }
+    }
+    // Ground floor of the hall: five arched doors and their entablature.
+    b.xf = move_to(0.0, 0.0, 12.0)
+    b.front(Order { open: 2.1, spring: 5.0, ..w }, 32.0, 5, d)
+    b.moulding(M_TRIM, -16.0, 16.0, 8.4, 0.1, entablature(0.9, 0.6, d))
+    // The barrel vault behind.
+    let vault: Vec<math.Vec3> = [v3(p.x, p.y, -52.0) for p in (Hole { x0: -15.8, x1: 15.8, y0: 18.0, spring: 18.0, rise: 15.8 }).curve(seg)]
+    b.sweep(M_ZINC, vault, false, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, 52.0)])
+    for s in [-1.0f32, 1.0] { b.cuboid(M_PLASTER, v3(s * 15.6 - 0.2, -1.0, -52.0), v3(s * 15.6 + 0.2, 18.2, -1.0), F_BOTTOM) }
+    let rear: Vec<math.Vec2> = [v2(-15.8, -1.0), v2(15.8, -1.0)]
+    for p in vault { rear.push(v2(p.x, p.y)) }
+    b.xf = turn_to(0.0, 0.0, -40.0, std.f32.PI)
+    b.plate(M_PLASTER, rear, 0.0)
+    b.xf = math.Transform.IDENTITY
+    b
+}

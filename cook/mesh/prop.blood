@@ -1,0 +1,672 @@
+/// Street furniture. Origins sit on the ground under the middle of the object unless noted; fronts face -z.
+namespace cook.mesh
+
+priv const NAMES: [str; 43] = [
+    "lantern/700", "lamp/impero", "lamp/teresa_wall", "lamp/teresa_pole", "lamp/teresa_globe", "lamp/casanova", "lamp/piacentini", "lamp/torch", "lamp/gas_wall", "lamp/teresa_span"
+    "toret", "bollard", "chain_post", "bin", "bench", "newsstand", "signal/pole", "signal/hung", "stop/pole", "stop/shelter"
+    "sign/no_entry", "sign/pass_right", "sign/no_stopping", "sign/yield", "sign/one_way", "sign/parking", "sign/ztl", "tram_pole", "wire", "rosette"
+    "planter", "table", "parasol", "display_case", "bikes", "recycling", "post_box", "meter", "monument", "horseman", "fountain", "balcony/modern", "book_stall"
+]
+
+pub const PROPS: u64 = 43
+
+pub fn prop_name(kind: u64) -> str { NAMES[kind].clone() }
+
+pub fn prop(kind: u64, d: u64) -> Build {
+    if kind == 0 { lantern_700(d) } else if kind == 1 { impero(d) } else if kind == 2 { teresa(1, d) } else if kind == 3 { teresa(0, d) } else if kind == 4 { globe(d) }
+    else if kind == 5 { casanova(d) } else if kind == 6 { piacentini(d) } else if kind == 7 { torch(d) } else if kind == 8 { gas_wall(d) } else if kind == 9 { teresa(2, d) }
+    else if kind == 10 { toret(d) } else if kind == 11 { bollard(d) } else if kind == 12 { chain_post(d) } else if kind == 13 { bin(d) } else if kind == 14 { bench(d) } else if kind == 15 { newsstand(d) }
+    else if kind == 16 { signal(true, d) } else if kind == 17 { signal(false, d) } else if kind == 18 { stop_pole(d) } else if kind == 19 { shelter(d) }
+    else if kind < 27 { sign(kind - 20, d) } else if kind == 27 { tram_pole(d) } else if kind == 28 { wire(d) } else if kind == 29 { rosette(d) }
+    else if kind == 30 { planter(d) } else if kind == 31 { table(d) } else if kind == 32 { parasol(d) } else if kind == 33 { display_case(d) } else if kind == 34 { bikes(d) }
+    else if kind == 35 { recycling(d) } else if kind == 36 { post_box(d) } else if kind == 37 { meter(d) } else if kind == 38 { monument(d) } else if kind == 39 { horseman(d) } else if kind == 40 { fountain(d) } else if kind == 41 { modern_balcony(d) } else { book_stall(d) }
+}
+
+pub fn Build.finial(mut b: Build, x: f32, y: f32, z: f32, s: f32) {
+    let keep = b.xf
+    b.xf = keep.mul(move_to(x, y, z))
+    b.lathe(M_GREEN, [v2(0.0, 0.0), v2(0.16 * s, 0.2 * s), v2(0.34 * s, 0.5 * s), v2(0.26 * s, 0.9 * s), v2(0.0, 1.3 * s)], 6, false)
+    b.xf = keep
+}
+
+/// Stile '700 arcade lantern: hexagonal, 1.18 m high, 0.64 m across. Origin at the top of the rod, the light 1.85 m below.
+priv fn lantern_700(d: u64) -> Build {
+    let b = Build {}
+    let rod: f32 = 1.1
+    b.tube(M_GREEN, [v3(0.0, 0.0, 0.0), v3(0.0, -rod - 0.1, 0.0)], [0.013], if d == 0 { 8 } else { 4 })
+    b.xf = move_to(0.0, -rod - 1.18, 0.0)
+    b.lathe(M_LAMP_GLASS, [v2(0.15, 0.17), v2(0.27, 0.72)], 6, true)
+    b.lathe(M_GREEN, [v2(0.0, 0.0), v2(0.03, 0.03), v2(0.02, 0.06), v2(0.05, 0.10), v2(0.17, 0.14), v2(0.17, 0.18), v2(0.0, 0.18)], if d < 2 { 12 } else { 6 }, d >= 2)
+    b.lathe(M_GREEN, [v2(0.27, 0.70), v2(0.32, 0.72), v2(0.32, 0.77), v2(0.22, 0.84), v2(0.12, 0.93), v2(0.10, 1.0), v2(0.05, 1.03), v2(0.05, 1.1), v2(0.0, 1.18)], 6, true)
+    for i in 0..6 {
+        let e = ring(i.to_f32() * std.f32.TAU / 6.0)
+        b.tube(M_GREEN, [e.scale(0.155).add(v3(0.0, 0.16, 0.0)), e.scale(0.278).add(v3(0.0, 0.73, 0.0))], [0.011], if d == 0 { 6 } else { 3 })
+        if d < 2 {
+            b.finial(e.x * 0.31, 0.77, e.z * 0.31, 0.1)
+            b.tube(M_GREEN, [e.scale(0.2).add(v3(0.0, 0.86, 0.0)), e.scale(0.17).add(v3(0.0, 0.97, 0.0)), e.scale(0.1).add(v3(0.0, 1.02, 0.0)), e.scale(0.03).add(v3(0.0, 1.0, 0.0))], [0.010], 4)
+        }
+    }
+    b
+}
+
+/// One Impero lantern: a cone 1.0 m high, 0.58 m at the top, 0.38 m at the bottom, with a crown of balls. Origin at its foot.
+pub fn Build.cone_lantern(mut b: Build, x: f32, y: f32, z: f32, d: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(move_to(x, y, z))
+    let n: u64 = 8
+    b.lathe(M_LAMP_GLASS, [v2(0.19, 0.12), v2(0.27, 0.80)], n, true)
+    b.lathe(M_GREEN, [v2(0.03, -0.12), v2(0.05, -0.04), v2(0.10, 0.0), v2(0.20, 0.08), v2(0.21, 0.13), v2(0.0, 0.13)], segments(14, d), false)
+    b.lathe(M_GREEN, [v2(0.27, 0.78), v2(0.30, 0.80), v2(0.29, 0.92), v2(0.31, 0.94), v2(0.31, 0.98), v2(0.12, 1.06), v2(0.0, 1.08)], segments(16, d), false)
+    if d < 2 {
+        for i in 0..n {
+            let e = ring((i.to_f32()) * std.f32.TAU / n.to_f32())
+            b.tube(M_GREEN, [e.scale(0.193).add(v3(0.0, 0.1, 0.0)), e.scale(0.275).add(v3(0.0, 0.8, 0.0))], [0.009], if d == 0 { 5 } else { 3 })
+        }
+        let balls: u64 = if d == 0 { 14 } else { 8 }
+        for i in 0..balls {
+            let e = ring((i.to_f32() + 0.5) * std.f32.TAU / balls.to_f32()).scale(0.3)
+            let k2 = b.xf
+            b.xf = k2.mul(move_to(e.x, 0.98, e.z))
+            b.lathe(M_GREEN, [v2(0.0, 0.0), v2(0.035, 0.03), v2(0.0, 0.07)], 6, false)
+            b.xf = k2
+        }
+    }
+    b.xf = keep
+}
+
+/// The "cornucopia" candelabrum: five lanterns at 7.35 m around one at 8.35 m.
+priv fn impero(d: u64) -> Build {
+    let b = Build {}
+    let s = segments(20, d)
+    b.lathe(M_STONE, [v2(0.62, -0.3), v2(0.62, 0.22), v2(0.56, 0.28), v2(0.0, 0.28)], 8, true)
+    b.lathe(M_GREEN, [v2(0.42, 0.28), v2(0.44, 0.4), v2(0.36, 0.5), v2(0.3, 0.62), v2(0.3, 1.15), v2(0.36, 1.25), v2(0.36, 1.32), v2(0.24, 1.42), v2(0.2, 1.55), v2(0.23, 1.62), v2(0.17, 1.72)], 8, true)
+    b.lathe(M_GREEN, [v2(0.15, 1.7), v2(0.14, 3.0), v2(0.115, 4.6), v2(0.10, 5.4), v2(0.16, 5.48), v2(0.18, 5.56), v2(0.11, 5.66), v2(0.13, 5.85), v2(0.2, 6.1), v2(0.14, 6.35), v2(0.09, 6.6), v2(0.12, 6.85), v2(0.07, 7.1), v2(0.05, 7.7), v2(0.08, 7.75), v2(0.05, 7.82)], s, false)
+    if d < 2 { for i in 0..8 { let e = ring((i.to_f32() + 0.5) * std.f32.TAU / 8.0); b.tube(M_GREEN, [e.scale(0.155).add(v3(0.0, 1.75, 0.0)), e.scale(0.115).add(v3(0.0, 5.3, 0.0))], [0.016, 0.01], 5) } }
+    for i in 0..5 {
+        let e = ring(i.to_f32() * std.f32.TAU / 5.0 + 0.3)
+        let path: Vec<math.Vec3> = [e.scale(0.08).add(v3(0.0, 5.75, 0.0)), e.scale(0.3).add(v3(0.0, 5.62, 0.0)), e.scale(0.58).add(v3(0.0, 5.72, 0.0)), e.scale(0.78).add(v3(0.0, 6.0, 0.0)), e.scale(0.84).add(v3(0.0, 6.4, 0.0)), e.scale(0.84).add(v3(0.0, 6.75, 0.0))]
+        b.tube(M_GREEN, smooth_path(path, if d == 0 { 3 } else { 1 }), [0.035], if d < 2 { 8 } else { 4 })
+        if d < 2 {
+            b.tube(M_GREEN, smooth_path([e.scale(0.09).add(v3(0.0, 6.2, 0.0)), e.scale(0.3).add(v3(0.0, 6.3, 0.0)), e.scale(0.42).add(v3(0.0, 6.12, 0.0)), e.scale(0.34).add(v3(0.0, 5.95, 0.0)), e.scale(0.26).add(v3(0.0, 6.05, 0.0))], 2), [0.018], 5)
+        }
+        b.cone_lantern(e.x * 0.84, 6.85, e.z * 0.84, d)
+    }
+    b.cone_lantern(0.0, 7.9, 0.0, d)
+    b
+}
+
+/// Catmull-Rom points, `n` a span.
+pub fn smooth_path(p: [math.Vec3], n: u64) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let last = p.len() - 1
+    for i in 0..last {
+        let a = p[if i == 0 { 0 } else { i - 1 }]
+        let (c, e) = (p[i], p[i + 1])
+        let g = p[if i + 2 > last { last } else { i + 2 }]
+        for k in 0..n {
+            let t = k.to_f32() / n.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            out.push(a.scale(-0.5 * t + t2 - 0.5 * t3).add(c.scale(1.0 - 2.5 * t2 + 1.5 * t3)).add(e.scale(0.5 * t + 2.0 * t2 - 1.5 * t3)).add(g.scale(-0.5 * t2 + 0.5 * t3)))
+        }
+    }
+    out.push(p[last])
+    out
+}
+
+/// Santa Teresa head: half-dome cap, cylinder, opal skirt. Hangs from (0,0,0).
+priv fn Build.teresa_head(mut b: Build, x: f32, y: f32, z: f32, d: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(move_to(x, y - 0.62, z))
+    let s = segments(20, d)
+    b.lathe(M_GREEN, [v2(0.30, 0.12), v2(0.29, 0.2), v2(0.22, 0.3), v2(0.13, 0.36), v2(0.12, 0.5), v2(0.09, 0.56), v2(0.03, 0.6), v2(0.03, 0.66)], s, false)
+    b.lathe(M_LAMP_GLASS, [v2(0.0, -0.02), v2(0.14, 0.0), v2(0.22, 0.06), v2(0.27, 0.13)], s, false)
+    b.xf = keep
+}
+
+/// `mount` 0 a 7 m pole with an arm, 1 a wall arm (origin on the wall, arm towards -z), 2 hung on a wire.
+priv fn teresa(mount: u8, d: u64) -> Build {
+    let b = Build {}
+    let sides: u64 = if d < 2 { 8 } else { 4 }
+    if mount == 2 { b.tube(M_GREEN, [v3(0.0, 0.0, 0.0), v3(0.0, -0.25, 0.0)], [0.012], 4); b.teresa_head(0.0, -0.22, 0.0, d); return b }
+    let y: f32 = if mount == 0 { 7.0 } else { 0.0 }
+    if mount == 0 {
+        b.lathe(M_GREEN, [v2(0.2, -0.1), v2(0.2, 0.3), v2(0.16, 0.42), v2(0.13, 0.5), v2(0.12, 1.3), v2(0.14, 1.36), v2(0.10, 1.45), v2(0.08, 4.0), v2(0.06, 7.0), v2(0.08, 7.05), v2(0.05, 7.15), v2(0.0, 7.25)], segments(16, d), false)
+    } else { b.cuboid(M_GREEN, v3(-0.06, -0.5, -0.03), v3(0.06, 0.15, 0.0), F_FRONT) }
+    b.tube(M_GREEN, smooth_path([v3(0.0, y - 0.35, -0.03), v3(0.0, y + 0.1, -0.35), v3(0.0, y + 0.3, -0.85), v3(0.0, y + 0.2, -1.25), v3(0.0, y + 0.02, -1.35)], if d == 0 { 4 } else { 2 }), [0.024], sides)
+    if d < 2 {
+        let c: Vec<math.Vec3> = []
+        for i in 0..=14 { let t = i.to_f32() / 14.0; let a = 0.6 + t * 7.5; let r = 0.17 * (1.0 - 0.72 * t); c.push(v3(0.0, y - 0.10 + r * a.sin(), -0.34 - r * a.cos())) }
+        b.tube(M_GREEN, c, [0.012], 4)
+    }
+    b.teresa_head(0.0, y + 0.02, -1.35, d)
+    b
+}
+
+/// Opal globe on a rod, for the arcades of Via Pietro Micca. Origin at the ceiling.
+priv fn globe(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_GREEN, [v3(0.0, 0.0, 0.0), v3(0.0, -1.3, 0.0)], [0.012], 4)
+    b.xf = move_to(0.0, -1.86, 0.0)
+    b.lathe(M_GREEN, [v2(0.12, 0.38), v2(0.16, 0.42), v2(0.10, 0.5), v2(0.03, 0.58), v2(0.0, 0.62)], segments(14, d), false)
+    b.lathe(M_LAMP_GLASS, oval(0.215, 0.40, if d == 0 { 10 } else { 6 }), segments(18, d), false)
+    b
+}
+
+/// Profile of an ellipsoid standing on y = 0: widest radius `r`, height `h`.
+pub fn oval(r: f32, h: f32, n: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..=n { let (s, c) = (std.f32.PI * i.to_f32() / n.to_f32()).sin_cos(); out.push(v2(r * s.max(0.0), h * (0.5 - 0.5 * c))) }
+    out
+}
+
+priv fn casanova(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_IRON, [v3(0.0, 0.0, 0.0), v3(0.0, -1.2, 0.0)], [0.014], 5)
+    b.xf = move_to(0.0, -1.75, 0.0)
+    b.lathe(M_LAMP_GLASS, [v2(0.0, 0.0), v2(0.07, 0.05), v2(0.13, 0.15), v2(0.12, 0.26)], segments(16, d), false)
+    b.lathe(M_IRON, [v2(0.14, 0.25), v2(0.16, 0.29), v2(0.09, 0.38), v2(0.05, 0.5), v2(0.02, 0.58)], segments(16, d), false)
+    if d < 2 { for i in 0..5 { let e = ring(i.to_f32() * std.f32.TAU / 5.0); b.tube(M_IRON, smooth_path([e.scale(0.03).add(v3(0.0, 0.62, 0.0)), e.scale(0.2).add(v3(0.0, 0.56, 0.0)), e.scale(0.26).add(v3(0.0, 0.38, 0.0)), e.scale(0.17).add(v3(0.0, 0.27, 0.0))], 3), [0.014, 0.02, 0.02, 0.012], 4) } }
+    b
+}
+
+/// A square glass pyramid lantern, hanging.
+priv fn piacentini(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_IRON, [v3(0.0, 0.0, 0.0), v3(0.0, -0.95, 0.0)], [0.016], 5)
+    b.xf = turn_to(0.0, -1.85, 0.0, std.f32.PI / 4.0)
+    b.lathe(M_LAMP_GLASS, [v2(0.0, 0.0), v2(0.18, 0.04), v2(0.36, 0.72)], 4, true)
+    b.lathe(M_IRON, [v2(0.38, 0.70), v2(0.40, 0.72), v2(0.40, 0.78), v2(0.1, 0.9), v2(0.0, 0.92)], 4, true)
+    for i in 0..4 { let e = ring(i.to_f32() * std.f32.HALF_PI); b.tube(M_IRON, [e.scale(0.19).add(v3(0.0, 0.03, 0.0)), e.scale(0.37).add(v3(0.0, 0.73, 0.0))], [0.012], if d == 0 { 6 } else { 3 }) }
+    b
+}
+
+/// Gala torch on a wall: an opal cylinder with fins. Origin on the wall.
+priv fn torch(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_BRONZE, v3(-0.05, -0.1, -0.4), v3(0.05, 0.0, 0.0), F_FRONT)
+    b.xf = move_to(0.0, 0.0, -0.42)
+    b.lathe(M_LAMP_GLASS, [v2(0.0, 0.05), v2(0.13, 0.06), v2(0.13, 1.05), v2(0.0, 1.08)], segments(16, d), false)
+    b.lathe(M_BRONZE, [v2(0.0, -0.35), v2(0.05, -0.2), v2(0.16, 0.05), v2(0.0, 0.06)], segments(16, d), false)
+    for i in 0..6 { let e = ring(i.to_f32() * std.f32.TAU / 6.0); b.tube(M_BRONZE, [e.scale(0.15).add(v3(0.0, 0.0, 0.0)), e.scale(0.17).add(v3(0.0, 1.15, 0.0))], [0.012], 4) }
+    b
+}
+
+/// Square former gas lantern on a wall arm.
+priv fn gas_wall(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_GREEN, smooth_path([v3(0.0, -0.4, 0.0), v3(0.0, -0.2, -0.3), v3(0.0, -0.05, -0.6)], 3), [0.02], if d < 2 { 6 } else { 4 })
+    b.tube(M_GREEN, [v3(0.0, 0.0, 0.0), v3(0.0, -0.04, -0.65)], [0.018], 5)
+    b.xf = turn_to(0.0, 0.0, -0.62, std.f32.PI / 4.0)
+    b.lathe(M_LAMP_GLASS, [v2(0.12, 0.04), v2(0.205, 0.45)], 4, true)
+    b.lathe(M_GREEN, [v2(0.0, -0.05), v2(0.13, 0.0), v2(0.13, 0.05), v2(0.0, 0.05)], 4, true)
+    b.lathe(M_GREEN, [v2(0.21, 0.44), v2(0.23, 0.46), v2(0.09, 0.6), v2(0.09, 0.64), v2(0.0, 0.7)], 4, true)
+    for i in 0..4 { let e = ring(i.to_f32() * std.f32.HALF_PI); b.tube(M_GREEN, [e.scale(0.125).add(v3(0.0, 0.03, 0.0)), e.scale(0.21).add(v3(0.0, 0.46, 0.0))], [0.009], 3) }
+    b
+}
+
+/// The bull's-head fountain.
+priv fn toret(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_STONE, v3(-0.23, -0.2, -0.26), v3(0.23, 0.06, 0.24), F_BOTTOM)
+    let arch: Vec<math.Vec2> = [v2(-0.15, 0.06), v2(0.15, 0.06)]
+    for i in 0..=segments(12, d) { let (s, c) = (std.f32.PI * i.to_f32() / segments(12, d).to_f32()).sin_cos(); arch.push(v2(0.15 * c, 0.95 + 0.15 * s)) }
+    b.extrude(M_GREEN, arch, -0.16, 0.16)
+    b.cuboid(M_GREEN, v3(-0.18, 0.06, -0.19), v3(0.18, 0.2, 0.19), F_BOTTOM)
+    // Panel, head, horns and spout on the front (-z).
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI)
+    b.slab(M_GREEN, v3(-0.11, 0.28, 0.155), v3(0.11, 0.62, 0.175), 0.012)
+    b.sheet(M_GREEN, segments(12, d), segments(10, d)) { u, v =>
+        let (x, y) = (u * 2.0 - 1.0, v * 2.0 - 1.0)
+        v3(x * (0.10 - 0.035 * (1.0 - v)), 0.80 + y * 0.115, 0.155 + 0.11 * ((1.0 - x * x) * (1.0 - y * y)).max(0.0).sqrt() + 0.03 * (1.0 - v) * (1.0 - x * x))
+    }
+    for s in [-1.0f32, 1.0] {
+        b.tube(M_GREEN, smooth_path([v3(s * 0.05, 0.88, 0.2), v3(s * 0.11, 0.92, 0.22), v3(s * 0.135, 0.98, 0.21)], 2), [0.018, 0.015, 0.012, 0.008, 0.003], 5)
+        if d < 2 { b.tube(M_GREEN, [v3(s * 0.08, 0.86, 0.19), v3(s * 0.145, 0.85, 0.2)], [0.022, 0.006], 5) }
+    }
+    b.tube(M_BRASS, [v3(0.0, 0.73, 0.24), v3(0.0, 0.725, 0.31)], [0.012], 6)
+    if d < 2 { let w: Vec<math.Vec3> = []; for i in 0..=8 { let t = i.to_f32() / 8.0; w.push(v3(0.0, 0.725 - 0.69 * t * t, 0.31 + 0.13 * t)) }; b.tube(M_WATER, w, [0.007], 5) }
+    b.xf = move_to(0.0, 0.0, -0.44)
+    b.lathe(M_IRON, [v2(0.2, -0.01), v2(0.2, 0.012), v2(0.0, 0.012)], segments(20, d), false)
+    b
+}
+
+priv fn bollard(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_GREEN, [v2(0.095, -0.1), v2(0.095, 0.1), v2(0.07, 0.14), v2(0.06, 0.2), v2(0.055, 0.66), v2(0.075, 0.69), v2(0.075, 0.73), v2(0.05, 0.76), v2(0.075, 0.82), v2(0.06, 0.88), v2(0.0, 0.91)], segments(16, d), false)
+    b
+}
+
+/// A granite post with a chain to its neighbour 1.5 m along +x.
+priv fn chain_post(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_GRANITE, [v2(0.16, -0.2), v2(0.16, 0.06), v2(0.12, 0.1), v2(0.11, 0.72), v2(0.14, 0.76), v2(0.12, 0.86), v2(0.0, 0.92)], segments(12, d), false)
+    let n: u64 = if d == 0 { 24 } else { 8 }
+    for i in 0..n {
+        let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+        let p = v3(0.1 + 1.3 * t0, 0.64 - 0.8 * t0 * (1.0 - t0), 0.0)
+        let q = v3(0.1 + 1.3 * t1, 0.64 - 0.8 * t1 * (1.0 - t1), 0.0)
+        let off = if i % 2 == 0 { v3(0.0, 0.012, 0.0) } else { v3(0.0, 0.0, 0.012) }
+        if d == 0 { b.tube(M_IRON, [p.add(off), q.add(off)], [0.006], 4); b.tube(M_IRON, [p.sub(off), q.sub(off)], [0.006], 4) } else { b.tube(M_IRON, [p, q], [0.014], 4) }
+    }
+    b
+}
+
+priv fn bin(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_GREEN, [v2(0.2, 0.0), v2(0.22, 0.03), v2(0.22, 0.72), v2(0.24, 0.74), v2(0.24, 0.79), v2(0.2, 0.8), v2(0.19, 0.5)], segments(20, d), false)
+    b.lathe(M_SHOP_BLACK, [v2(0.2, 0.78), v2(0.0, 0.78)], segments(20, d), false)
+    b.lathe(M_GREEN, [v2(0.2, 1.0), v2(0.25, 1.02), v2(0.2, 1.12), v2(0.0, 1.17)], segments(20, d), false)
+    for i in 0..3 { let e = ring(i.to_f32() * std.f32.TAU / 3.0).scale(0.21); b.tube(M_GREEN, [v3(e.x, 0.78, e.z), v3(e.x, 1.03, e.z)], [0.014], 5) }
+    b
+}
+
+priv fn bench(d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.72f32, 0.72] {
+        b.tube(M_GREEN, smooth_path([v3(x, 0.0, -0.24), v3(x, 0.22, -0.2), v3(x, 0.42, -0.24), v3(x, 0.44, 0.0), v3(x, 0.42, 0.18), v3(x, 0.66, 0.26), v3(x, 0.9, 0.34)], if d == 0 { 3 } else { 1 }), [0.022], 6)
+        b.tube(M_GREEN, smooth_path([v3(x, 0.0, 0.3), v3(x, 0.24, 0.2), v3(x, 0.42, 0.16)], 2), [0.02], 6)
+        b.tube(M_GREEN, smooth_path([v3(x, 0.42, -0.22), v3(x, 0.64, -0.24), v3(x, 0.66, 0.0), v3(x, 0.64, 0.24)], 2), [0.016], 5)
+    }
+    for i in 0..5 { let z = -0.22 + i.to_f32() * 0.095; b.cuboid(M_SLAT, v3(-0.9, 0.455, z), v3(0.9, 0.485, z + 0.075), 0) }
+    for i in 0..4 { let t = i.to_f32() / 3.0; let (y, z) = (0.56 + 0.32 * t, 0.19 + 0.12 * t); b.quad(M_SLAT, v3(0.9, y, z), v3(-0.9, y, z), v3(-0.9, y + 0.075, z + 0.03), v3(0.9, y + 0.075, z + 0.03)); b.quad(M_SLAT, v3(-0.9, y, z + 0.025), v3(0.9, y, z + 0.025), v3(0.9, y + 0.075, z + 0.055), v3(-0.9, y + 0.075, z + 0.055)); b.quad(M_SLAT, v3(0.9, y + 0.075, z + 0.03), v3(-0.9, y + 0.075, z + 0.03), v3(-0.9, y + 0.075, z + 0.055), v3(0.9, y + 0.075, z + 0.055)) }
+    b
+}
+
+/// Octagonal green kiosk with an overhanging roof and racks.
+priv fn newsstand(d: u64) -> Build {
+    let b = Build {}
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI / 8.0)
+    b.lathe(M_GREEN, [v2(1.7, 0.0), v2(1.7, 0.9), v2(1.74, 0.92), v2(1.74, 0.98), v2(1.66, 1.0)], 8, true)
+    b.lathe(M_SHOP_GLASS, [v2(1.64, 1.0), v2(1.64, 2.2)], 8, true)
+    b.lathe(M_GREEN, [v2(1.66, 2.2), v2(1.74, 2.22), v2(1.74, 2.6), v2(2.3, 2.66), v2(2.34, 2.72), v2(2.3, 2.8), v2(1.2, 3.12), v2(0.5, 3.35), v2(0.5, 3.5), v2(0.3, 3.62), v2(0.0, 3.7)], 8, true)
+    for i in 0..8 {
+        let e = ring(i.to_f32() * std.f32.TAU / 8.0)
+        b.tube(M_GREEN, [e.scale(1.68).add(v3(0.0, 0.0, 0.0)), e.scale(1.68).add(v3(0.0, 2.25, 0.0))], [0.05], 5)
+    }
+    b.xf = move_to(0.0, 0.0, 0.0)
+    b.lathe(M_GREEN, [v2(0.0, 3.7), v2(0.05, 3.72), v2(0.02, 3.8), v2(0.05, 3.88), v2(0.0, 3.98)], 8, false)
+    if d < 3 {
+        for i in 0..8 {
+            if i == 2 { continue }
+            let a = i.to_f32() * std.f32.TAU / 8.0
+            b.xf = turn_to(0.0, 0.0, 0.0, a)
+            // Magazines in steps on the outside.
+            for r in 0..3 { for c in 0..4 {
+                let (y, x) = (1.02 + r.to_f32() * 0.36, -0.5 + c.to_f32() * 0.27)
+                let m: Vec<u16> = [M_POSTER, M_RED, M_WHITE, M_BLUE, M_YELLOW, M_POSTER, M_SIGN_GLOW]
+                b.quad(m[(r * 5 + c * 3 + i) % 7], v3(x, y, 1.62), v3(x + 0.21, y, 1.62), v3(x + 0.21, y + 0.3, 1.58), v3(x, y + 0.3, 1.58))
+            } }
+            if i % 2 == 0 { b.text(M_BRASS, "GIORNALI", 0.0, 2.4, 1.62, 0.2, 0.03) }
+        }
+    }
+    b
+}
+
+/// Three lamps, seen from -z. Origin at the housing's middle.
+priv fn Build.signal_head(mut b: Build, x: f32, y: f32, z: f32, d: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(turn_to(x, y, z, std.f32.PI))
+    b.slab(M_GREEN, v3(-0.15, -0.47, -0.1), v3(0.15, 0.47, 0.08), 0.03)
+    b.quad(M_GREEN, v3(0.15, -0.47, -0.1), v3(-0.15, -0.47, -0.1), v3(-0.15, 0.47, -0.1), v3(0.15, 0.47, -0.1))
+    let lamps: Vec<(u16, f32)> = [(M_LIGHT_RED, 0.3), (M_LIGHT_AMBER, 0.0), (M_LIGHT_GREEN, -0.3)]
+    let k2 = b.xf
+    for l in lamps {
+        b.xf = k2.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI), v3(0.0, l.1, 0.08)))
+        b.lathe(l.0, [v2(0.105, 0.0), v2(0.08, 0.02), v2(0.0, 0.03)], segments(18, d), false)
+        if d < 2 {
+            b.turned(M_GREEN, [v2(0.115, 0.0), v2(0.115, 0.2)], 10, false, -0.35, std.f32.PI + 0.35)
+            b.turned(M_SHOP_BLACK, [v2(0.111, 0.2), v2(0.111, 0.0)], 10, false, -0.35, std.f32.PI + 0.35)
+        }
+    }
+    b.xf = keep
+}
+
+priv fn signal(pole: bool, d: u64) -> Build {
+    let b = Build {}
+    if pole {
+        b.lathe(M_GREEN, [v2(0.13, 0.0), v2(0.13, 0.12), v2(0.075, 0.2), v2(0.06, 0.3), v2(0.055, 3.35), v2(0.03, 3.4), v2(0.0, 3.42)], segments(14, d), false)
+        b.signal_head(0.0, 2.75, -0.2, d)
+        for y in [2.45f32, 3.05] { b.cuboid(M_GREEN, v3(-0.03, y - 0.03, -0.14), v3(0.03, y + 0.03, 0.0), 0) }
+        // Pedestrian lamp to the side.
+        let keep = b.xf
+        b.xf = turn_to(0.12, 2.35, 0.0, std.f32.HALF_PI)
+        b.slab(M_GREEN, v3(-0.13, -0.28, 0.0), v3(0.13, 0.28, 0.18), 0.02)
+        b.cuboid(M_LIGHT_RED, v3(-0.09, 0.04, 0.18), v3(0.09, 0.22, 0.19), F_BACK)
+        b.cuboid(M_LIGHT_GREEN, v3(-0.09, -0.22, 0.18), v3(0.09, -0.04, 0.19), F_BACK)
+        b.xf = keep
+        b.cuboid(M_YELLOW, v3(-0.05, 1.0, -0.09), v3(0.05, 1.16, -0.05), 0)
+    } else {
+        b.tube(M_GREEN, [v3(0.0, 0.0, 0.0), v3(0.0, -0.35, 0.0)], [0.015], 5)
+        b.signal_head(0.0, -0.8, -0.02, d)
+    }
+    b
+}
+
+priv fn stop_pole(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_GREEN, [v2(0.1, 0.0), v2(0.1, 0.1), v2(0.05, 0.2), v2(0.04, 3.1), v2(0.0, 3.14)], segments(12, d), false)
+    for s in [0.0f32, std.f32.PI] {
+        b.xf = turn_to(0.0, 0.0, 0.0, s)
+        b.slab(M_YELLOW, v3(0.05, 2.45, 0.0), v3(0.6, 3.05, 0.02), 0.005)
+        b.quad(M_BLUE, v3(0.07, 2.62, 0.022), v3(0.58, 2.62, 0.022), v3(0.58, 2.88, 0.022), v3(0.07, 2.88, 0.022))
+        if d < 2 { b.text(M_WHITE, "TRAM", 0.325, 2.75, 0.024, 0.13, 0.022); b.text(M_SHOP_BLACK, "13", 0.2, 2.53, 0.024, 0.1, 0.018); b.text(M_SHOP_BLACK, "15", 0.44, 2.53, 0.024, 0.1, 0.018) }
+        b.slab(M_WHITE, v3(-0.17, 1.2, 0.045), v3(0.17, 1.95, 0.06), 0.005)
+    }
+    b
+}
+
+/// Glass shelter 4 m long, open towards -z.
+priv fn shelter(d: u64) -> Build {
+    let b = Build {}
+    for x in [-1.95f32, 0.0, 1.95] { b.tube(M_GREEN, [v3(x, 0.0, 0.65), v3(x, 2.45, 0.65)], [0.04], if d < 2 { 8 } else { 4 }) }
+    for x in [-1.93f32, 0.02] { for z in [0.655f32, 0.645] { let s: f32 = if z > 0.65 { 1.0 } else { -1.0 }; if s > 0.0 { b.quad(M_TRAM_GLASS, v3(x, 0.25, z), v3(x + 1.9, 0.25, z), v3(x + 1.9, 2.2, z), v3(x, 2.2, z)) } else { b.quad(M_TRAM_GLASS, v3(x + 1.9, 0.25, z), v3(x, 0.25, z), v3(x, 2.2, z), v3(x + 1.9, 2.2, z)) } } }
+    let roof: Vec<math.Vec2> = [v2(-0.75, 2.62), v2(0.8, 2.42), v2(0.8, 2.48), v2(-0.75, 2.7)]
+    let keep = b.xf
+    b.xf = keep.mul(turn_to(0.0, 0.0, 0.0, -std.f32.HALF_PI))
+    b.extrude(M_GREEN, roof, -2.1, 2.1)
+    b.xf = keep
+    // Lit poster at one end and a bench.
+    b.cuboid(M_GREEN, v3(2.0, 0.2, -0.65), v3(2.12, 2.1, 0.6), 0)
+    b.quad(M_SIGN_GLOW, v3(1.995, 0.35, -0.55), v3(1.995, 0.35, 0.5), v3(1.995, 1.98, 0.5), v3(1.995, 1.98, -0.55))
+    b.quad(M_SIGN_GLOW, v3(2.125, 0.35, 0.5), v3(2.125, 0.35, -0.55), v3(2.125, 1.98, -0.55), v3(2.125, 1.98, 0.5))
+    b.cuboid(M_SLAT, v3(-1.7, 0.45, 0.2), v3(0.6, 0.49, 0.56), 0)
+    for x in [-1.4f32, 0.3] { b.cuboid(M_GREEN, v3(x, 0.0, 0.34), v3(x + 0.05, 0.45, 0.42), F_BOTTOM) }
+    b
+}
+
+/// 0 no entry, 1 pass right, 2 no stopping, 3 give way, 4 one way, 5 parking, 6 limited traffic zone.
+priv fn sign(kind: u64, d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_STEEL, [v3(0.0, -0.1, 0.0), v3(0.0, 2.95, 0.0)], [0.03], if d < 2 { 10 } else { 5 })
+    b.xf = turn_to(0.0, 2.55, -0.035, std.f32.PI)
+    let s = segments(28, d)
+    if kind < 3 {
+        b.disc(if kind == 0 { M_RED } else if kind == 1 { M_BLUE } else { M_RED }, 0.3, 0.012, s)
+        b.back_disc(0.3, s)
+        if kind == 0 { b.quad(M_WHITE, v3(-0.21, -0.05, 0.014), v3(0.21, -0.05, 0.014), v3(0.21, 0.05, 0.014), v3(-0.21, 0.05, 0.014)) }
+        else if kind == 1 { b.arrow(-0.785, 0.2, 0.014) }
+        else { b.disc(M_BLUE, 0.245, 0.014, s); for a in [0.785f32, -0.785] { let keep = b.xf; b.xf = keep.mul(math.Transform.from_rotation_z(a)); b.quad(M_RED, v3(-0.25, -0.025, 0.016), v3(0.25, -0.025, 0.016), v3(0.25, 0.025, 0.016), v3(-0.25, 0.025, 0.016)); b.xf = keep } }
+    } else if kind == 3 {
+        b.face(M_RED, [v3(0.0, -0.45, 0.012), v3(0.45, 0.33, 0.012), v3(-0.45, 0.33, 0.012)])
+        b.face(M_WHITE, [v3(0.0, -0.29, 0.014), v3(0.31, 0.25, 0.014), v3(-0.31, 0.25, 0.014)])
+        b.face(M_STEEL, [v3(0.45, 0.33, 0.0), v3(0.0, -0.45, 0.0), v3(-0.45, 0.33, 0.0)])
+    } else if kind == 4 {
+        b.slab(M_BLUE, v3(-0.5, -0.12, 0.0), v3(0.5, 0.13, 0.012), 0.003)
+        b.arrow(-std.f32.HALF_PI, 0.42, 0.014)
+        b.quad(M_STEEL, v3(0.5, -0.12, 0.0), v3(-0.5, -0.12, 0.0), v3(-0.5, 0.13, 0.0), v3(0.5, 0.13, 0.0))
+    } else if kind == 5 {
+        b.slab(M_BLUE, v3(-0.3, -0.3, 0.0), v3(0.3, 0.3, 0.012), 0.003)
+        b.text(M_WHITE, "P", 0.0, 0.0, 0.014, 0.42, 0.07)
+        b.quad(M_STEEL, v3(0.3, -0.3, 0.0), v3(-0.3, -0.3, 0.0), v3(-0.3, 0.3, 0.0), v3(0.3, 0.3, 0.0))
+    } else {
+        b.slab(M_WHITE, v3(-0.42, -0.65, 0.0), v3(0.42, 0.4, 0.012), 0.004)
+        b.disc(M_RED, 0.25, 0.014, s)
+        b.disc(M_WHITE, 0.185, 0.016, s)
+        b.text(M_SHOP_BLACK, "ZTL", 0.0, -0.36, 0.016, 0.12, 0.024)
+        b.text(M_SHOP_BLACK, "7.30-10.30", 0.0, -0.53, 0.016, 0.075, 0.015)
+        b.quad(M_STEEL, v3(0.42, -0.65, 0.0), v3(-0.42, -0.65, 0.0), v3(-0.42, 0.4, 0.0), v3(0.42, 0.4, 0.0))
+    }
+    b
+}
+
+pub fn Build.disc(mut b: Build, mat: u16, r: f32, z: f32, s: u64) {
+    let q: Vec<math.Vec3> = []
+    for i in 0..s { let (y, x) = (std.f32.TAU * i.to_f32() / s.to_f32()).sin_cos(); q.push(v3(x * r, y * r, z)) }
+    b.face(mat, q)
+}
+
+priv fn Build.back_disc(mut b: Build, r: f32, s: u64) {
+    let q: Vec<math.Vec3> = []
+    for i in 0..s { let (y, x) = (std.f32.TAU * i.to_f32() / s.to_f32()).sin_cos(); q.push(v3(-x * r, y * r, 0.0)) }
+    b.face(M_STEEL, q)
+}
+
+/// A white arrow through the origin, pointing up when `turn` is 0.
+priv fn Build.arrow(mut b: Build, turn: f32, half: f32, z: f32) {
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_rotation_z(turn))
+    b.quad(M_WHITE, v3(-0.03, -half, z), v3(0.03, -half, z), v3(0.03, half - 0.12, z), v3(-0.03, half - 0.12, z))
+    b.face(M_WHITE, [v3(-0.1, half - 0.13, z), v3(0.1, half - 0.13, z), v3(0.0, half, z)])
+    b.xf = keep
+}
+
+/// Octagonal tapered pole for span wires, 9 m.
+priv fn tram_pole(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_GREEN, [v2(0.2, 0.0), v2(0.2, 0.5), v2(0.16, 0.6), v2(0.13, 3.0), v2(0.08, 8.85), v2(0.1, 8.88), v2(0.1, 8.95), v2(0.0, 9.0)], 8, true)
+    if d < 2 { for y in [6.9f32, 7.4] { b.lathe(M_IRON, [v2(0.10, y), v2(0.13, y + 0.01), v2(0.13, y + 0.07), v2(0.10, y + 0.08)], 8, true) } }
+    b
+}
+
+/// One metre of 12 mm wire along +x; scale x to length.
+priv fn wire(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_IRON, [v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)], [0.008], if d == 0 { 5 } else { 3 })
+    b
+}
+
+/// Wall anchor for a span wire. Origin on the wall, hook towards -z.
+priv fn rosette(d: u64) -> Build {
+    let b = Build {}
+    b.xf = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI), math.Vec3.ZERO)
+    b.lathe(M_IRON, [v2(0.14, 0.0), v2(0.14, 0.02), v2(0.09, 0.04), v2(0.05, 0.05), v2(0.03, 0.1), v2(0.03, 0.18), v2(0.0, 0.2)], segments(16, d), false)
+    b
+}
+
+priv fn planter(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_CONCRETE, [v2(0.5, 0.0), v2(0.66, 0.02), v2(0.72, 0.6), v2(0.76, 0.62), v2(0.76, 0.7), v2(0.64, 0.7), v2(0.62, 0.6), v2(0.0, 0.6)], 4, true)
+    b.shrub(v3(0.0, 1.05, 0.0), 0.62, if d == 0 { 120 } else if d == 1 { 50 } else { 20 }, 3)
+    b.shrub(v3(0.0, 1.55, 0.0), 0.38, if d == 0 { 60 } else if d == 1 { 26 } else { 10 }, 9)
+    b
+}
+
+/// A second-hand book stall as under Via Po: a table 2.4 m long with sloping trays, a shelf behind and prints on its end.
+priv fn book_stall(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_GATE, v3(-1.2, 0.0, -0.42), v3(1.2, 0.74, 0.42), F_BOTTOM)
+    b.cuboid(M_SHOP_WOOD, v3(-1.26, 0.74, -0.5), v3(1.26, 0.79, 0.45), F_BOTTOM)
+    b.cuboid(M_SHOP_WOOD, v3(-1.26, 0.79, 0.34), v3(1.26, 1.72, 0.45), F_BOTTOM)
+    b.cuboid(M_SHOP_WOOD, v3(-1.26, 1.24, 0.14), v3(1.26, 1.27, 0.34), F_BACK)
+    b.cuboid(M_SHOP_WOOD, v3(-1.3, 1.72, 0.1), v3(1.3, 1.76, 0.48), 0)
+    for x in [-1.26f32, 1.23] { b.cuboid(M_SHOP_WOOD, v3(x, 0.79, 0.14), v3(x + 0.03, 1.72, 0.34), F_BACK | F_BOTTOM) }
+    let covers: [u16; 8] = [M_RED, M_TRAM_BLUE, M_TRAM_IVORY, M_GATE, M_SHOP_WOOD, M_WHITE, M_BLUE, M_BRICK]
+    // Rows: trays on the table, spines up, then two shelves.
+    let step: f32 = if d == 0 { 0.034 } else if d == 1 { 0.07 } else if d == 2 { 0.16 } else { 0.6 }
+    for row in 0..5u32 {
+        let x: f32 = -1.21
+        let i: u32 = 0
+        while x < 1.19 {
+            let h = dice(row, i, 77)
+            let w = (step * (0.7 + 0.6 * (h & 255).to_f32() / 255.0)).min(1.2 - x)
+            let tall = 0.17 + 0.08 * (h >> 8 & 255).to_f32() / 255.0
+            let m = covers[(h >> 16).to_u64() % 8]
+            i += 1
+            if row < 3 {
+                let z = -0.44 + 0.25 * row.to_f32()
+                b.cuboid(m, v3(x, 0.79, z), v3(x + w * 0.93, 0.79 + tall * 0.75 + 0.05 * row.to_f32(), z + 0.17), F_BOTTOM)
+            } else { b.cuboid(m, v3(x, if row == 3 { 0.79 } else { 1.27 }, 0.17), v3(x + w * 0.93, (if row == 3 { 0.79 } else { 1.27 }) + tall * 1.35, 0.33), F_BOTTOM | F_BACK) }
+            x += w
+        }
+    }
+    for z in [-0.47f32, -0.235, 0.01] { b.cuboid(M_SLAT, v3(-1.24, 0.79, z), v3(1.24, 0.87, z + 0.02), F_BOTTOM) }
+    b
+}
+
+/// Cafe table 0.6 m square with two chairs.
+priv fn table(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_MARBLE, v3(-0.3, 0.71, -0.3), v3(0.3, 0.735, 0.3), 0)
+    b.tube(M_IRON, [v3(0.0, 0.0, 0.0), v3(0.0, 0.71, 0.0)], [0.025], 6)
+    b.lathe(M_IRON, [v2(0.21, 0.0), v2(0.2, 0.02), v2(0.03, 0.05)], segments(12, d), false)
+    for s in [0.0f32, std.f32.PI] {
+        b.xf = turn_to(0.0, 0.0, 0.0, s).mul(move_to(0.0, 0.0, 0.62))
+        for x in [-0.19f32, 0.19] {
+            b.tube(M_IRON, [v3(x, 0.0, -0.2), v3(x * 0.95, 0.45, -0.17)], [0.011], 4)
+            b.tube(M_IRON, smooth_path([v3(x, 0.0, 0.22), v3(x * 0.95, 0.45, 0.18), v3(x * 0.9, 0.86, 0.26)], 2), [0.011], 4)
+        }
+        b.cuboid(M_SLAT, v3(-0.2, 0.44, -0.2), v3(0.2, 0.465, 0.19), 0)
+        for y in [0.62f32, 0.75] { b.cuboid(M_SLAT, v3(-0.19, y, 0.215 + (y - 0.6) * 0.2), v3(0.19, y + 0.07, 0.23 + (y - 0.6) * 0.2), 0) }
+    }
+    b
+}
+
+/// Square cream parasol, 3 m, over a table.
+priv fn parasol(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_SLAT, [v3(0.0, 0.0, 0.0), v3(0.0, 2.75, 0.0)], [0.025], 6)
+    b.cuboid(M_CONCRETE, v3(-0.3, 0.0, -0.3), v3(0.3, 0.1, 0.3), F_BOTTOM)
+    let n: u64 = if d < 2 { 4 } else { 2 }
+    for i in 0..4 {
+        b.xf = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI)
+        b.sheet(M_AWNING, n, n) { u, v => let w = 1.5 * (1.0 - v); v3((u * 2.0 - 1.0) * w, 2.15 + 0.62 * v - 0.12 * (1.0 - v) * 4.0 * u * (1.0 - u) * 0.3, w) }
+        b.quad(M_AWNING, v3(-1.5, 1.97, 1.5), v3(1.5, 1.97, 1.5), v3(1.5, 2.15, 1.5), v3(-1.5, 2.15, 1.5))
+        b.tube(M_SLAT, [v3(0.0, 2.7, 0.0), v3(1.48, 2.12, 1.48)], [0.012], 4)
+    }
+    b
+}
+
+/// Glass display case against a pier, 0.9 m wide.
+priv fn display_case(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_SHOP_WOOD, v3(-0.45, 0.0, -0.3), v3(0.45, 0.7, 0.0), F_BOTTOM)
+    b.cuboid(M_SHOP_WOOD, v3(-0.45, 2.1, -0.32), v3(0.45, 2.3, 0.0), 0)
+    b.cuboid(M_SHOP_GLASS, v3(-0.41, 0.7, -0.27), v3(0.41, 2.1, -0.02), F_TOP | F_BOTTOM)
+    for x in [-0.45f32, 0.4] { b.cuboid(M_SHOP_WOOD, v3(x, 0.7, -0.3), v3(x + 0.05, 2.1, -0.25), F_TOP | F_BOTTOM) }
+    if d < 2 { b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI); b.text(M_BRASS, "PORTICI", 0.0, 2.2, 0.325, 0.12, 0.02) }
+    b
+}
+
+/// A rack with two bicycles.
+priv fn bikes(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..3 { let x = -0.7 + i.to_f32() * 0.7; b.tube(M_STEEL, smooth_path([v3(x, 0.0, -0.3), v3(x, 0.72, -0.3), v3(x, 0.8, 0.0), v3(x, 0.72, 0.3), v3(x, 0.0, 0.3)], 3), [0.022], 6) }
+    for i in 0..2 {
+        let paint = if i == 0 { M_RED } else { M_TRAM_BLUE }
+        b.xf = turn_to(-0.58 + i.to_f32() * 0.7, 0.0, 0.0, 0.04).mul(math.Transform.from_rotation_z(0.06))
+        for z in [-0.52f32, 0.53] {
+            let rim: Vec<math.Vec3> = []
+            let s = segments(28, d)
+            for k in 0..=s { let (y, c) = (std.f32.TAU * k.to_f32() / s.to_f32()).sin_cos(); rim.push(v3(0.0, 0.34 + 0.33 * y, z + 0.33 * c)) }
+            b.tube(M_RUBBER, rim, [0.016], if d == 0 { 6 } else { 3 })
+            if d == 0 { for k in 0..12 { let (y, c) = (std.f32.TAU * k.to_f32() / 12.0).sin_cos(); b.tube(M_STEEL, [v3(0.0, 0.34, z), v3(0.0, 0.34 + 0.32 * y, z + 0.32 * c)], [0.0015], 3) } }
+        }
+        let (rear, front, crank, seat, head) = (v3(0.0, 0.34, 0.53), v3(0.0, 0.34, -0.52), v3(0.0, 0.3, 0.1), v3(0.0, 0.82, 0.27), v3(0.0, 0.84, -0.35))
+        for l in [(rear, crank), (rear, seat), (crank, seat), (crank, head), (seat, head), (head, front)] { b.tube(paint, [l.0, l.1], [0.015], 5) }
+        b.cuboid(M_RUBBER, v3(-0.06, 0.92, 0.18), v3(0.06, 0.97, 0.42), 0)
+        b.tube(M_STEEL, [seat, v3(0.0, 0.94, 0.3)], [0.012], 4)
+        b.tube(M_STEEL, [v3(-0.28, 1.0, -0.25), v3(-0.05, 1.02, -0.38), v3(0.05, 1.02, -0.38), v3(0.28, 1.0, -0.25)], [0.012], 4)
+        b.tube(M_STEEL, [head, v3(0.0, 1.02, -0.38)], [0.014], 4)
+    }
+    b
+}
+
+/// Three street containers in a row.
+priv fn recycling(d: u64) -> Build {
+    let b = Build {}
+    let lids: Vec<u16> = [M_YELLOW, M_BLUE, M_GREEN]
+    for i in 0..3 {
+        let x = -1.35 + i.to_f32() * 1.35
+        b.slab(M_CONCRETE, v3(x - 0.62, 0.12, -0.55), v3(x + 0.62, 1.2, 0.55), 0.05)
+        b.cuboid(M_CONCRETE, v3(x - 0.62, 0.12, -0.56), v3(x + 0.62, 1.2, 0.0), F_FRONT | F_LEFT | F_RIGHT)
+        let q: Vec<math.Vec2> = [v2(-0.6, 1.2), v2(0.6, 1.2), v2(0.55, 1.38), v2(0.25, 1.5), v2(-0.25, 1.5), v2(-0.55, 1.38)]
+        let keep = b.xf
+        b.xf = turn_to(x, 0.0, 0.0, -std.f32.HALF_PI)
+        b.extrude(lids[i], q, -0.65, 0.65)
+        b.xf = keep
+        if d < 2 { for s in [-0.45f32, 0.45] { b.cuboid(M_RUBBER, v3(x + s - 0.06, 0.0, -0.4), v3(x + s + 0.06, 0.14, -0.2), 0); b.cuboid(M_RUBBER, v3(x + s - 0.06, 0.0, 0.2), v3(x + s + 0.06, 0.14, 0.4), 0) } }
+    }
+    b
+}
+
+priv fn post_box(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_IRON, [v3(0.0, 0.0, 0.0), v3(0.0, 0.8, 0.0)], [0.04], 8)
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI)
+    b.slab(M_RED, v3(-0.24, 0.75, -0.16), v3(0.24, 1.35, 0.16), 0.03)
+    b.cuboid(M_RED, v3(-0.24, 0.75, -0.17), v3(0.24, 1.35, 0.0), F_FRONT | F_LEFT | F_RIGHT)
+    b.cuboid(M_SHOP_BLACK, v3(-0.17, 1.2, 0.16), v3(0.17, 1.23, 0.165), F_BACK)
+    if d < 2 { b.text(M_WHITE, "LETTERE", 0.0, 1.05, 0.163, 0.07, 0.012) }
+    b
+}
+
+priv fn meter(d: u64) -> Build {
+    let b = Build {}
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI)
+    b.slab(M_TRAM_BLUE, v3(-0.17, 0.0, -0.12), v3(0.17, 1.55, 0.12), 0.03)
+    b.cuboid(M_TRAM_BLUE, v3(-0.17, 0.0, -0.13), v3(0.17, 1.55, 0.0), F_FRONT | F_LEFT | F_RIGHT | F_BOTTOM)
+    b.cuboid(M_STEEL, v3(-0.12, 0.9, 0.12), v3(0.12, 1.4, 0.13), F_BACK)
+    b.cuboid(M_LED, v3(-0.09, 1.22, 0.13), v3(0.09, 1.34, 0.135), F_BACK)
+    if d < 2 { b.text(M_WHITE, "P", 0.0, 1.47, 0.122, 0.09, 0.016) }
+    b
+}
+
+/// A bronze figure on a stone pedestal with two steps, 6 m in all.
+priv fn monument(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_GRANITE, v3(-1.9, -0.3, -1.9), v3(1.9, 0.2, 1.9), F_BOTTOM)
+    b.cuboid(M_GRANITE, v3(-1.5, 0.2, -1.5), v3(1.5, 0.42, 1.5), F_BOTTOM)
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI / 4.0)
+    b.lathe(M_STONE, [v2(1.45, 0.42), v2(1.45, 0.9), v2(1.25, 1.05), v2(1.15, 1.1), v2(1.1, 2.75), v2(1.2, 2.85), v2(1.4, 3.0), v2(1.4, 3.15), v2(0.0, 3.2)], 4, true)
+    b.xf = turn_to(0.0, 0.0, 0.0, std.f32.PI)
+    b.slab(M_BRONZE, v3(-0.45, 1.5, 0.78), v3(0.45, 2.3, 0.85), 0.02)
+    b.statue(M_BRONZE, 0.0, 3.18, 0.0, 2.9, 3, d)
+    b
+}
+
+/// A rider on a pedestal, 8.5 m in all: the bronze horse of Piazza San Carlo in outline.
+priv fn horseman(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_GRANITE, v3(-3.0, -0.3, -4.0), v3(3.0, 0.25, 4.0), F_BOTTOM)
+    b.cuboid(M_GRANITE, v3(-2.3, 0.25, -3.2), v3(2.3, 0.5, 3.2), F_BOTTOM)
+    b.cuboid(M_STONE, v3(-1.35, 0.5, -2.1), v3(1.35, 3.7, 2.1), F_BOTTOM)
+    b.sweep(M_STONE, [v3(-1.35, 4.1, 2.1), v3(1.35, 4.1, 2.1), v3(1.35, 4.1, -2.1), v3(-1.35, 4.1, -2.1)], true, math.Vec3.Y, [v2(0.0, -0.5), v2(0.1, -0.4), v2(0.25, -0.2), v2(0.3, -0.05), v2(0.3, 0.0), v2(-1.3, 0.02)])
+    let n: u64 = if d == 0 { 10 } else { 6 }
+    let m = if d == 0 { 3u64 } else { 1 }
+    let y: f32 = 4.1
+    let thick: Vec<f32> = if m == 3 { [0.2, 0.34, 0.45, 0.5, 0.5, 0.48, 0.46, 0.47, 0.49, 0.48, 0.42, 0.34, 0.28, 0.23, 0.2, 0.18] } else { [0.2, 0.5, 0.46, 0.48, 0.28, 0.18] }
+    b.tube(M_BRONZE, smooth_path([v3(0.0, y + 1.75, 1.35), v3(0.0, y + 1.85, 0.8), v3(0.0, y + 1.75, 0.0), v3(0.0, y + 1.9, -0.7), v3(0.0, y + 2.4, -1.15), v3(0.0, y + 2.85, -1.35)], m), thick, n)
+    b.tube(M_BRONZE, [v3(0.0, y + 2.95, -1.25), v3(0.0, y + 2.7, -1.65), v3(0.0, y + 2.5, -1.95)], [0.2, 0.17, 0.1], n)
+    for l in [(-0.24f32, 1.1f32, 0.15f32), (0.24, 1.0, -0.2), (-0.24, -0.75, 0.0)] { b.tube(M_BRONZE, [v3(l.0, y + 1.6, l.1), v3(l.0, y + 0.8, l.1 + 0.16), v3(l.0, y + 0.1, l.1 + l.2), v3(l.0, y, l.1 + l.2 - 0.05)], [0.22, 0.12, 0.08, 0.1], n) }
+    b.tube(M_BRONZE, [v3(0.24, y + 1.6, -0.8), v3(0.26, y + 1.25, -1.35), v3(0.26, y + 0.8, -1.25), v3(0.26, y + 0.7, -1.35)], [0.2, 0.11, 0.08, 0.09], n)
+    b.tube(M_BRONZE, smooth_path([v3(0.0, y + 1.95, 1.3), v3(0.0, y + 1.9, 1.75), v3(0.0, y + 1.1, 1.95), v3(0.0, y + 0.6, 1.85)], m), [0.1, 0.13, 0.15, 0.13, 0.1, 0.05], 6)
+    // The rider: armour, plumed helmet, sword going back to its sheath.
+    b.tube(M_BRONZE, [v3(0.0, y + 2.1, 0.0), v3(0.0, y + 2.6, 0.02), v3(0.0, y + 3.05, -0.02), v3(0.0, y + 3.2, -0.02)], [0.3, 0.26, 0.33, 0.14], n)
+    b.xf = move_to(0.0, y + 3.2, -0.04)
+    b.lathe(M_BRONZE, oval(0.17, 0.42, 6), n, false)
+    b.xf = move_to(0.0, 0.0, 0.0)
+    for s in [-1.0f32, 1.0] {
+        b.tube(M_BRONZE, [v3(s * 0.2, y + 2.2, -0.05), v3(s * 0.56, y + 1.8, -0.4), v3(s * 0.55, y + 1.1, -0.25), v3(s * 0.55, y + 1.05, -0.5)], [0.2, 0.15, 0.1, 0.07], n)
+        b.tube(M_BRONZE, [v3(s * 0.32, y + 2.98, 0.0), v3(s * 0.55, y + 2.6, 0.05), v3(s * 0.32, y + 2.45, -0.4)], [0.13, 0.1, 0.07], n)
+    }
+    b.tube(M_BRONZE, [v3(0.35, y + 2.45, -0.4), v3(0.62, y + 2.1, 0.75)], [0.03], 4)
+    b
+}
+
+/// Round basin 5 m across with a raised bowl and falling water.
+priv fn fountain(d: u64) -> Build {
+    let b = Build {}
+    let s = segments(40, d)
+    b.lathe(M_GRANITE, [v2(2.75, -0.3), v2(2.75, 0.1), v2(2.5, 0.12), v2(2.42, 0.45), v2(2.55, 0.52), v2(2.55, 0.62), v2(2.25, 0.62), v2(2.2, 0.4)], s, false)
+    b.lathe(M_WATER, [v2(2.22, 0.45), v2(0.0, 0.45)], s, false)
+    b.lathe(M_GRANITE, [v2(0.5, 0.3), v2(0.42, 0.7), v2(0.25, 1.0), v2(0.22, 1.45), v2(0.35, 1.6), v2(1.1, 1.85), v2(1.2, 1.95), v2(1.1, 1.98), v2(0.3, 1.8), v2(0.12, 2.3), v2(0.0, 2.35)], s, false)
+    b.lathe(M_WATER, [v2(1.1, 1.93), v2(0.2, 1.93)], s, false)
+    let n: u64 = [16u64, 12, 8, 4][d]
+    for i in 0..n { let e = ring(i.to_f32() * std.f32.TAU / n.to_f32()); let p: Vec<math.Vec3> = []; for j in 0..=5 { let t = j.to_f32() / 5.0; p.push(e.scale(1.18 + 0.45 * t).add(v3(0.0, 1.95 - 1.5 * t * t, 0.0))) }; b.tube(M_WATER, p, [0.012], 3) }
+    b
+}
+
+/// Concrete slab with a railing of flat bars, 3.1 m wide. In the facade frame, unlike other props.
+priv fn modern_balcony(d: u64) -> Build {
+    let b = Build {}
+    let (w, out): (f32, f32) = (1.55, 1.15)
+    b.cuboid(M_CONCRETE, v3(-w, -0.16, 0.0), v3(w, 0.0, out), F_BACK)
+    for y in [0.12f32, 1.0] {
+        b.cuboid(M_IRON, v3(-w + 0.03, y, out - 0.07), v3(w - 0.03, y + 0.04, out - 0.03), 0)
+        for s in [-1.0f32, 1.0] { b.cuboid(M_IRON, v3(s * (w - 0.05) - 0.02, y, 0.0), v3(s * (w - 0.05) + 0.02, y + 0.04, out - 0.05), F_BACK) }
+    }
+    let n: u64 = [26u64, 14, 0, 0][d]
+    for i in 0..n { let x = -w + 0.05 + (w * 2.0 - 0.1) * i.to_f32() / (n - 1).to_f32(); b.cuboid(M_IRON, v3(x - 0.006, 0.0, out - 0.06), v3(x + 0.006, 1.0, out - 0.04), F_TOP | F_BOTTOM) }
+    for i in 0..n / 3 { for s in [-1.0f32, 1.0] { let z = 0.06 + (out - 0.16) * i.to_f32() / (n / 3).to_f32(); b.cuboid(M_IRON, v3(s * (w - 0.05) - 0.01, 0.0, z), v3(s * (w - 0.05) + 0.01, 1.0, z + 0.012), F_TOP | F_BOTTOM) } }
+    b
+}

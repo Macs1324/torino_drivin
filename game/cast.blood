@@ -1,0 +1,137 @@
+/// Turns the vehicles of a `SimView` into instances and lamps.
+namespace game
+
+const NONE: u32 = 0xffff_ffff
+const SECTION_CAR: u32 = 64
+const SECTION_CAR_NAMES: u32 = 65
+
+@derive(Copy)
+pub struct CarShape {
+    pub body: u32 = 0xffff_ffff
+    pub glass: u32 = 0xffff_ffff
+    pub interior: u32 = 0xffff_ffff
+    pub wheel_front: u32 = 0xffff_ffff
+    pub wheel_rear: u32 = 0xffff_ffff
+    pub wheelbase: f32 = 2.5
+    pub track: [f32; 2] = [1.5, 1.5]
+    pub radius: [f32; 2] = [0.3, 0.3]
+    pub length: f32 = 0.0
+    pub width: f32 = 1.8
+    pub height: f32 = 1.45
+    pub clearance: f32 = 0.15
+    pub head: math.Vec3 = math.Vec3 {}
+    pub tail: math.Vec3 = math.Vec3 {}
+    pub plate_front: math.Vec3 = math.Vec3 {}
+    pub plate_rear: math.Vec3 = math.Vec3 {}
+}
+
+pub struct Cast {
+    pub names: Vec<str> = []
+    pub cars: Vec<CarShape> = []
+    priv plates: u32 = 0
+}
+
+/// The sizes and lamp places of every car in actors.geo, in the order of cars.tsv, without meshes.
+pub fn car_shapes(bytes: [u8]) -> Vec<CarShape> fails { contract.pak.Bad } {
+    let t = contract.pak.open(bytes, b"TGEO", 1)?
+    let s = t.section(bytes, SECTION_CAR, 128)?
+    let out: Vec<CarShape> = []
+    for i in 0..s.len() / 128 {
+        let v: [f32; 27] = [0.0; 27]
+        for k in 0..25u64 { v[k] = contract.pak.f32_at(s, i * 128 + 20 + k * 4) }
+        out.push(CarShape {
+            wheelbase: v[0], track: [v[1], v[2]], radius: [v[3], v[4]], length: v[7], width: v[8], height: v[9], clearance: v[10]
+            head: at3(v, 13), tail: at3(v, 16), plate_front: at3(v, 19), plate_rear: at3(v, 22)
+        })
+    }
+    out
+}
+
+pub fn shape_names(bytes: [u8]) -> Vec<str> fails { contract.pak.Bad } {
+    let t = contract.pak.open(bytes, b"TGEO", 1)?
+    [n.clone() for n in std.text.from_utf8_lossy(t.section(bytes, SECTION_CAR_NAMES, 1)?).split("\n") if n != ""]
+}
+
+/// Reads actors.geo. Mesh numbers in it count from its own first mesh, so they are looked up again by name.
+pub fn Cast.read(bytes: [u8], g: render.Geo) -> Cast fails { contract.pak.Bad } {
+    let c = Cast { plates: g.mesh("plate_0") ?? NONE, cars: car_shapes(bytes)? }
+    c.names = shape_names(bytes)?
+    for i in 0..std.num.min(c.cars.len(), c.names.len()) {
+        let n = c.names[i].clone()
+        c.cars[i].body = g.mesh("${n}_body") ?? NONE
+        c.cars[i].glass = g.mesh("${n}_glass") ?? NONE
+        c.cars[i].interior = g.mesh("${n}_interior") ?? NONE
+        c.cars[i].wheel_front = g.mesh("${n}_wheel_front") ?? NONE
+        c.cars[i].wheel_rear = g.mesh("${n}_wheel_rear") ?? NONE
+    }
+    c
+}
+
+fn at3(v: [f32; 27], i: u64) -> math.Vec3 { math.Vec3.new(v[i], v[i + 1], v[i + 2]) }
+
+pub fn Cast.find(c: Cast, name: str) -> Option<u16> {
+    for i in 0..c.names.len() { if c.names[i] == name { return .Some(i.to_u16()) } }
+    .None
+}
+
+fn place(p: contract.Pose) -> math.Transform { math.Transform.from_rotation_translation(p.rot, p.pos) }
+
+/// A car standing still: its wheels stand where the shape says.
+pub fn Cast.parked(c: Cast, model: u16, paint: u16, id: u32, pose: contract.Pose, lights: u16) -> contract.VehicleView {
+    let q = c.cars[model.to_u64()]
+    let v = contract.VehicleView { id, model, paint, pose, lights }
+    for i in 0..4u64 {
+        let axle = i / 2
+        let x = q.track[axle] * (if i % 2 == 0 { -0.5f32 } else { 0.5 })
+        let hub = math.Vec3.new(x, q.radius[axle], q.wheelbase * (if axle == 0 { -0.5f32 } else { 0.5 }))
+        v.wheels[i] = contract.WheelView { pose: contract.Pose { pos: pose.pos.add(pose.rot.mul_vec3(hub)), rot: pose.rot } }
+    }
+    v
+}
+
+/// How one vehicle is drawn. `lamps` gives it real head lamps, `detail` 2 everything, 1 without plates, 0 also without the interior.
+@derive(Copy)
+pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0 }
+
+/// Adds one vehicle. `was` is the same vehicle one picture earlier. Wheels run left, right, front to rear.
+pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d: Dress, dents: actors.Dents, mut s: contract.RenderScene) {
+    if now.model.to_u64() >= c.cars.len() || d.fade <= 0.0 { return }
+    let q = c.cars[now.model.to_u64()]
+    let base = contract.DynInstance { material: 0x8000_0000 | rgb_linear(paint_colour(now.paint)), seed: now.id, flags: d.flags, fade: d.fade, now: place(now.pose), prev: place(was.pose) }
+    let first = s.instances.len().to_u32()
+    for m in [q.body, q.glass, if d.detail > 0 { q.interior } else { NONE }] { if m != NONE { s.instances.push(contract.DynInstance { mesh: m, ..base }) } }
+    dents.put(now.id, first, s.instances.len().to_u32() - first, mut s)
+    let half = math.Transform.from_rotation_y(3.1415927)
+    for i in 0..4u64 {
+        let m = if i < 2 { q.wheel_front } else { q.wheel_rear }
+        if m == NONE { continue }
+        let (a, b) = (place(now.wheels[i].pose), place(was.wheels[i].pose))
+        s.instances.push(contract.DynInstance { mesh: m, now: if i % 2 == 1 { a.mul(half) } else { a }, prev: if i % 2 == 1 { b.mul(half) } else { b }, ..base })
+    }
+    if c.plates != NONE && d.detail > 1 {
+        for (at, turn) in [(q.plate_front, half), (q.plate_rear, math.Transform.IDENTITY)] {
+            if at == math.Vec3.ZERO { continue }
+            let local = math.Transform.from_translation(at).mul(turn)
+            s.instances.push(contract.DynInstance { mesh: c.plates + now.id % 128, now: base.now.mul(local), prev: base.prev.mul(local), ..base })
+        }
+    }
+    if d.lamps && now.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
+        let high = now.lights & contract.LAMP_HIGH != 0
+        let ahead = now.pose.rot.mul_vec3(math.Vec3.new(0.0, if high { -0.01 } else { -0.06 }, -1.0)).normalize_or_zero()
+        for side in [-1.0f32, 1.0] {
+            let at = now.pose.pos.add(now.pose.rot.mul_vec3(math.Vec3.new(q.head.x * side, q.head.y, q.head.z - 0.1)))
+            s.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: at, dir: ahead, lumens: if high { 2200.0 } else { 1200.0 }, kelvin: 4300.0, range: if high { 110.0 } else { 60.0 }, cone: 0.7, shadow: d.shadow })
+        }
+    }
+}
+
+/// sRGB 0xRRGGBB to linear 8 bit with red in the low byte.
+fn rgb_linear(c: u32) -> u32 {
+    let out: u32 = 0
+    for k in 0..3u32 {
+        let x = (c >> (16 - 8 * k) & 255).to_f32() / 255.0
+        let y = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+        out = out | (y * 255.0).round().to_u32() << (8 * k)
+    }
+    out
+}

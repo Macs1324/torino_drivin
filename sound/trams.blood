@@ -1,0 +1,185 @@
+/// Trams: rumble, motor whine, wheels over rail joints, flange squeal in curves.
+namespace sound
+
+priv const TRAMS: u64 = 6
+
+@derive(Copy)
+priv struct TramVoice {
+    id: u32 = 0
+    used: bool = false
+    wanted: bool = false
+    view: contract.ActorView = contract.ActorView {}
+    rng: Rng = Rng {}
+    speed: f32 = 0.0
+    effort: f32 = 0.0
+    heading: f32 = 0.0
+    curve: f32 = 0.0
+    travel: f32 = 0.0
+    second: f32 = -1.0
+    knock: f32 = 0.0
+    pitch: f32 = 1.0
+    low: Svf = Svf {}
+    mid: Svf = Svf {}
+    ring1: Svf = Svf {}
+    ring2: Svf = Svf {}
+    sq: [f32; 3] = [0.0, 0.3, 0.6]
+    motor: [f32; 2] = [0.0, 0.5]
+    flutter: Lp = Lp { a: 0.003 }
+    rumble: Ramp = Ramp {}
+    whine: Ramp = Ramp {}
+    cry: Ramp = Ramp {}
+    dull: Lp = Lp {}
+    place: Place3 = Place3 {}
+}
+
+pub struct Trams { voices: Vec<TramVoice>, buf: Vec<f32>, side: Vec<f32>, ride: Voice, curve: Voice, ride_at: Place3, curve_at: Place3 }
+
+pub fn Trams.new() -> Trams {
+    Trams { voices: Vec.filled(TRAMS, TramVoice {}), buf: zeros(BLOCK), side: zeros(BLOCK), ride: Voice {}, curve: Voice {}, ride_at: Place3 {}, curve_at: Place3 {} }
+}
+
+priv fn Trams.slot(t: Trams, id: u32) -> Option<u64> {
+    for i in 0..TRAMS { if t.voices[i].used && t.voices[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Squeal of flanges from the curvature of the path: none on straights, full below 25 m radius.
+pub fn flange(speed: f32, curvature: f32) -> f32 { ramp01(curvature.abs(), 0.012, 0.04) * ramp01(speed, 0.8, 3.0) }
+
+/// `trams` holds sections; each has its own bogies and so its own voice.
+pub fn Trams.control(mut t: Trams, trams: [contract.ActorView], e: Ear, bank: Bank) {
+    for v in mut t.voices { v.wanted = false }
+    let taken: u64 = 0
+    for row in trams {
+        let view = row
+        view.vel = finite3(view.vel)
+        if taken >= TRAMS { break }
+        if finite3(view.pose.pos).sub(e.pos).length() > 160.0 { continue }
+        taken += 1
+        if t.slot(view.id) is .Some(k) {
+            t.voices[k].wanted = true
+            t.voices[k].view = view
+            continue
+        }
+        for k in 0..TRAMS {
+            if !t.voices[k].used {
+                let v = TramVoice { id: view.id, used: true, wanted: true, view, rng: seeded(view.id + 900) }
+                v.speed = view.vel.length()
+                v.heading = std.f32.atan2(view.vel.x, view.vel.z)
+                v.travel = 17.0 * v.rng.unit()
+                v.low.tune(82.0, 1.0, RATE)
+                v.mid.tune(330.0, 0.7, RATE)
+                v.ring1.tune(560.0, 7.0, RATE)
+                v.ring2.tune(1420.0, 9.0, RATE)
+                t.voices[k] = v
+                break
+            }
+        }
+    }
+    let ride: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let curve: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for v in mut t.voices {
+        if !v.used { continue }
+        let a = e.aim(v.view.pose.pos, v.view.vel, 7.0)
+        let on: f32 = if v.wanted { L_TRAMS } else { 0.0 }
+        v.place.to(a.l * on, a.r * on, a.send * on)
+        v.dull.a = a.dull
+        v.pitch += (a.pitch - v.pitch) * follow(0.03, BLOCK_S)
+        let vel = finite3(v.view.vel)
+        let speed = clamp(vel.length(), 0.0, 25.0)
+        let push = clamp((speed - v.speed) / BLOCK_S, -2.0, 2.0)
+        v.effort += (push.abs() - v.effort) * 0.02
+        v.speed += (speed - v.speed) * 0.2
+        if speed > 0.5 {
+            let h = std.f32.atan2(vel.x, vel.z)
+            let turn = h - v.heading
+            let d = if turn > 3.1415927 { turn - 6.2831853 } else if turn < -3.1415927 { turn + 6.2831853 } else { turn }
+            v.heading = h
+            v.curve += (clamp(d / (BLOCK_S * speed), -0.2, 0.2) - v.curve) * 0.03
+        } else { v.curve *= 0.97 }
+        let cry = flange(v.speed, v.curve)
+        v.rumble.to(1.5 * std.f32.pow(v.speed / 10.0, 1.2))
+        v.whine.to(0.10 * ramp01(v.speed, 0.3, 2.0) * (0.35 + ramp01(v.effort, 0.05, 0.8)))
+        v.cry.to(0.24 * cry)
+        v.low.rest()
+        v.mid.rest()
+        v.ring1.rest()
+        v.ring2.rest()
+        let r = ramp01(v.speed, 0.5, 9.0) * on * 1.6
+        if a.l + a.r > ride.0 + ride.1 { ride = (a.l * r, a.r * r, a.send * r) }
+        if (a.l + a.r) * cry > curve.0 + curve.1 { curve = (a.l * cry * on, a.r * cry * on, a.send * cry * on) }
+        if !v.wanted && v.place.silent() { v.used = false }
+    }
+    t.ride_at.to(ride.0, ride.1, ride.2)
+    t.curve_at.to(curve.0, curve.1, curve.2)
+    if ride.0 + ride.1 > 0.002 && !t.ride.playing() { t.ride.start(bank, CLIP_TRAM_RIDE, 3.0) }
+    if curve.0 + curve.1 > 0.002 && !t.curve.playing() { t.curve.start(bank, CLIP_TRAM_CURVE, 0.0) }
+    t.ride.gain.to(t.ride.clip.gain)
+    t.curve.gain.to(t.curve.clip.gain)
+}
+
+pub fn Trams.block(mut t: Trams, bank: Bank, mut dry: Bus, mut send: Vec<f32>) {
+    for k in 0..TRAMS {
+        if !t.voices[k].used { continue }
+        t.voices[k].roll(mut t.buf)
+        place(t.buf, mut t.voices[k].place, mut dry, mut send)
+    }
+    if t.ride.playing() {
+        clear(mut t.buf)
+        t.ride.play(bank, 1.0, mut t.buf, mut t.side)
+        if t.ride_at.silent() { t.ride.id = 0 }
+        place(t.buf, mut t.ride_at, mut dry, mut send)
+    }
+    if t.curve.playing() {
+        clear(mut t.buf)
+        t.curve.play(bank, 1.0, mut t.buf, mut t.side)
+        if t.curve_at.silent() { t.curve.id = 0 }
+        place(t.buf, mut t.curve_at, mut dry, mut send)
+    }
+    clear(mut t.side)
+}
+
+pub fn TramVoice.roll(mut v: TramVoice, mut buf: Vec<f32>) {
+    let move_ = v.speed / RATE
+    // Gear mesh and inverter tone of the traction motors, rising with speed.
+    let m1 = (60.0 + 46.0 * v.speed) * v.pitch / RATE
+    let m2 = (140.0 + 118.0 * v.speed) * v.pitch / RATE
+    let pitches: [f32; 3] = [2130.0 * v.pitch / RATE, 2790.0 * v.pitch / RATE, 3910.0 * v.pitch / RATE]
+    for i in 0..BLOCK {
+        let n = v.rng.next()
+        v.travel += move_
+        if v.travel > 18.0 {
+            // A rail joint: the leading axle, then the second one 1.8 m later.
+            v.travel -= 18.0 * (0.85 + 0.3 * v.rng.unit())
+            v.knock = 1.0
+            v.second = 1.8
+        }
+        if v.second > 0.0 {
+            v.second -= move_
+            if v.second <= 0.0 { v.knock = 0.85 }
+        }
+        let blow = v.knock * (0.6 + 0.4 * n) * std.f32.min(v.speed * 0.12, 1.0)
+        v.knock *= 0.992
+        let body = v.low.band(n * 1.6 + 2.6 * blow) + 0.42 * v.mid.band(n + 1.4 * blow)
+        let y = body * v.rumble.next()
+        y += 1.2 * v.ring1.band(blow) + 0.8 * v.ring2.band(blow)
+        v.motor[0] = wrap(v.motor[0] + m1)
+        v.motor[1] = wrap(v.motor[1] + m2)
+        y += (sin1(v.motor[0]) + 0.5 * sin1(v.motor[1])) * v.whine.next()
+        let cry = v.cry.next()
+        if cry > 0.00005 {
+            let f = 1.0 + 0.35 * v.flutter.step(n)
+            let s: f32 = 0.0
+            for j in 0..3u64 {
+                v.sq[j] = wrap(v.sq[j] + pitches[j] * f)
+                s += sin1(v.sq[j]) * (1.0 - 0.28 * j.to_f32())
+            }
+            y += s * cry * unit(0.55 + 9.0 * v.flutter.y)
+        }
+        buf[i] = v.dull.step(y)
+    }
+}
+
+test "flanges are quiet on straights and loud in tight curves" {
+    assert flange(8.0, 0.002) == 0.0 && flange(5.0, 0.05) == 1.0 && flange(0.2, 0.05) == 0.0
+}

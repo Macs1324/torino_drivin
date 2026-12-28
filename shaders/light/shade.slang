@@ -1,0 +1,104 @@
+#define HAVE_CASCADES
+#include "probe.slang"
+//# pipe shade compute=shade
+//# pipe glass mesh=mesh_glass frag=frag_glass color=RGBA16F depth=D32F test=GREATER_EQUAL blend=PREMULTIPLIED
+
+// Stars down to what a town leaves, fixed to the sky's own turn.
+float3 stars(FrameData* f, float3 d) {
+    float dark = saturate(-f.sun_dir.y * 8 - 0.7);
+    if (dark <= 0 || d.y < 0.02) return 0;
+    float a = atan2(f.sun_dir.y, f.sun_dir.x), c = cos(a), s = sin(a);
+    float3 q = float3(d.x * c + d.y * s, d.y * c - d.x * s, d.z), w = abs(q);
+    uint side = w.x > w.y && w.x > w.z ? 0 : w.y > w.z ? 1 : 2;
+    float2 p = side == 0 ? q.yz / q.x : side == 1 ? q.xz / q.y : q.xy / q.z;
+    p = p * 90;
+    uint h = hash(uint(int(floor(p.x))) * 7919 ^ hash(uint(int(floor(p.y))) + side * 77));
+    if ((h & 7) != 0) return 0;
+    float2 o = frac(p) - (0.2 + 0.6 * float2(h >> 8 & 255, h >> 16 & 255) / 255);
+    float m = (h >> 24) / 255.0;
+    return lerp(float3(1, 0.8, 0.6), float3(0.7, 0.85, 1), frac(m * 7)) * 0.9 * pow(m, 7) * exp(-dot(o, o) * 900) * dark * smoothstep(0.02, 0.4, d.y);
+}
+
+[shader("compute")] [numthreads(8, 8, 1)]
+void shade(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    if (any(id.xy >= f.size)) return;
+    float2 uv = (id.xy + 0.5) / f.size;
+    float d = tex2d[IMG_DEPTH][id.xy].r;
+    float3 c;
+    if (d == 0) {
+        float3 ray = ray_at(f, uv);
+        c = sky_light(ray, f.sun_dir);
+        float3 disc = sun_through(GROUND + 0.24, f.sun_dir.y) * f.sun_colour / (2 * PI * (1 - f.cos_sun));
+        // Soft at the rim, and never so bright that the temporal filter keeps it for seconds.
+        c += min(disc, 5e7) * smoothstep(f.cos_sun - 2e-6, f.cos_sun + 2e-6, dot(ray, f.sun_dir)) * pow(clouds(ray).a, 2);
+        c += 2500 * smoothstep(0.99998, 0.999985, dot(ray, f.moon_dir)) * clouds(ray).a;
+        c += stars(f, ray) * clouds(ray).a;
+        if ((f.flags & FLAG_FURNACE) != 0) c = 1000;
+    } else {
+        float3 p = rel_at(f, uv, d);
+        Surface s = unpack(id.xy);
+        float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
+        c = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal)).colour;
+        if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
+    }
+    rw2d[IMG_LIT][id.xy] = float4(min(c * f.exposure.now, 60000), 1);
+}
+
+struct V { float4 pos: SV_Position; float3 at: AT; float3 normal: NORMAL; float2 uv: UV; float3 local: LOCAL; };
+struct P { nointerpolation uint entry: ENTRY; };
+
+[shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
+void mesh_glass(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> v, OutputIndices<uint3, 64> t, OutputPrimitives<P, 64> p) {
+    FrameData* f = pc.f;
+    uint n = g.x + g.y * 64, entry = region_base(3) + n;
+    bool live = n < min(f.cull.visible[3], region_cap(3));
+    Visible e = f.visible[live ? entry : region_base(3)];
+    GpuMeshlet* m = f.meshlets + (live ? e.meshlet & MESHLET_MASK : 0);
+    uint verts = live ? m.counts & 255 : 0, tris = live ? m.counts >> 8 & 255 : 0;
+    SetMeshOutputCounts(verts, tris);
+    if (i < verts) {
+        GpuVertex k = f.vertices[m.vertex_off + i];
+        Xform x = now_xform(f, e.instance);
+        float3 l = vertex_pos(f.meshes + f.instances[e.instance].mesh, k), n = vertex_normal(k);
+        v[i].local = l;
+        deform(f, e.instance, m.vertex_off + i, false, l, n);
+        float3 at = x.point(l);
+        v[i].at = at;
+        v[i].pos = mul(f.clip_from_rel, float4(at, 1));
+        v[i].normal = x.normal(n);
+        v[i].uv = vertex_uv(k);
+    }
+    if (i < tris) { uint k = f.triangles[m.tri_off + i]; t[i] = uint3(k, k >> 8, k >> 16) & 255; p[i].entry = entry; }
+}
+
+// A clear pane: it mirrors the sky and tints what is behind.
+[shader("fragment")]
+float4 frag_glass(V v, P p): SV_Target {
+    FrameData* f = pc.f;
+    Visible e = f.visible[p.entry];
+    GpuMaterial m = f.materials[material_of(f, e.instance, f.meshlets + (e.meshlet & MESHLET_MASK))];
+    float3 eye = normalize(-v.at), n = normalize(v.normal);
+    if (dot(n, eye) < 0) n = -n;
+    float3 t = normalize(cross(n, float3(0.31, 0.02, 0.95))), b = cross(n, t);
+    if (e.instance >= f.static_count) n = normalize(n + beads(f, v.local, n, t, b, length(v.at) * 2 / (f.focal_y * f.size.y)));
+    float nv = saturate(dot(n, eye)), k = 0.04 + 0.96 * pow(1 - nv, 5);
+    Surface s;
+    s.base = 0; s.occlusion = 1; s.normal = n; s.rough = 0.05; s.metal = 0; s.coat = 0; s.emission = 0; s.model = 4;
+    float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
+    uint cascade;
+    // One ray for what the pane mirrors.
+    float3 ray = reflect(-eye, n), at = f.eye + v.at, seen;
+    Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
+    if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
+    float3 c = seen * k;
+    if (dot(n, key) > 0) c += direct(s, eye, key, 0.04, 0, sun_shadow(f, v.at, n, v.pos.xy, cascade)) * f.sky.sun;
+    float3 tint = float3(m.tint[0], m.tint[1], m.tint[2]);
+    if (m.albedo != 0) tint *= tex2d[NonUniformResourceIndex(m.albedo)].Sample(samplers[WRAP_ANISO], v.uv).rgb;
+    // The slanting way through is longer.
+    float pass = pow(saturate(luma(tint)), 1 / max(nv, 0.6)) * (1 - k);
+    // The air in front of the pane covers what shines through it once only.
+    float2 uv = v.pos.xy / f.size;
+    c = through_air(f, c, uv, length(v.at)) - through_air(f, 0, uv, length(v.at)) * pass;
+    return float4(min(c * f.exposure.now, 60000), 1 - pass);
+}

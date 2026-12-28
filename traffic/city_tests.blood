@@ -1,0 +1,100 @@
+/// What only the real map has: tram lines that end at the map's edge, rails across a plain road, and
+/// crossings made of a chain of short links.
+namespace traffic
+
+priv fn v2(x: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y: 0.0, z } }
+
+/// Run `ticks` and return the deepest overlap, the longest standstill of a car, and how often the
+/// first tram came back to the start of its line.
+priv fn watch_over(mut t: Traffic, net: Net, f: Focus, ticks: u32) -> (f32, f32, u32) {
+    let ev: Vec<contract.SimEvent> = []
+    let boxes: Vec<Footprint> = []
+    let worst: f32 = -100.0
+    let still: f32 = 0.0
+    let back: u32 = 0
+    let tram = t.max_cars.to_u64()
+    let was = MODE_FREE
+    for tick in 0..ticks {
+        ev.clear()
+        step(mut t, net, f, [], Clock { tick }, mut ev)
+        if tram < t.cars.mode.len() {
+            if was == MODE_FREE && t.cars.mode[tram] != MODE_FREE && tick > 0 { back += 1 }
+            was = t.cars.mode[tram]
+        }
+        if tick % 6 != 0 { continue }
+        footprints(t, net, mut boxes)
+        worst = std.f32.max(worst, worst_clash(boxes).depth)
+        for i in 0..tram { if t.cars.mode[i] != MODE_FREE { still = std.f32.max(still, t.cars.still[i]) } }
+    }
+    (worst, still, back)
+}
+
+test "a tram crosses a plain road without touching a car, leaves the map, and comes back" {
+    let b = NetBuilder {}
+    let road = b.lane(Lane { flags: LANE_END }, [v2(0.0, 0.0), v2(500.0, 0.0)])
+    let rail = b.lane(Lane { kind: LANE_TRAM, flags: LANE_END, width: 2.6, speed: 9.7 }, [v2(250.0, -120.0), v2(250.0, 120.0)])
+    b.line(13, [rail])
+    b.net.lines[0].open = true
+    let net = b.finish()
+    assert net.lanes[road.to_u64()].crossed && net.lanes[rail.to_u64()].crossed
+    let f = Focus { pos: v2(250.0, 10.0), eye: v2(250.0, 10.0), look: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+    let t = Traffic.new(net, 3, 12, 1, 0)
+    populate(mut t, net, f, 1)
+    // Cars never start on a lane that rails cross, so put a stream of them there by hand.
+    let ev: Vec<contract.SimEvent> = []
+    let boxes: Vec<Footprint> = []
+    let seen: u32 = 0
+    let back: u32 = 0
+    let was = t.cars.mode[12]
+    let passed: u32 = 0
+    for tick in 0..36_000u32 {
+        ev.clear()
+        step(mut t, net, f, [], Clock { tick }, mut ev)
+        if tick % 360 == 0 {
+            if t.attach(net, Loose { model: MODEL_HATCH, paint: 0, pose: contract.Pose { pos: v2(30.0, 0.0), rot: facing(math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, 0.0, 0.0) }, vel: math.Vec3 { x: 8.0, y: 0.0, z: 0.0 } }) is .Some(_) { passed += 1 }
+        }
+        if was == MODE_FREE && t.cars.mode[12] != MODE_FREE { back += 1 }
+        was = t.cars.mode[12]
+        footprints(t, net, mut boxes)
+        assert worst_clash(boxes).depth <= 0.0
+        if boxes.len() > 3 { seen += 1 }
+    }
+    assert back >= 3
+    assert passed > 50 && seen > 1000
+}
+
+test "a wide crossing made of a chain of links lets everybody through"(seed: u64) {
+    // Two one-way pairs that cross: the four squares between them are too short to wait in.
+    let b = NetBuilder {}
+    let spec = Lane { speed: 11.0 }
+    let inner = Lane { flags: LANE_LINK, junction: 0, speed: 8.0 }
+    // Every street enters at 120 m and leaves on the far side.
+    let into = [
+        b.lane(spec, [v2(-120.0, 6.0), v2(-12.0, 6.0)]), b.lane(spec, [v2(120.0, -6.0), v2(12.0, -6.0)])
+        b.lane(spec, [v2(-6.0, -120.0), v2(-6.0, -12.0)]), b.lane(spec, [v2(6.0, 120.0), v2(6.0, 12.0)])
+    ]
+    let mid = [
+        b.lane(inner, [v2(-3.0, 6.0), v2(3.0, 6.0)]), b.lane(inner, [v2(3.0, -6.0), v2(-3.0, -6.0)])
+        b.lane(inner, [v2(-6.0, -3.0), v2(-6.0, 3.0)]), b.lane(inner, [v2(6.0, 3.0), v2(6.0, -3.0)])
+    ]
+    let away = [
+        b.lane(spec, [v2(12.0, 6.0), v2(120.0, 6.0)]), b.lane(spec, [v2(-12.0, -6.0), v2(-120.0, -6.0)])
+        b.lane(spec, [v2(-6.0, 12.0), v2(-6.0, 120.0)]), b.lane(spec, [v2(6.0, -12.0), v2(6.0, -120.0)])
+    ]
+    for i in 0..4u64 {
+        b.link(into[i], mid[i], Lane { junction: 0, prio: if i < 2 { 5 } else { 2 } })
+        b.link(mid[i], away[i], Lane { junction: 0, prio: if i < 2 { 5 } else { 2 } })
+        // Turn round at the end of the street.
+        let to = into[i ^ 1]
+        b.link(away[i], to, Lane { junction: 1 + i.to_u32() })
+    }
+    let net = b.finish()
+    let f = Focus { pos: v2(0.0, 0.0), eye: v2(0.0, 0.0) }
+    let t = Traffic.new(net, seed, 80, 0, 0)
+    populate(mut t, net, f, 0)
+    assert t.live_cars() > 8
+    let r = watch_over(mut t, net, f, 9600)
+    assert t.breaches == 0
+    assert r.0 <= 0.0
+    assert r.1 < 90.0
+}

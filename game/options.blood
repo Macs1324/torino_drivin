@@ -1,0 +1,122 @@
+/// The command line of docs/ARCHITECTURE.md 9.1, and a few switches for tests.
+namespace game
+
+pub struct Options {
+    pub data: str = "data/cooked"
+    pub profile: str = ""
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub headless: bool = false
+    /// The size came from the command line, so the settings leave the window alone.
+    pub windowed: bool = false
+    pub preset: str = "high"
+    pub script: str = ""
+    pub control: str = ""
+    pub fixed: bool = false
+    /// 0 = until told to quit.
+    pub frames: u32 = 0
+    pub seed: u64 = 1
+    pub out: str = "out"
+    pub mute: bool = false
+    pub async: bool = true
+    pub validate: bool = false
+    /// Also synchronization validation and the hazard oracle on every frame.
+    pub check: bool = false
+    /// city, test, or a path to a TGEO file.
+    pub scene: str = "city"
+    /// Render size over output size, 0 = as the settings say.
+    pub scale: f32 = 0.0
+    /// Longest side of a texture, 0 = as the settings say.
+    pub max_side: u32 = 0
+    pub spike: bool = false
+    /// Test switches of the renderer: render.FLAG_NO_CULL and so on.
+    pub flags: u32 = 0
+    pub sample_ui: bool = false
+    /// Accepted and handed on; the integrator reads them.
+    pub replay: str = ""
+    pub record: str = ""
+    pub autopilot: str = ""
+    /// Skip the title and stand in the city.
+    pub drive: bool = false
+    /// `--preset` was given: it goes before the player's settings.
+    pub preset_given: bool = false
+}
+
+pub struct Usage { pub why: str }
+
+const USAGE: str = "torino [--data DIR] [--profile DIR] [--window WxH | --headless WxH] [--preset low|medium|high|ultra] [--script FILE] [--control DIR] [--replay FILE] [--record FILE] [--autopilot FILE] [--drive] [--fixed] [--frames N] [--seed N] [--out DIR] [--mute] [--no-async] [--validate] [--check] [--scene city|test|FILE] [--scale S] [--textures SIDE] [--spike] [--sample-ui] [--flags N]"
+
+fn number(name: str, s: str) -> u32 fails { Usage } { std.num.parse_u32(s) catch { _ => fail Usage { why: "$name wants a number, not $s" } } }
+
+/// "2560x1440"
+pub fn size(s: str) -> (u32, u32) fails { Usage } {
+    let bad = "a size looks like 2560x1440, not $s"
+    let parts: Vec<u32> = []
+    for p in s.split("x") { parts.push(std.num.parse_u32(p) catch { _ => fail Usage { why: bad.clone() } }) }
+    if parts.len() != 2 || parts[0] < 64 || parts[1] < 64 || parts[0] > 8192 || parts[1] > 8192 { fail Usage { why: bad } }
+    (parts[0], parts[1])
+}
+
+/// `args` without the program's name.
+pub fn parse(args: [str]) -> Options fails { Usage } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        let flag = true
+        match a {
+            "--fixed" => o.fixed = true
+            "--mute" => o.mute = true
+            "--no-async" => o.async = false
+            "--validate" => o.validate = true
+            "--check" => { o.validate = true; o.check = true }
+            "--drive" => o.drive = true
+            "--spike" => o.spike = true
+            "--sample-ui" => o.sample_ui = true
+            _ => flag = false
+        }
+        if flag { continue }
+        if i >= args.len() { fail Usage { why: "$a is unknown or wants a value\n$USAGE" } }
+        let v = args[i].clone()
+        i += 1
+        match a {
+            "--data" => o.data = v
+            "--profile" => o.profile = v
+            "--window" | "--headless" => {
+                let (w, h) = size(v)?
+                o.width = w
+                o.height = h
+                o.headless = a == "--headless"
+                o.windowed = !o.headless
+            }
+            "--preset" => {
+                if v != "low" && v != "medium" && v != "high" && v != "ultra" { fail Usage { why: "no preset $v" } }
+                o.preset = v
+                o.preset_given = true
+            }
+            "--script" => o.script = v
+            "--control" => o.control = v
+            "--replay" => o.replay = v
+            "--record" => o.record = v
+            "--autopilot" => o.autopilot = v
+            "--frames" => o.frames = number(a, v)?
+            "--seed" => o.seed = number(a, v)?.to_u64()
+            "--out" => o.out = v
+            "--scene" => o.scene = v
+            "--flags" => o.flags = number(a, v)?
+            "--textures" => o.max_side = number(a, v)?
+            "--scale" => o.scale = std.num.parse_f32(v) catch { _ => fail Usage { why: "--scale wants 0.5 to 1" } }
+            _ => fail Usage { why: "unknown option $a\n$USAGE" }
+        }
+    }
+    if o.scale != 0.0 && !(o.scale >= 0.5 && o.scale <= 1.0) { fail Usage { why: "--scale wants 0.5 to 1" } }
+    if o.width == 0 { o.width = 1600; o.height = 900 }
+    o
+}
+
+test "options" {
+    let o = parse(["--headless", "2560x1440", "--fixed", "--frames", "90", "--out", "x", "--no-async"])?
+    assert o.headless && o.width == 2560 && o.height == 1440 && o.fixed && o.frames == 90 && o.out == "x" && !o.async && o.scale == 0.0
+    for bad in [["--headless", "12"], ["--what", "1"], ["--frames", "x"], ["--preset", "best"], ["--scale", "2"]] { assert (try { parse(bad)?; true } catch { _ => false }) == false }
+}

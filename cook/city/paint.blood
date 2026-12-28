@@ -1,0 +1,481 @@
+/// Everything that lies flat on the finished ground: tram rails, lane paint, crossings, covers, drains and patches.
+/// Each piece is cut along the ground triangles below it, so it follows them exactly, 1 cm higher.
+namespace cook.city
+
+const LIFT: f32 = 0.012
+/// Rail strip across: joint, head, groove, lip, joint. Matches the `rail_strip` texture.
+const RAIL_WIDE: f32 = 0.24
+const RAIL_TILE: f32 = 1.92
+const HALF_GAUGE: f32 = 0.75
+const ZEBRA_LOCAL: f32 = 3.0
+const ZEBRA_MAIN: f32 = 4.0
+
+/// A piece of the `markings` atlas: x, y, w, h in pixels of 2048, and metres along.
+@derive(Copy)
+pub struct Mark { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub wide: f32, pub long: f32 }
+
+const BAR: [Mark; 3] = [Mark { x: 4.0, y: 4.0, w: 100.0, h: 800.0, wide: 0.5, long: 4.0 }, Mark { x: 112.0, y: 4.0, w: 100.0, h: 800.0, wide: 0.5, long: 4.0 }, Mark { x: 220.0, y: 4.0, w: 100.0, h: 800.0, wide: 0.5, long: 4.0 }]
+const STOP_BAR: Mark = Mark { x: 328.0, y: 4.0, w: 100.0, h: 800.0, wide: 0.5, long: 4.0 }
+const LINE: Mark = Mark { x: 436.0, y: 4.0, w: 24.0, h: 800.0, wide: 0.12, long: 4.0 }
+const LINE_WORN: Mark = Mark { x: 468.0, y: 4.0, w: 24.0, h: 800.0, wide: 0.12, long: 4.0 }
+const LINE_YELLOW: Mark = Mark { x: 528.0, y: 4.0, w: 24.0, h: 800.0, wide: 0.12, long: 4.0 }
+const LINE_BLUE: Mark = Mark { x: 560.0, y: 4.0, w: 24.0, h: 800.0, wide: 0.12, long: 4.0 }
+const ARROWS: [Mark; 5] = [
+    Mark { x: 660.0, y: 4.0, w: 225.0, h: 750.0, wide: 1.5, long: 5.0 }, Mark { x: 893.0, y: 4.0, w: 225.0, h: 750.0, wide: 1.5, long: 5.0 }
+    Mark { x: 1126.0, y: 4.0, w: 225.0, h: 750.0, wide: 1.5, long: 5.0 }, Mark { x: 1359.0, y: 4.0, w: 225.0, h: 750.0, wide: 1.5, long: 5.0 }
+    Mark { x: 1592.0, y: 4.0, w: 225.0, h: 750.0, wide: 1.5, long: 5.0 }
+]
+const WORD_BUS: Mark = Mark { x: 540.0, y: 812.0, w: 360.0, h: 320.0, wide: 1.8, long: 2.6 }
+const WORD_TAXI: Mark = Mark { x: 908.0, y: 812.0, w: 400.0, h: 320.0, wide: 2.0, long: 2.6 }
+const WORD_TRAM: Mark = Mark { x: 1316.0, y: 812.0, w: 440.0, h: 320.0, wide: 2.0, long: 2.6 }
+const TOOTH: Mark = Mark { x: 1098.0, y: 1140.0, w: 100.0, h: 140.0, wide: 0.5, long: 0.7 }
+
+/// A corner while clipping: plan position and texture.
+@derive(Copy)
+priv struct Pin { p: math.Vec2, u: f32, v: f32 }
+
+/// Working memory of `lay`.
+pub struct Brush { priv now: Vec<Pin> = [], priv next: Vec<Pin> = [], pub laid: u32 = 0 }
+
+/// Lays the four-sided piece `p` on the ground: corners near left, near right, far right, far left. `uv` is x0, y0 at
+/// the far left and x1, y1 at the near right. Only triangles with one of the flags `on` take it; 0 means all but water.
+pub fn Brush.lay(mut b: Brush, w: world.World, mut s: Shell, p: [math.Vec2; 4], uv: [f32; 4], on: u8, tag: u32) {
+    let along = p[3].sub(p[0])
+    let across = p[1].sub(p[0])
+    let det = across.x * along.y - across.y * along.x
+    if std.f32.abs(det) < 1.0e-5 { return }
+    let mid = p[0].add(p[1]).add(p[2]).add(p[3]).scale(0.25)
+    let tile = tile_of(mid.x, mid.y)
+    let lo = p[0].min(p[1]).min(p[2]).min(p[3])
+    let hi = p[0].max(p[1]).max(p[2]).max(p[3])
+    let c0 = std.f32.clamp((lo.x - world.MIN_X) / world.CELL, 0.0, 399.0).to_u32()
+    let c1 = std.f32.clamp((hi.x - world.MIN_X) / world.CELL, 0.0, 399.0).to_u32()
+    let r0 = std.f32.clamp((lo.y - world.MIN_Z) / world.CELL, 0.0, 335.0).to_u32()
+    let r1 = std.f32.clamp((hi.y - world.MIN_Z) / world.CELL, 0.0, 335.0).to_u32()
+    for r in r0..r1 + 1 { for c in c0..c1 + 1 {
+        if r >= w.map.rows || c >= w.map.cols { continue }
+        let cell = w.map.cells[(r * w.map.cols + c).to_u64()]
+        for i in cell.tri..cell.tri + cell.tris {
+            let t = w.map.tris[i.to_u64()]
+            if t.flags & world.TRI_WATER != 0 || on != 0 && t.flags & on == 0 { continue }
+            let q: [math.Vec3; 3] = [w.map.verts[t.a.to_u64()], w.map.verts[t.b.to_u64()], w.map.verts[t.c.to_u64()]]
+            if std.f32.max(q[0].x, std.f32.max(q[1].x, q[2].x)) < lo.x || std.f32.min(q[0].x, std.f32.min(q[1].x, q[2].x)) > hi.x { continue }
+            if std.f32.max(q[0].z, std.f32.max(q[1].z, q[2].z)) < lo.y || std.f32.min(q[0].z, std.f32.min(q[1].z, q[2].z)) > hi.y { continue }
+            b.now.clear()
+            for k in 0..4u64 {
+                let d = p[k].sub(p[0])
+                let x = (d.x * along.y - d.y * along.x) / det
+                let y = (across.x * d.y - across.y * d.x) / det
+                b.now.push(Pin { p: p[k], u: uv[0] + (uv[2] - uv[0]) * x, v: uv[3] + (uv[1] - uv[3]) * y })
+            }
+            let turn: f32 = if (q[1].x - q[0].x) * (q[2].z - q[0].z) - (q[1].z - q[0].z) * (q[2].x - q[0].x) < 0.0 { -1.0 } else { 1.0 }
+            for k in 0..3u64 { b.clip(math.Vec2 { x: q[k].x, y: q[k].z }, math.Vec2 { x: q[(k + 1) % 3].x, y: q[(k + 1) % 3].z }, turn) }
+            if b.now.len() < 3 { continue }
+            let n = q[1].sub(q[0]).cross(q[2].sub(q[0])).normalize_or_zero()
+            if std.f32.abs(n.y) < 0.2 { continue }
+            let first = s.corners.len().to_u32()
+            let area: f32 = 0.0
+            for k in 1..b.now.len() - 1 { area += (b.now[k].p.x - b.now[0].p.x) * (b.now[k + 1].p.y - b.now[0].p.y) - (b.now[k].p.y - b.now[0].p.y) * (b.now[k + 1].p.x - b.now[0].p.x) }
+            if std.f32.abs(area) < 2.0e-4 { continue }
+            // Under a bridge deck lies another ground: only the upper one is painted.
+            let c = math.Vec2 {}
+            for k in b.now { c = c.add(k.p) }
+            c = c.scale(1.0 / b.now.len().to_f32())
+            let y = q[0].y - (n.x * (c.x - q[0].x) + n.z * (c.y - q[0].z)) / n.y
+            if std.f32.abs(world.ground(w, c.x, c.y, HIGH).y - y) > 0.05 { continue }
+            let up = if n.y < 0.0 { n.scale(-1.0) } else { n }
+            for k in b.now {
+                let h = q[0].y - (n.x * (k.p.x - q[0].x) + n.z * (k.p.y - q[0].z)) / n.y
+                let _ = s.corner(Corner { p: at3(k.p, h + LIFT), n: up, u: k.u, v: k.v })
+            }
+            for k in 1..b.now.len().to_u32() - 1 {
+                if area < 0.0 { s.face(first, first + k, first + k + 1, tag, tile) } else { s.face(first, first + k + 1, first + k, tag, tile) }
+                b.laid += 1
+            }
+        }
+    } }
+}
+
+/// Keeps the part of the piece on the inner side of `a`..`c`.
+priv fn Brush.clip(mut b: Brush, a: math.Vec2, c: math.Vec2, turn: f32) {
+    let e = c.sub(a).scale(turn)
+    b.next.clear()
+    let n = b.now.len()
+    for k in 0..n {
+        let p = b.now[k]
+        let q = b.now[(k + 1) % n]
+        let dp = e.x * (p.p.y - a.y) - e.y * (p.p.x - a.x)
+        let dq = e.x * (q.p.y - a.y) - e.y * (q.p.x - a.x)
+        if dp >= 0.0 { b.next.push(p) }
+        if dp > 0.0 && dq < 0.0 || dp < 0.0 && dq > 0.0 {
+            let t = dp / (dp - dq)
+            b.next.push(Pin { p: p.p.lerp(q.p, t), u: p.u + (q.u - p.u) * t, v: p.v + (q.v - p.v) * t })
+        }
+    }
+    std.mem.swap(mut b.now, mut b.next)
+}
+
+/// The part `0..share` of a mark as texture coordinates.
+priv fn Mark.uv(m: Mark, share: f32) -> [f32; 4] { [m.x / 2048.0, m.y / 2048.0, (m.x + m.w) / 2048.0, (m.y + m.h * share) / 2048.0] }
+
+/// A mark centred at `at`, pointing along `d`.
+pub fn Brush.stamp(mut b: Brush, w: world.World, mut s: Shell, at: math.Vec2, d: math.Vec2, wide: f32, long: f32, uv: [f32; 4], on: u8, tag: u32) {
+    let r = math.Vec2 { x: -d.y * wide * 0.5, y: d.x * wide * 0.5 }
+    let f = d.scale(long * 0.5)
+    b.lay(w, mut s, [at.sub(f).sub(r), at.sub(f).add(r), at.add(f).add(r), at.add(f).sub(r)], uv, on, tag)
+}
+
+priv fn paint_tag() -> u32 { tag(world.MAT_MARK, NO_ID) }
+
+/// Point `s` metres along a lane and `off` metres to its right, and the direction there.
+priv fn spot(w: world.World, lane: u32, s: f32, off: f32) -> (math.Vec2, math.Vec2) {
+    let l = world.lane_at(w, lane, s)
+    let d = math.Vec2 { x: l.dir.x, y: l.dir.z }.normalize_or_zero()
+    (math.Vec2 { x: l.pos.x - d.y * off, y: l.pos.z + d.x * off }, d)
+}
+
+/// A line beside a lane from `s0` to `s1`, whole or in dashes of `on` metres with gaps of `gap`.
+priv fn Brush.line(mut b: Brush, w: world.World, mut s: Shell, lane: u32, s0: f32, s1: f32, off: f32, m: Mark, on: f32, gap: f32) {
+    let at = s0
+    while at < s1 - 0.4 {
+        let end = std.f32.min(at + on, s1)
+        // Bends are followed in steps of two metres.
+        while at < end - 0.05 {
+            let to = std.f32.min(at + m.long, end)
+            let (p, d) = spot(w, lane, at, off)
+            let (q, e) = spot(w, lane, to, off)
+            if d.dot(e) < 0.9995 {
+                to = std.f32.min(at + 2.0, end)
+                let far = spot(w, lane, to, off)
+                q = far.0
+                e = far.1
+            }
+            let r = m.wide * 0.5
+            b.lay(w, mut s, [math.Vec2 { x: p.x + d.y * r, y: p.y - d.x * r }, math.Vec2 { x: p.x - d.y * r, y: p.y + d.x * r }, math.Vec2 { x: q.x - e.y * r, y: q.y + e.x * r }, math.Vec2 { x: q.x + e.y * r, y: q.y - e.x * r }], m.uv((to - at) / m.long), world.TRI_VEHICLE, paint_tag())
+            at = to
+        }
+        at = end + gap
+    }
+}
+
+/// Free carriageway to the right (or left, `side` -1) of a point on a lane, at most `most`.
+priv fn room(w: world.World, p: math.Vec2, d: math.Vec2, side: f32, most: f32) -> f32 {
+    let x: f32 = 0.5
+    while x < most && drivable(w, math.Vec2 { x: p.x - d.y * x * side, y: p.y + d.x * x * side }) { x += 0.25 }
+    x - 0.125
+}
+
+/// Tram rails: two strips a track. A way driven in both directions is laid once.
+pub fn lay_rails(w: world.World, mut b: Brush, mut s: Shell) {
+    let m = w.map
+    let done: Map<u64, u8> = Map.new()
+    let g = tag(world.MAT_RAIL, NO_ID)
+    for t in m.tracks {
+        for k in t.first..t.first + t.count - 1 {
+            let a = m.track_points[k.to_u64()]
+            let c = m.track_points[(k + 1).to_u64()]
+            let p = math.Vec2 { x: a.x, y: a.z }
+            let q = math.Vec2 { x: c.x, y: c.z }
+            let mid = p.lerp(q, 0.5)
+            let key = (std.f32.round((mid.x + 4096.0) * 6.0).to_u64() << 32) | std.f32.round((mid.y + 4096.0) * 6.0).to_u64()
+            if done.lookup(key) is .Some(_) { continue }
+            done.insert(key, 1)
+            let d = dir_at(m, t, k)
+            let e = dir_at(m, t, k + 1)
+            let v0 = a.w / RAIL_TILE - std.f32.floor(a.w / RAIL_TILE)
+            let v1 = v0 + (c.w - a.w) / RAIL_TILE
+            for side in [-1.0f32, 1.0] {
+                // u = 0 is the outer edge; the head's middle lies 0.078 m from it.
+                let out = (HALF_GAUGE + 0.078) * side
+                let in_ = (HALF_GAUGE + 0.078 - RAIL_WIDE) * side
+                let l = if side < 0.0 { out } else { in_ }
+                let r = if side < 0.0 { in_ } else { out }
+                let at = [math.Vec2 { x: p.x - d.y * l, y: p.y + d.x * l }, math.Vec2 { x: p.x - d.y * r, y: p.y + d.x * r }, math.Vec2 { x: q.x - e.y * r, y: q.y + e.x * r }, math.Vec2 { x: q.x - e.y * l, y: q.y + e.x * l }]
+                b.lay(w, mut s, at, if side < 0.0 { [0.0, v1, 1.0, v0] } else { [1.0, v1, 0.0, v0] }, 0, g)
+            }
+        }
+    }
+}
+
+/// Direction of a track at one of its points, between its neighbours.
+priv fn dir_at(m: world.Map, t: world.Track, k: u32) -> math.Vec2 {
+    let a = m.track_points[(if k > t.first { k - 1 } else { k }).to_u64()]
+    let b = m.track_points[(if k + 1 < t.first + t.count { k + 1 } else { k }).to_u64()]
+    math.Vec2 { x: b.x - a.x, y: b.z - a.z }.normalize_or_zero()
+}
+
+priv fn in_junction(m: world.Map, p: math.Vec2, more: f32) -> bool {
+    for j in m.junctions { if std.f32.hypot(j.pos.x - p.x, j.pos.z - p.y) < std.f32.min(j.radius, 22.0) + more { return true } }
+    false
+}
+
+/// Yellow lines along tracks that share the street, on the side away from the other track.
+pub fn line_tracks(w: world.World, mut b: Brush, mut s: Shell) {
+    let m = w.map
+    for i in 0..m.tracks.len() {
+        let t = m.tracks[i]
+        if t.flags & 1 != 0 { continue }
+        for k in t.first..t.first + t.count - 1 {
+            let a = m.track_points[k.to_u64()]
+            let c = m.track_points[(k + 1).to_u64()]
+            let p = math.Vec2 { x: a.x, y: a.z }
+            let q = math.Vec2 { x: c.x, y: c.z }
+            if in_junction(m, p, 1.0) { continue }
+            let d = dir_at(m, t, k)
+            let e = dir_at(m, t, k + 1)
+            for side in [-1.0f32, 1.0] {
+                let far = math.Vec2 { x: p.x - d.y * 3.6 * side, y: p.y + d.x * 3.6 * side }
+                if !drivable(w, far) || !drivable(w, p) || near_track(m, i, p, d, side) { continue }
+                let l = 1.6 * side - 0.06
+                let r = 1.6 * side + 0.06
+                let len = c.w - a.w
+                b.lay(w, mut s, [math.Vec2 { x: p.x - d.y * l, y: p.y + d.x * l }, math.Vec2 { x: p.x - d.y * r, y: p.y + d.x * r }, math.Vec2 { x: q.x - e.y * r, y: q.y + e.x * r }, math.Vec2 { x: q.x - e.y * l, y: q.y + e.x * l }], LINE_YELLOW.uv(std.f32.min(len / 4.0, 1.0)), world.TRI_VEHICLE, paint_tag())
+            }
+        }
+    }
+}
+
+/// Whether another track runs up to 5.5 m to that side.
+priv fn near_track(m: world.Map, me: u64, p: math.Vec2, d: math.Vec2, side: f32) -> bool {
+    for i in 0..m.tracks.len() {
+        if i == me { continue }
+        let t = m.tracks[i]
+        let o = m.track_points[t.first.to_u64()]
+        if std.f32.hypot(o.x - p.x, o.z - p.y) > t.len + 8.0 { continue }
+        for k in t.first..t.first + t.count {
+            let q = m.track_points[k.to_u64()]
+            let x = (-(q.x - p.x) * d.y + (q.z - p.y) * d.x) * side
+            if x > 0.4 && x < 5.5 && std.f32.abs((q.x - p.x) * d.x + (q.z - p.y) * d.y) < 2.2 { return true }
+        }
+    }
+    false
+}
+
+/// Turns a lane allows: 1 left, 2 through, 4 right. From its tag, or from the links that leave it.
+pub fn turns_of(m: world.Map, i: u32, tagged: u16) -> u16 {
+    if tagged & 7 != 0 { return tagged & 7 }
+    let l = m.lanes[i.to_u64()]
+    let out: u16 = 0
+    for k in l.next..l.next + l.nexts {
+        let q = m.lanes[m.nexts[k.to_u64()].to_u64()]
+        if q.flags & (world.LANE_LINK | world.LANE_CLOSED) == world.LANE_LINK { out = out | (match q.turn { 0 => 2, 1 => 1, 2 => 4, _ => 0 }) }
+    }
+    out
+}
+
+/// Which arrow shows a set of turns; the three-way arrow does not exist.
+pub fn arrow_of(turns: u16) -> Option<u64> { match turns { 2 => .Some(0), 1 => .Some(1), 4 => .Some(2), 3 => .Some(3), 6 => .Some(4), _ => .None } }
+
+/// Lines, arrows, words and stop bars of every open lane.
+pub fn mark_lanes(w: world.World, g: Graph, mut b: Brush, mut s: Shell) {
+    let m = w.map
+    let tags: Vec<world.LaneTag> = [world.LaneTag { lane: i.to_u32() } for i in 0..m.lanes.len()]
+    for t in m.tags { tags[t.lane.to_u64()] = t }
+    // Where the crossings nearest to each end lie.
+    let last: Vec<f32> = Vec.filled(m.lanes.len(), -1.0)
+    let first: Vec<f32> = Vec.filled(m.lanes.len(), -1.0)
+    for c in m.crossings {
+        let i = c.lane.to_u64()
+        if m.lanes[i].len - c.s < 16.0 { last[i] = std.f32.max(last[i], c.s) }
+        if c.s < 16.0 { first[i] = if first[i] < 0.0 { c.s } else { std.f32.min(first[i], c.s) } }
+    }
+    for i in 0..m.lanes.len() {
+        let l = m.lanes[i]
+        let id = i.to_u32()
+        if l.flags & (world.LANE_LINK | world.LANE_CLOSED) != 0 || g.chain_of[i] == world.NONE || l.len < 6.0 { continue }
+        let chain = g.chains[g.chain_of[i].to_u64()]
+        let (mid, _) = spot(w, id, l.len * 0.5, 0.0)
+        let under = world.ground(w, mid.x, mid.y, HIGH)
+        if under.flags & world.TRI_VEHICLE == 0 { continue }
+        let stone = under.mat != world.MAT_ASPHALT
+        let setts = under.mat == world.MAT_SETT
+        let white = if stone { LINE_WORN } else { LINE }
+        let zebra = if l.class <= 1 { ZEBRA_MAIN } else { ZEBRA_LOCAL }
+        let lit = tags[i].group != 0xffff
+        let joins = l.junction != world.NONE
+        // The bar lies a metre before the crossing, or where the lane ends.
+        let bar = if last[i] >= 0.0 { last[i] - zebra * 0.5 - 1.25 } else { l.len - 0.6 }
+        let from: f32 = if first[i] >= 0.0 { first[i] + zebra * 0.5 + 0.5 } else { 0.5 }
+        if bar - from < 4.0 { continue }
+        let bus = tags[i].turns & 8 != 0
+        if l.right != world.NONE {
+            let other = tags[l.right.to_u64()].turns & 8 != 0
+            let off = l.width * 0.5
+            if bus != other { b.line(w, mut s, id, from, bar, off, LINE_YELLOW, 4.0, 0.0) } else {
+                let solid = if joins && !setts { std.f32.max(bar - 18.0, from) } else { bar }
+                b.line(w, mut s, id, from, solid, off, white, 3.0, 3.0)
+                b.line(w, mut s, id, solid, bar, off, white, 4.0, 0.0)
+            }
+        } else if l.class <= 2 && !stone {
+            // Kerbside places behind a blue line, where the carriageway is wide enough for them.
+            let at = from
+            let edge = l.width * 0.5 + 0.12
+            while at < bar - 12.0 {
+                let (p, d) = spot(w, id, at + 3.1, 0.0)
+                let free = room(w, p, d, 1.0, 9.0) - l.width * 0.5
+                if free > 2.0 && free < 5.6 && at > from + 6.0 && !bus && track_near(m, p, 6.5).is_none() {
+                    b.line(w, mut s, id, at, at + 6.2, edge, LINE_BLUE, 4.0, 0.0)
+                    let deep = std.f32.min(free, 2.3)
+                    let (q, e) = spot(w, id, at, edge + deep * 0.5)
+                    b.stamp(w, mut s, q, math.Vec2 { x: -e.y, y: e.x }, 0.12, deep, LINE_BLUE.uv(deep / 4.0), world.TRI_VEHICLE, paint_tag())
+                }
+                at += 6.2
+            }
+        }
+        // The middle of a two-way street, drawn by the lanes that run with the survey line.
+        if l.left == world.NONE && chain.two_way && l.class <= 2 && !setts && l.width > 2.6 && id < first_lane(g, i) + chain.per_dir {
+            let end = l.len - (if last[i] >= 0.0 { zebra + 1.0 } else { 1.0 })
+            if chain.per_dir > 1 {
+                b.line(w, mut s, id, from, std.f32.min(bar, end), -l.width * 0.5 - 0.11, white, 4.0, 0.0)
+                b.line(w, mut s, id, from, std.f32.min(bar, end), -l.width * 0.5 + 0.11, white, 4.0, 0.0)
+            } else { b.line(w, mut s, id, from, std.f32.min(bar, end), -l.width * 0.5, white, 3.0, if l.class == 2 { 4.5 } else { 3.0 }) }
+        }
+        if !joins { continue }
+        let (stop, face) = spot(w, id, bar, 0.0)
+        if lit {
+            let full = l.width - 0.1
+            // The bar's length runs across the lane.
+            b.stamp(w, mut s, stop, math.Vec2 { x: -face.y, y: face.x }, STOP_BAR.wide, full, STOP_BAR.uv(full / 4.0), world.TRI_VEHICLE, paint_tag())
+        } else if gives_way(m, g, i) {
+            let n = (l.width / 0.62).to_u32()
+            for k in 0..n {
+                let (p, d) = spot(w, id, bar, (k.to_f32() + 0.5) * l.width / n.to_f32() - l.width * 0.5)
+                b.stamp(w, mut s, p, d, TOOTH.wide, TOOTH.long, TOOTH.uv(1.0), world.TRI_VEHICLE, paint_tag())
+            }
+        }
+        let many = l.left != world.NONE || l.right != world.NONE
+        if (many || tags[i].turns & 7 != 0) && !setts { if arrow_of(turns_of(m, id, tags[i].turns)) is .Some(k) {
+            for back in [7.0f32, 32.0] {
+                if bar - back - 3.0 < from + 3.0 { continue }
+                let (p, d) = spot(w, id, bar - back, 0.0)
+                b.stamp(w, mut s, p, d, 1.3, 5.0, ARROWS[k].uv(1.0), world.TRI_VEHICLE, paint_tag())
+            }
+        } }
+        if bus {
+            let at = from + 9.0
+            while at < bar - 44.0 || at == from + 9.0 && at < bar - 14.0 {
+                for q in [(WORD_TAXI, 0.0f32), (WORD_BUS, 4.2)] {
+                    let (p, d) = spot(w, id, at + q.1, 0.0)
+                    // Nobody paints words across rails.
+                    if track_near(m, p, 2.2).is_some() { continue }
+                    b.stamp(w, mut s, p, d, q.0.wide, q.0.long, q.0.uv(1.0), world.TRI_VEHICLE, paint_tag())
+                }
+                at += 60.0
+            }
+        }
+    }
+}
+
+/// The first lane of the chain that lane `i` belongs to.
+priv fn first_lane(g: Graph, i: u64) -> u32 {
+    let k = i
+    while k > 0 && g.chain_of[k - 1] == g.chain_of[i] { k -= 1 }
+    k.to_u32()
+}
+
+/// Whether a smaller street meets a larger one where lane `i` ends.
+priv fn gives_way(m: world.Map, g: Graph, i: u64) -> bool {
+    let l = m.lanes[i]
+    let c = g.chains[g.chain_of[i].to_u64()]
+    for end in [c.from, c.to] {
+        if g.junction_of[end.to_u64()] != l.junction { continue }
+        for a in g.arms[end.to_u64()] {
+            if a.closed || a.chain == g.chain_of[i] { continue }
+            let o = m.lanes[(if a.in_n > 0 { a.ins } else { a.outs }).to_u64()]
+            if o.class < l.class || o.flags & world.LANE_ROUNDABOUT != 0 && l.flags & world.LANE_ROUNDABOUT == 0 { return true }
+        }
+    }
+    false
+}
+
+/// Zebra crossings from kerb to kerb, one for all lanes of a street.
+pub fn mark_crossings(w: world.World, g: Graph, mut b: Brush, mut s: Shell) -> u32 {
+    let m = w.map
+    let seen: Vec<math.Vec2> = []
+    let count: u32 = 0
+    for c in m.crossings {
+        let l = m.lanes[c.lane.to_u64()]
+        let (p, d) = spot(w, c.lane, c.s, 0.0)
+        let twice = false
+        for q in seen { if q.distance_sq(p) < 1.0 { twice = true } }
+        if twice || !drivable(w, p) { continue }
+        let left = room(w, p, d, -1.0, 13.0)
+        let right = room(w, p, d, 1.0, 13.0)
+        // Squares without kerbs: only the lanes of this street.
+        if left > 12.5 { left = l.width * 0.5 + 3.5 }
+        if right > 12.5 { right = l.width * 0.5 + 3.5 }
+        let from = -left + 0.35
+        let n = ((left + right - 0.7 + 0.5) / 1.0).to_u32()
+        let long = if l.class <= 1 { ZEBRA_MAIN } else { ZEBRA_LOCAL }
+        let slack = (left + right - 0.7 - (n.to_f32() - 0.5)) * 0.5
+        for k in 0..n {
+            let off = from + slack + 0.25 + k.to_f32()
+            let at = math.Vec2 { x: p.x - d.y * off, y: p.y + d.x * off }
+            seen.push(at)
+            b.stamp(w, mut s, at, d, 0.5, long, BAR[(mix(c.lane, k) % 3).to_u64()].uv(long / 4.0), world.TRI_VEHICLE, paint_tag())
+        }
+        // Lanes of this street that the bars already cover.
+        for i in 0..m.lanes.len() { if g.chain_of[i] == g.chain_of[c.lane.to_u64()] {
+            let h = lane_project(m, i.to_u32(), p)
+            if h.1 < left + right { seen.push(spot(w, i.to_u32(), h.0, 0.0).0) }
+        } }
+        count += 1
+    }
+    count
+}
+
+/// Covers in the middle of the lanes, gratings along the kerb and patches where the asphalt was opened.
+pub fn lay_covers(w: world.World, mut b: Brush, mut s: Shell) {
+    let m = w.map
+    for i in 0..m.lanes.len() {
+        let l = m.lanes[i]
+        if l.flags & world.LANE_LINK != 0 || l.len < 14.0 { continue }
+        let h = mix(i.to_u32(), 911)
+        let at = 5.0 + (h % 20).to_f32()
+        while at < l.len - 4.0 {
+            let r = mix(h, at.to_u32())
+            let (p, _) = spot(w, i.to_u32(), at, (r % 180).to_f32() / 100.0 - 0.9)
+            let a = (r >> 9 & 63).to_f32() * 0.1
+            b.stamp(w, mut s, p, math.Vec2 { x: std.f32.cos(a), y: std.f32.sin(a) }, 0.74, 0.74, [0.0, 0.0, 1.0, 1.0], world.TRI_VEHICLE, tag(world.MAT_MANHOLE, NO_ID))
+            at += 34.0 + (r >> 4 & 31).to_f32()
+        }
+        let (mid, _) = spot(w, i.to_u32(), l.len * 0.5, 0.0)
+        let under = world.ground(w, mid.x, mid.y, HIGH).mat
+        if under == world.MAT_ASPHALT {
+            at = 9.0 + (h >> 7 & 31).to_f32()
+            while at < l.len - 12.0 {
+                let r = mix(h ^ 77, at.to_u32())
+                let long = 1.6 + (r % 70).to_f32() * 0.1
+                let wide = 0.7 + (r >> 8 & 15).to_f32() * 0.09
+                let (p, d) = spot(w, i.to_u32(), at, (r >> 13 & 31).to_f32() * 0.06 - 0.9)
+                if r >> 20 & 3 != 0 { b.stamp(w, mut s, p, d, wide, long, [p.x, p.y, p.x + wide, p.y + long], world.TRI_VEHICLE, tag(world.MAT_PATCH, NO_ID)) }
+                at += 26.0 + (r >> 4 & 63).to_f32()
+            }
+        }
+        if l.right != world.NONE || l.flags & world.LANE_CLOSED != 0 { continue }
+        at = 8.0 + (h >> 3 & 15).to_f32()
+        while at < l.len - 3.0 {
+            let (p, d) = spot(w, i.to_u32(), at, 0.0)
+            let free = room(w, p, d, 1.0, 9.0)
+            let kerb = math.Vec2 { x: p.x - d.y * (free + 0.3), y: p.y + d.x * (free + 0.3) }
+            if free < 8.7 && road_y(w, kerb) - road_y(w, p) > 0.03 {
+                let q = math.Vec2 { x: p.x - d.y * (free - 0.4), y: p.y + d.x * (free - 0.4) }
+                b.stamp(w, mut s, q, d, 0.46, 0.46, [0.185, 0.29, 0.665, 0.765], world.TRI_VEHICLE, tag(world.MAT_DRAIN, NO_ID))
+            }
+            at += 27.0
+        }
+    }
+}
+
+/// All of it, in the order it is laid. Returns a line for the log.
+pub fn paint_streets(w: world.World, g: Graph, mut s: Shell) -> str {
+    let b = Brush {}
+    lay_rails(w, mut b, mut s)
+    let rails = b.laid
+    line_tracks(w, mut b, mut s)
+    mark_lanes(w, g, mut b, mut s)
+    let zebras = mark_crossings(w, g, mut b, mut s)
+    let paint = b.laid - rails
+    lay_covers(w, mut b, mut s)
+    "paint: rails $rails, marks $paint with $zebras crossings, covers ${b.laid - rails - paint} triangles"
+}

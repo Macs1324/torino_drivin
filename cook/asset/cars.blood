@@ -1,0 +1,426 @@
+/// Turns the downloaded vehicles into game meshes: metres, nose to -z, wheels on y = 0, origin on the ground midway
+/// between the axles. Rules live in `cars.tsv` and `carmats.tsv`; the output is described in `docs/formats-actors.md`.
+namespace cook.asset
+
+/// Lamp bits in `GpuMaterial.model`: which `GpuInstance.flags` bit lights the material.
+pub const LAMP_SHIFT: u32 = 16
+pub const LAMP_HEAD: u32 = 1
+pub const LAMP_TAIL: u32 = 2
+pub const LAMP_TURN: u32 = 3
+pub const LAMP_CABIN: u32 = 4
+
+/// Measured from the finished meshes. All lengths in metres.
+pub struct CarDims {
+    pub wheelbase: f32 = 0.0
+    pub track: [f32; 2] = [0.0; 2]
+    /// Rolling radius, front and rear.
+    pub radius: [f32; 2] = [0.0; 2]
+    pub tyre_width: [f32; 2] = [0.0; 2]
+    pub length: f32 = 0.0
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    /// Lowest point of the body between the wheels.
+    pub clearance: f32 = 0.0
+    /// Nose and tail, z.
+    pub nose: f32 = 0.0
+    pub tail: f32 = 0.0
+    /// Middle of the right headlamp and right tail lamp; mirror x for the left ones.
+    pub head: math.Vec3 = math.Vec3 {}
+    pub rear: math.Vec3 = math.Vec3 {}
+    /// Middle of each plate, just off the body; zero where there is none.
+    pub plate: [math.Vec3; 2] = [math.Vec3 {}, math.Vec3 {}]
+}
+
+pub struct Car {
+    pub name: str
+    pub physics: str
+    pub dims: CarDims
+    /// body, glass, interior, wheel front, wheel rear; `NO_MESH` where a car has none.
+    pub mesh: [u32; 5]
+    pub source_triangles: u64
+}
+
+pub const NO_MESH: u32 = 0xffff_ffff
+
+struct Rule { key: str, material: str, class: str, colour: str, rough: str }
+
+/// `*` at the end matches any rest; one in the middle any middle; `*x*` finds x.
+pub fn matches(pattern: str, name: str) -> bool {
+    let p: Vec<str> = [x.clone() for x in pattern.split("*")]
+    if p.len() == 1 { return pattern == name }
+    if p.len() == 3 { return p[0] == "" && p[2] == "" && name.contains(p[1]) }
+    p.len() == 2 && name.len() >= p[0].len() + p[1].len() && name.starts_with(p[0]) && name.ends_with(p[1])
+}
+
+priv fn is_inside(node: str, material: str) -> bool {
+    for w in ["Interior", "interior", "INTERIOR", "Seat", "seat", "Steering", "Doorcard", "Dash", "Floormat"] { if node.contains(w) || material.contains(w) { return true } }
+    false
+}
+
+/// Materials by name, so a look used by five cars is stored once.
+pub fn material_index(mut g: cook.mesh.Geo, name: str, m: gpuabi.GpuMaterial) -> u16 {
+    for i in 0..g.material_names.len() { if g.material_names[i] == name { return i.to_u16() } }
+    g.material_names.push(name.clone())
+    g.materials.push(m)
+    (g.materials.len() - 1).to_u16()
+}
+
+pub fn plain(rgb: [f32; 3], rough: f32, metal: f32, model: u32) -> gpuabi.GpuMaterial {
+    gpuabi.GpuMaterial { tint: [rgb[0], rgb[1], rgb[2], rough], uv_scale: 1.0, model, params: [metal, 0.0, 0.0, 0.0] }
+}
+
+priv fn glow(rgb: [f32; 3], rough: f32, lamp: u32) -> gpuabi.GpuMaterial {
+    let p: [f32; 4] = if lamp == LAMP_HEAD { [1.0, 0.96, 0.9, 8000.0] } else if lamp == LAMP_TAIL { [1.0, 0.05, 0.03, 450.0] } else if lamp == LAMP_TURN { [1.0, 0.5, 0.05, 2500.0] } else { [1.0, 0.86, 0.68, 120.0] }
+    gpuabi.GpuMaterial { tint: [rgb[0], rgb[1], rgb[2], rough], uv_scale: 1.0, model: cook.mesh.MODEL_GLOW | lamp << LAMP_SHIFT, params: p }
+}
+
+/// The game material for one glTF material at one place on the car.
+priv fn car_material(mut g: cook.mesh.Geo, tex: TexIndex, key: str, src: GMaterial, set: str, r: Rule, lamp: u32) -> u16 fails { Broken } {
+    let p: GPbr = src.pbr_metallic_roughness ?? GPbr {}
+    let f: [f32; 3] = [p.base_color_factor[0].to_f32(), p.base_color_factor[1].to_f32(), p.base_color_factor[2].to_f32()]
+    let c = r.class
+    if c == "paint" { return material_index(mut g, "car_paint", plain([1.0, 1.0, 1.0], 0.28, 0.0, cook.mesh.MODEL_CAR_PAINT | cook.mesh.MODEL_TINT)) }
+    if c == "glass" { return material_index(mut g, "car_glass", plain([0.62, 0.68, 0.66], 0.03, 0.0, MODEL_GLASS)) }
+    if c == "darkglass" { return material_index(mut g, "car_glass_dark", plain([0.012, 0.014, 0.016], 0.04, 0.0, 0)) }
+    if c == "chrome" { return material_index(mut g, "chrome", plain([0.58, 0.58, 0.58], 0.12, 1.0, 0)) }
+    if c == "rubber" { return material_index(mut g, "rubber", plain([0.011, 0.011, 0.012], 0.85, 0.0, 0)) }
+    let colour = if r.colour == "-" { f } else { hex_colour(r.colour)? }
+    let rough = if r.rough == "-" { p.roughness_factor.to_f32().max(0.05) } else { number(r.rough)? }
+    if c == "alloy" && set == "" { return material_index(mut g, "alloy_${r.colour}", plain(colour, rough, 1.0, 0)) }
+    if c == "paint2" { return material_index(mut g, "car_paint_${r.colour}", plain(colour, rough, 0.0, cook.mesh.MODEL_CAR_PAINT)) }
+    if c == "glow_head" { return material_index(mut g, "lamp_head", glow(colour, rough, LAMP_HEAD)) }
+    if c == "glow_tail" { return material_index(mut g, "lamp_tail", glow(colour, rough, LAMP_TAIL)) }
+    if c == "glow_turn" { return material_index(mut g, "lamp_turn", glow(colour, rough, LAMP_TURN)) }
+    if c == "glow_cabin" { return material_index(mut g, "lamp_cabin", glow(colour, rough, LAMP_CABIN)) }
+    if c == "plain" && r.colour != "-" { return material_index(mut g, "plain_${r.colour}_${r.rough}", plain(colour, rough, 0.0, 0)) }
+    // Textured, or a plain colour of its own.
+    let found: Option<u32> = if set == "" { .None } else { tex.set(set) }
+    let .Some(k) = found else { return material_index(mut g, "${key}_${src.name}", plain(colour, rough, p.metallic_factor.to_f32(), 0)) }
+    let s = tex.sets[k.to_u64()]
+    let t = g.texture(set)
+    let mean: [f32; 3] = if s.albedo == 0 { [1.0, 1.0, 1.0] } else { tex.images[s.albedo.to_u64() - 1].mean }
+    let m = plain([mean[0] * colour[0], mean[1] * colour[1], mean[2] * colour[2]], if s.arm == 0 { rough } else { 1.0 }, if s.arm == 0 { p.metallic_factor.to_f32() } else { 1.0 }, 0)
+    m.albedo = if s.albedo == 0 { 0 } else { t }
+    m.normal = if s.normal == 0 { 0 } else { t }
+    m.arm = if s.arm == 0 { 0 } else { t }
+    if src.alpha_mode != "OPAQUE" && c != "lens" { m.model = cook.mesh.MODEL_ALPHA_TEST }
+    let name = set.clone()
+    if c == "livery" || c == "textured_paint" {
+        m.model = cook.mesh.MODEL_CAR_PAINT
+        m.tint[3] = if s.arm == 0 { 0.28 } else { 1.0 }
+        if c == "textured_paint" { m.params[0] = 0.0 }
+    }
+    if c == "lens" {
+        // The lens keeps its picture by day and lights up through it.
+        let l = glow([m.tint[0], m.tint[1], m.tint[2]], 0.12, lamp)
+        l.albedo = m.albedo; l.normal = m.normal
+        m = l
+        name = "${set}_lamp${lamp}"
+    }
+    material_index(mut g, name, m)
+}
+
+/// Copies the triangles of `src` listed in `keep` into a part with material `m`, dropping unused vertices.
+pub fn take(src: cook.mesh.RawMesh, keep: [u64], m: u16) -> cook.mesh.RawMesh {
+    let out = cook.mesh.RawMesh { material: m }
+    let map: Vec<u32> = Vec.filled(src.positions.len(), 0xffff_ffff)
+    for t in keep {
+        for k in 0..3u64 {
+            let i = src.indices[t * 3 + k].to_u64()
+            if map[i] == 0xffff_ffff {
+                map[i] = out.positions.len().to_u32()
+                out.positions.push(src.positions[i])
+                out.normals.push(src.normals[i])
+                out.tangents.push(src.tangents[i])
+                out.uvs.push(src.uvs[i])
+            }
+            out.indices.push(map[i])
+        }
+    }
+    out
+}
+
+/// Adds `p` to the part of the same material, so a mesh has one part a material.
+pub fn merge(mut parts: Vec<cook.mesh.RawMesh>, p: cook.mesh.RawMesh) {
+    if p.indices.is_empty() { return }
+    for i in 0..parts.len() {
+        if parts[i].material != p.material { continue }
+        let base = parts[i].positions.len().to_u32()
+        for k in 0..p.positions.len() { parts[i].positions.push(p.positions[k]); parts[i].normals.push(p.normals[k]); parts[i].tangents.push(p.tangents[k]); parts[i].uvs.push(p.uvs[k]) }
+        for x in p.indices { parts[i].indices.push(x + base) }
+        return
+    }
+    parts.push(p.clone())
+}
+
+/// Moves and scales finished parts.
+pub fn shift(mut parts: Vec<cook.mesh.RawMesh>, by: math.Vec3, scale: f32) {
+    for p in 0..parts.len() { for i in 0..parts[p].positions.len() { parts[p].positions[i] = parts[p].positions[i].add(by).scale(scale) } }
+}
+
+priv fn parts_bounds(parts: [cook.mesh.RawMesh]) -> math.Aabb {
+    let b = math.Aabb.EMPTY
+    for p in parts { for v in p.positions { b = b.expand(v) } }
+    b
+}
+
+priv fn centroid(m: cook.mesh.RawMesh, t: u64) -> math.Vec3 {
+    m.positions[m.indices[t * 3].to_u64()].add(m.positions[m.indices[t * 3 + 1].to_u64()]).add(m.positions[m.indices[t * 3 + 2].to_u64()]).scale(1.0 / 3.0)
+}
+
+/// The nose of the source model to -z.
+priv fn facing(front: str) -> math.Transform fails { Broken } {
+    let a: f32 = if front == "-z" { 0.0 } else if front == "+z" { std.f32.PI } else if front == "-x" { 0.0 - std.f32.PI / 2.0 } else if front == "+x" { std.f32.PI / 2.0 } else { fail Broken { why: "front ${front}" } }
+    math.Transform.from_rotation_y(a)
+}
+
+/// The path that starts with `prefix` among the downloaded models.
+priv fn source_path(prefix: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let at: Vec<str> = [p.clone() for p in prefix.split("/")]
+    let leaf = at[at.len() - 1].clone()
+    let dir = "data/raw/assets/${prefix}".replace("/${leaf}", "")
+    for e in std.sys.Fs.list(dir)? { if e.name.starts_with(leaf) { return "${dir}/${e.name}" } }
+    fail Broken { why: "no file ${prefix}" }
+}
+
+pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str>], sets: [Vec<str>], fixes: [Vec<str>]) -> Car needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let name = row[0].clone()
+    let key = row[2].clone()
+    let glb = Glb.open(source_path(row[1])?)?
+    let pieces = glb.pieces(facing(row[3])?)?
+    let wheel_words: Vec<str> = [w.clone() for w in row[5].split(",")]
+    // One rule a material; a rule for this car beats a general one.
+    let rule: Vec<Rule> = []
+    let set_of: Vec<str> = []
+    for m in glb.root.materials {
+        let best = Rule { key: "", material: "", class: "keep", colour: "-", rough: "-" }
+        for r in rules { if (r[0] == key || r[0] == "*" && best.key != key) && matches(r[1], m.name) { best = Rule { key: r[0].clone(), material: r[1].clone(), class: r[2].clone(), colour: r[3].clone(), rough: r[4].clone() } } }
+        rule.push(best)
+        let s = ""
+        for r in sets { if r[0] == key && r[1] == m.name { s = r[2].clone() } }
+        set_of.push(s)
+    }
+    // Wheels first: they give the axles, and the axles give the scale.
+    let wheel_box = math.Aabb.EMPTY
+    let is_wheel: Vec<bool> = []
+    let dropped: Vec<bool> = []
+    // Where the source car carried its plates.
+    let mount: [math.Aabb; 2] = [math.Aabb.EMPTY; 2]
+    for p in pieces {
+        if p.material >= rule.len() { fail Broken { why: "${name}: a part without material" } }
+        let mat = glb.root.materials[p.material].name
+        let w = false
+        for x in wheel_words { if x.starts_with("m:") { w = w || matches(x.replace("m:", ""), mat) } else { w = w || matches(x, p.node) } }
+        is_wheel.push(w)
+        dropped.push(rule[p.material].class == "drop")
+        if w { for v in p.mesh.positions { wheel_box = wheel_box.expand(v) } }
+    }
+    let all = math.Aabb.EMPTY
+    for i in 0..pieces.len() { if !dropped[i] { for v in pieces[i].mesh.positions { all = all.expand(v) } } }
+    let rolling = !wheel_box.is_empty()
+    let mid = if rolling { wheel_box.min.add(wheel_box.max).scale(0.5) } else { all.min.add(all.max).scale(0.5) }
+    let corner: [math.Aabb; 4] = [math.Aabb.EMPTY; 4]
+    if rolling {
+        for i in 0..pieces.len() {
+            if !is_wheel[i] { continue }
+            for v in pieces[i].mesh.positions { let c = corner_of(v, mid); corner[c] = corner[c].expand(v) }
+        }
+        for c in corner { if c.is_empty() { fail Broken { why: "${name}: found fewer than four wheels" } } }
+    }
+    let centre: [math.Vec3; 4] = [math.Vec3.ZERO; 4]
+    for c in 0..4u64 { centre[c] = corner[c].min.add(corner[c].max).scale(0.5) }
+    let base_src = (centre[2].z + centre[3].z - centre[0].z - centre[1].z) * 0.5
+    let said: Vec<str> = [x.clone() for x in row[4].split(":")]
+    if said.len() != 2 { fail Broken { why: "${name}: rule ${row[4]}" } }
+    let want = number(said[1])?
+    let scale = if said[0] == "wheelbase" { want / base_src } else { want / (all.max.z - all.min.z) }
+    let floor = if rolling { std.num.min(corner[2].min.y, corner[3].min.y) } else { all.min.y }
+    // Bodies are symmetric; their middle is a better centre line than a bumper sticker.
+    let origin = math.Vec3.new(0.0 - (if rolling { (centre[0].x + centre[1].x + centre[2].x + centre[3].x) * 0.25 } else { mid.x }), 0.0 - floor, 0.0 - (if rolling { (centre[0].z + centre[1].z + centre[2].z + centre[3].z) * 0.25 } else { mid.z }))
+    for p in pieces {
+        if !p.node.contains("umberplate") && !glb.root.materials[p.material].name.contains("umberPlate") { continue }
+        for v in p.mesh.positions {
+            let e: u64 = if v.z < mid.z { 0 } else { 1 }
+            mount[e] = mount[e].expand(v.add(origin).scale(scale))
+        }
+    }
+    let out: [Vec<cook.mesh.RawMesh>; 7] = [[], [], [], [], [], [], []]
+    let lamp_sum: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let lamp_n: [f32; 2] = [0.0; 2]
+    let source_triangles: u64 = 0
+    for i in 0..pieces.len() {
+        if dropped[i] { continue }
+        let p = pieces[i]
+        let m = glb.root.materials[p.material]
+        let r = rule[p.material]
+        let n = p.mesh.indices.len() / 3
+        source_triangles += n
+        // Bins: body, glass, interior, four wheels; lamps are body triangles with a front and a rear material.
+        let bins: [Vec<u64>; 8] = [[], [], [], [], [], [], [], []]
+        let painted: Vec<u64> = []
+        let tyre: [Vec<u64>; 4] = [[], [], [], []]
+        let fix = mended(fixes, name, m.name, p.mesh, origin, scale)?
+        for t in 0..n {
+            let c = centroid(p.mesh, t)
+            if !fix.is_empty() && fix[t] == 1 { continue }
+            if !fix.is_empty() && fix[t] == 2 { painted.push(t); continue }
+            if is_wheel[i] {
+                let k = corner_of(c, mid)
+                // Rims that lost their texture include the tyre; the edge of the rim is where the radius says.
+                let r1 = math.Vec2.new(c.y - centre[k].y, c.z - centre[k].z).length() / (corner[k].max.y - corner[k].min.y) * 2.0
+                if r.class == "alloy" && set_of[p.material] == "" && r1 > 0.7 { tyre[k].push(t) } else { bins[3 + k].push(t) }
+                continue
+            }
+            if row[6] == "y" && rolling && r.class != "glass" {
+                let k = corner_of(c, mid)
+                let rad = (corner[k].max.y - corner[k].min.y) * 0.5
+                let d = math.Vec2.new(c.y - centre[k].y, c.z - centre[k].z).length()
+                if d < rad * 0.74 && c.x > corner[k].min.x - rad * 0.1 && c.x < corner[k].max.x + rad * 0.1 && m.name != "Caliper" && m.name != "Paint" { bins[3 + k].push(t); continue }
+            }
+            if r.class == "glass" { bins[1].push(t) } else if is_inside(p.node, m.name) { bins[2].push(t) } else if r.class == "lens" && c.z > mid.z { bins[7].push(t) } else { bins[0].push(t) }
+        }
+        for k in 0..4u64 { if !tyre[k].is_empty() { merge(mut out[3 + k], take(p.mesh, tyre[k], car_material(mut g, tex, key, m, "", Rule { key: "", material: "", class: "rubber", colour: "-", rough: "-" }, 0)?)) } }
+        if !painted.is_empty() { merge(mut out[0], take(p.mesh, painted, car_material(mut g, tex, key, m, "", Rule { key: "", material: "", class: "paint", colour: "-", rough: "-" }, 0)?)) }
+        let turn = p.node.contains("urnsignal")
+        for b in 0..8u64 {
+            if bins[b].is_empty() { continue }
+            let lamp = if turn { LAMP_TURN } else if b == 7 { LAMP_TAIL } else { LAMP_HEAD }
+            let mi = car_material(mut g, tex, key, m, set_of[p.material], r, lamp)?
+            let part = take(p.mesh, bins[b], mi)
+            let is_lamp = g.materials[mi.to_u64()].model >> LAMP_SHIFT
+            if is_lamp == LAMP_HEAD || is_lamp == LAMP_TAIL {
+                for t in 0..part.indices.len() / 3 {
+                    let c = centroid(part, t)
+                    // Glow strips that run round a car count only at their own end.
+                    let e: u64 = if is_lamp == LAMP_HEAD { 0 } else { 1 }
+                    if (c.z < mid.z) != (e == 0) || (c.x - mid.x).abs() < (all.max.x - all.min.x) * 0.22 { continue }
+                    lamp_sum[e] = lamp_sum[e].add(math.Vec3.new((c.x + origin.x).abs(), c.y, c.z))
+                    lamp_n[e] += 1.0
+                }
+            }
+            merge(mut out[if b == 7 { 0 } else { b }], part)
+        }
+    }
+    for b in 0..3u64 { shift(mut out[b], origin, scale) }
+    let d = CarDims {}
+    let glass = parts_bounds(out[1])
+    let body = parts_bounds(out[0])
+    if !glass.is_empty() { body = body.expand(glass.min).expand(glass.max) }
+    d.length = body.max.z - body.min.z
+    d.width = body.max.x - body.min.x
+    d.height = body.max.y
+    d.nose = body.min.z
+    d.tail = body.max.z
+    d.head = lamp_place(lamp_sum[0], lamp_n[0], origin, scale, d, true)
+    d.rear = lamp_place(lamp_sum[1], lamp_n[1], origin, scale, d, false)
+    let mesh: [u32; 5] = [NO_MESH; 5]
+    if rolling {
+        for a in 0..2u64 {
+            let (l, q) = (a * 2, a * 2 + 1)
+            d.radius[a] = ((corner[l].max.y - corner[l].min.y) + (corner[q].max.y - corner[q].min.y)) * 0.25 * scale
+            d.track[a] = (centre[q].x - centre[l].x) * scale
+            d.tyre_width[a] = std.num.min(corner[l].max.x - corner[l].min.x, corner[q].max.x - corner[q].min.x) * scale
+        }
+        d.wheelbase = base_src * scale
+        d.clearance = clearance(out[0], d)
+        // Several sources were saved with the front wheels turned; those cars use the rear wheel at both ends.
+        let turned = d.tyre_width[0] > d.tyre_width[1] * 1.12
+        for a in 0..2u64 {
+            let from: u64 = if turned { 1 } else { a }
+            let w = out[3 + from * 2].clone()
+            let fit = d.radius[a] / d.radius[from]
+            shift(mut w, centre[from * 2].neg(), scale * fit)
+            if turned { d.tyre_width[0] = d.tyre_width[1] * d.radius[0] / d.radius[1] }
+            mesh[3 + a] = g.add("${name}_wheel_${if a == 0 { "front" } else { "rear" }}", cook.mesh.pack(w, cook.mesh.PackOptions { max_error: [0.003, 0.012, 0.05] }), 0)
+        }
+    }
+    let heights: Vec<str> = [x.clone() for x in row[8].split(",")]
+    for e in 0..2u64 {
+        if heights[e] == "none" { continue }
+        let own = !mount[e].is_empty()
+        d.plate[e] = plate_at(out[0], if own { (mount[e].min.y + mount[e].max.y) * 0.5 } else { number(heights[e])? }, e == 0)
+    }
+    for b in 0..3u64 { if !out[b].is_empty() { mesh[b] = g.add("${name}_${["body", "glass", "interior"][b]}", cook.mesh.pack(out[b], cook.mesh.PackOptions {}), 0) } }
+    Car { name, physics: row[7].clone(), dims: d, mesh, source_triangles }
+}
+
+/// 0 front left, 1 front right, 2 rear left, 3 rear right.
+priv fn corner_of(v: math.Vec3, mid: math.Vec3) -> u64 { (if v.z < mid.z { 0 } else { 2 }) + (if v.x < mid.x { 0 } else { 1 }) }
+
+priv fn lamp_place(sum: math.Vec3, n: f32, origin: math.Vec3, scale: f32, d: CarDims, head: bool) -> math.Vec3 {
+    if n == 0.0 { return math.Vec3.new(d.width * 0.38, 0.62, if head { d.nose } else { d.tail }) }
+    let c = sum.scale(1.0 / n)
+    math.Vec3.new(c.x * scale, (c.y + origin.y) * scale, (c.z + origin.z) * scale)
+}
+
+/// The lowest body point in the middle three quarters of the car, away from the wheels.
+priv fn clearance(parts: [cook.mesh.RawMesh], d: CarDims) -> f32 {
+    let low: f32 = 10.0
+    for p in parts { for v in p.positions { if v.z.abs() < d.wheelbase * 0.5 - d.radius[1] && v.y < low { low = v.y } } }
+    low
+}
+
+/// The outermost body surface behind a plate at height `y`.
+priv fn plate_at(parts: [cook.mesh.RawMesh], y: f32, front: bool) -> math.Vec3 {
+    let s: f32 = if front { -1.0 } else { 1.0 }
+    let best: f32 = 0.0
+    for p in parts {
+        for t in 0..p.indices.len() / 3 {
+            let (a, b, c) = (p.positions[p.indices[t * 3].to_u64()], p.positions[p.indices[t * 3 + 1].to_u64()], p.positions[p.indices[t * 3 + 2].to_u64()])
+            if a.max(b).max(c).x < -0.2 || a.min(b).min(c).x > 0.2 || a.max(b).max(c).y < y - 0.05 || a.min(b).min(c).y > y + 0.05 { continue }
+            let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+            if area.abs() < 1.0e-9 { continue }
+            for k in 0..15u64 {
+                let (px, py) = ((k % 5).to_f32() * 0.1 - 0.2, y + ((k / 5).to_f32() - 1.0) * 0.048)
+                let u = ((px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y)) / area
+                let v = ((b.x - a.x) * (py - a.y) - (px - a.x) * (b.y - a.y)) / area
+                if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+                best = best.max((a.z + (b.z - a.z) * u + (c.z - a.z) * v) * s)
+            }
+        }
+    }
+    math.Vec3.new(0.0, y, (best + 0.006) * s)
+}
+
+/// Applies `carfix.tsv`: finds loose pieces of a mesh by size and place. One entry a triangle, 1 drop and 2 paint;
+/// empty when no row concerns this part.
+priv fn mended(fixes: [Vec<str>], name: str, material: str, m: cook.mesh.RawMesh, origin: math.Vec3, scale: f32) -> Vec<u8> fails { Broken } {
+    let mine: Vec<Vec<str>> = [f.clone() for f in fixes if f[0] == name && f[1] == material]
+    if mine.is_empty() { return [] }
+    let group = pieces_of(m)
+    let boxes: Vec<math.Aabb> = Vec.filled(m.positions.len(), math.Aabb.EMPTY)
+    for i in 0..m.positions.len() { let g = group[i].to_u64(); boxes[g] = boxes[g].expand(m.positions[i].add(origin).scale(scale)) }
+    let out: Vec<u8> = Vec.filled(m.indices.len() / 3, 0)
+    for f in mine {
+        for t in 0..out.len() {
+            let b = boxes[group[m.indices[t * 3].to_u64()].to_u64()]
+            let (c, s) = (b.min.add(b.max).scale(0.5), b.max.sub(b.min))
+            if s.x.max(s.y).max(s.z) <= number(f[2])? && c.x.abs() <= number(f[3])? && c.y >= number(f[4])? && c.y <= number(f[5])? && c.z >= number(f[6])? && c.z <= number(f[7])? { out[t] = if f[8] == "drop" { 1 } else { 2 } }
+        }
+    }
+    out
+}
+
+/// The connected piece each vertex belongs to; vertices at one place count as joined.
+pub fn pieces_of(m: cook.mesh.RawMesh) -> Vec<u32> {
+    let up: Vec<u32> = [i.to_u32() for i in 0..m.positions.len()]
+    let at: Map<(u32, u32, u32), u32> = Map.new()
+    for i in 0..m.positions.len() {
+        let p = m.positions[i]
+        let k = (p.x.to_bits(), p.y.to_bits(), p.z.to_bits())
+        let o = at.get(k) ?? i.to_u32()
+        if o == i.to_u32() { at.insert(k, o) } else { up[i] = o }
+    }
+    for t in 0..m.indices.len() / 3 {
+        let a = root(mut up, m.indices[t * 3])
+        for k in 1..3u64 { let b = root(mut up, m.indices[t * 3 + k]); if b != a { up[b.to_u64()] = a } }
+    }
+    for i in 0..up.len() { up[i] = root(mut up, i.to_u32()) }
+    up
+}
+
+priv fn root(mut up: Vec<u32>, i: u32) -> u32 {
+    let x = i
+    while up[x.to_u64()] != x { up[x.to_u64()] = up[up[x.to_u64()].to_u64()]; x = up[x.to_u64()] }
+    x
+}

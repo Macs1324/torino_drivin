@@ -1,0 +1,220 @@
+/// From the last two ticks to the picture between them: poses, fades, dents, tyre marks, particles, people and trams.
+namespace game
+
+/// Beyond this, parked cars are gone; they fade over the last 40 m.
+const PARKED_FAR: f32 = 250.0
+
+@derive(Copy)
+struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0 }
+
+/// What the picture needs beside the simulation: meshes and memories of the last picture.
+pub struct Scenery {
+    pub cast: Cast = Cast {}
+    pub dents: actors.Dents
+    pub trails: actors.Trails
+    priv crowd: actors.Crowd
+    priv persons: Vec<actors.Person> = []
+    priv person_mesh: Vec<u32> = []
+    /// Women's clips: idle, walk, dodge; then men's.
+    priv moves: [[u32; 3]; 2] = [[0; 3]; 2]
+    priv clips: actors.Clips = actors.Clips {}
+    priv gaits: Vec<Gait>
+    priv tram_ends: [u32; 3] = [0xffff_ffff; 3]
+    /// Vehicles and trams as they were drawn last.
+    priv drawn: Vec<contract.VehicleView>
+    priv drawing: Vec<contract.VehicleView>
+    priv rails: Vec<contract.ActorView>
+    priv railing: Vec<contract.ActorView>
+    /// The next picture has no past.
+    pub fresh: bool = true
+}
+
+pub fn Scenery.new() -> Scenery {
+    Scenery {
+        dents: actors.Dents.new(), trails: actors.Trails.new(), crowd: actors.Crowd.new(), gaits: Vec.filled(512, Gait {})
+        drawn: Vec.with_capacity(256), drawing: Vec.with_capacity(256), rails: Vec.with_capacity(64), railing: Vec.with_capacity(64)
+    }
+}
+
+/// `actors_file` are the bytes of actors.geo, `anim` those of anim.pak.
+pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo) fails { contract.pak.Bad, std.Malformed } {
+    c.cast = Cast.read(actors_file, g)?
+    c.tram_ends = [g.mesh("tram/end") ?? NONE, g.mesh("tram/middle") ?? NONE, g.mesh("tram/joint") ?? NONE]
+    if anim.is_empty() { return }
+    c.persons = actors.read_people(actors_file)?
+    for p in c.persons { c.person_mesh.push(g.mesh("person_${p.name}") ?? NONE) }
+    c.clips = actors.Clips.read(anim)?
+    for (k, sex) in [(0u64, "f"), (1, "m")] {
+        c.moves[k] = [c.clips.find("${sex}_idle") ?? 0, c.clips.find("${sex}_walk") ?? 0, c.clips.find("${sex}_run") ?? 0]
+    }
+}
+
+pub fn blend(a: contract.Pose, b: contract.Pose, t: f32) -> contract.Pose { contract.Pose { pos: a.pos.lerp(b.pos, t), rot: a.rot.slerp(b.rot, t) } }
+
+/// The vehicle between two ticks. One that jumped is shown where it is now.
+pub fn blend_car(a: contract.VehicleView, b: contract.VehicleView, t: f32) -> contract.VehicleView {
+    let v = b
+    if a.id != b.id || a.pose.pos.distance(b.pose.pos) > 5.0 { return v }
+    v.pose = blend(a.pose, b.pose, t)
+    v.vel = a.vel.lerp(b.vel, t)
+    for i in 0..4u64 { v.wheels[i].pose = blend(a.wheels[i].pose, b.wheels[i].pose, t) }
+    v
+}
+
+/// The place in `list` with this id, looked for from `at` on first: lists of two ticks run in the same order.
+fn seek(list: Vec<contract.VehicleView>, id: u32, mut at: u64) -> Option<u64> {
+    let n = list.len()
+    for k in 0..n {
+        let i = if at + k < n { at + k } else { at + k - n }
+        if list[i].id == id {
+            at = i + 1
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Fills `r` with everything that moves. `alpha` runs from 0 at `was` to 1 at `now`; `solid` is how solid the player's car is.
+/// `own` is the player's car as it stands between the ticks, with id 0 for none.
+pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimView, parked: [contract.VehicleView], alpha: f32, own: contract.VehicleView, solid: f32, mut r: contract.RenderScene) {
+    r.instances.clear()
+    r.lights.clear()
+    r.dents.clear()
+    r.emitters.clear()
+    let eye = r.cam.pose.pos
+    c.drawing.clear()
+    if own.id != 0 {
+        let v = if c.fresh || c.drawn.is_empty() || c.drawn[0].id != own.id || c.drawn[0].pose.pos.distance(own.pose.pos) > 8.0 { own } else { c.drawn[0] }
+        c.cast.put(own, v, Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1 }, c.dents, mut r)
+        c.effects(own, now, mut r)
+        c.drawing.push(own)
+    }
+    let blink = actors.blinking(r.seconds)
+    let (i, j) = (0u64, 0u64)
+    for v in now.vehicles {
+        let q = v
+        if seek(was.vehicles, v.id, mut i) is .Some(k) { q = blend_car(was.vehicles[k], v, alpha) }
+        let p = q
+        if !c.fresh { if seek(c.drawn, v.id, mut j) is .Some(k) { if c.drawn[k].pose.pos.distance(q.pose.pos) < 8.0 { p = c.drawn[k] } } }
+        let far = q.pose.pos.distance(eye)
+        let fade = actors.fade_at(far, 340.0, 400.0)
+        c.cast.put(q, p, Dress { fade, flags: actors.vehicle_flags(q, v.id < 0xc000_0000 || blink), detail: if far < 35.0 { 2 } else if far < 90.0 { 1 } else { 0 }, lamps: far < 130.0 }, c.dents, mut r)
+        c.drawing.push(q)
+    }
+    for v in parked {
+        let far = v.pose.pos.distance(eye)
+        c.cast.put(v, v, Dress { fade: actors.fade_at(far, PARKED_FAR - 40.0, PARKED_FAR), detail: if far < 25.0 { 2 } else if far < 60.0 { 1 } else { 0 } }, c.dents, mut r)
+    }
+    std.mem.swap(mut c.drawn, mut c.drawing)
+    c.trams(was, now, alpha, mut r)
+    c.people(was, now, alpha, eye, mut r)
+    c.trails.put(mut r)
+    c.fresh = false
+}
+
+/// Smoke, spray and exhaust of the player's car.
+fn Scenery.effects(c: Scenery, v: contract.VehicleView, now: contract.SimView, mut r: contract.RenderScene) {
+    let q = c.cast.cars[v.model.to_u64()]
+    let autumn = now.time.day_of_year > 270 && now.time.day_of_year < 340 && now.weather.wet < 0.4
+    for i in 0..4u64 {
+        // The physics gives slip as a share of the peak, which lies near a tenth; the effects want the slip itself.
+        let w = v.wheels[i]
+        w.slip *= 0.1
+        let _ = actors.wheel_effects(w, q.radius[i / 2], v.vel, now.weather.wet, autumn && v.wheels[i].surface == contract.SURF_GRAVEL, mut r)
+    }
+    let back = v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, 1.0))
+    if v.rpm > 100.0 && v.vel.length() < 14.0 { actors.exhaust(v.pose.pos.add(v.pose.rot.mul_vec3(math.Vec3.new(-q.tail.x * 0.6, 0.27, q.tail.z + 0.05))), back, v.vel, v.throttle, now.weather.temperature, mut r) }
+}
+
+/// Once a tick, for what must not depend on the picture rate: tyre marks and the dents of blows.
+pub fn Scenery.tick(mut c: Scenery, now: contract.SimView) {
+    let v = now.player
+    if v.id != 0 && v.model.to_u64() < c.cast.cars.len() {
+        let q = c.cast.cars[v.model.to_u64()]
+        let axle = v.pose.rot.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0))
+        for i in 0..4u64 {
+            let w = v.wheels[i]
+            let slip = std.f32.max(w.slip.abs() - 0.9, 0.0)
+            let hard = w.surface != contract.SURF_GRASS && w.surface != contract.SURF_GRAVEL
+            let mark = if w.load < 200.0 || v.vel.length() < 0.8 { 0.0 } else if hard { std.f32.min(slip * 1.4, 1.0) * (1.0 - std.f32.min(now.weather.wet * 1.4, 0.95)) } else { std.f32.min(0.25 + slip, 0.6) }
+            c.trails.roll(v.id, i.to_u32(), w.pose.pos.sub(math.Vec3.new(0.0, q.radius[i / 2] - 0.012, 0.0)), axle, 0.09, mark)
+        }
+    }
+    for e in now.events {
+        if e.kind != contract.EVT_IMPACT { continue }
+        for id in [e.id, e.other] {
+            let hit = if id == v.id { Option.Some(v) } else { find_car(now.vehicles, id) }
+            if hit is .Some(o) { c.dents.hit(id, o.pose, e.pos, o.pose.pos.add(math.Vec3.new(0.0, 0.6, 0.0)).sub(e.pos), e.power) }
+        }
+    }
+}
+
+fn find_car(list: Vec<contract.VehicleView>, id: u32) -> Option<contract.VehicleView> {
+    if id == 0 || id == NONE { return .None }
+    for v in list { if v.id == id { return .Some(v) } }
+    .None
+}
+
+fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, mut r: contract.RenderScene) {
+    c.railing.clear()
+    let flags = if now.time.sun_dir.y < 0.05 { actors.FLAG_HEAD | actors.FLAG_TAIL | actors.FLAG_CABIN } else { 0 }
+    let half = math.Transform.from_rotation_y(3.1415927)
+    for k in 0..now.trams.len() {
+        let q = now.trams[k]
+        for o in was.trams { if o.id == q.id && o.pose.pos.distance(q.pose.pos) < 5.0 { q.pose = blend(o.pose, q.pose, alpha); break } }
+        let p = q
+        for o in c.rails { if !c.fresh && o.id == q.id && o.pose.pos.distance(q.pose.pos) < 8.0 { p = o; break } }
+        c.railing.push(q)
+        let last = q.clip == 2
+        let (a, b) = (place(q.pose), place(p.pose))
+        let mesh = c.tram_ends[if q.clip == 1 { 1 } else { 0 }]
+        if mesh != NONE { r.instances.push(contract.DynInstance { mesh, seed: q.id, flags, now: if last { a.mul(half) } else { a }, prev: if last { b.mul(half) } else { b } }) }
+        // A bellows between this section and the one ahead.
+        if q.clip > 0 && k > 0 && c.tram_ends[2] != NONE {
+            let o = c.railing[k - 1]
+            let mid = contract.Pose { pos: q.pose.pos.lerp(o.pose.pos, 0.5), rot: q.pose.rot.slerp(o.pose.rot, 0.5) }
+            let t = place(mid)
+            r.instances.push(contract.DynInstance { mesh: c.tram_ends[2], seed: q.id, flags, now: t, prev: math.Transform.from_translation(p.pose.pos.sub(q.pose.pos)).mul(t) })
+        }
+        if q.clip == 0 && flags != 0 {
+            let ahead = q.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.08, -1.0)).normalize_or_zero()
+            r.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.9, -5.0))), dir: ahead, lumens: 1800.0, kelvin: 4000.0, range: 45.0, cone: 0.7 })
+        }
+    }
+    std.mem.swap(mut c.rails, mut c.railing)
+}
+
+fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, eye: math.Vec3, mut r: contract.RenderScene) {
+    c.crowd.begin(mut r)
+    if c.persons.is_empty() { return }
+    let at: u64 = 0
+    for q in now.people {
+        let far = q.pose.pos.distance(eye)
+        let fade = actors.fade_at(far, 130.0, 160.0)
+        if fade <= 0.0 { continue }
+        let v = q
+        let n = was.people.len()
+        for k in 0..n {
+            let i = if at + k < n { at + k } else { at + k - n }
+            if was.people[i].id == q.id {
+                at = i + 1
+                if was.people[i].pose.pos.distance(q.pose.pos) < 3.0 { v.pose = blend(was.people[i].pose, q.pose, alpha) }
+                break
+            }
+        }
+        let who = q.model.to_u64() % c.persons.len()
+        if c.person_mesh[who] == NONE { continue }
+        let man = !c.persons[who].name.contains("Female")
+        let speed = q.vel.length()
+        let clip = c.moves[if man { 1 } else { 0 }][if speed < 0.2 { 0 } else if speed > 2.4 { 2 } else { 1 }]
+        let seat = (q.id % 509).to_u64()
+        if c.gaits[seat].id != q.id { c.gaits[seat] = Gait { id: q.id, phase: q.phase, clip } }
+        let k = c.clips.clips[clip.to_u64()]
+        // Steps as long as the clip's own, so feet do not slide.
+        let metres = k.speed * k.seconds() * c.persons[who].skeleton.pelvis / std.f32.max(k.pelvis, 0.1)
+        c.gaits[seat].phase = (c.gaits[seat].phase + (if metres > 0.1 { speed * r.dt / metres } else { r.dt / std.f32.max(k.seconds(), 0.1) })).fract()
+        v.clip = clip.to_u16()
+        v.phase = c.gaits[seat].phase
+        let _ = c.crowd.add(c.persons[who], c.clips, v, c.person_mesh[who], fade, mut r)
+    }
+}

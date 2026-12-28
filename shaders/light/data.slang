@@ -1,0 +1,32 @@
+// What the light passes read besides the constants of the frame. render/light/light.blood writes LightData in this order.
+#pragma once
+#include "../shared/types.slang"
+
+// By instance of the ray scene. Kind 0 is the city's shell, 1 a mesh of the raster scene.
+struct RayRec { uint first; uint kind; uint material; uint tint; uint seed; uint flags; uint2 pad; };
+
+// A probe may stand off its grid point to be clear of walls. `key` names the grid cell it was filled for.
+struct Probe { float3 shift; uint count; uint key; uint moves; float open; uint seen; };
+
+static const uint PROBE_SIDE = 16, PROBE_LEVELS = 6, PROBES = PROBE_SIDE * PROBE_SIDE * PROBE_SIDE * PROBE_LEVELS;
+static const uint PROBE_SLOTS = 1024;
+static const uint GRID_SIDE = 64, GRID_ROOM = 32; // a count and 31 lamps
+static const float GRID_CELL = 8;
+static const uint COVER_SIDE = 512;
+
+struct LightData {
+    RayRec* records;
+    GpuVertex* shell_vertices;
+    uint* shell_indices;
+    uint* shell_info;      // material | owner << 8
+    uint* prop_indices;
+    uint* prop_info;       // material
+    uint* grid;            // GRID_SIDE^2 cells around the eye
+    Probe* probes;
+    float* cover;          // 2 levels of COVER_SIDE^2: height of what a drop from the sky meets first
+    uint row_count;
+    uint probe_shift;      // round of the update, for the ray pattern
+    uint truth_count;      // pictures already in the reference
+    uint truth_bounces;
+    uint pad;
+};

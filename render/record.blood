@@ -1,0 +1,299 @@
+/// The passes of a frame, in the order they run. Who waits for whom across queues is in core/plan.blood.
+namespace render
+
+const CS: u32 = gpuabi.STATE_SAMPLED_CS
+const GFX: u32 = gpuabi.STATE_SAMPLED_GFX
+const READ: u32 = gpuabi.STATE_STORAGE_R
+const WRITE: u32 = gpuabi.STATE_STORAGE_W
+const BOTH: u32 = gpuabi.STATE_STORAGE_RW
+/// Meshlet and shadow regions: a view's four buckets.
+const BUCKETS: u32 = 4
+
+fn tiles(n: u32, side: u32) -> u32 { (n + side - 1) / side }
+
+fn Renderer.record(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList, at: Ring) {
+    let plan = core.frame_plan(r.async)
+    for i in 0..plan.count.to_u64() {
+        let b = plan.batches[i]
+        r.g.batch(b.queue, b.wait_a, b.wait_b)
+        if b.groups & core.GROUP_SKY != 0 { r.sky(s); r.light_world() }
+        if b.groups & core.GROUP_GEOMETRY != 0 { r.geometry(s, at) }
+        if b.groups & core.GROUP_SHADE != 0 { r.shading() }
+        if b.groups & core.GROUP_POST != 0 { r.post(s, ui, at) }
+    }
+}
+
+fn Renderer.sky(mut r: Renderer, s: contract.RenderScene) {
+    let p = r.p
+    r.g.begin(SCOPE_SKY)
+    r.make_noise()
+    // The whole sky anew when it jumped, else a part of the tables a picture: nothing up there changes fast.
+    let whole = r.fx.refill || !r.history
+    if whole || (r.fx.air - s.weather.haze_km - s.weather.fog).abs() > 0.01 * r.fx.air {
+        r.fx.air = s.weather.haze_km + s.weather.fog
+        r.g.image(IMG_TRANSMIT, WRITE)
+        r.g.dispatch(p.sky_transmit, 0, [0, 0, 0, 0], 32, 8, 1)
+        r.g.image(IMG_TRANSMIT, CS)
+        r.g.image(IMG_MULTI, WRITE)
+        r.g.dispatch(p.sky_multi, 0, [0, 0, 0, 0], 4, 4, 1)
+        r.g.image(IMG_MULTI, CS)
+    }
+    if whole || r.number % 4 == 0 {
+        r.g.image(IMG_SKYVIEW, WRITE)
+        r.g.dispatch(p.sky_view, 0, [0, 0, 0, 0], 32, 20, 1)
+    }
+    r.g.image(IMG_AERIAL, WRITE)
+    r.g.dispatch(p.sky_aerial, 0, [0, 0, 0, 0], 4, 4, 32)
+    r.g.image(IMG_SKYVIEW, CS)
+    r.draw_clouds()
+    if whole || r.number % 4 == 2 {
+        r.g.buffer(BUF_SKY, BOTH)
+        r.g.dispatch(p.sky_state, 0, [0, 0, 0, 0], 1, 1, 1)
+    }
+    r.g.buffer(BUF_SKY, READ)
+    r.g.image(IMG_SKYSPEC, WRITE)
+    // One side of the cube in two pictures: the sharp levels, then the soft ones.
+    let side = r.number / 2 % 6
+    for level in 0..5u32 { if whole || (level < 2) == (r.number % 2 == 0) { r.g.dispatch(p.sky_spec, 0, [level, if whole { 0 } else { side }, 0, 0], tiles(256 >> level, 8), tiles(256 >> level, 8), if whole { 6 } else { 1 }) } }
+    r.g.end()
+}
+
+fn Renderer.geometry(mut r: Renderer, s: contract.RenderScene, at: Ring) {
+    let p = r.p
+    r.g.begin(SCOPE_UPLOAD)
+    if at.dyn != 0 {
+        r.g.copy_buffer(0, at.instances, BUF_INSTANCES, r.geo.static_count.to_u64() * 64, at.dyn * 64)
+        r.g.copy_buffer(0, at.extras, BUF_EXTRAS, 0, at.dyn * 64)
+    }
+    r.g.fill(BUF_CULL, 0, CULL_BYTES.to_u32(), 0)
+    r.g.end()
+
+    r.g.begin(SCOPE_CULL1)
+    r.g.buffer(BUF_INSTANCES, READ)
+    r.g.buffer(BUF_EXTRAS, READ)
+    if r.pyramid { r.g.image(IMG_PYRAMID, READ) }
+    r.g.buffer(BUF_WORK, WRITE)
+    r.g.buffer(BUF_LATE, WRITE)
+    r.g.buffer(BUF_CULL, BOTH)
+    r.g.dispatch(p.cull_cells, 0, [0, 0, 0, 0], r.geo.cell_count + tiles(at.dyn, 64), 1, VIEWS)
+    r.args(0)
+    r.g.buffer(BUF_WORK, READ)
+    r.g.buffer(BUF_LATE_SMALL, WRITE)
+    r.g.buffer(BUF_VISIBLE, WRITE)
+    r.g.buffer(BUF_CULL, BOTH)
+    r.g.dispatch_indirect(p.cull_meshlets, 0, [0, 0, 0, 0], BUF_ARGS, 0)
+    r.args(1)
+    r.g.end()
+
+    r.visible(SCOPE_VIS1, 0)
+
+    r.g.begin(SCOPE_CULL2)
+    r.depth_pyramid()
+    r.args(2)
+    r.g.image(IMG_PYRAMID, READ)
+    r.g.buffer(BUF_LATE, READ)
+    r.g.buffer(BUF_LATE_SMALL, READ)
+    r.g.buffer(BUF_WORK, WRITE)
+    r.g.buffer(BUF_VISIBLE, WRITE)
+    r.g.buffer(BUF_CULL, BOTH)
+    r.g.dispatch_indirect(p.cull_late, 0, [0, 0, 0, 0], BUF_ARGS, ARGS_LATE)
+    r.g.dispatch_indirect(p.cull_late_meshlets, 0, [0, 0, 0, 0], BUF_ARGS, ARGS_LATE_SMALL)
+    r.args(3)
+    r.g.buffer(BUF_WORK, READ)
+    r.g.buffer(BUF_VISIBLE, WRITE)
+    r.g.buffer(BUF_CULL, BOTH)
+    r.g.dispatch_indirect(p.cull_meshlets, 0, [1, 0, 0, 0], BUF_ARGS, 12)
+    r.args(4)
+    r.g.end()
+
+    r.visible(SCOPE_VIS2, 1)
+    r.g.begin(SCOPE_PYRAMID)
+    r.depth_pyramid()
+    r.g.end()
+
+    r.g.begin(SCOPE_SHADOWS)
+    // Layers 0 to 4: what stands, drawn when `constants` asks for it. 5 to 7: what moves near the eye, every frame.
+    for i in 0..8u32 {
+        let moves = i > 4
+        let view = if moves { i - 4 } else { i + 1 }
+        if moves && at.dyn == 0 || !moves && r.kept >> view & 1 != 0 { continue }
+        r.g.buffer(BUF_ARGS, gpuabi.STATE_INDIRECT)
+        r.g.buffer(BUF_VISIBLE, READ)
+        r.g.buffer(BUF_CULL, READ)
+        r.g.raster_begin(gpuabi.PassTargets { color: [0; 16], depth_slot: IMG_SHADOW, depth_load: gpuabi.LOAD_CLEAR, depth_layer: i, width: 2048, height: 2048 })
+        let first = view * BUCKETS + (if moves { 1u32 } else { 0 })
+        r.g.draw_mesh(p.shadow, 0, [first, 0, 0, 0], BUF_ARGS, ARGS_DRAW + first.to_u64() * 12)
+        r.g.draw_mesh(p.shadow_cut, 0, [first + 2, 0, 0, 0], BUF_ARGS, ARGS_DRAW + first.to_u64() * 12 + 24)
+        r.g.raster_end()
+    }
+    r.g.end()
+}
+
+/// Turns counters into indirect arguments.
+fn Renderer.args(mut r: Renderer, step: u32) {
+    r.g.buffer(BUF_CULL, BOTH)
+    r.g.buffer(BUF_ARGS, WRITE)
+    r.g.dispatch(r.p.cull_args, 0, [step, 0, 0, 0], 1, 1, 1)
+}
+
+fn Renderer.visible(mut r: Renderer, scope: u32, phase: u32) {
+    r.g.begin(scope)
+    r.g.buffer(BUF_ARGS, gpuabi.STATE_INDIRECT)
+    r.g.buffer(BUF_VISIBLE, READ)
+    r.g.buffer(BUF_CULL, READ)
+    let load = if phase == 0 { gpuabi.LOAD_CLEAR } else { gpuabi.LOAD_LOAD }
+    r.g.raster_begin(gpuabi.PassTargets { color: [IMG_VIS, load, 0xffff_ffff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], depth_slot: IMG_DEPTH, depth_load: load, width: r.size.0, height: r.size.1 })
+    for (bucket, pipe) in [(0u32, r.p.vis), (1, r.p.vis_both), (2, r.p.vis_cut)] {
+        r.g.draw_mesh(pipe, 0, [bucket, phase, 0, 0], BUF_ARGS, ARGS_DRAW + (phase * REGIONS + bucket).to_u64() * 12)
+    }
+    r.g.raster_end()
+    r.g.end()
+}
+
+fn Renderer.depth_pyramid(mut r: Renderer) {
+    let (w, h) = r.pyramid_size()
+    r.g.image(IMG_DEPTH, CS)
+    r.g.image(IMG_PYRAMID, BOTH)
+    r.g.dispatch(r.p.pyramid, 0, [0, 0, 0, 0], tiles(w, 16), tiles(h, 16), 1)
+    if levels(w, h) > 5 {
+        r.g.image(IMG_PYRAMID, BOTH)
+        r.g.dispatch(r.p.pyramid, 0, [5, 0, 0, 0], tiles(w >> 5, 16), tiles(h >> 5, 16), 1)
+    }
+}
+
+fn Renderer.shading(mut r: Renderer) {
+    let p = r.p
+    let x = tiles(r.size.0, 8)
+    let y = tiles(r.size.1, 8)
+    r.g.begin(SCOPE_RESOLVE)
+    r.g.image(IMG_VIS, CS)
+    r.g.buffer(BUF_COVER, READ)
+    r.g.image(FX_NOISE, CS)
+    r.g.buffer(BUF_COVER, READ)
+    for i in [IMG_GB0, IMG_GB1, IMG_GB2, IMG_MOTION] { r.g.image(i, WRITE) }
+    r.g.dispatch(p.resolve, 0, [0, 0, 0, 0], x, y, 1)
+    r.g.end()
+
+    r.g.begin(SCOPE_AO)
+    for i in [IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2] { r.g.image(i, CS) }
+    r.g.image(IMG_AO_RAW, WRITE)
+    r.g.dispatch(p.ao, 0, [0, 0, 0, 0], x, y, 1)
+    r.g.image(IMG_AO_RAW, CS)
+    r.g.image(IMG_AO, WRITE)
+    r.g.dispatch(p.ao_blur, 0, [0, 0, 0, 0], x, y, 1)
+    r.g.end()
+
+    r.light_around()
+
+    r.fog()
+    r.g.begin(SCOPE_SHADE)
+    for i in [IMG_MIRROR + (r.number & 1), IMG_KEEP + (r.number & 1), IMG_GI_B, IMG_GI_B2, FX_FOG_SUM, FX_CLOUD_SHADOW, FX_CLOUD + r.fx.a, FX_CLOUD + r.fx.b, IMG_AO, IMG_SHADOW, IMG_SKYSPEC, IMG_SKYVIEW, IMG_AERIAL, IMG_TRANSMIT] { r.g.image(i, CS) }
+    r.g.buffer(BUF_SKY, READ)
+    r.g.buffer(BUF_EXPOSURE, READ)
+    r.g.buffer(BUF_GRID, READ)
+    r.g.image(IMG_LIT, WRITE)
+    r.g.dispatch(p.shade, 0, [0, 0, 0, 0], x, y, 1)
+    r.g.end()
+
+    r.truth()
+    r.horizon()
+    r.g.begin(SCOPE_GLASS)
+    r.g.buffer(BUF_ARGS, gpuabi.STATE_INDIRECT)
+    r.g.buffer(BUF_CULL, READ)
+    r.g.buffer(BUF_VISIBLE, READ)
+    for i in [IMG_SHADOW, IMG_SKYSPEC, FX_CLOUD_SHADOW, FX_FOG_SUM, IMG_AERIAL, IMG_PROBE_LIGHT, IMG_PROBE_DEPTH, IMG_SKYVIEW, IMG_TRANSMIT, FX_CLOUD + r.fx.a, FX_CLOUD + r.fx.b] { r.g.image(i, GFX) }
+    for b in [BUF_PROBES, BUF_GRID, BUF_COVER, BUF_SKY, BUF_EXPOSURE] { r.g.buffer(b, READ) }
+    r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+    r.g.raster_begin(gpuabi.PassTargets { color: [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], depth_slot: IMG_DEPTH, depth_load: gpuabi.LOAD_LOAD, width: r.size.0, height: r.size.1, flags: native.TARGET_DEPTH_READ })
+    r.g.draw_mesh(p.glass, 0, [3, 1, 0, 0], BUF_ARGS, ARGS_DRAW + (REGIONS + 3).to_u64() * 12)
+    r.g.raster_end()
+    r.g.end()
+    r.particles()
+}
+
+fn Renderer.post(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList, at: Ring) {
+    let p = r.p
+    let x = tiles(r.out.0, 8)
+    let y = tiles(r.out.1, 8)
+    let now = IMG_HISTORY + (r.number & 1)
+    let old = IMG_HISTORY + 1 - (r.number & 1)
+    let lit = r.focus()
+    r.g.begin(SCOPE_TAA)
+    for i in [lit, IMG_DEPTH, IMG_MOTION] { r.g.image(i, CS) }
+    if r.history { r.g.image(old, CS) }
+    r.g.image(now, WRITE)
+    r.g.dispatch(p.taa, 0, [old, now, lit, 0], x, y, 1)
+    r.g.end()
+
+    let shown = r.motion_blur(now)
+    r.g.begin(SCOPE_BLOOM)
+    r.g.image(shown, CS)
+    let w = std.num.max(r.out.0 / 2, 64u32)
+    let h = std.num.max(r.out.1 / 2, 64u32)
+    for level in 0..BLOOM_LEVELS {
+        r.g.image(IMG_BLOOM, BOTH)
+        r.g.dispatch(p.bloom_down, 0, [shown, 0, level, 0], tiles(w >> level, 8), tiles(h >> level, 8), 1)
+    }
+    for k in 1..BLOOM_LEVELS {
+        let level = BLOOM_LEVELS - 1 - k
+        r.g.image(IMG_BLOOM, BOTH)
+        r.g.dispatch(p.bloom_up, 0, [0, 0, level, 0], tiles(w >> level, 8), tiles(h >> level, 8), 1)
+    }
+    r.g.end()
+
+    r.g.begin(SCOPE_EXPOSURE)
+    r.g.buffer(BUF_EXPOSURE, BOTH)
+    r.g.dispatch(p.meter, 0, [0, 0, 0, 0], tiles(r.size.0, 16), tiles(r.size.1, 16), 1)
+    r.g.buffer(BUF_EXPOSURE, BOTH)
+    r.g.dispatch(p.expose, 0, [0, 0, 0, 0], 1, 1, 1)
+    r.local_exposure(shown)
+    r.g.end()
+
+    r.g.begin(SCOPE_FINAL)
+    if !r.tone_ready {
+        r.g.image(IMG_TONE, WRITE)
+        r.g.dispatch(p.tone_table, 0, [0, 0, 0, 0], 12, 12, 12)
+    }
+    for i in [IMG_TONE, IMG_BLOOM, FX_LOCAL, shown] { r.g.image(i, CS) }
+    r.g.buffer(BUF_EXPOSURE, READ)
+    r.g.image(IMG_FINAL, WRITE)
+    if s.debug_view == DBG_FINAL { r.g.dispatch(p.final, 0, [shown, 0, 0, 0], x, y, 1) } else {
+        for i in [IMG_VIS, IMG_SHADOW, IMG_SKYVIEW, IMG_AERIAL] { r.g.image(i, CS) }
+        r.g.image(IMG_PYRAMID, READ)
+        r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+        r.g.dispatch(p.debug, 0, [now, 0, 0, 0], x, y, 1)
+    }
+    r.g.end()
+
+    r.g.begin(SCOPE_UI)
+    if !ui.runs.is_empty() { r.interface(ui, at) }
+    r.g.end()
+
+    r.g.begin(SCOPE_CAPTURE)
+    if r.capture {
+        r.g.copy_from_image(IMG_FINAL, 0, r.out.0, r.out.1, BUF_CAPTURE, 0)
+        r.g.host_read(BUF_CAPTURE)
+    }
+    let stats = if r.frames.frame & 1 == 0 { BUF_STATS } else { BUF_STATS_ODD }
+    r.g.copy_buffer(BUF_CULL, 0, stats, 0, CULL_BYTES.to_u32())
+    r.g.copy_buffer(BUF_EXPOSURE, 0, stats, CULL_BYTES, 16)
+    r.g.host_read(stats)
+    r.g.present(IMG_FINAL)
+    r.g.end()
+}
+
+/// Triangles straight from the ring, one draw a run.
+fn Renderer.interface(mut r: Renderer, ui: contract.UiList, at: Ring) {
+    for i in [IMG_TONE, IMG_BLOOM] { r.g.image(i, GFX) }
+    r.g.raster_begin(gpuabi.PassTargets { color: [IMG_FINAL, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.out.0, height: r.out.1 })
+    for u in ui.runs {
+        let x0 = std.num.max(u.clip_x, 0i32)
+        let y0 = std.num.max(u.clip_y, 0i32)
+        let x1 = std.num.min(u.clip_x + u.clip_w, r.out.0.to_i32())
+        let y1 = std.num.min(u.clip_y + u.clip_h, r.out.1.to_i32())
+        if u.count == 0 || x1 <= x0 || y1 <= y0 { continue }
+        r.g.scissor(x0.to_u32(), y0.to_u32(), (x1 - x0).to_u32(), (y1 - y0).to_u32())
+        r.g.draw(r.p.ui, at.base + at.vertices, [u.mode, 0, 0, 0], u.count, 1, u.first)
+    }
+    r.g.raster_end()
+}

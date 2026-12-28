@@ -1,0 +1,106 @@
+/// From the solver frame to what the rest of the game sees. Models face -Z, x right, y up.
+namespace vehicle
+
+/// A solver-frame vector in world axes.
+@inline
+pub fn to_world(v: math.Vec3) -> math.Vec3 { v3(-v.y, v.z, -v.x) }
+
+/// The rotation whose columns are right, up and back, all world axes.
+priv fn quat_of(r: math.Vec3, u: math.Vec3, b: math.Vec3) -> math.Quat {
+    let t = r.x + u.y + b.z
+    let q = if t > 0.0 {
+        let s = std.f32.sqrt(t + 1.0) * 2.0
+        math.Quat { x: (u.z - b.y) / s, y: (b.x - r.z) / s, z: (r.y - u.x) / s, w: 0.25 * s }
+    } else if r.x > u.y && r.x > b.z {
+        let s = std.f32.sqrt(1.0 + r.x - u.y - b.z) * 2.0
+        math.Quat { x: 0.25 * s, y: (u.x + r.y) / s, z: (b.x + r.z) / s, w: (u.z - b.y) / s }
+    } else if u.y > b.z {
+        let s = std.f32.sqrt(1.0 + u.y - r.x - b.z) * 2.0
+        math.Quat { x: (u.x + r.y) / s, y: 0.25 * s, z: (b.y + u.z) / s, w: (b.x - r.z) / s }
+    } else {
+        let s = std.f32.sqrt(1.0 + b.z - r.x - u.y) * 2.0
+        math.Quat { x: (b.x + r.z) / s, y: (b.y + u.z) / s, z: 0.25 * s, w: (r.y - u.x) / s }
+    }
+    q.normalize_or_identity()
+}
+
+/// Compass heading of the nose, rad, clockwise from north, 0 to 2 pi.
+pub fn Car.heading(c: Car) -> f32 {
+    let a = std.f32.atan2(-c.fore.y, c.fore.x)
+    if a < 0.0 { a + 2.0 * PI } else { a }
+}
+
+/// Centre of mass in world axes.
+pub fn Car.position(c: Car) -> math.Vec3 { world_point(c, v3(0.0, 0.0, 0.0)) }
+
+/// `pose` is the point on the ground under the middle of the wheelbase at rest. Wheel poses are the hubs, in the world,
+/// with spin and steering applied; a wheel's axle is its x axis.
+pub fn Car.view(c: Car, p: CarParams, lamps: u16) -> contract.VehicleView {
+    let right = to_world(math.Vec3.scale(c.left, -1.0))
+    let up = to_world(c.up)
+    let back = to_world(math.Vec3.scale(c.fore, -1.0))
+    let rot = quat_of(right, up, back)
+    let origin = along(math.Vec3.scale(c.fore, p.middle()), c.up, -p.cg)
+    let lights = lamps
+    if c.controls.brake > 0.02 { lights = lights | contract.LAMP_BRAKE }
+    if c.box.gear < 0 { lights = lights | contract.LAMP_REVERSE }
+    let v = contract.VehicleView {
+        id: c.id, model: c.model, paint: c.paint, pose: contract.Pose { pos: world_point(c, origin), rot }
+        vel: to_world(c.vel), yaw_rate: dot(c.rate, c.up), rpm: c.rpm(), throttle: c.controls.throttle, torque: c.torque
+        gear: c.box.gear, lights, dents: c.damage.count
+    }
+    for i in 0..4u64 {
+        let w = c.wheels[i]
+        let (x, y) = stance(p, i)
+        let travel = lim(w.travel, -0.10, 0.12)
+        let hub = along(along(math.Vec3.scale(c.fore, x), c.left, y), c.up, p.radius + travel - p.cg)
+        let turn = math.Quat.from_rotation_y(w.steer).mul(math.Quat.from_rotation_x(-w.turn))
+        v.wheels[i] = contract.WheelView {
+            pose: contract.Pose { pos: world_point(c, hub), rot: rot.mul(turn).normalize_or_identity() }
+            spin: w.spin, slip: w.slip, load: w.load, travel, surface: w.surface
+        }
+    }
+    v
+}
+
+/// A hash of every bit of state that the next tick depends on.
+@overflow(wrap)
+pub fn Car.hash(c: Car, seed: u64) -> u64 {
+    let h = seed ^ 0x9e3779b97f4a7c15
+    h = mix(h, std.f64.to_bits(c.at.x))
+    h = mix(h, std.f64.to_bits(c.at.y))
+    h = mix(h, std.f64.to_bits(c.at.z))
+    for v in [c.vel, c.rate, c.fore, c.left, c.up] {
+        h = mix(h, pair(v.x, v.y))
+        h = mix(h, pair(v.z, 0.0))
+    }
+    for w in c.wheels {
+        h = mix(h, pair(w.spin, w.rest))
+        h = mix(h, pair(w.tread.zx, w.tread.zy))
+        h = mix(h, pair(w.turn, w.travel))
+        h = mix(h, w.surface.to_u64())
+    }
+    h = mix(h, pair(c.engine, c.torque))
+    let phase: u64 = match c.box.phase {
+        .Engaged => 0
+        .Open => 1
+        .Sync => 2
+        .Close => 3
+    }
+    h = mix(h, (c.box.gear.to_u8().to_u64() << 24) | (c.box.target.to_u8().to_u64() << 16) | (phase << 8) | c.box.timer.to_u64())
+    h = mix(h, (c.settled.to_u64() << 32) | c.pilot.buttons.to_u64())
+    h = mix(h, pair(c.pilot.steer, c.pilot.throttle))
+    h = mix(h, pair(c.pilot.brake, c.pilot.handbrake))
+    h = mix(h, (c.pilot.turning.to_u64() << 32) | (c.pilot.patience.to_u64() << 16) | (c.pilot.gear.to_u8().to_u64() << 8) | (if c.pilot.backward { 1 } else { 0 }))
+    for i in 0..4u64 { h = mix(h, pair(c.damage.body[i], c.damage.wheel[i])) }
+    mix(h, c.damage.count.to_u64())
+}
+
+@inline
+priv fn pair(a: f32, b: f32) -> u64 { (std.f32.to_bits(a).to_u64() << 32) | std.f32.to_bits(b).to_u64() }
+
+@inline @overflow(wrap)
+priv fn mix(h: u64, x: u64) -> u64 {
+    let k = (h ^ x) * 0xff51afd7ed558ccd
+    k ^ (k >> 32)
+}

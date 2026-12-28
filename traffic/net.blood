@@ -1,0 +1,923 @@
+/// The lane graph that traffic drives on, and the builder that makes one. A lane is a centreline in
+/// driving direction, resampled to equal steps so a position lookup is one index. A link is a lane
+/// inside a junction. Distances along a lane are called `s`.
+namespace traffic
+
+pub const NONE: u32 = 0xffff_ffff
+
+pub const LANE_CAR: u8 = 1
+pub const LANE_TRAM: u8 = 2
+pub const LANE_FOOT: u8 = 4
+
+/// Inside a junction: entering needs a grant.
+pub const LANE_LINK: u8 = 1
+/// Vehicles may leave the map here.
+pub const LANE_END: u8 = 2
+pub const LANE_NO_SPAWN: u8 = 4
+/// Pedestrian street or permit-only road: general traffic never plans a way through.
+pub const LANE_CLOSED: u8 = 8
+/// Restricted street: only residents, taxis, buses and deliveries.
+pub const LANE_PERMIT: u8 = 16
+/// Pavement under an arcade. Only foot lanes have it.
+pub const LANE_COVERED: u8 = 32
+/// Buses pass here, so others need more room beside it.
+pub const LANE_BUS: u8 = 64
+
+/// The two lanes cross or merge, so only one side at a time.
+pub const REL_CROSS: u8 = 1
+/// A bus on the link swings over the start of the lane.
+pub const REL_SWING: u8 = 4
+/// The two lanes run together, so the other lane's vehicles are followed like our own.
+pub const REL_ALONG: u8 = 2
+
+const CELL: f32 = 16.0
+const POINT_STEP: f32 = 2.0
+/// Half the body width plus half of the wanted side gap.
+const HALF_CAR: f32 = 1.1
+const HALF_TRAM: f32 = 1.45
+
+@derive(Copy)
+pub struct Lane {
+    pub kind: u8 = 1
+    pub flags: u8 = 0
+    /// Right of way against conflicting links: higher goes first.
+    pub prio: u8 = 0
+    pub width: f32 = 3.25
+    pub speed: f32 = 13.9
+    pub junction: u32 = 0xffff_ffff
+    /// Signal head group, or `NONE`.
+    pub group: u32 = 0xffff_ffff
+    pub left: u32 = 0xffff_ffff
+    pub right: u32 = 0xffff_ffff
+    // Filled in by `NetBuilder.finish`.
+    pub len: f32 = 0.0
+    pub step: f32 = 1.0
+    pub at: u32 = 0
+    pub count: u32 = 0
+    pub next_at: u32 = 0
+    pub next_n: u32 = 0
+    pub prev_at: u32 = 0
+    pub prev_n: u32 = 0
+    pub rel_at: u32 = 0
+    pub rel_n: u32 = 0
+    pub zebra_at: u32 = 0
+    pub zebra_n: u32 = 0
+    pub slot_at: u32 = 0
+    pub slot_n: u32 = 0
+    pub stop_at: u32 = 0
+    pub stop_n: u32 = 0
+    /// How far before the end a car waits, so that it stands clear of what passes there.
+    pub hold: f32 = 0.0
+    /// Rails cross it, or it is a rail that crosses roads, outside any junction.
+    pub crossed: bool = false
+    /// A link that turns back beside the lane it came from: one vehicle at a time.
+    pub tight: bool = false
+    /// Too short to stand on between the rails at its start and the line at its end.
+    pub through: bool = false
+    /// Links still to pass, counting this one, on the shortest way out of the junction.
+    pub out: u8 = 0
+}
+
+pub fn Lane.is_link(l: Lane) -> bool { l.flags & LANE_LINK != 0 }
+
+/// My `[a0, a1]` touches the other lane's `[b0, b1]`.
+@derive(Copy)
+pub struct Rel { pub other: u32, pub kind: u8, pub a0: f32, pub a1: f32, pub b0: f32, pub b1: f32 }
+
+/// Where a lane passes under the crossing `foot` (a foot lane).
+@derive(Copy)
+pub struct Zebra { pub lane: u32, pub s: f32, pub foot: u32, pub index: u32 }
+
+/// A pedestrian crossing: foot lane `foot` and the `zebras` it makes, through `crossing_refs`.
+@derive(Copy)
+pub struct Crossing { pub foot: u32, pub at: u32, pub count: u32 }
+
+/// A kerbside parking place: `s` is where a parked car's front ends, `side` the offset to the right. Only
+/// taxis use a `rank`.
+@derive(Copy)
+pub struct Slot { pub lane: u32, pub s: f32, pub side: f32, pub taken: bool, pub rank: bool = false }
+
+@derive(Copy)
+pub struct Stop { pub lane: u32, pub s: f32 }
+
+/// A tram or bus service: `count` lanes from `at` in `line_lanes`, driven in a loop, or once if `open`.
+@derive(Copy)
+pub struct Line { pub number: u16, pub at: u32, pub count: u32, pub open: bool = false, pub bus: bool = false }
+
+/// Head groups `first..first + plan.groups` belong to junction `junction`.
+@derive(Copy)
+pub struct Signals { pub plan: SignalPlan, pub first: u32, pub junction: u32 }
+
+@derive(Copy)
+pub struct Spot { pub pos: math.Vec3, pub dir: math.Vec3 }
+
+/// A lane near a point: distance along it, distance from it, and which side (positive is right).
+@derive(Copy)
+pub struct Hit { pub lane: u32, pub s: f32, pub dist: f32, pub side: f32 }
+
+/// Why somebody stays somewhere.
+pub const NOOK_SIT: u8 = 0
+pub const NOOK_TALK: u8 = 1
+pub const NOOK_TRAM: u8 = 2
+pub const NOOK_BUS: u8 = 3
+/// Somebody on the phone, looking at a window, or waiting for a friend.
+pub const NOOK_ALONE: u8 = 4
+
+/// A place to stay: `pos` on the ground, facing `dir`. `with` is the tram or bus stop, or the first place of the group.
+@derive(Copy)
+pub struct Nook { pub pos: math.Vec3, pub dir: math.Vec3, pub why: u8, pub with: u32 = 0xffff_ffff }
+
+/// Row numbers grouped by square of the plane.
+struct Buckets { x0: f32 = 0.0, z0: f32 = 0.0, nx: u32 = 0, nz: u32 = 0, at: Vec<u32> = [], rows: Vec<u32> = [] }
+
+const SQUARE: f32 = 32.0
+
+priv fn buckets(of: Vec<math.Vec3>) -> Buckets {
+    let b = Buckets {}
+    if of.is_empty() { return b }
+    let lo = of[0]
+    let hi = lo
+    for p in of {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    b.x0 = lo.x
+    b.z0 = lo.z
+    b.nx = ((hi.x - lo.x) / SQUARE).to_u32() + 1
+    b.nz = ((hi.z - lo.z) / SQUARE).to_u32() + 1
+    let joins: Vec<Join> = []
+    for i in 0..of.len() { joins.push(Join { from: ((of[i].z - b.z0) / SQUARE).to_u32() * b.nx + ((of[i].x - b.x0) / SQUARE).to_u32(), to: i.to_u32() }) }
+    b.at = Vec.filled((b.nx * b.nz).to_u64() + 1, 0)
+    bucket(joins, mut b.at, mut b.rows)
+    b
+}
+
+priv fn square(v: f32) -> u32 { if v > 0.0 { (v / SQUARE).to_u32() } else { 0 } }
+
+/// The squares that touch a circle, as first and last column and row; empty when `x1 < x0`.
+priv fn squares_near(b: Buckets, p: math.Vec3, r: f32) -> (u32, u32, u32, u32) {
+    if b.nx == 0 || p.x + r < b.x0 || p.z + r < b.z0 { return (1, 0, 1, 0) }
+    let x0 = square(p.x - r - b.x0)
+    let z0 = square(p.z - r - b.z0)
+    if x0 >= b.nx || z0 >= b.nz { return (1, 0, 1, 0) }
+    (x0, std.num.min(square(p.x + r - b.x0), b.nx - 1), z0, std.num.min(square(p.z + r - b.z0), b.nz - 1))
+}
+
+pub struct Net {
+    pub lanes: Vec<Lane> = []
+    pub points: Vec<math.Vec3> = []
+    pub next: Vec<u32> = []
+    pub prev: Vec<u32> = []
+    pub rels: Vec<Rel> = []
+    pub zebras: Vec<Zebra> = []
+    pub crossings: Vec<Crossing> = []
+    pub crossing_refs: Vec<u32> = []
+    pub slots: Vec<Slot> = []
+    pub stops: Vec<Stop> = []
+    pub lines: Vec<Line> = []
+    pub line_lanes: Vec<u32> = []
+    pub signals: Vec<Signals> = []
+    pub groups: u32 = 0
+    pub junctions: u32 = 0
+    /// Head group of each signal group of `world`; empty for made-up towns.
+    pub heads: Vec<u32> = []
+    /// Junctions that trams cross without signals use a `Block`.
+    pub blocked: Vec<bool> = []
+    /// Row in `signals` of every head group.
+    pub group_signal: Vec<u32> = []
+    /// Where each parked car's front stands, and the parking places by cell of 32 m.
+    pub slot_spots: Vec<Spot> = []
+    priv slot_cells: Buckets = Buckets {}
+    /// Where people stay, and the same by cell.
+    pub nooks: Vec<Nook> = []
+    priv nook_cells: Buckets = Buckets {}
+    /// The crossing each foot lane is, or `NONE`.
+    pub crossing: Vec<u32> = []
+    priv owner: Vec<u32> = []
+    priv x0: f32 = 0.0
+    priv z0: f32 = 0.0
+    priv nx: u32 = 0
+    priv nz: u32 = 0
+    priv cell_at: Vec<u32> = []
+    priv cell_pt: Vec<u32> = []
+}
+
+/// Position and direction at `s`, straight on past either end.
+pub fn Net.at(net: Net, lane: u32, s: f32) -> Spot {
+    let l = net.lanes[lane.to_u64()]
+    let k = (s / l.step).to_u32()
+    if k > l.count - 2 { k = l.count - 2 }
+    let a = net.points[(l.at + k).to_u64()]
+    let b = net.points[(l.at + k + 1).to_u64()]
+    let d = b.sub(a)
+    let inv = 1.0 / l.step
+    let dir = d.scale(inv)
+    Spot { pos: a.add(dir.scale(s - k.to_f32() * l.step)), dir: dir.normalize_or_zero() }
+}
+
+
+/// Lanes of the given kinds within `r` of `p`, nearest point each. Reuses `out`.
+pub fn Net.near(net: Net, p: math.Vec3, r: f32, kinds: u8, mut out: Vec<Hit>) {
+    out.clear()
+    if net.nx == 0 { return }
+    let x0 = ((p.x - r - net.x0) / CELL).to_u32()
+    let z0 = ((p.z - r - net.z0) / CELL).to_u32()
+    let x1 = std.num.min(((p.x + r - net.x0) / CELL).to_u32(), net.nx - 1)
+    let z1 = std.num.min(((p.z + r - net.z0) / CELL).to_u32(), net.nz - 1)
+    if p.x + r < net.x0 || p.z + r < net.z0 { return }
+    // A point within the step of the nearest one may be missed by the radius test, so widen it.
+    let reach = (r + POINT_STEP) * (r + POINT_STEP)
+    for cz in z0..z1 + 1 {
+        for cx in x0..x1 + 1 {
+            let c = (cz * net.nx + cx).to_u64()
+            for i in net.cell_at[c]..net.cell_at[c + 1] {
+                let k = net.cell_pt[i.to_u64()]
+                let q = net.points[k.to_u64()]
+                let dx = q.x - p.x
+                let dz = q.z - p.z
+                let d2 = dx * dx + dz * dz
+                if d2 > reach { continue }
+                let lane = net.owner[k.to_u64()]
+                if net.lanes[lane.to_u64()].kind & kinds == 0 { continue }
+                let s = (k - net.lanes[lane.to_u64()].at).to_f32()
+                let known = false
+                for h in 0..out.len() {
+                    if out[h].lane != lane { continue }
+                    known = true
+                    if d2 < out[h].dist { out[h] = Hit { lane, s, dist: d2, side: 0.0 } }
+                }
+                if !known { out.push(Hit { lane, s, dist: d2, side: 0.0 }) }
+            }
+        }
+    }
+    let n: u64 = 0
+    for h in 0..out.len() {
+        let x = net.refine(out[h].lane, out[h].s.to_u32(), p)
+        if x.dist <= r {
+            out[n] = x
+            n += 1
+        }
+    }
+    out.truncate(n)
+}
+
+/// Project `p` on the segments around point `k` of `lane`.
+priv fn Net.refine(net: Net, lane: u32, k: u32, p: math.Vec3) -> Hit {
+    let l = net.lanes[lane.to_u64()]
+    let best = Hit { lane, s: 0.0, dist: std.f32.INFINITY, side: 0.0 }
+    for j in (if k == 0 { k } else { k - 1 })..k + 1 {
+        if j + 1 >= l.count { break }
+        let a = net.points[(l.at + j).to_u64()]
+        let b = net.points[(l.at + j + 1).to_u64()]
+        let dx = b.x - a.x
+        let dz = b.z - a.z
+        let len2 = dx * dx + dz * dz
+        if len2 <= 0.0 { continue }
+        let t = std.f32.clamp(((p.x - a.x) * dx + (p.z - a.z) * dz) / len2, 0.0, 1.0)
+        let ex = p.x - a.x - dx * t
+        let ez = p.z - a.z - dz * t
+        let d = (ex * ex + ez * ez).sqrt()
+        // With y up, the right of direction (dx, dz) is (-dz, dx).
+        if d < best.dist { best = Hit { lane, s: (j.to_f32() + t) * l.step, dist: d, side: std.f32.copysign(d, dx * ez - dz * ex) } }
+    }
+    best
+}
+
+pub fn Net.nearest(net: Net, p: math.Vec3, r: f32, kinds: u8, mut scratch: Vec<Hit>) -> Option<Hit> {
+    net.near(p, r, kinds, mut scratch)
+    let best: Option<Hit> = .None
+    let d = std.f32.INFINITY
+    for h in scratch { if h.dist < d {
+        d = h.dist
+        best = .Some(h)
+    } }
+    best
+}
+
+@derive(Copy, Eq, Show)
+pub enum NetFault { TooShort, DeadEnd, Gap, Overlap, BothGreen }
+
+/// `a` and `b` are the lanes at fault; `b` is `NONE` when only one is.
+@derive(Copy)
+pub struct NetBad { pub fault: NetFault, pub a: u32, pub b: u32 }
+
+/// Builds a `Net`. Add lanes, join them, then call `finish`.
+pub struct NetBuilder {
+    pub net: Net = Net {}
+    pub nooks: Vec<Nook> = []
+    priv joins: Vec<Join> = []
+    priv slots: Vec<Slot> = []
+    priv stops: Vec<Stop> = []
+}
+
+@derive(Copy)
+struct Join { from: u32, to: u32 }
+
+pub fn NetBuilder.lane(mut b: NetBuilder, spec: Lane, pts: [math.Vec3]) -> u32 {
+    assert pts.len() >= 2
+    let total: f32 = 0.0
+    for i in 1..pts.len() { total += flat(pts[i - 1], pts[i]) }
+    let step = if spec.is_link() && spec.kind != LANE_FOOT { 1.0 } else { POINT_STEP }
+    let n = std.num.max((total / step).ceil().to_u32(), 1)
+    let at = b.net.points.len().to_u32()
+    let seg: u64 = 1
+    let base: f32 = 0.0
+    let sl = flat(pts[0], pts[1])
+    for i in 0..n + 1 {
+        let want = total * i.to_f32() / n.to_f32()
+        while seg + 1 < pts.len() && want > base + sl {
+            base += sl
+            seg += 1
+            sl = flat(pts[seg - 1], pts[seg])
+        }
+        let t = if sl > 0.0 { std.f32.clamp((want - base) / sl, 0.0, 1.0) } else { 0.0 }
+        b.net.points.push(pts[seg - 1].lerp(pts[seg], t))
+    }
+    let id = b.net.lanes.len().to_u32()
+    b.net.lanes.push(Lane { at, count: n + 1, len: total, step: total / n.to_f32(), ..spec })
+    if spec.junction != NONE && spec.junction >= b.net.junctions { b.net.junctions = spec.junction + 1 }
+    id
+}
+
+priv fn flat(a: math.Vec3, b: math.Vec3) -> f32 {
+    let dx = b.x - a.x
+    let dz = b.z - a.z
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// `to` can follow `from`. For foot lanes this joins them where their ends meet, both ways.
+pub fn NetBuilder.join(mut b: NetBuilder, from: u32, to: u32) { b.joins.push(Join { from, to }) }
+
+/// The two lanes run side by side in the same direction.
+pub fn NetBuilder.beside(mut b: NetBuilder, left: u32, right: u32) {
+    b.net.lanes[left.to_u64()].right = right
+    b.net.lanes[right.to_u64()].left = left
+}
+
+/// A curved link from the end of `from` to the start of `to`. Its speed fits its tightest bend.
+pub fn NetBuilder.link(mut b: NetBuilder, from: u32, to: u32, spec: Lane) -> u32 {
+    let lf = b.net.lanes[from.to_u64()]
+    let lt = b.net.lanes[to.to_u64()]
+    let p0 = b.net.at(from, lf.len)
+    let p1 = b.net.at(to, 0.0)
+    let chord = std.f32.max(flat(p0.pos, p1.pos), 0.5)
+    let m = chord * (1.17 - 0.17 * p0.dir.dot(p1.dir))
+    let pts: Vec<math.Vec3> = Vec.with_capacity(33)
+    let radius: f32 = 1000.0
+    for i in 0..33u32 {
+        let t = i.to_f32() / 32.0
+        let t2 = t * t
+        let t3 = t2 * t
+        let p = p0.pos.scale(2.0 * t3 - 3.0 * t2 + 1.0).add(p0.dir.scale(m * (t3 - 2.0 * t2 + t)))
+            .add(p1.pos.scale(3.0 * t2 - 2.0 * t3)).add(p1.dir.scale(m * (t3 - t2)))
+        pts.push(p)
+        let k = pts.len()
+        if k >= 3 {
+            let u = pts[k - 2].sub(pts[k - 3])
+            let v = pts[k - 1].sub(pts[k - 2])
+            let turn = std.f32.atan2(u.x * v.z - u.z * v.x, u.x * v.x + u.z * v.z).abs()
+            if turn > 0.0001 { radius = std.f32.min(radius, 0.5 * (u.length() + v.length()) / turn) }
+        }
+    }
+    let grip: f32 = if spec.kind == LANE_TRAM { 0.8 } else { 2.2 }
+    let speed = std.f32.clamp((grip * radius).sqrt(), 3.0, std.f32.min(lf.speed, lt.speed))
+    let id = b.lane(Lane { flags: spec.flags | LANE_LINK, speed, width: lf.width, ..spec }, pts)
+    b.join(from, id)
+    b.join(id, to)
+    id
+}
+
+pub fn NetBuilder.slot(mut b: NetBuilder, lane: u32, s: f32, side: f32, taken: bool) { b.slots.push(Slot { lane, s, side, taken }) }
+
+pub fn NetBuilder.nook(mut b: NetBuilder, n: Nook) { b.nooks.push(n) }
+
+/// Trams halt with their front at `s`.
+pub fn NetBuilder.stop(mut b: NetBuilder, lane: u32, s: f32) { b.stops.push(Stop { lane, s }) }
+
+pub fn NetBuilder.line(mut b: NetBuilder, number: u16, lanes: [u32]) {
+    b.net.lines.push(Line { number, at: b.net.line_lanes.len().to_u32(), count: lanes.len().to_u32() })
+    for l in lanes { b.net.line_lanes.push(l) }
+}
+
+/// Add a controller and return its first head group; lanes refer to `first + group`.
+pub fn NetBuilder.signal(mut b: NetBuilder, junction: u32, plan: SignalPlan) -> u32 {
+    let first = b.net.groups
+    b.net.signals.push(Signals { plan, first, junction })
+    b.net.groups += plan.groups
+    first
+}
+
+pub fn NetBuilder.finish(move b: NetBuilder) -> Net {
+    let NetBuilder { net, nooks, joins, slots, stops } = move b
+    let as_given = stops.clone()
+    fill_joins(mut net, joins)
+    fill_grid(mut net)
+    fill_rels(mut net)
+    fill_zebras(mut net)
+    fill_holds(mut net)
+    fill_outs(mut net)
+    slots.sort_by { (a: Slot, b: Slot) -> Ordering => by_place(a.lane, a.s, b.lane, b.s) }
+    stops.sort_by { (a: Stop, b: Stop) -> Ordering => by_place(a.lane, a.s, b.lane, b.s) }
+    for i in 0..slots.len() {
+        let l = slots[i].lane.to_u64()
+        if net.lanes[l].slot_n == 0 { net.lanes[l].slot_at = i.to_u32() }
+        net.lanes[l].slot_n += 1
+    }
+    for i in 0..stops.len() {
+        let l = stops[i].lane.to_u64()
+        if net.lanes[l].stop_n == 0 { net.lanes[l].stop_at = i.to_u32() }
+        net.lanes[l].stop_n += 1
+    }
+    let at: Vec<math.Vec3> = []
+    for q in slots {
+        let p = net.at(q.lane, q.s)
+        let pos = math.Vec3 { x: p.pos.x - p.dir.z * q.side, y: p.pos.y, z: p.pos.z + p.dir.x * q.side }
+        net.slot_spots.push(Spot { pos, dir: p.dir })
+        at.push(pos)
+    }
+    net.slot_cells = buckets(at)
+    at.clear()
+    for n in nooks { at.push(n.pos) }
+    net.nook_cells = buckets(at)
+    // Stops were sorted since.
+    for i in 0..nooks.len() {
+        if nooks[i].why != NOOK_TRAM && nooks[i].why != NOOK_BUS { continue }
+        let q = as_given[nooks[i].with.to_u64()]
+        for k in 0..stops.len() { if stops[k].lane == q.lane && stops[k].s == q.s { nooks[i].with = k.to_u32() } }
+    }
+    net.nooks = nooks
+    net.slots = slots
+    net.stops = stops
+    net.group_signal = Vec.filled(net.groups.to_u64(), 0)
+    for i in 0..net.signals.len() { for g in net.signals[i].first..net.signals[i].first + net.signals[i].plan.groups { net.group_signal[g.to_u64()] = i.to_u32() } }
+    net.crossing = Vec.filled(net.lanes.len(), NONE)
+    for i in 0..net.crossings.len() { net.crossing[net.crossings[i].foot.to_u64()] = i.to_u32() }
+    for _ in 0..net.junctions { net.blocked.push(false) }
+    for l in net.lanes {
+        if l.is_link() && l.kind == LANE_TRAM && l.group == NONE && l.junction != NONE { net.blocked[l.junction.to_u64()] = true }
+    }
+    net
+}
+
+priv fn by_place(la: u32, a: f32, lb: u32, b: f32) -> Ordering {
+    if la != lb { return la.cmp(lb) }
+    if a < b { .Less } else { if a > b { .Greater } else { .Equal } }
+}
+
+priv fn fill_joins(mut net: Net, joins: Vec<Join>) {
+    let n = net.lanes.len()
+    // For foot lanes, `next` holds what meets the end and `prev` what meets the start.
+    let after: Vec<Join> = []
+    let before: Vec<Join> = []
+    for j in joins {
+        if net.lanes[j.from.to_u64()].kind != LANE_FOOT {
+            after.push(j)
+            before.push(Join { from: j.to, to: j.from })
+            continue
+        }
+        for x in [j, Join { from: j.to, to: j.from }] {
+            let l = net.lanes[x.from.to_u64()]
+            let o = net.lanes[x.to.to_u64()]
+            let end = net.points[(l.at + l.count - 1).to_u64()]
+            let start = net.points[l.at.to_u64()]
+            let oa = net.points[o.at.to_u64()]
+            let ob = net.points[(o.at + o.count - 1).to_u64()]
+            let at_end = std.f32.min(flat(end, oa), flat(end, ob)) <= std.f32.min(flat(start, oa), flat(start, ob))
+            if at_end { after.push(x) } else { before.push(x) }
+        }
+    }
+    let heads: Vec<u32> = Vec.filled(n + 1, 0)
+    bucket(after, mut heads, mut net.next)
+    for i in 0..n {
+        net.lanes[i].next_at = heads[i]
+        net.lanes[i].next_n = heads[i + 1] - heads[i]
+    }
+    bucket(before, mut heads, mut net.prev)
+    for i in 0..n {
+        net.lanes[i].prev_at = heads[i]
+        net.lanes[i].prev_n = heads[i + 1] - heads[i]
+    }
+}
+
+/// Group `to` by `from`, keeping order: `heads[i]..heads[i + 1]` in `out`.
+priv fn bucket(xs: Vec<Join>, mut heads: Vec<u32>, mut out: Vec<u32>) {
+    let n = heads.len() - 1
+    for i in 0..n + 1 { heads[i] = 0 }
+    for x in xs { heads[x.from.to_u64() + 1] += 1 }
+    for i in 0..n { heads[i + 1] += heads[i] }
+    let fill = heads.clone()
+    out.clear()
+    for _ in xs { out.push(0) }
+    for x in xs {
+        out[fill[x.from.to_u64()].to_u64()] = x.to
+        fill[x.from.to_u64()] += 1
+    }
+}
+
+priv fn fill_grid(mut net: Net) {
+    for i in 0..net.lanes.len() { for _ in 0..net.lanes[i].count { net.owner.push(i.to_u32()) } }
+    if net.points.is_empty() { return }
+    let lo = net.points[0]
+    let hi = lo
+    for p in net.points {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    net.x0 = lo.x - 1.0
+    net.z0 = lo.z - 1.0
+    net.nx = ((hi.x - net.x0) / CELL).to_u32() + 1
+    net.nz = ((hi.z - net.z0) / CELL).to_u32() + 1
+    let joins: Vec<Join> = Vec.with_capacity(net.points.len())
+    for i in 0..net.points.len() {
+        let p = net.points[i]
+        let c = ((p.z - net.z0) / CELL).to_u32() * net.nx + ((p.x - net.x0) / CELL).to_u32()
+        joins.push(Join { from: c, to: i.to_u32() })
+    }
+    let heads: Vec<u32> = Vec.filled((net.nx * net.nz).to_u64() + 1, 0)
+    bucket(joins, mut heads, mut net.cell_pt)
+    net.cell_at = heads
+}
+
+priv fn Net.shares(net: Net, list: Vec<u32>, a_at: u32, a_n: u32, b_at: u32, b_n: u32) -> bool {
+    for i in a_at..a_at + a_n { for j in b_at..b_at + b_n { if list[i.to_u64()] == list[j.to_u64()] { return true } } }
+    false
+}
+
+/// The overlap of lanes `i` and `j`, seen from `i`.
+priv fn Net.relate(net: Net, i: u32, j: u32) -> Option<Rel> {
+    let a = net.lanes[i.to_u64()]
+    let b = net.lanes[j.to_u64()]
+    let reach = (if a.kind == LANE_TRAM { HALF_TRAM } else { HALF_CAR }) + (if b.kind == LANE_TRAM { HALF_TRAM } else { HALF_CAR })
+    // Trams on two tracks pass close by.
+    if a.kind == LANE_TRAM && b.kind == LANE_TRAM { reach = 2.85 }
+    // A bus is wider, and in a bend its nose swings out.
+    if a.kind == LANE_CAR || b.kind == LANE_CAR { for q in [i, j] {
+        if net.lanes[q.to_u64()].flags & LANE_BUS != 0 { reach += 0.3 + (if net.lanes[q.to_u64()].is_link() { swing(net, q) } else { 0.0 }) }
+    } }
+    // Links that do not leave together bend towards each other, and bodies sweep wider than their middle.
+    if a.kind == LANE_CAR && b.kind == LANE_CAR { reach += std.f32.max(bulge(net, i), bulge(net, j)) }
+    if a.is_link() && b.is_link() && a.kind == LANE_CAR && b.kind == LANE_CAR && !net.shares(net.prev, a.prev_at, a.prev_n, b.prev_at, b.prev_n) { reach += 0.3 }
+    let r = Rel { other: j, kind: 0, a0: std.f32.INFINITY, a1: -1.0, b0: std.f32.INFINITY, b1: -1.0 }
+    let same: f32 = 0.0
+    let n: f32 = 0.0
+    let steps = (a.len * 2.0).to_u32() + 1
+    for k in 0..steps + 1 {
+        let s = std.f32.min(k.to_f32() * 0.5, a.len)
+        let p = net.at(i, s)
+        let h = net.project(j, p.pos)
+        if h.dist > reach { continue }
+        r.a0 = std.f32.min(r.a0, s)
+        r.a1 = std.f32.max(r.a1, s)
+        r.b0 = std.f32.min(r.b0, h.s)
+        r.b1 = std.f32.max(r.b1, h.s)
+        same += p.dir.dot(net.at(j, h.s).dir)
+        n += 1.0
+    }
+    if n == 0.0 { return .None }
+    // Seen from `j` as well: where lanes cross squarely, one side alone gives no width.
+    for k in 0..(b.len * 2.0).to_u32() + 2 {
+        let s = std.f32.min(k.to_f32() * 0.5, b.len)
+        let h = net.project(i, net.at(j, s).pos)
+        if h.dist > reach { continue }
+        r.b0 = std.f32.min(r.b0, s)
+        r.b1 = std.f32.max(r.b1, s)
+        r.a0 = std.f32.min(r.a0, h.s)
+        r.a1 = std.f32.max(r.a1, h.s)
+    }
+    let from = net.shares(net.prev, a.prev_at, a.prev_n, b.prev_at, b.prev_n)
+    let into = net.shares(net.next, a.next_at, a.next_n, b.next_at, b.next_n)
+    // Lanes that leave one lane together are followed, lanes that end together are both.
+    let kind = if from && !into { REL_ALONG } else { if into { REL_ALONG | REL_CROSS } else { if same / n > 0.9 { REL_ALONG } else { REL_CROSS } } }
+    // Two links side by side are passed one at a time, but a car may follow a tram on shared rails.
+    if kind == REL_ALONG && !from && a.is_link() && b.is_link() { kind = if a.kind == b.kind { REL_CROSS } else { REL_ALONG | REL_CROSS } }
+    // Rails that only slant across a lane are met, not followed.
+    if kind == REL_ALONG && a.kind != b.kind && !a.is_link() && !b.is_link() && r.a1 - r.a0 < 25.0 && (r.a1 < a.len - 1.0 || r.a0 > 1.0) { kind = REL_ALONG | REL_CROSS }
+    .Some(Rel { kind, ..r })
+}
+
+/// Two lanes of a kind that overlap near a junction, outside its links: side by side one follows the other,
+/// at an angle one crosses where the other starts or ends.
+priv fn Net.brush(net: Net, i: u32, j: u32) -> Option<Rel> {
+    match net.relate(i, j) {
+        .Some(r) => {
+            let same = net.at(i, (r.a0 + r.a1) * 0.5).dir.dot(net.at(j, (r.b0 + r.b1) * 0.5).dir)
+            if same > 0.7 { return .Some(Rel { kind: REL_ALONG, ..r }) }
+            // Two tracks may also meet head on, where a loop joins the line.
+            let tram = net.lanes[i.to_u64()].kind == LANE_TRAM
+            if r.a1 - r.a0 > (if tram { 40.0 } else { 15.0 }) || (same < -0.97 && !tram) { return .None }
+            .Some(Rel { kind: REL_CROSS, ..r })
+        }
+        .None => .None
+    }
+}
+
+/// The nearest point of one lane, over its whole length.
+pub fn Net.project(net: Net, lane: u32, p: math.Vec3) -> Hit {
+    let l = net.lanes[lane.to_u64()]
+    let best: u32 = 0
+    let d = std.f32.INFINITY
+    for k in 0..l.count {
+        let q = net.points[(l.at + k).to_u64()]
+        let dx = q.x - p.x
+        let dz = q.z - p.z
+        let d2 = dx * dx + dz * dz
+        if d2 < d {
+            d = d2
+            best = k
+        }
+    }
+    net.refine(lane, best, p)
+}
+
+priv fn Net.follows(net: Net, a: u32, b: u32) -> bool {
+    let l = net.lanes[a.to_u64()]
+    for k in l.next_at..l.next_at + l.next_n { if net.next[k.to_u64()] == b { return true } }
+    false
+}
+
+priv fn fill_rels(mut net: Net) {
+    let near: Vec<u32> = []
+    let mark: Vec<u32> = Vec.filled(net.lanes.len(), NONE)
+    for i in 0..net.lanes.len().to_u32() {
+        let a = net.lanes[i.to_u64()]
+        net.lanes[i.to_u64()].rel_at = net.rels.len().to_u32()
+        if a.kind == LANE_FOOT { continue }
+        near.clear()
+        for k in 0..a.count {
+            let p = net.points[(a.at + k).to_u64()]
+            let cx = ((p.x - net.x0) / CELL).to_u32()
+            let cz = ((p.z - net.z0) / CELL).to_u32()
+            for z in (if cz == 0 { 0 } else { cz - 1 })..std.num.min(cz + 2, net.nz) {
+                for x in (if cx == 0 { 0 } else { cx - 1 })..std.num.min(cx + 2, net.nx) {
+                    let c = (z * net.nx + x).to_u64()
+                    for q in net.cell_at[c]..net.cell_at[c + 1] {
+                        let j = net.owner[net.cell_pt[q.to_u64()].to_u64()]
+                        if j == i || mark[j.to_u64()] == i { continue }
+                        mark[j.to_u64()] = i
+                        near.push(j)
+                    }
+                }
+            }
+        }
+        near.sort()
+        for j in near {
+            let b = net.lanes[j.to_u64()]
+            if b.kind == LANE_FOOT { continue }
+            // Two links meet only inside one junction. Outside, only a tram track may share a car lane.
+            let links = a.is_link() && b.is_link() && a.junction == b.junction
+            // A long link may run right through the junction next to its own.
+            if a.is_link() && b.is_link() && !links && a.kind == LANE_CAR && b.kind == LANE_CAR && (a.flags | b.flags) & LANE_CLOSED == 0 && !net.follows(i, j) && !net.follows(j, i) {
+                if net.relate(i, j) is .Some(r) { net.rels.push(Rel { kind: REL_CROSS, ..r }) }
+                continue
+            }
+            let shared = a.kind != b.kind
+            if !links && !shared {
+                if (a.is_link() && b.is_link()) || (a.flags | b.flags) & LANE_CLOSED != 0 || a.left == j || a.right == j { continue }
+                if net.follows(i, j) || net.follows(j, i) { continue }
+                if a.is_link() || b.is_link() {
+                    // A link that sweeps over the last metres before somebody else's stop line.
+                    if a.kind == LANE_CAR && net.relate(i, j) is .Some(r) {
+                        let start = if a.is_link() { r.b0 } else { r.a0 }
+                        let end = if a.is_link() { b.len } else { a.len }
+                        if start > end - 12.0 && start > 1.0 { net.rels.push(Rel { kind: REL_CROSS, ..r }) } else {
+                            // The nose of a bus also swings over the first metres of the lane it passes.
+                            let link = if a.is_link() { a } else { b }
+                            let stop = if a.is_link() { r.b1 } else { r.a1 }
+                            if link.flags & LANE_BUS != 0 && start <= 1.0 && stop < 20.0 { net.rels.push(Rel { kind: REL_SWING, ..r }) }
+                        }
+                    }
+                    continue
+                }
+                if net.brush(i, j) is .Some(r) {
+                    net.rels.push(r)
+                    if a.kind == LANE_TRAM && r.kind == REL_CROSS { net.lanes[i.to_u64()].crossed = true }
+                }
+                continue
+            }
+            // What follows directly is the leader's business, not a conflict.
+            if net.follows(i, j) || net.follows(j, i) { continue }
+            if net.relate(i, j) is .Some(r) {
+                net.rels.push(r)
+                if shared && !a.is_link() && r.kind & REL_CROSS != 0 { net.lanes[i.to_u64()].crossed = true }
+            }
+        }
+        net.lanes[i.to_u64()].rel_n = net.rels.len().to_u32() - net.lanes[i.to_u64()].rel_at
+    }
+}
+
+/// Step back from the end of each lane until no other lane is within a car's width.
+priv fn fill_holds(mut net: Net) {
+    let hits: Vec<Hit> = []
+    for i in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[i.to_u64()]
+        if l.kind == LANE_CAR && l.is_link() && net.at(i, 0.0).dir.dot(net.at(i, l.len).dir) < -0.6 { net.lanes[i.to_u64()].tight = true }
+    }
+    for i in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[i.to_u64()]
+        if l.kind == LANE_FOOT || l.is_link() || l.next_n == 0 { continue }
+        let most = std.f32.min(12.0, l.len * 0.5)
+        let hold: f32 = 0.0
+        while hold < most {
+            let here = net.at(i, l.len - hold)
+            net.near(here.pos, 4.0, LANE_CAR, mut hits)
+            let free = true
+            for h in hits {
+                let o = net.lanes[h.lane.to_u64()]
+                if h.lane == i || h.lane == l.left || h.lane == l.right || o.flags & LANE_CLOSED != 0 { continue }
+                if h.dist > 2.9 + bulge(net, h.lane) && !o.tight { continue }
+                // Side by side a car's width is enough; at an angle bodies sweep wider.
+                if h.dist > 2.0 * HALF_CAR + 0.1 && here.dir.dot(net.at(h.lane, h.s).dir).abs() > 0.9 { continue }
+                // Its own ways on, those of its neighbours, and what leads here are followed, not met.
+                let own = false
+                if o.is_link() { for k in o.prev_at..o.prev_at + o.prev_n {
+                    let q = net.prev[k.to_u64()]
+                    if q == i || q == l.left || q == l.right { own = !o.tight || h.s < 4.0 }
+                } }
+                for k in l.prev_at..l.prev_at + l.prev_n { if net.prev[k.to_u64()] == h.lane { own = true } }
+                if !own { free = false }
+            }
+            // Its own way back passes close by: leave room for the turn.
+            for k in l.next_at..l.next_at + l.next_n {
+                let o = net.lanes[net.next[k.to_u64()].to_u64()]
+                if !o.tight { continue }
+                for m in 4..o.len.to_u32() + 1 { if flat(net.at(net.next[k.to_u64()], m.to_f32()).pos, here.pos) < 3.2 { free = false } }
+            }
+            if free { break }
+            hold += 1.0
+        }
+        if hold >= most { hold = 0.0 }
+        // Never wait on rails that cross. Those that run along the street are shared.
+        // A tram also stops short of where the other track comes too close to pass.
+        let far: f32 = if l.kind == LANE_TRAM { 45.0 } else { 20.0 }
+        if l.kind == LANE_CAR || l.kind == LANE_TRAM {
+            let again = true
+            while again {
+                again = false
+                for k in l.rel_at..l.rel_at + l.rel_n {
+                    let r = net.rels[k.to_u64()]
+                    if r.kind & REL_CROSS == 0 || net.lanes[r.other.to_u64()].kind != LANE_TRAM { continue }
+                    let need = l.len - r.a0 + 0.3
+                    if r.a0 < TIGHT || need > far || need <= hold || r.a1 < l.len - hold - 6.0 { continue }
+                    hold = need
+                    again = true
+                }
+            }
+        }
+        // Of two narrow lanes one queues further back, so that whoever turns off the other has room to swing.
+        if l.kind == LANE_CAR && l.right != NONE && l.len > 20.0 && net.lanes[l.right.to_u64()].flags & LANE_CLOSED == 0 && net.project(l.right, net.at(i, l.len).pos).dist < 2.6 { hold = std.f32.max(hold, 5.5) }
+        // Nor where the body of somebody who sets off beside it swings past.
+        if l.kind == LANE_CAR { for k in l.rel_at..l.rel_at + l.rel_n {
+            let r = net.rels[k.to_u64()]
+            let need = l.len - r.a0 - 0.2
+            if r.kind == REL_CROSS && net.lanes[r.other.to_u64()].is_link() && net.lanes[r.other.to_u64()].kind == LANE_CAR && need > hold && need < std.f32.min(8.0, l.len * 0.5) { hold = need }
+        } }
+        net.lanes[i.to_u64()].hold = hold
+        if l.kind == LANE_CAR { for k in l.rel_at..l.rel_at + l.rel_n {
+            let r = net.rels[k.to_u64()]
+            if r.kind & REL_CROSS == 0 || net.lanes[r.other.to_u64()].kind != LANE_TRAM || r.a0 >= TIGHT { continue }
+            if l.len - hold - 0.8 - r.a1 < 6.0 { net.lanes[i.to_u64()].through = true }
+        } }
+    }
+}
+
+priv fn fill_outs(mut net: Net) {
+    for i in 0..net.lanes.len() { if net.lanes[i].is_link() { net.lanes[i].out = 200 } }
+    let again = true
+    while again {
+        again = false
+        for i in 0..net.lanes.len() {
+            let l = net.lanes[i]
+            if !l.is_link() { continue }
+            for k in l.next_at..l.next_at + l.next_n {
+                let o = net.lanes[net.next[k.to_u64()].to_u64()]
+                if o.flags & LANE_CLOSED != 0 || o.out + 1 >= net.lanes[i].out { continue }
+                net.lanes[i].out = o.out + 1
+                again = true
+            }
+        }
+    }
+}
+
+/// Where segments `ab` and `cd` cross, as fractions of each.
+priv fn cross_at(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) -> Option<(f32, f32)> {
+    let rx = b.x - a.x
+    let rz = b.z - a.z
+    let sx = d.x - c.x
+    let sz = d.z - c.z
+    let det = rx * sz - rz * sx
+    if det.abs() < 0.000001 { return .None }
+    let t = ((c.x - a.x) * sz - (c.z - a.z) * sx) / det
+    let u = ((c.x - a.x) * rz - (c.z - a.z) * rx) / det
+    if t < 0.0 || t > 1.0 || u < 0.0 || u > 1.0 { return .None }
+    .Some((t, u))
+}
+
+priv fn fill_zebras(mut net: Net) {
+    let found: Vec<Zebra> = []
+    let hits: Vec<Hit> = []
+    for f in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[f.to_u64()]
+        if l.kind != LANE_FOOT || !l.is_link() { continue }
+        let index = net.crossings.len().to_u32()
+        net.crossings.push(Crossing { foot: f, at: 0, count: 0 })
+        let a = net.at(f, 0.0).pos
+        let b = net.at(f, l.len).pos
+        net.near(a.lerp(b, 0.5), l.len * 0.5 + 3.0, LANE_CAR | LANE_TRAM, mut hits)
+        for h in hits {
+            let o = net.lanes[h.lane.to_u64()]
+            for k in 0..o.count - 1 {
+                let c = net.points[(o.at + k).to_u64()]
+                let d = net.points[(o.at + k + 1).to_u64()]
+                if cross_at(c, d, a, b) is .Some(x) {
+                    found.push(Zebra { lane: h.lane, s: (k.to_f32() + x.0) * o.step, foot: f, index })
+                    break
+                }
+            }
+        }
+    }
+    found.sort_by { (a: Zebra, b: Zebra) -> Ordering => by_place(a.lane, a.s, b.lane, b.s) }
+    let by: Vec<Join> = []
+    for i in 0..found.len() {
+        let l = found[i].lane.to_u64()
+        if net.lanes[l].zebra_n == 0 { net.lanes[l].zebra_at = i.to_u32() }
+        net.lanes[l].zebra_n += 1
+        by.push(Join { from: found[i].index, to: i.to_u32() })
+    }
+    let heads: Vec<u32> = Vec.filled(net.crossings.len() + 1, 0)
+    bucket(by, mut heads, mut net.crossing_refs)
+    for i in 0..net.crossings.len() {
+        net.crossings[i].at = heads[i]
+        net.crossings[i].count = heads[i + 1] - heads[i]
+    }
+    net.zebras = found
+}
+
+/// Everything wrong with the graph. Traffic is only safe on a net where this is empty.
+pub fn Net.faults(net: Net) -> Vec<NetBad> {
+    let out: Vec<NetBad> = []
+    for i in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[i.to_u64()]
+        if l.len < 0.3 { out.push(NetBad { fault: .TooShort, a: i, b: NONE }) }
+        if l.kind == LANE_FOOT { continue }
+        if l.next_n == 0 && l.flags & LANE_END == 0 { out.push(NetBad { fault: .DeadEnd, a: i, b: NONE }) }
+        for k in l.next_at..l.next_at + l.next_n {
+            let to = net.next[k.to_u64()]
+            if flat(net.at(i, l.len).pos, net.at(to, 0.0).pos) > 0.3 { out.push(NetBad { fault: .Gap, a: i, b: to }) }
+        }
+        for k in l.rel_at..l.rel_at + l.rel_n {
+            let r = net.rels[k.to_u64()]
+            let o = net.lanes[r.other.to_u64()]
+            if r.kind & REL_CROSS == 0 { continue }
+            if !net.guarded(i, r) { out.push(NetBad { fault: .Overlap, a: i, b: r.other }) }
+            // Turning traffic may share a green and give way; two crossing straights may not.
+            if l.group != NONE && o.group != NONE && r.kind == REL_CROSS && l.prio == o.prio && runs_straight(net, i) && runs_straight(net, r.other) && net.both_green(l.group, o.group) {
+                out.push(NetBad { fault: .BothGreen, a: i, b: r.other })
+            }
+        }
+    }
+    out
+}
+
+/// Whether the rules of the road settle who goes first where `r` crosses lane `i`: in a junction by grants, on
+/// rails by the tram, at the ends of a lane by whoever wants to come out or has to wait. What is left is a
+/// crossing in the middle of a street, where nobody would look.
+priv fn Net.guarded(net: Net, i: u32, r: Rel) -> bool {
+    let l = net.lanes[i.to_u64()]
+    let o = net.lanes[r.other.to_u64()]
+    if (l.is_link() && o.is_link()) || l.kind == LANE_TRAM || o.kind == LANE_TRAM { return true }
+    at_end(l, r.a0, r.a1) && at_end(o, r.b0, r.b1)
+}
+
+priv fn at_end(l: Lane, from: f32, to: f32) -> bool { l.is_link() || from < TIGHT || to > l.len - l.hold - 1.0 }
+
+/// Mean radius of a lane's bends, and how far it turns in all, to either side.
+priv fn bend_of(net: Net, i: u32) -> (f32, f32) {
+    let l = net.lanes[i.to_u64()]
+    let angle: f32 = 0.0
+    let was = net.at(i, 0.0).dir
+    let steps = std.f32.clamp(l.len / 2.0, 1.0, 12.0).to_u32()
+    for k in 1..steps + 1 {
+        let now = net.at(i, l.len * k.to_f32() / steps.to_f32()).dir
+        angle += std.f32.acos(std.f32.clamp(was.dot(now), -1.0, 1.0))
+        was = now
+    }
+    (l.len / std.f32.max(angle, 0.0001), angle)
+}
+
+/// How far the ends of a van stick out of its path on a link that turns sharply.
+priv fn bulge(net: Net, i: u32) -> f32 {
+    if !net.lanes[i.to_u64()].is_link() { return 0.0 }
+    let (radius, angle) = bend_of(net, i)
+    if angle < 0.3 { 0.0 } else { std.f32.min(4.5 / radius, 0.9) }
+}
+
+priv fn runs_straight(net: Net, i: u32) -> bool { net.at(i, 0.0).dir.dot(net.at(i, net.lanes[i.to_u64()].len).dir) > 0.9 }
+
+/// Whether some stage shows green to both groups.
+pub fn Net.both_green(net: Net, a: u32, b: u32) -> bool {
+    for s in net.signals {
+        if a < s.first || b < s.first || a >= s.first + s.plan.groups || b >= s.first + s.plan.groups { continue }
+        for g in s.plan.green { if (g >> (a - s.first)) & 1 == 1 && (g >> (b - s.first)) & 1 == 1 { return true } }
+    }
+    false
+}

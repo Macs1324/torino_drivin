@@ -1,0 +1,138 @@
+/// The first minutes: where a new game begins, its opening shot, and help that answers what the player does.
+namespace game
+
+/// Piazza Castello, west of Palazzo Madama, late on an October afternoon: the sun stands behind the car.
+const FIRST: [f32; 3] = [-36.0, 69.0, 115.0]
+const FIRST_MINUTE: f32 = 926.0
+const FIRST_DAY: u16 = 285
+/// Seconds of the opening shot.
+pub const OPENING: f32 = 9.0
+
+pub fn first_save() -> rules.Save { rules.Save { x: FIRST[0], z: FIRST[1], heading: FIRST[2], minute: FIRST_MINUTE, day: FIRST_DAY } }
+
+/// The city behind the title: the same afternoon, whatever the hour of the saved game.
+pub fn title_save() -> rules.Save { rules.Save { minute: 970.0, ..first_save() } }
+
+/// Where the opening shot stands and what it shows: the front of Palazzo Madama across the square.
+const OPEN_AT: math.Vec3 = math.Vec3.new(-52.0, 2.0, 18.0)
+const OPEN_TO: math.Vec3 = math.Vec3.new(36.0, 13.0, 4.0)
+
+/// The camera of the opening shot at `t` seconds: from the palace over the square to the car, where `rig` takes over.
+pub fn opening_camera(rig: contract.Camera, t: f32) -> contract.Camera {
+    let k = (t / OPENING).clamp(0.0, 1.0)
+    // Nearly still at first, so that the palace can be looked at.
+    let w = smooth(((k - 0.3) / 0.7).clamp(0.0, 1.0))
+    let from = OPEN_AT.add(math.Vec3.new(5.0 * k, 1.2 * (k * std.f32.PI).sin(), 0.0))
+    let c = rig
+    c.pose = contract.Pose { pos: from.lerp(rig.pose.pos, w), rot: look(OPEN_TO.sub(from)).slerp(rig.pose.rot, w) }
+    c.vfov = 38.0 + (rig.vfov - 38.0) * w
+    c
+}
+
+fn smooth(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
+
+/// A picture behind the title: a slow straight move that always shows the city in the last sun.
+@derive(Copy)
+struct Living { a: math.Vec3, b: math.Vec3, at: math.Vec3, vfov: f32, minute: f32 }
+
+const LIVING: [Living; 3] = [
+    // The bridge, the Mole and the Alps.
+    Living { a: math.Vec3.new(985.0, 4.5, 980.0), b: math.Vec3.new(978.0, 6.0, 988.0), at: math.Vec3.new(900.0, 5.0, 820.0), vfov: 40.0, minute: 1000.0 }
+    // Palazzo Madama.
+    Living { a: math.Vec3.new(-50.0, 1.3, 12.0), b: math.Vec3.new(-44.0, 2.2, 7.0), at: math.Vec3.new(36.0, 14.0, 10.0), vfov: 42.0, minute: 945.0 }
+    // Piazza San Carlo.
+    Living { a: math.Vec3.new(-250.0, 1.8, 430.0), b: math.Vec3.new(-243.0, 2.6, 424.0), at: math.Vec3.new(-226.0, 9.0, 360.0), vfov: 42.0, minute: 930.0 }
+]
+const LIVING_S: f32 = 16.0
+
+/// The camera behind the title at `t` seconds, the minute of its sun, and how dark the picture is while it changes.
+pub fn title_shot(t: f32, still: bool) -> (contract.Camera, f32, f32) {
+    let n = if still { 0u64 } else { (t / LIVING_S).to_u64() % LIVING.len() }
+    let s = LIVING[n]
+    let f = if still { 0.5 } else { t % LIVING_S }
+    let k = f / LIVING_S
+    let p = s.a.lerp(s.b, k)
+    let dark = if still { 0.0 } else { 1.0 - smooth((std.f32.min(f, LIVING_S - f) / 0.9).clamp(0.0, 1.0)) }
+    (contract.Camera { pose: contract.Pose { pos: p, rot: look(s.at.sub(p)) }, vfov: s.vfov, cut: f < 0.2 && !still }, s.minute, dark)
+}
+
+// One bit for each thing that was shown or that the player did without being told.
+const LEARN_GAS: u8 = 1
+const LEARN_TURN: u8 = 2
+const LEARN_SLOW: u8 = 4
+const LEARN_HAND: u8 = 8
+const LEARN_CAMERA: u8 = 16
+const LEARN_MAP: u8 = 32
+
+/// What the player does now, as far as the teacher cares.
+@derive(Copy)
+pub struct Pupil { pub speed: f32 = 0.0, pub heading: f32 = 0.0, pub brake: f32 = 0.0, pub hand: bool = false, pub camera: u8 = 0, pub map: bool = false, pub turn_m: f32 = 1.0e9 }
+
+/// Shows one help at a time, only while it is needed, and never twice.
+@derive(Copy)
+pub struct Teacher { known: u8 = 0, now: u8 = 0, shown: f32 = 0.0, rest: f32 = 1.0, drove: f32 = 0.0, bent: f32 = 0.0, last: Pupil = Pupil {} }
+
+/// The help to show and the action whose key it names, or zeros.
+pub fn Teacher.step(mut t: Teacher, p: Pupil, dt: f32) -> (u16, u8) {
+    let bend = p.heading - t.last.heading
+    bend -= (bend / std.f32.TAU).round() * std.f32.TAU
+    if p.speed > 1.0 { t.bent += bend.abs() }
+    if p.speed > 1.0 { t.drove += dt }
+    let known = t.known
+    if p.speed > 3.0 { known = known | LEARN_GAS }
+    if t.bent > 0.7 { known = known | LEARN_TURN }
+    if p.brake > 0.3 && t.last.speed > 6.0 { known = known | LEARN_SLOW }
+    if p.hand && p.speed > 4.0 { known = known | LEARN_HAND }
+    if p.camera != t.last.camera { known = known | LEARN_CAMERA }
+    if p.map { known = known | LEARN_MAP }
+    t.last = p
+    t.known = known
+    t.rest = std.f32.max(t.rest - dt, 0.0)
+    if t.now != 0 {
+        t.shown += dt
+        if t.known & t.now != 0 && t.shown > 1.2 || t.shown > (if t.now == LEARN_GAS { 1.0e9f32 } else { 7.0 }) {
+            t.known = t.known | t.now
+            t.now = 0
+            t.rest = 2.5
+        }
+    } else if t.rest == 0.0 {
+        let want = [
+            (LEARN_GAS, p.speed < 1.0), (LEARN_TURN, t.drove > 1.5 && p.speed > 2.0), (LEARN_SLOW, p.speed > 13.0 || p.turn_m < 45.0 && p.speed > 9.0)
+            (LEARN_HAND, p.turn_m < 60.0 && p.speed > 11.0), (LEARN_CAMERA, t.drove > 30.0), (LEARN_MAP, t.drove > 45.0)
+        ]
+        for w in want { if t.known & w.0 == 0 && w.1 { t.now = w.0; t.shown = 0.0; break } }
+    }
+    match t.now {
+        LEARN_GAS => (front.S_PROMPT_START, front.ACT_GAS)
+        LEARN_TURN => (front.S_PROMPT_TURN, front.ACT_RIGHT)
+        LEARN_SLOW => (front.S_PROMPT_SLOW, front.ACT_BRAKE)
+        LEARN_HAND => (front.S_PROMPT_HAND, front.ACT_HANDBRAKE)
+        LEARN_CAMERA => (front.S_PROMPT_CAMERA, front.ACT_CAMERA)
+        LEARN_MAP => (front.S_PROMPT_MAP, front.ACT_MAP)
+        _ => (0, 0)
+    }
+}
+
+test "help shows what is missing, goes when it is done, and never comes back" {
+    let t = Teacher {}
+    let p = Pupil {}
+    let text: u16 = 0
+    for _ in 0..200u32 { text = t.step(p, 0.05).0 }
+    assert text == front.S_PROMPT_START
+    // Sets off and steers without being told how.
+    let seen: Vec<u16> = []
+    for k in 0..1600u32 {
+        p.speed = 8.0
+        p.heading += if k < 60 { 0.02 } else { 0.0 }
+        let q = t.step(p, 0.05).0
+        if q != 0 && !seen.contains(q) { seen.push(q) }
+    }
+    assert !seen.contains(front.S_PROMPT_TURN) && seen.contains(front.S_PROMPT_CAMERA) && seen.contains(front.S_PROMPT_MAP)
+    for _ in 0..1000u32 { assert t.step(p, 0.05).0 == 0 }
+}
+
+test "the opening ends exactly in the driving camera" {
+    let rig = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(1.0, 2.0, 3.0) }, vfov: 44.0 }
+    let c = opening_camera(rig, OPENING)
+    assert c.pose.pos.distance(rig.pose.pos) < 1.0e-4 && c.vfov == 44.0
+}

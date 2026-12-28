@@ -1,0 +1,179 @@
+/// The recordings, held in memory as QOA. Files `sound.pak` and `extras_sound.pak`, magic TSND, version 1:
+///   section 1 CLIP 48 B: id u32 | channels u32 | frames u64 | data u64 | bytes u64 | gain f32 | loop u32 | pad u64
+///   section 2 DATA 1 B: QOA frames of all clips
+/// `gain` brings the clip to -23 LUFS, or a short sound to a -6 dB peak. Looped clips already join without a seam.
+namespace sound
+
+pub const PAK_MAGIC: [u8; 4] = b"TSND"
+pub const PAK_VERSION: u32 = 1
+priv const SEC_CLIP: u32 = 1
+priv const SEC_DATA: u32 = 2
+priv const CLIP_BYTES: u64 = 48
+
+/// Every recording the game knows. The position is the id; `tests/run/S/clips.tsv` names the source of each.
+priv const NAMES: [str; 41] = [
+    "none", "rain_light", "rain_heavy", "rain_roof", "rain_cabin", "city_day", "city_night", "market", "cafe", "courtyard",
+    "river", "fountain", "park", "bells_noon", "thunder_street", "tram_curve", "tram_ride", "door_open", "door_close",
+    "belt", "glass", "metal_a", "metal_b", "metal_c", "gravel", "tuning", "menu", "soft_groove", "funk",
+    "chill_urban", "chill_night", "nightshift", "discoed", "eighties", "drum_bass", "venice", "tarantella", "action", "run",
+    "chase", "heist",
+]
+
+/// Ids in use: `NAMES`, then `extras_sound.pak`, whose ids `docs/extras.md` lists.
+pub const CLIPS: u64 = 170
+pub const CLIP_NONE: u32 = 0
+pub const CLIP_RAIN_LIGHT: u32 = 1
+pub const CLIP_RAIN_HEAVY: u32 = 2
+pub const CLIP_RAIN_ROOF: u32 = 3
+pub const CLIP_RAIN_CABIN: u32 = 4
+pub const CLIP_CITY_DAY: u32 = 5
+pub const CLIP_CITY_NIGHT: u32 = 6
+pub const CLIP_MARKET: u32 = 7
+pub const CLIP_CAFE: u32 = 8
+pub const CLIP_COURTYARD: u32 = 9
+pub const CLIP_RIVER: u32 = 10
+pub const CLIP_FOUNTAIN: u32 = 11
+pub const CLIP_PARK: u32 = 12
+pub const CLIP_BELLS_NOON: u32 = 13
+pub const CLIP_THUNDER_STREET: u32 = 14
+pub const CLIP_TRAM_CURVE: u32 = 15
+pub const CLIP_TRAM_RIDE: u32 = 16
+pub const CLIP_DOOR_OPEN: u32 = 17
+pub const CLIP_DOOR_CLOSE: u32 = 18
+pub const CLIP_BELT: u32 = 19
+pub const CLIP_GLASS: u32 = 20
+pub const CLIP_METAL_A: u32 = 21
+pub const CLIP_METAL_B: u32 = 22
+pub const CLIP_METAL_C: u32 = 23
+pub const CLIP_GRAVEL: u32 = 24
+pub const CLIP_TUNING: u32 = 25
+pub const CLIP_MENU: u32 = 26
+pub const CLIP_SOFT_GROOVE: u32 = 27
+pub const CLIP_FUNK: u32 = 28
+pub const CLIP_CHILL_URBAN: u32 = 29
+pub const CLIP_CHILL_NIGHT: u32 = 30
+pub const CLIP_NIGHTSHIFT: u32 = 31
+pub const CLIP_DISCOED: u32 = 32
+pub const CLIP_EIGHTIES: u32 = 33
+pub const CLIP_DRUM_BASS: u32 = 34
+pub const CLIP_VENICE: u32 = 35
+pub const CLIP_TARANTELLA: u32 = 36
+pub const CLIP_ACTION: u32 = 37
+pub const CLIP_RUN: u32 = 38
+pub const CLIP_CHASE: u32 = 39
+pub const CLIP_HEIST: u32 = 40
+pub const CLIP_VALENTINO_1: u32 = 41
+pub const CLIP_OFFICINA_1: u32 = 44
+pub const CLIP_MURAZZI_1: u32 = 47
+pub const CLIP_THEME_MENU: u32 = 49
+pub const CLIP_THEME_CHASE: u32 = 50
+pub const CLIP_THEME_PURSUIT: u32 = 51
+pub const CLIP_THEME_RESULTS: u32 = 52
+/// Five lines of each radio host in Italian; the same five in English follow.
+pub const SAY_VALENTINO: u32 = 98
+pub const SAY_OFFICINA: u32 = 108
+pub const SAY_MURAZZI: u32 = 118
+/// Nine lines of trams and nine of the police radio, Italian then English; then the twelve missions.
+pub const SAY_TRAM: u32 = 80
+pub const SAY_POLICE: u32 = 128
+pub const SAY_MISSION: u32 = 146
+pub const CLIP_SQUELCH: u32 = 62
+
+@derive(Copy)
+pub struct Clip {
+    pub channels: u32 = 0
+    pub frames: u64 = 0
+    pub data: u64 = 0
+    pub bytes: u64 = 0
+    pub gain: f32 = 1.0
+    pub looped: bool = false
+}
+
+/// The clip table and the coded bytes. A clip that is missing plays as silence.
+pub struct Bank {
+    priv clips: [Clip; 170]
+    priv data: Vec<u8>
+}
+
+/// No recordings: the synthesis still works.
+pub fn Bank.empty() -> Bank { Bank { clips: [Clip {}; 170], data: [] } }
+
+pub fn Bank.clip(b: Bank, id: u32) -> Clip { if id < CLIPS { b.clips[id.to_u64()] } else { Clip {} } }
+
+pub fn Bank.has(b: Bank, id: u32) -> bool { b.clip(id).frames > 0 }
+
+pub fn clip_id(name: str) -> Option<u32> {
+    for i in 1..NAMES.len() { if NAMES[i] == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+pub fn clip_name(id: u32) -> str { if id.to_u64() < NAMES.len() { NAMES[id.to_u64()].clone() } else { "" } }
+
+/// Reads and checks a whole pak.
+pub fn Bank.load(file: [u8]) -> Bank fails { contract.pak.Bad } {
+    let b = Bank.empty()
+    b.add(file)?
+    b
+}
+
+/// Adds the clips of another pak. A pak that is refused leaves the bank as it was.
+pub fn Bank.add(mut b: Bank, file: [u8]) fails { contract.pak.Bad } {
+    let t = contract.pak.open(file, PAK_MAGIC, PAK_VERSION)?
+    let rows = t.section(file, SEC_CLIP, CLIP_BYTES.to_u32())?
+    let data = t.section(file, SEC_DATA, 1)?
+    let base = b.data.len()
+    let clips = b.clips
+    for i in 0..rows.len() / CLIP_BYTES {
+        let at = i * CLIP_BYTES
+        let id = contract.pak.u32_at(rows, at).to_u64()
+        let c = Clip {
+            channels: contract.pak.u32_at(rows, at + 4)
+            frames: contract.pak.u64_at(rows, at + 8)
+            data: contract.pak.u64_at(rows, at + 16)
+            bytes: contract.pak.u64_at(rows, at + 24)
+            gain: contract.pak.f32_at(rows, at + 32)
+            looped: contract.pak.u32_at(rows, at + 36) == 1
+        }
+        let fits = id > 0 && id < CLIPS && (c.channels == 1 || c.channels == 2) && c.frames > 0 && c.frames < 1000000000
+            && c.data <= data.len() && c.bytes <= data.len() - c.data && c.bytes == qoa_size(c.channels.to_u64(), c.frames)
+            && std.f32.is_finite(c.gain)
+        if !fits { fail contract.pak.Bad { fault: .Range, kind: SEC_CLIP } }
+        clips[id] = Clip { data: base + c.data, ..c }
+    }
+    b.clips = clips
+    b.data.push_bytes(data)
+}
+
+/// Reads `sound.pak` and `extras_sound.pak` in `dir`. What is missing or broken stays silent.
+pub fn Bank.read(dir: str) -> Bank needs { std.sys.Fs } {
+    let b = Bank.empty()
+    for name in ["sound.pak", "extras_sound.pak"] {
+        try { if std.sys.Fs.exists("$dir/$name")? { b.add(std.sys.Fs.read("$dir/$name")?)? } } catch { _ => {} }
+    }
+    b
+}
+
+/// Builds `sound.pak`.
+pub struct BankWriter { priv rows: std.bytes.Bytes, priv data: std.bytes.Bytes }
+
+pub fn BankWriter.new() -> BankWriter { BankWriter { rows: std.bytes.Bytes.new(), data: std.bytes.Bytes.new() } }
+
+pub fn BankWriter.add(mut w: BankWriter, id: u32, channels: u64, x: [i16], gain: f32, looped: bool) {
+    let at = w.data.len()
+    qoa_encode(x, channels, mut w.data)
+    w.rows.push_u32_le(id)
+    w.rows.push_u32_le(channels.to_u32())
+    w.rows.push_u64_le(x.len() / channels)
+    w.rows.push_u64_le(at)
+    w.rows.push_u64_le(w.data.len() - at)
+    w.rows.push_u32_le(gain.to_bits())
+    w.rows.push_u32_le(if looped { 1 } else { 0 })
+    w.rows.push_u64_le(0)
+}
+
+pub fn BankWriter.finish(move w: BankWriter) -> Vec<u8> {
+    let p = contract.pak.Writer.new()
+    p.add(SEC_CLIP, CLIP_BYTES.to_u32(), w.rows.view_of())
+    p.add(SEC_DATA, 1, w.data.view_of())
+    contract.pak.Writer.finish(move p, PAK_MAGIC, PAK_VERSION, 0)
+}
