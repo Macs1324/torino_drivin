@@ -1,0 +1,513 @@
+/// Life beside the people, for the eye only: dogs on leads, prams, pigeons that rise, cats by the walls, buskers and those who listen.
+/// Nothing of this is in the tick. Lists have fixed sizes, and everything fades in and out with distance.
+namespace game
+
+pub const WITH_NOBODY: u8 = 0
+pub const WITH_DOG: u8 = 1
+pub const WITH_PRAM: u8 = 2
+
+const PETS: u64 = 40
+const FLOCKS: u64 = 6
+const BIRDS: u64 = 13
+const CATS: u64 = 12
+/// Side of the squares of the city that may have a flock, and a cat.
+const FLOCK_CELL: f32 = 44.0
+const CAT_CELL: f32 = 38.0
+
+/// What goes along with somebody of these dice.
+fn company(dice: u32) -> u8 { let k = dice / 7 % 64; if k < 4 { WITH_DOG } else if k == 9 || k == 10 { WITH_PRAM } else { WITH_NOBODY } }
+
+/// Somebody seen in this picture who has company.
+@derive(Copy)
+struct Keeper { id: u32 = 0, kind: u8 = 0, dice: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, speed: f32 = 0.0, hand: math.Vec3 = math.Vec3 {}, fade: f32 = 0.0, far: f32 = 0.0 }
+
+@derive(Copy)
+struct Pet {
+    id: u32 = 0, turn: u32 = 0, pos: math.Vec3 = math.Vec3 {}, yaw: f32 = 0.0, pitch: f32 = 0.0, speed: f32 = 0.0, step: f32 = 0.0, look: f32 = 0.0, sniff: f32 = 0.0, gone: f32 = 0.0, old: [math.Transform; 17] = [math.Transform {}; 17]
+    at: math.Transform = math.Transform {}, lead: [math.Transform; 2] = [math.Transform {}; 2]
+}
+
+@derive(Copy)
+struct Bird {
+    /// On the ground: where it goes. In the air: where it lands.
+    pos: math.Vec3 = math.Vec3 {}, to: math.Vec3 = math.Vec3 {}, yaw: f32 = 0.0
+    /// Seconds until something new, and of the flight, below 0 while it still sits.
+    rest: f32 = 0.0, peck: f32 = 0.0, pecks: bool = false, step: f32 = 0.0, speed: f32 = 0.0
+    air: bool = false, t: f32 = 0.0, long: f32 = 1.0, from: math.Vec3 = math.Vec3 {}, out: math.Vec3 = math.Vec3 {}, high: f32 = 6.0, turns: f32 = 1.0, roll: f32 = 0.0, level: f32 = 0.0
+    dice: u32 = 0, at: math.Transform = math.Transform {}, wing: [math.Transform; 2] = [math.Transform {}; 2], known: bool = false, old: [math.Transform; 4] = [math.Transform {}; 4]
+}
+
+@derive(Copy)
+struct Flock { on: bool = false, cx: i32 = 0, cz: i32 = 0, mid: math.Vec3 = math.Vec3 {}, wide: f32 = 2.5 }
+
+@derive(Copy)
+struct Cat { on: bool = false, cx: i32 = 0, cz: i32 = 0, pos: math.Vec3 = math.Vec3 {}, yaw: f32 = 0.0, asked: f32 = 0.0 }
+
+pub struct Beasts {
+    mesh: [u32; 5] = [0xffff_ffff; 5]
+    wing: u32 = 0xffff_ffff
+    lead: u32 = 0xffff_ffff
+    stool: u32 = 0xffff_ffff
+    case: u32 = 0xffff_ffff
+    drives: [u32; 2] = [0; 2]
+    keepers: Vec<Keeper>
+    pets: Vec<Pet>
+    flocks: Vec<Flock>
+    birds: Vec<Bird>
+    cats: Vec<Cat>
+    buskers: Vec<Busker> = []
+    look_s: f32 = 0.0
+    walls: Vec<world.Wall>
+    /// Sounds of this picture: what and where.
+    pub heard: Vec<contract.SimEvent>
+    turn: u32 = 1
+    shot: u32 = 0
+}
+
+pub fn Beasts.new() -> Beasts { Beasts { keepers: Vec.with_capacity(PETS), pets: Vec.filled(PETS, Pet {}), flocks: Vec.filled(FLOCKS, Flock {}), birds: Vec.filled(FLOCKS * BIRDS, Bird {}), cats: Vec.filled(CATS, Cat {}), walls: Vec.with_capacity(128), heard: Vec.with_capacity(16) } }
+
+fn Beasts.find(mut b: Beasts, g: render.Geo, c: actors.Clips) {
+    for k in 0..4u64 { b.mesh[k] = g.mesh(actors.BEASTS[k]) ?? NONE }
+    b.mesh[4] = g.mesh("prop/cat") ?? NONE
+    b.wing = g.mesh("ride/wing") ?? NONE
+    b.lead = g.mesh("ride/lead") ?? NONE
+    b.stool = g.mesh("ride/stool") ?? NONE
+    b.case = g.mesh("ride/case") ?? NONE
+    b.drives = [c.find("f_drive") ?? c.find("m_drive") ?? 0, c.find("m_drive") ?? 0]
+}
+
+@overflow(wrap)
+fn scramble(a: i32, b: i32, c: u32) -> u32 {
+    let h = (a.to_i64() + 4096).to_u32() * 0x9e37_79b1 ^ (b.to_i64() + 4096).to_u32() * 0x85eb_ca77 ^ c * 0xc2b2_ae3d
+    h = (h ^ h >> 15) * 0x2c1b_3c6d
+    h = (h ^ h >> 12) * 0x297a_2d39
+    h ^ h >> 15
+}
+
+fn unit_of(h: u32) -> f32 { (h % 10000).to_f32() / 10000.0 }
+
+/// Ground of a square where people walk and nothing drives, under the open sky.
+fn paved(w: world.World, x: f32, z: f32, y: f32) -> Option<math.Vec3> {
+    let g = world.ground(w, x, z, y)
+    if !g.found || g.flags & (world.TRI_VEHICLE | world.TRI_WATER | world.TRI_PRIVATE | world.TRI_STAIRS) != 0 || g.normal.y < 0.97 || g.roof - g.y < 20.0 { return .None }
+    .Some(math.Vec3.new(x, g.y, z))
+}
+
+/// Everything of this file for one picture, after `compose`.
+pub fn Scenery.beasts(mut c: Scenery, now: contract.SimView, own: contract.VehicleView, drives: bool, w: world.World, mut r: contract.RenderScene) {
+    let dt = if c.frozen { 0.0 } else { std.f32.min(r.dt, 0.1) }
+    let eye = r.cam.pose.pos
+    c.wild.heard.clear()
+    c.wild.turn += 1
+    c.companions(w, dt, mut r)
+    c.wild.look_s -= r.dt
+    if c.wild.look_s <= 0.0 || r.cam.cut { c.wild.look_s = 0.4; c.wild.settle(w, eye) }
+    c.pigeons(now, own, drives, w, dt, mut r)
+    if c.wild.mesh[4] != NONE { for k in 0..CATS {
+        let q = c.wild.cats[k]
+        if !q.on { continue }
+        let far = q.pos.distance(eye)
+        let t = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(q.yaw), q.pos)
+        r.instances.push(contract.DynInstance { mesh: c.wild.mesh[4], seed: k.to_u32(), fade: actors.fade_at(far, 45.0, 60.0), now: t, prev: t })
+        c.wild.cats[k].asked = std.f32.max(q.asked - dt, 0.0)
+        if q.asked <= 0.0 && now.walker.stance == contract.ON_FOOT && now.walker.pose.pos.distance(q.pos) < 2.4 { c.wild.cats[k].asked = 25.0; c.wild.heard.push(contract.SimEvent { kind: contract.EVT_MEOW, pos: q.pos, power: 1.0 }) }
+    } }
+    c.music(now, mut r)
+}
+
+/// Where the animal nearest to the person is, for a camera of a script: 0 a pram, 1 a cat, 2 a flock, 3 a dog.
+fn Beasts.model_at(mut b: Beasts, kind: u32, near: math.Vec3) -> Option<contract.Pose> {
+    let best: Option<contract.Pose> = .None
+    let least: f32 = 1.0e9
+    let turn = b.turn
+    if kind == 1 { for q in b.cats { if q.on && flat_gap(q.pos, near) < least { least = flat_gap(q.pos, near); best = .Some(contract.Pose { pos: q.pos, rot: math.Quat.from_rotation_y(q.yaw) }) } } }
+    if kind == 2 { for q in b.flocks { if q.on && flat_gap(q.mid, near) < least { least = flat_gap(q.mid, near); best = .Some(contract.Pose { pos: q.mid }) } } }
+    if kind == 0 || kind == 3 {
+        // The same one from picture to picture.
+        for q in b.pets { if q.turn == turn && q.id == b.shot && q.id != 0 && (q.gone > 0.0) == (kind == 0) { return .Some(contract.Pose { pos: q.pos, rot: math.Quat.from_rotation_y(-q.yaw) }) } }
+        for q in b.pets { if q.turn == turn && (q.gone > 0.0) == (kind == 0) && flat_gap(q.pos, near) < least { least = flat_gap(q.pos, near); b.shot = q.id; best = .Some(contract.Pose { pos: q.pos, rot: math.Quat.from_rotation_y(-q.yaw) }) } }
+    }
+    best
+}
+
+// ---- dogs and prams ----
+
+fn Scenery.companions(mut c: Scenery, w: world.World, dt: f32, mut r: contract.RenderScene) {
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    for n in 0..c.wild.keepers.len() {
+        let q = c.wild.keepers[n]
+        let kind: u64 = if q.kind == WITH_DOG { actors.DOG } else { actors.PRAM }
+        if c.wild.mesh[kind] == NONE { continue }
+        // His own row, or one that was not needed in the last picture.
+        let k = PETS
+        for i in 0..PETS { if c.wild.pets[i].id == q.id { k = i; break } }
+        if k == PETS { for i in 0..PETS { if c.wild.pets[i].turn + 1 < c.wild.turn { k = i; break } } }
+        if k == PETS { continue }
+        let p = c.wild.pets[k]
+        let known = p.id == q.id && p.turn + 1 == c.wild.turn && p.pos.distance(q.pos) < 6.0
+        let ahead = walk.ahead(q.heading)
+        let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+        if q.kind == WITH_PRAM {
+            // The bar is where the hands are.
+            let mid = q.pos.add(ahead.scale(actors.PRAM_BAR[1] * 1.06 + 0.40))
+            let (a, b) = (world.ground(w, mid.x + ahead.x * 0.34, mid.z + ahead.z * 0.34, q.pos.y + 0.3), world.ground(w, mid.x - ahead.x * 0.12, mid.z - ahead.z * 0.12, q.pos.y + 0.3))
+            let (ya, yb) = (if a.found && (a.y - q.pos.y).abs() < 0.4 { a.y } else { q.pos.y }, if b.found && (b.y - q.pos.y).abs() < 0.4 { b.y } else { q.pos.y })
+            let (y, pitch) = (yb + (ya - yb) * 0.26, ((ya - yb) / 0.46).atan())
+            if !known { p = Pet { id: q.id, pos: math.Vec3.new(mid.x, y, mid.z), pitch } }
+            p.gone = 0.001 + (p.gone + q.speed * dt) % 929.9
+            p.yaw = q.heading
+            p.pos = math.Vec3.new(mid.x, p.pos.y + (y - p.pos.y) * (1.0 - (-dt / 0.06).exp()), mid.z)
+            p.pitch += (pitch - p.pitch) * (1.0 - (-dt / 0.06).exp())
+            let at = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-q.heading).mul(math.Quat.from_rotation_x(p.pitch)), p.pos).mul(math.Transform.from_scale(math.Vec3.splat(1.06)))
+            actors.pose_pram(p.gone, mut bones)
+            actors.put_beast(bones, 3, c.wild.mesh[kind], q.dice, q.fade, at, if known { p.at } else { at }, if known && q.far < 25.0 { p.old[0..3] } else { p.old[0..0] }, mut r)
+            for j in 0..3u64 { p.old[j] = bones[j] }
+            p.at = at
+            p.turn = c.wild.turn
+            c.wild.pets[k] = p
+            continue
+        }
+        let side: f32 = -1.0
+        let t = r.seconds.to_f32() + (q.dice % 97).to_f32()
+        // It strolls a little ahead or behind, and nearer or farther.
+        let goal = q.pos.add(ahead.scale(0.55 + 0.35 * (t * 0.23).sin())).add(right.scale(side * (0.48 + 0.10 * (t * 0.31).sin())))
+        if q.far < 40.0 && walk.gap(w, math.Vec3.new(goal.x, q.pos.y, goal.z), 0.3, mut c.wild.walls) < -0.10 { goal = q.pos.add(ahead.scale(-0.45)).add(right.scale(side * 0.12)) }
+        if !known { p = Pet { id: q.id, pos: goal, yaw: q.heading, step: (q.dice % 100).to_f32() * 0.01 } }
+        let (x, z) = (goal.x - p.pos.x, goal.z - p.pos.z)
+        let off = x.hypot(z)
+        let want = if off < 0.10 && q.speed < 0.2 { 0.0 } else { std.f32.min(off * 2.6, q.speed * 1.5 + 0.7) }
+        p.speed += (want - p.speed) * (1.0 - (-dt / 0.16).exp())
+        if off > 0.02 { let m = std.f32.min(p.speed * dt / off, 1.0); p.pos.x += x * m; p.pos.z += z * m }
+        let g = if q.far < 45.0 { world.ground(w, p.pos.x, p.pos.z, q.pos.y + 0.3) } else { world.GroundHit {} }
+        let y = if g.found && (g.y - q.pos.y).abs() < 0.5 { g.y } else { q.pos.y }
+        p.pos.y = if known { p.pos.y + (y - p.pos.y) * (1.0 - (-dt / 0.05).exp()) } else { y }
+        let face = if p.speed > 0.15 && off > 0.03 { x.atan2(-z) } else { p.yaw }
+        p.yaw += walk.turn_to(p.yaw, face).clamp(-3.5, 3.5) * (1.0 - (-dt / 0.18).exp())
+        p.step = (p.step + p.speed * dt / actors.dog_stride(p.speed)).fract()
+        let smells = p.speed < 0.25 && (t * 0.19).sin() > 0.1
+        p.sniff += ((if smells { 0.85f32 } else { 0.0 }) - p.sniff) * (1.0 - (-dt / 0.35).exp())
+        p.look += (0.7 * (t * 0.37).sin() * (t * 0.83).sin() - p.look) * (1.0 - (-dt / 0.3).exp())
+        actors.pose_dog(actors.DogPose { step: p.step, speed: p.speed, t, look: p.look, sniff: p.sniff }, mut bones)
+        let size = 0.86 + 0.20 * unit_of(q.dice >> 3)
+        let at = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-p.yaw), p.pos).mul(math.Transform.from_scale(math.Vec3.splat(size)))
+        actors.put_beast(bones, actors.DOG_JOINTS, c.wild.mesh[kind], q.dice, q.fade, at, if known { p.at } else { at }, if known && q.far < 25.0 { p.old[0..17] } else { p.old[0..0] }, mut r)
+        for j in 0..17u64 { p.old[j] = bones[j] }
+        p.at = at
+        // The lead hangs from the hand to the collar.
+        if q.far < 30.0 && c.wild.lead != NONE {
+            let collar = at.mul(bones[1]).transform_point3(math.Vec3.new(0.0, 0.53, -0.285))
+            let long = collar.distance(q.hand)
+            let mid = q.hand.lerp(collar, 0.55).add(math.Vec3.new(0.0, -std.f32.max(0.62 - long * 0.45, 0.03), 0.0))
+            mid.y = std.f32.max(mid.y, p.pos.y + 0.05)
+            let ends = [q.hand, mid, collar]
+            for i in 0..2u64 {
+                let d = ends[i + 1].sub(ends[i])
+                let bit = math.Transform.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, d.normalize_or_zero()), ends[i]).mul(math.Transform.from_scale(math.Vec3.new(1.0, std.f32.max(d.length(), 0.01), 1.0)))
+                r.instances.push(contract.DynInstance { mesh: c.wild.lead, seed: q.dice, fade: q.fade, now: bit, prev: if known { p.lead[i] } else { bit } })
+                p.lead[i] = bit
+            }
+        }
+        p.turn = c.wild.turn
+        c.wild.pets[k] = p
+    }
+    c.wild.keepers.clear()
+}
+
+// ---- pigeons and cats: where they are ----
+
+/// Fills free rows with the flocks and cats of the squares around the eye, and drops those far away.
+fn Beasts.settle(mut b: Beasts, w: world.World, eye: math.Vec3) {
+    for f in mut b.flocks { if f.on && flat_gap(f.mid, eye) > 130.0 { f.on = false } }
+    for q in mut b.cats { if q.on && flat_gap(q.pos, eye) > 80.0 { q.on = false } }
+    let (cx, cz) = ((eye.x / FLOCK_CELL).floor().to_i32(), (eye.z / FLOCK_CELL).floor().to_i32())
+    for dz in -2..3i32 { for dx in -2..3i32 {
+        let (x, z) = (cx + dx, cz + dz)
+        let h = scramble(x, z, 1)
+        if h % 100 >= 55 { continue }
+        let had = false
+        let free = FLOCKS
+        for k in 0..FLOCKS { if b.flocks[k].on && b.flocks[k].cx == x && b.flocks[k].cz == z { had = true } else if !b.flocks[k].on { free = k } }
+        if had || free == FLOCKS { continue }
+        for t in 0..3u32 {
+            let u = scramble(x, z, 7 + t)
+            let (px, pz) = ((x.to_f32() + unit_of(u)) * FLOCK_CELL, (z.to_f32() + unit_of(u >> 9)) * FLOCK_CELL)
+            let .Some(mid) = paved(w, px, pz, eye.y + 1.0) else { continue }
+            if flat_gap(mid, eye) > 105.0 || walk.gap(w, mid, 3.4, mut b.walls) < 3.0 { continue }
+            let wide = 1.6 + 1.4 * unit_of(u >> 5)
+            let good = true
+            for k in 0..8u32 { let a = k.to_f32() * 0.7854; if paved(w, px + a.sin() * (wide + 1.0), pz + a.cos() * (wide + 1.0), mid.y + 0.5).is_none() { good = false } }
+            if !good { continue }
+            b.flocks[free] = Flock { on: true, cx: x, cz: z, mid, wide }
+            for i in 0..BIRDS {
+                let d = scramble(x * 31 + i.to_i32(), z, 3)
+                b.birds[free * BIRDS + i] = Bird { dice: d, rest: 4.0 * unit_of(d), yaw: unit_of(d >> 7) * std.f32.TAU, pos: b.flocks[free].spot(w, d), from: mid }
+                b.birds[free * BIRDS + i].to = b.birds[free * BIRDS + i].pos
+            }
+            break
+        }
+    } }
+    let (kx, kz) = ((eye.x / CAT_CELL).floor().to_i32(), (eye.z / CAT_CELL).floor().to_i32())
+    for dz in -1..2i32 { for dx in -1..2i32 {
+        let (x, z) = (kx + dx, kz + dz)
+        if scramble(x, z, 21) % 100 >= 45 { continue }
+        let had = false
+        let free = CATS
+        for k in 0..CATS { if b.cats[k].on && b.cats[k].cx == x && b.cats[k].cz == z { had = true } else if !b.cats[k].on { free = k } }
+        if had || free == CATS { continue }
+        for t in 0..4u32 {
+            let u = scramble(x, z, 31 + t)
+            let p = math.Vec3.new((x.to_f32() + unit_of(u)) * CAT_CELL, eye.y, (z.to_f32() + unit_of(u >> 9)) * CAT_CELL)
+            let g = world.ground(w, p.x, p.z, eye.y + 0.5)
+            if !g.found || g.flags & (world.TRI_VEHICLE | world.TRI_WATER | world.TRI_PRIVATE) != 0 { continue }
+            p.y = g.y
+            if walk.gap(w, p, 0.4, mut b.walls) < 0.3 { continue }
+            // Back to the nearest wall.
+            let least: f32 = 7.0
+            let back: f32 = -1.0
+            for k in 0..16u32 {
+                let a = k.to_f32() * std.f32.TAU / 16.0
+                let from = p.add(math.Vec3.new(0.0, 0.6, 0.0))
+                if world.ray(w, from, from.add(walk.ahead(a).scale(7.0))) is .Some(d) { if d * 7.0 < least { least = d * 7.0; back = a } }
+            }
+            if back < 0.0 { continue }
+            let at = p.add(walk.ahead(back).scale(least - 0.36))
+            let on = world.ground(w, at.x, at.z, p.y + 0.4)
+            if !on.found || (on.y - p.y).abs() > 0.4 || on.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 { continue }
+            b.cats[free] = Cat { on: true, cx: x, cz: z, pos: math.Vec3.new(at.x, on.y, at.z), yaw: -(back + std.f32.PI) + 0.5 * (unit_of(u >> 3) - 0.5) }
+            break
+        }
+    } }
+}
+
+/// Somewhere in the flock's circle, more often near the middle.
+fn Flock.spot(f: Flock, w: world.World, dice: u32) -> math.Vec3 {
+    let (a, d) = (unit_of(dice >> 4) * std.f32.TAU, (0.12 + 0.88 * unit_of(dice >> 11)) * f.wide)
+    let (x, z) = (f.mid.x + a.sin() * d, f.mid.z + a.cos() * d)
+    let g = world.ground(w, x, z, f.mid.y + 0.4)
+    math.Vec3.new(x, if g.found && (g.y - f.mid.y).abs() < 0.4 { g.y } else { f.mid.y }, z)
+}
+
+// ---- pigeons: what they do ----
+
+/// Where a flight is `t` seconds after it began.
+fn Bird.flown(b: Bird, t: f32) -> math.Vec3 {
+    let s = (t / b.long).clamp(0.0, 1.0)
+    let k = s * s * (3.0 - 2.0 * s)
+    let swing = (s * std.f32.PI).sin()
+    // The way out begins at once, the way back ends slowly.
+    let away = swing * (1.25 - 0.5 * s)
+    let across = math.Vec3.new(-b.out.z, 0.0, b.out.x).scale((s * std.f32.TAU).sin() * 0.55 * b.turns)
+    let p = b.from.lerp(b.to, k).add(b.out.scale(away)).add(across)
+    let up = (std.f32.min(t / 3.0, 1.0) * 1.5707964).sin()
+    let down = ((b.long - t) / 4.0).clamp(0.0, 1.0)
+    p.y += b.high * up * down * down * (3.0 - 2.0 * down)
+    p
+}
+
+/// Fast wings while it climbs or lands, now and then a glide between.
+fn flaps(t: f32, long: f32, dice: u32) -> f32 {
+    if t < 2.6 || long - t < 1.6 { return 1.0 }
+    let k = (t * 0.55 + (dice % 13).to_f32()).sin()
+    ((0.45 - k) * 4.0).clamp(0.0, 1.0)
+}
+
+fn Scenery.pigeons(mut c: Scenery, now: contract.SimView, own: contract.VehicleView, drives: bool, w: world.World, dt: f32, mut r: contract.RenderScene) {
+    if c.wild.mesh[actors.PIGEON] == NONE || c.wild.wing == NONE { return }
+    let eye = r.cam.pose.pos
+    let minute = now.time.minute
+    // They sleep on the cornices.
+    let day = minute > 420.0 && minute < 1190.0
+    let me = now.walker
+    let feet = me.stance == contract.ON_FOOT || me.stance == contract.IN_RIDE
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    let clock = r.seconds.to_f32() % 3600.0
+    for f in 0..FLOCKS {
+        let q = c.wild.flocks[f]
+        if !q.on { continue }
+        let gap = flat_gap(q.mid, eye)
+        let fade = actors.fade_at(gap, 85.0, 100.0)
+        let near = flat_gap(q.mid, me.pose.pos) < q.wide + 9.0
+        let busy = near || (drives && flat_gap(q.mid, own.pose.pos) < 30.0)
+        let rises = false
+        // Passers-by who come through the middle of them.
+        let by: [math.Vec3; 8] = [math.Vec3 {}; 8]
+        let some: u64 = 0
+        if gap < 60.0 { for p in now.people { if some < 8 && flat_gap(p.pose.pos, q.mid) < q.wide + 1.0 && p.vel.length() > 0.3 { by[some] = p.pose.pos; some += 1 } } }
+        for i in 0..BIRDS {
+            let n = f * BIRDS + i
+            let b = c.wild.birds[n]
+            if !b.air && !day { c.wild.birds[n].known = false; continue }
+            if b.air {
+                b.t += dt
+                if b.t >= b.long { b.air = false; b.pos = b.to; b.rest = 0.6 + unit_of(b.dice); b.pecks = false; b.level = 0.0; b.speed = 0.0 }
+            }
+            if !b.air {
+                // Who frightens it: quick steps from farther away than a stroll, wheels from farther still.
+                let from = math.Vec3 {}
+                let scared = false
+                if b.t >= 0.0 { for k in 0..some { if flat_gap(b.pos, by[k]) < 0.95 { scared = true; from = by[k] } } }
+                if busy && b.t >= 0.0 {
+                    let d = flat_gap(b.pos, me.pose.pos)
+                    if feet && d < 1.5 + 1.15 * std.f32.min(me.vel.length(), 5.0) && me.vel.length() > 0.25 { scared = true; from = me.pose.pos }
+                    if drives && flat_gap(b.pos, own.pose.pos) < 5.0 + 0.5 * own.vel.length() && own.vel.length() > 0.8 { scared = true; from = own.pose.pos }
+                }
+                if scared && b.rest > -5.0 { rises = true; c.wild.frighten(w, f, i, from); b = c.wild.birds[n] } else if b.t < 0.0 {
+                    b.t += dt
+                    if b.t >= 0.0 { b.air = true; b.t = 0.0 }
+                }
+            }
+            let at = math.Transform {}
+            if b.air {
+                let p = b.flown(b.t)
+                let v = b.flown(b.t + 0.05).sub(p).scale(20.0)
+                let flat = v.x.hypot(v.z)
+                let to = if flat > 0.3 { v.x.atan2(-v.z) } else { b.yaw }
+                let turn = walk.turn_to(b.yaw, to)
+                b.yaw += turn * (1.0 - (-dt / 0.10).exp())
+                b.roll += ((turn * 3.0).clamp(-0.7, 0.7) - b.roll) * (1.0 - (-dt / 0.2).exp())
+                b.level += ((if b.long - b.t < 0.5 { 0.35f32 } else { 1.0 }) - b.level) * (1.0 - (-dt / 0.12).exp())
+                b.pos = p
+                let pitch = (v.y.atan2(std.f32.max(flat, 1.0)) * 0.7).clamp(-0.5, 0.9)
+                at = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-b.yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(-b.roll)), p)
+                actors.pose_pigeon(0.0, 0.0, 0.0, b.level, mut bones)
+            } else {
+                b.rest -= dt
+                if b.rest <= 0.0 && b.t >= 0.0 {
+                    b.dice = scramble((b.dice >> 2).to_i32(), i.to_i32(), 5)
+                    b.pecks = b.dice % 3 != 0
+                    b.rest = 0.7 + 2.6 * unit_of(b.dice >> 3)
+                    if !b.pecks { b.to = q.spot(w, b.dice) }
+                }
+                let to = b.to.sub(b.pos)
+                let far = to.x.hypot(to.z)
+                let going = !b.pecks && far > 0.05
+                b.speed += ((if going { 0.34f32 } else { 0.0 }) - b.speed) * (1.0 - (-dt / 0.12).exp())
+                if going {
+                    b.yaw += walk.turn_to(b.yaw, to.x.atan2(-to.z)).clamp(-4.0, 4.0) * (1.0 - (-dt / 0.12).exp())
+                    let m = std.f32.min(b.speed * dt / far, 1.0)
+                    b.pos = b.pos.add(to.scale(m))
+                }
+                b.step = (b.step + b.speed * dt / 0.13).fract()
+                let down: f32 = if b.pecks && (clock * 5.5 + (b.dice % 50).to_f32()).sin() > -0.35 { 1.0 } else { 0.0 }
+                b.peck += (down - b.peck) * (1.0 - (-dt / 0.055).exp())
+                at = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-b.yaw), b.pos)
+                actors.pose_pigeon(b.peck, b.step, (b.speed / 0.3).clamp(0.0, 1.0), 0.0, mut bones)
+            }
+            if gap < 100.0 {
+                actors.put_beast(bones, 4, c.wild.mesh[actors.PIGEON], b.dice % 7, fade, at, if b.known { b.at } else { at }, if b.known && gap < 25.0 { b.old[0..4] } else { b.old[0..0] }, mut r)
+                for j in 0..4u64 { b.old[j] = bones[j] }
+                if b.air && b.level > 0.15 {
+                    let a = flaps(b.t, b.long, i.to_u32())
+                    let beat = (clock * (if b.t < 2.0 { 52.0f32 } else { 40.0 }) + i.to_f32() * 1.7).sin()
+                    let lift = 0.12 + (0.25 + 0.75 * beat) * a
+                    let body = at.mul(bones[0])
+                    for s in 0..2u64 {
+                        let m: f32 = if s == 0 { 1.0 } else { -1.0 }
+                        let root = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.62), math.Vec3.new(0.028 * m, 0.188, -0.036))
+                        let wing = body.mul(root).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(lift * m), math.Vec3 {})).mul(math.Transform.from_scale(math.Vec3.new(m, 1.0, 1.0)))
+                        r.instances.push(contract.DynInstance { mesh: c.wild.wing, seed: b.dice % 7, fade, now: wing, prev: if b.known && b.t > dt * 1.5 { b.wing[s] } else { wing } })
+                        b.wing[s] = wing
+                    }
+                }
+            }
+            b.at = at
+            b.known = gap < 100.0
+            c.wild.birds[n] = b
+        }
+        if rises && c.wild.heard.len() < 12 { c.wild.heard.push(contract.SimEvent { kind: contract.EVT_FLOCK, pos: q.mid.add(math.Vec3.new(0.0, 0.8, 0.0)), power: 1.0 }) }
+    }
+}
+
+/// One bird takes off away from `from`, and its neighbours follow within half a second.
+fn Beasts.frighten(mut b: Beasts, w: world.World, f: u64, first: u64, from: math.Vec3) {
+    for i in 0..BIRDS {
+        let q = b.birds[f * BIRDS + i]
+        if q.air || q.t < 0.0 || (i != first && flat_gap(q.pos, b.birds[f * BIRDS + first].pos) > 3.2) { continue }
+        q.dice = scramble((q.dice >> 2).to_i32(), i.to_i32(), 9)
+        let d = q.pos.sub(from)
+        let away = d.x.atan2(-d.z) + (unit_of(q.dice) - 0.5) * 1.3
+        let out = walk.ahead(away)
+        // As far as there is room between the houses.
+        let eye = q.pos.add(math.Vec3.new(0.0, 5.0, 0.0))
+        let room: f32 = 17.0
+        for s in [-0.5f32, 0.0, 0.5] { if world.ray(w, eye, eye.add(walk.ahead(away + s).scale(26.0))) is .Some(k) { room = std.f32.min(room, k * 26.0 - 6.0) } }
+        room = std.f32.max(room, 1.5)
+        q.from = q.pos
+        q.to = b.flocks[f].spot(w, q.dice >> 2)
+        q.out = out.scale(room * (0.62 + 0.38 * unit_of(q.dice >> 6)))
+        q.high = 3.5 + room * 0.28 + 2.5 * unit_of(q.dice >> 8)
+        q.long = 7.5 + room * 0.30 + 3.0 * unit_of(q.dice >> 10)
+        q.turns = if q.dice >> 13 & 1 == 0 { 1.0 } else { -1.0 }
+        // Seconds before it goes.
+        q.t = if i == first { -0.001 } else { -0.02 - 0.45 * unit_of(q.dice >> 12) }
+        q.peck = 0.0
+        q.pecks = false
+        b.birds[f * BIRDS + i] = q
+    }
+}
+
+// ---- buskers ----
+
+const PLAYER_ROW: u32 = 0x7b00_0bff
+/// Who stands and listens: metres before and beside the player, and which clip.
+const AUDIENCE: [(f32, f32, u64); 3] = [(2.5, -0.9, DO_LISTEN), (2.75, -0.15, DO_IDLE), (2.4, 1.15, DO_LOOK)]
+
+fn Scenery.music(mut c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
+    if !plays(now.time.minute) || c.persons.len() < 46 || c.wild.mesh[actors.ACCORDION] == NONE { return }
+    let eye = r.cam.pose.pos
+    let t = r.seconds.to_f32() % 3600.0
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    for k in 0..c.wild.buskers.len() {
+        let b = c.wild.buskers[k]
+        let far = b.at.distance(eye)
+        if far > 90.0 { continue }
+        let fade = actors.fade_at(far, 75.0, 88.0)
+        let turn = math.Quat.from_rotation_y(-b.heading)
+        let here = math.Transform.from_rotation_translation(turn, b.at)
+        for (mesh, at) in [(c.wild.stool, here), (c.wild.case, math.Transform.from_rotation_translation(turn.mul(math.Quat.from_rotation_y(3.1415927)), b.case_at()))] { if mesh != NONE { r.instances.push(contract.DynInstance { mesh, fade, now: at, prev: at }) } }
+        let who: u64 = [44u64, 42, 45, 43, 41][k % 5]
+        let p = c.persons[who]
+        // He leans into the tune.
+        let sway = (t * 1.9 + k.to_f32()).sin()
+        let v = contract.ActorView { id: PLAYER_ROW - k.to_u32() * 4, model: who.to_u16(), pose: contract.Pose { pos: b.at.add(math.Vec3.new(0.0, 0.59 - p.skeleton.pelvis, 0.0)), rot: turn.mul(math.Quat.from_rotation_z(0.03 * sway)) }, tint: 77 + k.to_u32() * 31 }
+        let act = actors.Act { clip: c.acts.pick(1, DO_SIT, 0), phase: (t / 14.0).fract(), arms: c.wild.drives[1], arms_phase: 0.0, which: 3, look: 0.35 * (t * 0.4).sin(), nod: -0.12 + 0.05 * sway }
+        let _ = c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade, actors.effort_at(far), mut r)
+        actors.pose_accordion(0.5 + 0.5 * sway, mut bones)
+        let box = math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_x(0.14)), b.at.add(turn.mul_vec3(math.Vec3.new(0.03, 0.665, -0.265))))
+        actors.put_beast(bones, 2, c.wild.mesh[actors.ACCORDION], 0, fade, box, box, bones[0..0], mut r)
+        for i in 0..3u64 {
+            let (on, side, what) = AUDIENCE[i]
+            let dice = scramble(k.to_i32(), i.to_i32(), 41 + (now.time.minute / 9.0).to_u32())
+            if dice % 3 == 0 { continue }
+            // Nobody stands where the player does.
+            let d = walk.ahead(b.heading)
+            let q = b.at.add(d.scale(on)).add(math.Vec3.new(-d.z, 0.0, d.x).scale(side))
+            if now.walker.stance == contract.ON_FOOT && flat_gap(q, now.walker.pose.pos) < 0.7 { continue }
+            let m = traffic.person_model(dice >> 4)
+            if m.to_u64() >= c.persons.len() || m == 16 { continue }
+            let o = c.persons[m.to_u64()]
+            let w = contract.ActorView { id: PLAYER_ROW - k.to_u32() * 4 - 1 - i.to_u32(), model: m, pose: contract.Pose { pos: q, rot: math.Quat.from_rotation_y(-(walk.heading_of(b.at.sub(q)))) }, tint: dice }
+            let sex: u64 = if c.men[m.to_u64()] { 1 } else { 0 }
+            let _ = c.crowd.add(o, c.clips, actors.Act { clip: c.acts.pick(sex, what, dice >> 7), phase: (t / 17.0 + unit_of(dice)).fract(), size: 0.96 + 0.08 * unit_of(dice >> 5) }, w, c.person_mesh[m.to_u64()], fade, actors.effort_at(far), mut r)
+        }
+    }
+}
+
+test "company is the same for the same dice, and rare" {
+    let n: [u32; 3] = [0; 3]
+    for d in 0..6400u32 { assert company(d) == company(d); n[company(d).to_u64()] += 1 }
+    assert n[1] > 200 && n[1] < 700 && n[2] > 80 && n[2] < 400
+}
+
+test "a flight begins and ends on the ground, stays above it, and is no jump" {
+    for k in 0..40u32 {
+        let b = Bird { from: math.Vec3.new(1.0, 5.0, 2.0), to: math.Vec3.new(-1.0, 5.1, 0.5), out: walk.ahead(k.to_f32()).scale(3.0 + (k % 5).to_f32() * 3.0), high: 8.0, long: 9.0 + (k % 4).to_f32() }
+        assert b.flown(0.0).distance(b.from) < 0.01 && b.flown(b.long).distance(b.to) < 0.01
+        let last = b.flown(0.0)
+        for i in 1..240u32 {
+            let p = b.flown(i.to_f32() / 240.0 * b.long)
+            assert p.y > 4.95 && p.distance(last) < 24.0 * b.long / 240.0
+            last = p
+        }
+    }
+}

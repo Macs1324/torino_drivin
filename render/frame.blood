@@ -35,6 +35,8 @@ const ARGS_BYTES: u64 = 732
 const EXPOSURE_BYTES: u64 = 528
 const SKY_BYTES: u64 = 160
 const MAX_LIGHTS: u64 = 512
+/// Lamps whose light the river throws back at any distance.
+const RIVER_LIGHTS: u64 = 64
 /// Lamps of rooms farther than this are left out: one sees no floor behind a pane from there.
 const INDOOR_REACH: f32 = 90.0
 const PYRAMID_LEVELS: u32 = 10
@@ -132,6 +134,7 @@ pub struct Renderer {
     priv film_kept: u32 = 0
     priv film_room: u64 = 0
     priv near_lights: Vec<contract.Light>
+    priv river_lights: Vec<contract.Light>
     /// Metres to which street lamps are lights of their own.
     priv lamps_far: f32 = 0.0
     priv rows: Vec<gpuabi.GpuTiming>
@@ -219,7 +222,7 @@ pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Nativ
     core.make_image(IMG_SHADOW, gpuabi.ImageDesc { format: gpuabi.FMT_D16, width: 2048, height: 2048, layers: 9, usage: native.IMAGE_SAMPLED | native.IMAGE_DEPTH }, "cascades")?
     let r = Renderer {
         geo, stats: Stats {}, out: (0, 0), size: (0, 0), full: (0, 0), scale: o.scale, frames: f, hazards: [], g, oracle: core.Oracle.new(), check: o.check, async: o.async, packs: [o.textures.clone(), o.more.clone()], retire: core.Retire.new(), pipes, p, fx, light, at
-        ring: std.bytes.Bytes.with_capacity(8388608), last_eye: Eye {}, jitter: (0.0, 0.0), near_lights: Vec.with_capacity(MAX_LIGHTS), rows: Vec.filled(256, gpuabi.GpuTiming {})
+        ring: std.bytes.Bytes.with_capacity(8388608), last_eye: Eye {}, jitter: (0.0, 0.0), near_lights: Vec.with_capacity(MAX_LIGHTS), river_lights: Vec.with_capacity(RIVER_LIGHTS), rows: Vec.filled(256, gpuabi.GpuTiming {})
     }
     r.settle()?
     r.resize(o.width, o.height)?
@@ -551,6 +554,7 @@ fn key_light(s: contract.RenderScene) -> math.Vec3 { if s.time.sun_dir.y < -0.12
 /// Keeps the lights that matter most at the eye. Fixed lamps burn from dusk on.
 fn Renderer.choose_lights(mut r: Renderer, s: contract.RenderScene) {
     r.near_lights.clear()
+    r.river_lights.clear()
     for l in s.lights { r.consider(s.cam.pose.pos, l) }
     for q in r.geo.indoors { if q.pos.distance_sq(s.cam.pose.pos) < INDOOR_REACH * INDOOR_REACH && r.near_lights.len() < MAX_LIGHTS { r.near_lights.push(indoor(q)) } }
     r.lamps_far = 0.0
@@ -566,6 +570,16 @@ fn Renderer.choose_lights(mut r: Renderer, s: contract.RenderScene) {
         l.lumens *= ((1.0 - far) * 5.0).min(1.0)
         r.near_lights.push(l)
     }
+    choose_river(r.geo.lamps, eye, RIVER_LIGHTS, mut r.river_lights)
+}
+
+fn Renderer.put_light(mut r: Renderer, l: contract.Light) {
+    push3(mut r.ring, l.pos)
+    r.ring.push_u32_le(l.lumens.to_bits())
+    push3(mut r.ring, l.dir)
+    for x in [l.kelvin, l.range, l.cone] { r.ring.push_u32_le(x.to_bits()) }
+    r.ring.push_u32_le(l.kind)
+    r.ring.push_u32_le(lamp_tint(l.kelvin))
 }
 
 fn weight(eye: math.Vec3, l: contract.Light) -> f32 { l.lumens / (l.pos.sub(eye).length_sq() + 25.0) }
@@ -612,14 +626,8 @@ fn Renderer.constants(mut r: Renderer, s: contract.RenderScene, ui: contract.UiL
     align(mut r.ring)
     let lights = r.ring.len()
     r.choose_lights(s)
-    for l in r.near_lights {
-        push3(mut r.ring, l.pos)
-        r.ring.push_u32_le(l.lumens.to_bits())
-        push3(mut r.ring, l.dir)
-        for x in [l.kelvin, l.range, l.cone] { r.ring.push_u32_le(x.to_bits()) }
-        r.ring.push_u32_le(l.kind)
-        r.ring.push_u32_le(lamp_tint(l.kelvin))
-    }
+    for l in r.near_lights { r.put_light(l) }
+    for l in r.river_lights { r.put_light(l) }
     align(mut r.ring)
     let signals = r.ring.len()
     for x in r.signals { r.ring.push_u32_le(x.to_u32()) }

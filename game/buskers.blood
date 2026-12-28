@@ -1,0 +1,122 @@
+/// Small meetings in the street: buskers under the arcades who can be tipped, passers-by who answer a greeting. Part of the tick.
+namespace game
+
+const R_TIP: u32 = 0x4200_0000
+const R_GREET: u32 = 0x4200_0100
+
+/// Hours in which they play, minutes of the day.
+const PLAYS: [f32; 2] = [570.0, 1320.0]
+
+/// Somebody who plays the accordion on a stool, back to a wall; the open case lies before him.
+@derive(Copy)
+struct Busker { at: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0 }
+
+fn plays(minute: f32) -> bool { minute >= PLAYS[0] && minute < PLAYS[1] }
+
+/// Where the open case lies.
+fn Busker.case_at(b: Busker) -> math.Vec3 { b.at.add(walk.ahead(b.heading).scale(0.95)).add(walk.ahead(b.heading + 1.5707964).scale(0.12)) }
+
+/// Covered corners near these places, with a wall behind and room before.
+const PITCHES: [[f32; 2]; 5] = [[-90.0, 230.0], [230.0, 250.0], [520.0, 500.0], [-215.0, 400.0], [760.0, 700.0]]
+
+fn buskers(w: world.World, net: traffic.Net) -> Vec<Busker> {
+    let out: Vec<Busker> = []
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    for c in PITCHES {
+        let best = Busker {}
+        let least: f32 = 1.0e9
+        for ring in 0..46u32 { for k in 0..24u32 {
+            let a = (k.to_f32() + ring.to_f32() * 0.37) / 24.0 * std.f32.TAU
+            let (x, z) = (c[0] + a.sin() * ring.to_f32() * 2.0, c[1] - a.cos() * ring.to_f32() * 2.0)
+            let g = world.ground(w, x, z, 400.0)
+            if g.found && g.y > 1.0e3 { continue }
+            g = world.ground(w, x, z, w.map.street_props[0].y + 1.0)
+            if !g.found || g.roof - g.y > 9.0 || g.roof - g.y < 3.0 || g.flags & (world.TRI_VEHICLE | world.TRI_WATER | world.TRI_PRIVATE) != 0 { continue }
+            let p = math.Vec3.new(x, g.y, z)
+            let far = ring.to_f32()
+            if far >= least || walk.gap(w, p, 1.0, mut walls) < 0.12 { continue }
+            // The nearest wall is behind.
+            for t in 0..12u32 {
+                let h = t.to_f32() / 12.0 * std.f32.TAU
+                let d = walk.ahead(h)
+                let eye = p.add(math.Vec3.new(0.0, 0.9, 0.0))
+                let behind = world.ray(w, eye, eye.sub(d.scale(0.75)))
+                if behind.is_none() { continue }
+                let open = true
+                for s in [-0.5f32, 0.0, 0.5] { if world.ray(w, eye, eye.add(walk.ahead(h + s).scale(2.8))).is_some() { open = false } }
+                let q = p.add(d.scale(1.6))
+                let on = world.ground(w, q.x, q.z, p.y + 0.3)
+                if open && on.found && (on.y - p.y).abs() < 0.05 && on.flags & world.TRI_VEHICLE == 0 { best = Busker { at: p, heading: h }; least = far; break }
+            }
+        } }
+        let near = false
+        for b in out { if flat_gap(b.at, best.at) < 80.0 { near = true } }
+        if least < 1.0e8 && !near { out.push(best) }
+    }
+    out
+}
+
+/// What a person within reach offers.
+fn Sim.street_spots(mut s: Sim) {
+    let p = s.life.walker.pos
+    if plays(s.minute.to_f32()) { for k in 0..s.life.rides.buskers.len() {
+        let b = s.life.rides.buskers[k]
+        if flat_gap(b.at, p) > 3.5 || s.life.rides.thanks > 0.0 { continue }
+        let c = b.case_at()
+        s.life.spots.moving.push(contract.Spot { id: R_TIP + k.to_u32(), kind: contract.USE_RIDE, verb: 3050, name: 3051, flags: contract.SPOT_ANY_SIDE, reach: 1.9, at: c.add(math.Vec3.new(0.0, 0.35, 0.0)), stand: c.add(walk.ahead(b.heading).scale(0.75)), face: b.heading + 3.1415927, poised: true })
+    } }
+    if s.life.walker.vel.x.hypot(s.life.walker.vel.z) > 2.4 { return }
+    let to = walk.ahead(s.life.walker.heading)
+    let best: u64 = 0xffff
+    let least: f32 = 3.0
+    for k in 0..s.life.near.len() {
+        let q = s.life.near[k]
+        if q.id & 0xffff >= traffic.RIDERS_FROM || !s.traffic.greets(q.id) { continue }
+        let d = q.pose.pos.sub(p)
+        let far = d.x.hypot(d.z)
+        if far < least && (d.x * to.x + d.z * to.z) > far * 0.75 && d.y.abs() < 1.0 { least = far; best = k }
+    }
+    if best < s.life.near.len() { let q = s.life.near[best]; s.life.spots.moving.push(contract.Spot { id: R_GREET, kind: contract.USE_RIDE, verb: 3052, flags: contract.SPOT_ANY_SIDE, reach: 3.0, arg: q.id, at: q.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)) }) }
+}
+
+/// Which of the spoken greetings suits the hour: 0 good day, 1 a plain hello, 2 good evening, 3 between friends.
+fn greeting(minute: f32, dice: u32) -> u32 { if dice % 4 == 0 { 3 } else if dice % 4 == 1 { 1 } else if minute >= 1020.0 || minute < 240.0 { 2 } else { 0 } }
+
+fn Sim.street_used(mut s: Sim, q: contract.Spot) {
+    if q.id == R_GREET {
+        s.traffic.greet(q.arg, s.life.walker.pos)
+        s.life.walker.begin(contract.DOING_GREET)
+        s.life.rides.met = q.arg
+        s.life.rides.answer = 0.75
+        s.life.rides.met_at = q.at
+        return
+    }
+    let k = (q.id - R_TIP).to_u64()
+    if k >= s.life.rides.buskers.len() { return }
+    s.life.walker.begin(contract.DOING_PICK)
+    if s.rules.save.money == 0 { return }
+    s.rules.save.money -= 1
+    s.life.rides.tips += 1
+    s.life.rides.thanks = 8.0
+    s.ride_event(contract.EVT_COINS, 1, q.at, 0.6)
+    s.life.rides.met_at = s.life.rides.buskers[k].at.add(math.Vec3.new(0.0, 1.2, 0.0))
+    s.life.rides.answer = 1.1
+    s.life.rides.met = 0
+}
+
+/// Ends the gesture, and lets the other one answer.
+fn Sim.street_step(mut s: Sim) {
+    s.life.rides.thanks = std.f32.max(s.life.rides.thanks - walk.DT, 0.0)
+    if s.life.rides.answer > 0.0 {
+        s.life.rides.answer -= walk.DT
+        if s.life.rides.answer <= 0.0 {
+            // Who speaks: women have the first two voices, men the others.
+            let met = s.life.rides.met
+            let man: u32 = if met == 0 || !traffic.is_woman(s.traffic.model_of(met)) { 2 } else { 0 }
+            let word = if met == 0 { 4u32 } else { greeting(s.minute.to_f32(), met >> 3) }
+            s.ride_event(contract.EVT_VOICE, (man + (met >> 2) % 2) * 5 + word, s.life.rides.met_at, 1.0)
+        }
+    }
+    let u = s.life.using.id
+    if (u == R_GREET && s.life.walker.busy_s > 1.9) || (u >= R_TIP && u < R_GREET && s.life.walker.busy_s > 1.3) { s.finish() }
+}

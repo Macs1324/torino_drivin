@@ -234,6 +234,11 @@ fn Sim.gather(mut s: Sim, net: traffic.Net) {
         let q = s.params[c.model.to_u64()]
         s.life.around.solids.push(walk.Solid { id: c.id, pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
     }
+    for c in s.fleet {
+        if flat_gap(c.position(), p) > 9.0 { continue }
+        let q = s.params[c.model.to_u64()]
+        s.life.around.solids.push(walk.Solid { id: c.id, pos: c.position(), dir: walk.ahead(c.heading()), half_len: q.hull.x, half_width: q.hull.y })
+    }
     for part in 0..3u32 {
         let list = if part == 0 { s.raw.view_of() } else if part == 1 { s.parked.view_of() } else { s.others.view_of() }
         for v in list {
@@ -252,16 +257,10 @@ fn Sim.gather(mut s: Sim, net: traffic.Net) {
 fn Sim.offer(mut s: Sim, net: traffic.Net) {
     let p = s.life.walker.pos
     if s.present && s.life.walker.room == contract.OUTSIDE && s.shapes[s.cars[0].model.to_u64()].seat.y > 0.0 {
-        // The nearest bit of the bodywork, so that the car can be had from any side.
-        let car = s.cars[0].position()
-        let hull = s.params[s.cars[0].model.to_u64()].hull
-        let f = s.car_dir()
-        let d = p.sub(car)
-        let along = (d.x * f.x + d.z * f.z).clamp(-hull.x + 0.3, hull.x - 0.3)
-        let across = (d.z * f.x - d.x * f.z).clamp(-hull.y, hull.y)
-        let at = car.add(math.Vec3.new(f.x * along - f.z * across, 0.0, f.z * along + f.x * across))
-        let still = s.cars[0].vel.length() < 0.4 && s.cars[0].up.z > 0.8
-        s.life.spots.moving.push(contract.Spot { id: SPOT_CAR, kind: contract.USE_CAR, flags: contract.SPOT_ANY_SIDE | (if still { 0 } else { contract.SPOT_OFF }), at: at.add(math.Vec3.new(0.0, 0.5, 0.0)), reach: 1.5, arg: s.cars[0].model.to_u32() })
+        s.life.spots.moving.push(s.car_spot(s.cars[0], SPOT_CAR))
+    }
+    if s.present && s.life.walker.room == contract.OUTSIDE {
+        for k in 0..s.fleet.len() { if flat_gap(s.fleet[k].position(), p) < 5.0 { s.life.spots.moving.push(s.car_spot(s.fleet[k], SPOT_FLEET + k.to_u32())) } }
     }
     if s.tick % 24 == 0 {
         s.life.seats.clear()
@@ -283,7 +282,10 @@ fn Sim.use_spot(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) 
     s.life.there = false
     s.events.push(contract.SimEvent { kind: contract.EVT_USE, id: q.id, other: q.kind.to_u32(), tick: s.tick, pos: q.at, power: 1.0 })
     match q.kind {
-        contract.USE_CAR => s.walk_round(w)
+        contract.USE_CAR => {
+            if q.id >= SPOT_FLEET && q.id < SPOT_FLEET + s.fleet.len().to_u32() { s.swap_car((q.id - SPOT_FLEET).to_u64()) }
+            s.walk_round(w)
+        }
         contract.USE_SIT => {
             if s.life.walker.stance == contract.IN_SEAT { return }
             // Before the seat, with the back to it; at a table there is no room for that, and one slips in from the side.

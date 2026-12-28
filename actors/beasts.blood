@@ -181,12 +181,19 @@ pub fn pose_accordion(open: f32, mut out: [math.Transform; 52]) {
     out[1] = math.Transform.from_rotation_translation(q, foot.sub(q.mul_vec3(foot)).add(math.Vec3.new(-0.05 - 0.09 * open, 0.0, 0.0)))
 }
 
-/// Adds one of these. Without `old` only the place of the last picture is known, not the pose.
-pub fn put_beast(bones: [math.Transform; 52], n: u64, mesh: u32, seed: u32, fade: f32, now: math.Transform, prev: math.Transform, mut scene: contract.RenderScene) {
+/// Adds one of these. `old` are the joints of the last picture, or none: then only the place of the last picture is known, not the pose.
+pub fn put_beast(bones: [math.Transform; 52], n: u64, mesh: u32, seed: u32, fade: f32, now: math.Transform, prev: math.Transform, old: [math.Transform], mut scene: contract.RenderScene) {
     let first = scene.bones.len()
-    if first + n * BONE_BYTES > MAX_BONES * BONE_BYTES { return }
-    for k in 0..n { let m = bones[k]; for x in [m.x_axis.x, m.y_axis.x, m.z_axis.x, m.translation.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.translation.y, m.x_axis.z, m.y_axis.z, m.z_axis.z, m.translation.z] { scene.bones.push_u32_le(x.to_bits()) } }
-    scene.instances.push(contract.DynInstance { mesh, material: (first / BONE_BYTES).to_u32(), seed, flags: FLAG_SKIN, fade, now, prev })
+    let moved = old.len() >= n
+    // The shader looks for the old ones 52 rows on.
+    let rows = if moved { 52 + n } else { n }
+    if first + rows * BONE_BYTES > MAX_BONES * BONE_BYTES { return }
+    for k in 0..n { push_bone(bones[k], mut scene) }
+    if moved {
+        for _ in n..52 { push_bone(bones[0], mut scene) }
+        for k in 0..n { push_bone(old[k], mut scene) }
+    }
+    scene.instances.push(contract.DynInstance { mesh, material: (first / BONE_BYTES).to_u32() | (if moved { HAS_OLD } else { 0 }), seed, flags: FLAG_SKIN, fade, now, prev })
 }
 
 test "every vertex of an animal is wholly bound, and a standing dog keeps its shape" {

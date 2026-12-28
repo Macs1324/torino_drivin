@@ -98,6 +98,8 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     } else { g.rig_fresh = true }
     if g.held { if g.perch is .Some(k) {
         let n: u32 = 0
+        // 95 to 98 go with a pram, a cat, a flock or a dog near by.
+        if k.tram >= 95 && k.tram < 99 { if g.scenery.wild.model_at(k.tram - 95, g.town.now.walker.pose.pos) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }
         // 99 goes with the person.
         if k.tram == 99 { let p = blend(g.town.was.walker.pose, g.town.now.walker.pose, alpha); cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } }
         for q in g.town.now.trams { if q.clip == 0 { if n == k.tram { if g.tram_between(q.id | k.part << 12, alpha) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }; n += 1 } }
@@ -133,6 +135,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.scenery.from_seat = drives && flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
     g.scenery.follows = drives && flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR
     g.scenery.compose(g.town.was, now, g.town.sim.parked, alpha, own, solid, mut g.scene)
+    if !garage { g.scenery.beasts(now, own, drives && flow.world, g.town.probe.city, mut g.scene) }
     for e in g.blows { actors.contact_effects(e, now.player.vel, mut g.scene) }
     g.blows.clear()
     g.r.signals.clear()
@@ -157,9 +160,11 @@ pub fn Game.listen(mut g: Game, dt: f32) {
     g.ears.player = now.player
     g.ears.weather = now.weather
     g.ears.near.clear()
-    for v in now.vehicles { if g.ears.near.len() < 32 && v.pose.pos.distance(at) < 70.0 { g.ears.near.push(v) } }
+    for v in now.vehicles { if g.ears.near.len() < 32 && v.id >> 24 != FLEET_ID >> 24 && v.pose.pos.distance(at) < 70.0 { g.ears.near.push(v) } }
     g.ears.trams.clear()
     for t in now.trams { if g.ears.trams.len() < 60 && t.pose.pos.distance(at) < 160.0 { g.ears.trams.push(t) } }
+    g.ears.points.clear()
+    if flow.ticks() || !flow.world { g.street_sounds(at) }
     let mix = set.mix(flow.world && !flow.ticks())
     if flow.ticks() && flow.world { g.overhear() }
     let begins = if flow.ticks() || !flow.world { g.talk.step(dt) } else { 0u32 }
@@ -213,3 +218,35 @@ pub fn Game.point(mut g: Game) needs { native.Native } {
         native.Native.cursor(want)
     }
 }
+
+/// Bells hang here: San Lorenzo, San Carlo, the Gran Madre.
+const BELLS: [[f32; 2]; 3] = [[30.0, 20.0], [-265.0, 505.0], [1055.0, 950.0]]
+
+/// What sounds from one place around the ear: a busker, cups at the nearest tables, a tap; and what birds, cats and bells did.
+fn Game.street_sounds(mut g: Game, at: math.Vec3) {
+    let now = g.town.now
+    let minute = now.time.minute
+    for e in g.scenery.wild.heard { if g.ears.events.len() < 200 { let q = e; q.tick = now.tick; g.ears.events.push(q) } }
+    if plays(minute) { for k in 0..g.town.sim.life.rides.buskers.len() {
+        let b = g.town.sim.life.rides.buskers[k]
+        if b.at.distance(at) < 95.0 && g.ears.points.len() < 2 { g.ears.points.push(contract.SoundPoint { id: 0x100 + k.to_u32(), clip: sound.CLIP_ACCORDION, pos: b.at.add(math.Vec3.new(0.0, 0.9, 0.0)), level: 0.8, near: 3.2 }) }
+    } }
+    if minute > 450.0 && minute < 1410.0 {
+        let best = 0xffff_ffffu32
+        let least: f32 = 26.0
+        for k in g.town.sim.life.seats { let n = g.town.net.nooks[k.to_u64()]; if n.why == traffic.NOOK_CAFE && !g.town.sim.traffic.nook_free(k) { let d = n.pos.distance(at); if d < least { least = d; best = k } } }
+        if best != 0xffff_ffff { g.ears.points.push(contract.SoundPoint { id: 0x200, clip: sound.CLIP_CAFE, pos: g.town.net.nooks[best.to_u64()].pos.add(math.Vec3.new(0.0, 1.0, 0.0)), level: 0.55, near: 3.0 }) }
+    }
+    // The hour, from eight to ten in the evening.
+    let hour = (minute / 60.0).to_u32()
+    if hour != g.rang {
+        if g.rang < 24 && (hour == g.rang + 1 || hour == 0) && hour >= 8 && hour <= 22 && flow_goes(g) {
+            let best: u64 = 0
+            for k in 0..3u64 { if (BELLS[k][0] - at.x).hypot(BELLS[k][1] - at.z) < (BELLS[best][0] - at.x).hypot(BELLS[best][1] - at.z) { best = k } }
+            g.ears.events.push(contract.SimEvent { kind: contract.EVT_HOUR, id: (hour + 11) % 12 + 1, tick: now.tick, pos: math.Vec3.new(BELLS[best][0], at.y + 34.0, BELLS[best][1]), power: 1.0 })
+        }
+        g.rang = hour
+    }
+}
+
+fn flow_goes(g: Game) -> bool { g.f.ui.flow.world && g.f.ui.flow.ticks() }

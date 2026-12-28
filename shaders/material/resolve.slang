@@ -131,10 +131,10 @@ float froth(FrameData* f, float2 w, bool steep) {
 void ripple(FrameData* f, inout Surface s, float3 n, float2 at, float away, float3 to_eye) {
     float2 slope = 0, stream = float2(0.55, -0.55) * 0.5;
     float lost = 0, wind = length(fx_of(f).wind), rough_up = 0.55 + saturate(wind / 8) * 1.1;
-    float lane = lerp(0.15, 1.5, smoothstep(0.35, 0.75, water_height(at / 260 - stream * f.seconds / 520, 0.4)));
+    float lane = lerp(0.35, 1.6, smoothstep(0.35, 0.75, water_height(at / 260 - stream * f.seconds / 520, 0.4)));
     for (uint i = 0; i < 4; i++) {
         float size = 15 * pow(0.36, float(i)), texel = size / 128, show = saturate(1.6 - away * 0.0011 * clamp(0.35 / max(to_eye.y, 0.01), 1, 5) / texel);
-        float power = (0.009 + 0.007 * i) * rough_up * lane;
+        float power = (0.009 + 0.012 * i) * rough_up * lane;
         lost += power * power * (1 - show);
         if (show <= 0) continue;
         float2 p = (at - stream * f.seconds * (1 + 0.25 * i)) / size;

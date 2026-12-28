@@ -35,6 +35,29 @@ float3 beside(FrameData* f, uint2 p, float2 uv) {
     return all(old > 0) && all(old < 1) ? tex2d[pc.a.x].SampleLevel(samplers[CLAMP], old, 0).rgb * f.exposure.ratio : sky;
 }
 
+// Lamps of the banks and the bridge in the river: long streaks that the waves break. All of them by their highlight, and the way of one,
+// chosen by its share, is looked at for the whole sum.
+float3 river_lamps(FrameData* f, Surface s, float3 p, uint2 id) {
+    float3 v = normalize(-p), sum = 0, way = 0;
+    float a = max(s.rough * s.rough, 0.004), nv = max(dot(s.normal, v), 0.02), all = 0, reach = 0;
+    Rand rng = rand_at(id, f.frame + 4177);
+    for (uint i = 0; i < min(f.light.river_count, 64); i++) {
+        LightRec* q = f.lights + f.light_count + i;
+        float3 d = q.pos - f.eye - p;
+        float d2 = max(dot(d, d), 1), far = sqrt(d2);
+        float3 l = d / far, h = normalize(v + l);
+        float nl = dot(s.normal, l);
+        if (nl <= 0) continue;
+        float cone = q.kind == 0 ? 1 : 0.25 + 1.5 * saturate(l.y);
+        float k = ggx_d(saturate(dot(s.normal, h)), a) * ggx_v(nl, nv, a) * nl * fresnel(float3(0.02), saturate(dot(v, h))).g * q.lumens / (4 * PI * d2) * cone;
+        sum += k * float3(q.tint & 1023, q.tint >> 10 & 1023, q.tint >> 20) * (4.0 / 1023);
+        all += k;
+        if (k > 0 && rng.next() * all < k) { way = l; reach = far; }
+    }
+    if (all <= 0 || reach < 2) return 0;
+    return sum * clear_way(f.eye + p + float3(0, 0.15, 0), way, reach - 1.5, MASK_FIXED);
+}
+
 [shader("compute")] [numthreads(8, 8, 1)]
 void shade(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
@@ -64,6 +87,7 @@ void shade(uint3 id: SV_DispatchThreadID) {
         Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal));
         c = lit.colour;
         passing = lit.passing;
+        if (s.model == 5 && s.normal.y > 0.7 && f.light.river_count > 0) c += river_lamps(f, s, p, id.xy);
         if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
         if (share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
     }

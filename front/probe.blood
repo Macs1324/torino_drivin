@@ -5,6 +5,8 @@ pub trait Probe {
     /// How far a ball of radius `r` gets from `from` to `to`, 0 to 1. Slender things do not count: the camera
     /// would pump in and out beside an arcade.
     fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32
+    /// The same with piers and columns, for a lens that stands close behind somebody.
+    fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32
     /// Ground and ceiling at a point. No ceiling is 1e9.
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32)
 }
@@ -14,6 +16,8 @@ pub struct Open { pub y: f32 = 0.0, pub roof: f32 = 1.0e9 }
 
 impl Probe for Open {
     fn sweep(mut _p: Self, _from: math.Vec3, _to: math.Vec3, _r: f32) -> f32 { 1.0 }
+
+    fn sweep_piers(mut _p: Self, _from: math.Vec3, _to: math.Vec3, _r: f32) -> f32 { 1.0 }
 
     fn room(mut p: Self, _at: math.Vec3) -> (f32, f32) { (p.y, p.roof) }
 }
@@ -33,14 +37,14 @@ priv fn wall_gap(w: world.Wall, p: math.Vec3) -> f32 {
 }
 
 /// The ball walks by its distance to the nearest wall, so it never jumps through one.
-fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32, piers: bool) -> f32 {
     let d = to.sub(from)
     let len = std.f32.max(d.length(), 1.0e-4)
     let t: f32 = 0.0
     for _ in 0..40u32 {
         let gap: f32 = 1.0e9
         for w in near {
-            if w.kind == world.WALL_PIER || w.kind == world.WALL_POST || w.kind == world.WALL_KERB || w.kind == world.WALL_BOUNDS { continue }
+            if (w.kind == world.WALL_PIER && !piers) || w.kind == world.WALL_POST || w.kind == world.WALL_KERB || w.kind == world.WALL_BOUNDS { continue }
             gap = std.f32.min(gap, wall_gap(w, from.add(d.scale(t))))
         }
         gap -= r
@@ -55,7 +59,13 @@ impl Probe for CityProbe {
     fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
         p.near.clear()
         world.walls(p.city, math.Aabb { min: from.min(to).sub(math.Vec3.splat(r)), max: from.max(to).add(math.Vec3.splat(r)) }, mut p.near)
-        sweep_walls(p.near, from, to, r)
+        sweep_walls(p.near, from, to, r, false)
+    }
+
+    fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+        p.near.clear()
+        world.walls(p.city, math.Aabb { min: from.min(to).sub(math.Vec3.splat(r)), max: from.max(to).add(math.Vec3.splat(r)) }, mut p.near)
+        sweep_walls(p.near, from, to, r, true)
     }
 
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32) {

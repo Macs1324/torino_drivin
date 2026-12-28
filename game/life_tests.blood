@@ -84,8 +84,8 @@ test "out of the car, away, back and in again" { provide { std.sys.SystemFs, std
     assert flat_gap(car, s.cars[0].position()) < 0.01
     use_it(mut s, w, net, 1600)
     std.sys.Stdio.eprintln("stance ${s.life.walker.stance}, car moved ${flat_gap(car, s.cars[0].position())} m")
-    // With somebody at the wheel the brakes come off and it may settle on its tyres and the slope.
-    assert s.drives() && flat_gap(car, s.cars[0].position()) < 0.6
+    // Somebody at the wheel who does nothing holds it, too.
+    assert s.drives() && flat_gap(car, s.cars[0].position()) < 0.05
 } }
 
 test "a life on foot repeats exactly from its inputs" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
@@ -160,4 +160,48 @@ test "every free chair and bench can be taken and left again" { provide { std.sy
     }
     std.sys.Stdio.eprintln("of ${seats.len()} seats $tried tried, $sat taken, $up left again")
     assert tried > 40 && sat * 100 >= tried * 95 && up == sat
+} }
+
+test "another car is brought round, the first stays, and either can be taken; a save keeps both" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let begin = rules.Save { x: 57.9, z: 116.7, heading: 114.0 }
+    begin.cars[1].owned = true
+    let s = Sim.new(w, net, shapes, Start { cars: 60, people: 60, trams: 2, save: copy_save(begin) })
+    for _ in 0..240u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    s.step(w, net, contract.TickInput { buttons: contract.BTN_INTERACT }, { => 0u64 })
+    for _ in 0..600u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    let first = s.cars[0].position()
+    s.step(w, net, mission(rules.DO_DRIVE, 1, 0), { => 0u64 })
+    for _ in 0..240u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    assert s.fleet.len() == 1 && s.fleet[0].model == 0 && s.cars[0].model == 1
+    let second = s.cars[0].position()
+    std.sys.Stdio.eprintln("brought to ${flat_gap(second, s.life.walker.pos)} m, the first ${flat_gap(first, s.fleet[0].position())} m from its place")
+    assert flat_gap(s.fleet[0].position(), first) < 0.05 && flat_gap(first, second) > 4.0 && flat_gap(second, s.life.walker.pos) < 120.0 && s.cars[0].up.z > 0.97
+    // Back into the first one.
+    s.step(w, net, afoot(s.life.walker.pos.x, s.life.walker.pos.z, 0.0, s.life.walker.pos.y), { => 0u64 })
+    for _ in 0..30u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+    assert s.life.reach.kind == contract.USE_CAR
+    use_it(mut s, w, net, 1500)
+    assert s.drives() && s.cars[0].model == 0 && s.rules.save.car == 0 && flat_gap(s.cars[0].position(), first) < 0.05
+    assert s.fleet.len() == 1 && s.fleet[0].model == 1 && flat_gap(s.fleet[0].position(), second) < 0.05
+    let kept = copy_save(s.rules.save)
+    s.fleet_save(mut kept)
+    let back = Sim.new(w, net, shapes, Start { cars: 60, people: 60, trams: 2, save: move kept })
+    assert back.fleet.len() == 1 && back.fleet[0].model == 1 && flat_gap(back.fleet[0].position(), second) < 0.1
+} }
+
+test "however busy the hour, some seats round the square stay free" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 60, people: 1400u32, trams: 2 })
+    let at = math.Vec3.new(-70.0, 0.0, 20.0)
+    s.step(w, net, afoot(at.x, at.z, 0.0, 0.0), { => 0u64 })
+    for _ in 0..1200u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+    let (all, free) = (0u32, 0u32)
+    for k in 0..net.nooks.len() {
+        let n = net.nooks[k]
+        if (n.why != traffic.NOOK_SIT && n.why != traffic.NOOK_CAFE) || flat_gap(n.pos, at) > 60.0 { continue }
+        all += 1
+        if s.traffic.nook_free(k.to_u32()) { free += 1 }
+    }
+    assert all > 10 && free * 8 > all && free * 2 < all
 } }

@@ -84,6 +84,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
     let id: u16 = 0
     let trade: u8 = 0
     let count: u32 = 0
+    let walls: Vec<world.Wall> = Vec.with_capacity(256)
     for r in room_rows(ROOMS_TEXT) {
         let v = r.v
         let own = contract.SPOT_PLACES + id.to_u32() * ROOM_IDS
@@ -99,6 +100,9 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 let out = before(v, 0.95, 0.0)
                 let g = world.ground(w, out.x, out.z, v[2] + 0.4)
                 if g.found { out.y = g.y }
+                // A flower pot or a post before the door: stand beside it.
+                let side = walk.ahead(heading_of(v[4]) + std.f32.HALF_PI)
+                for d in [0.0f32, 0.35, -0.35, 0.7, -0.7] { let p = out.add(side.scale(d)); if walk.gap(w, p, 0.3, mut walls) >= 0.02 { out = p; break } }
                 let door = contract.Spot { kind: contract.USE_DOOR, name: 2000 + id, at: sill, reach: 1.7, poised: true, flags: contract.SPOT_ANY_SIDE }
                 spots.push(contract.Spot { id: own + ID_OUTER, stand: out, face: heading_of(v[4] + std.f32.PI), arg: own + ID_INNER, ..door })
                 spots.push(contract.Spot { id: own + ID_INNER, verb: 2, room: id, stand: before(v, -1.35, 0.0), face: heading_of(v[4]), arg: own + ID_OUTER, ..door })

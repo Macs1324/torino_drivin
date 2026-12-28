@@ -176,3 +176,47 @@ test "whoever crosses at a zebra is let over, and nobody drives into him" { prov
     std.sys.Stdio.eprintln("$tries crossings, $crossed crossed, $fell knocked over, ${waited / std.f32.max(tries.to_f32(), 1.0)} s each")
     assert tries >= 15 && fell == 0 && crossed + 3 >= tries
 } }
+
+test "buskers sit under a roof, far from each other, and take a coin; a passer-by answers a greeting" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 10, people: 400, trams: 2 })
+    let all: Vec<Busker> = []
+    for b in s.life.rides.buskers { all.push(b) }
+    assert all.len() >= 3
+    for i in 0..all.len() {
+        let g = world.ground(w, all[i].at.x, all[i].at.z, all[i].at.y + 0.3)
+        std.sys.Stdio.eprintln("busker ${all[i].at.x} ${all[i].at.y} ${all[i].at.z} heading ${all[i].heading} roof ${g.roof - g.y}")
+        assert g.roof - g.y < 9.1
+        for j in 0..i { assert flat_gap(all[i].at, all[j].at) >= 80.0 }
+    }
+    s.minute = 700.0
+    s.rules.save.money = 5
+    let c = all[0].case_at()
+    put_down(mut s, w, net, c.add(walk.ahead(all[0].heading).scale(1.0)))
+    pass_by(mut s, w, net, 60, all[0].heading + 3.1415927, 0.0)
+    pass_by(mut s, w, net, 20, all[0].heading + 3.1415927, 0.2)
+    assert s.life.reach.id == R_TIP
+    use_it(mut s, w, net, 300)
+    assert s.rules.save.money == 4 && s.life.rides.tips == 1 && s.life.walker.doing == contract.DOING_NOTHING
+    // Somebody comes by within a few minutes.
+    let greeted = false
+    let (raised, stood) = (false, false)
+    for _ in 0..1200u32 {
+        pass_by(mut s, w, net, 20, s.life.walker.heading, 0.0)
+        let best = contract.ActorView {}
+        for q in s.life.near { if s.traffic.greets(q.id) { best = q } }
+        if best.id == 0 { continue }
+        let h = walk.heading_of(best.pose.pos.sub(s.life.walker.pos))
+        for _ in 0..30u32 { pass_by(mut s, w, net, 1, h, 0.25); if s.life.reach.id == R_GREET { break } }
+        if s.life.reach.id != R_GREET { continue }
+        let who = s.life.reach.arg
+        use_it(mut s, w, net, 60)
+        for q in s.life.near { if q.id == who { raised = q.clip & 0xff == traffic.CLIP_GREET; stood = q.vel.length() < 0.6 } }
+        greeted = true
+        break
+    }
+    std.sys.Stdio.eprintln("greeted $greeted raised $raised stood $stood")
+    assert greeted && raised && stood
+    pass_by(mut s, w, net, 400, 0.0, 0.0)
+    assert s.life.walker.doing == contract.DOING_NOTHING
+} }

@@ -1206,6 +1206,22 @@ priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
                 b.nook(Nook { pos: math.Vec3 { x: p.x + out.x, y: p.y, z: p.z + out.z }, dir: out.scale(-1.0 / k.abs()), why: NOOK_CAFE, roofed })
             }
         }
+        // Two or three wait at a kiosk, one behind the other, on the side that has room.
+        if p.kind == world.PROP_KIOSK { for turn in [0.0f32, 3.1415927, 1.5707964, 4.712389] {
+            let out = math.Vec3 { x: (p.yaw + turn).sin(), y: 0.0, z: (p.yaw + turn).cos() }
+            let row: Vec<math.Vec3> = []
+            for k in 0..3u32 {
+                let far = 2.05 + k.to_f32() * 0.82
+                let bend = (mix(p.x.abs().to_u32() + k, 3) % 30).to_f32() * 0.01 - 0.15
+                let q = math.Vec3 { x: p.x + out.x * far - out.z * bend, y: p.y, z: p.z + out.z * far + out.x * bend }
+                if !on_foot(w, q) || !clear_of(w, q) { break }
+                q.y = world.ground(w, q.x, q.z, q.y + 0.6).y
+                row.push(q)
+            }
+            if row.len() < 3 { continue }
+            for q in row { b.nook(Nook { pos: q, dir: out.scale(-1.0), why: NOOK_ALONE }) }
+            break
+        } }
         if p.kind != world.PROP_BENCH { continue }
         let d = math.Vec3 { x: -p.yaw.sin(), y: 0.0, z: -p.yaw.cos() }
         let at = math.Vec3 { x: p.x, y: p.y, z: p.z }

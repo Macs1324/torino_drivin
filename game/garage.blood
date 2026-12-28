@@ -1,0 +1,81 @@
+/// The other cars of the garage. Each stands where it was left, can be walked round, driven into and taken again.
+namespace game
+
+/// Added to the number of the car.
+const FLEET_ID: u32 = 0xb000_0000
+const SPOT_FLEET: u32 = 0x1000_0010
+/// How near a car is brought round, and how far it may have to stand.
+const BRING_NEAR: f32 = 7.0
+const BRING_FAR: f32 = 110.0
+
+/// The cars that a save left in the streets.
+fn Sim.park_fleet(mut s: Sim, w: world.World, save: rules.Save) {
+    for k in 0..4u64 {
+        let q = save.left[k]
+        if !save.cars[k].owned || save.car.to_u64() == k || (q[0] == 0.0 && q[1] == 0.0) { continue }
+        let hint = if world.lane_near(w, math.Vec3.new(q[0], 0.0, q[1]), math.Vec3 {}) is .Some(l) { l.pos.y + 2.0 } else { 1000.0 }
+        s.fleet.push(s.new_car(w, k.to_u16(), save.cars[k].paint, math.Vec3.new(q[0], hint, q[1]), q[2] * 0.017453292))
+    }
+}
+
+/// Where they stand, for a save.
+pub fn Sim.fleet_save(s: Sim, mut save: rules.Save) {
+    save.left = [[0.0; 3]; 4]
+    for c in s.fleet {
+        let p = c.position()
+        save.left[c.model.to_u64()] = [p.x, p.z, c.heading() * 57.29578]
+    }
+}
+
+fn Sim.new_car(s: Sim, w: world.World, model: u16, paint: u16, at: math.Vec3, heading: f32) -> vehicle.Car {
+    let c = vehicle.Car { id: FLEET_ID | model.to_u32(), model, paint }
+    vehicle.place(mut c, s.params[model.to_u64()], w, at.x, at.z, at.y, heading, 0.0)
+    c
+}
+
+/// The garage was asked for a car. A driver changes on the spot; somebody on foot has it brought to a free space near by, and
+/// the one from before stays where it is.
+fn Sim.bring_car(mut s: Sim, w: world.World, net: traffic.Net, model: u16, paint: u16) {
+    let k: u64 = 0
+    while k < s.fleet.len() { if s.fleet[k].model == model { let _ = s.fleet.try_remove(k) } else { k += 1 } }
+    let free: Option<traffic.Spot> = if s.drives() || !(s.rules.run.phase is .Free) || s.cars[0].model == model || model > 3 || s.cars[0].model > 3 || !(s.life.door.stage is .None) { .None } else { s.traffic.free_space(net, s.life.walker.pos, BRING_NEAR, BRING_FAR) }
+    let .Some(q) = free else { s.change_car(w, model, paint); return }
+    let old = s.cars[0]
+    old.id = FLEET_ID | old.model.to_u32()
+    s.fleet.push(old)
+    // A space is known by its front end.
+    let at = q.pos.sub(q.dir.scale(s.params[model.to_u64()].hull.x))
+    let c = s.new_car(w, model, paint, math.Vec3.new(at.x, at.y + 1.0, at.z), q.dir.x.atan2(-q.dir.z))
+    c.id = PLAYER_ID
+    s.cars[0] = c
+}
+
+/// Fleet car `k` becomes the one that the player drives, and the one from before stays where it is.
+fn Sim.swap_car(mut s: Sim, k: u64) {
+    let (old, new) = (s.cars[0], s.fleet[k])
+    old.id = FLEET_ID | old.model.to_u32()
+    new.id = PLAYER_ID
+    s.fleet[k] = old
+    s.cars[0] = new
+    s.rules.save.car = new.model
+}
+
+/// What the key does with a car of one's own: `at` is the nearest bit of its bodywork, so that it can be had from any side.
+fn Sim.car_spot(s: Sim, c: vehicle.Car, id: u32) -> contract.Spot {
+    let p = s.life.walker.pos
+    let car = c.position()
+    let hull = s.params[c.model.to_u64()].hull
+    let f = walk.ahead(c.heading())
+    let d = p.sub(car)
+    let along = (d.x * f.x + d.z * f.z).clamp(-hull.x + 0.3, hull.x - 0.3)
+    let across = (d.z * f.x - d.x * f.z).clamp(-hull.y, hull.y)
+    let at = car.add(math.Vec3.new(f.x * along - f.z * across, 0.5, f.z * along + f.x * across))
+    let still = c.vel.length() < 0.4 && c.up.z > 0.8
+    contract.Spot { id, kind: contract.USE_CAR, flags: contract.SPOT_ANY_SIDE | (if still { 0 } else { contract.SPOT_OFF }), at, reach: 1.5, arg: c.model.to_u32() }
+}
+
+/// Everybody goes round the cars that stand there: traffic, walkers, the physics.
+fn Sim.fleet_mover(s: Sim, c: vehicle.Car) -> vehicle.Mover {
+    let q = s.params[c.model.to_u64()]
+    vehicle.Mover { id: c.id, pos: c.position().add(math.Vec3.new(0.0, 0.8 - q.cg, 0.0)), half: math.Vec3.new(q.hull.x, q.hull.z, q.hull.y), heading: c.heading() }
+}

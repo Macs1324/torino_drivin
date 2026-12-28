@@ -19,6 +19,9 @@ priv fn street() -> contract.SoundScene {
     s.events.push(contract.SimEvent { kind: contract.EVT_HORN, id: 0, tick: 5 })
     s.events.push(contract.SimEvent { kind: contract.EVT_HORN, id: 11, tick: 5 })
     s.events.push(contract.SimEvent { kind: contract.EVT_TRAM_BELL, id: 90, tick: 5 })
+    for i in 0..7u32 { s.points.push(contract.SoundPoint { id: 1 + i, clip: CLIP_ACCORDION, pos: math.Vec3 { x: 6.0 * i.to_f32(), y: 1.0, z: 3.0 } }) }
+    s.events.push(contract.SimEvent { kind: contract.EVT_HOUR, id: 3, tick: 5 })
+    s.events.push(contract.SimEvent { kind: contract.EVT_VOICE, id: 7, tick: 5 })
     s.music.station = STATION_SINTESI
     s
 }
@@ -125,4 +128,18 @@ test "a spoken line is heard, the police behind a squelch, and mono gives both e
         for i in 0..BLOCK { same = same && (out[i * 2] - out[i * 2 + 1]).abs() < 1.0e-5 }
     }
     assert spoke && same && !m.talk.playing()
+}
+
+test "a street musician is heard near and not far, and stops when he goes" {
+    let m = Mixer.new(small_bank())
+    let s = contract.SoundScene {}
+    let out = zeros(BLOCK * 2)
+    let loud: [f32; 3] = [0.0; 3]
+    for part in 0..3u64 {
+        s.points.clear()
+        if part < 2 { s.points.push(contract.SoundPoint { id: 9, clip: CLIP_ACCORDION, pos: math.Vec3 { x: if part == 0 { 3.0 } else { 90.0 }, y: 1.0, z: 0.0 } }) }
+        for _ in 0..500 { mix(mut m, s, mut out) }
+        for q in m.springs { if q.v.playing() { loud[part] += q.v.gain.v * (q.at.l.v + q.at.r.v) } }
+    }
+    assert loud[0] > 6.0 * loud[1] && loud[1] > 0.0 && loud[2] == 0.0
 }

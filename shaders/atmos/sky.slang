@@ -62,7 +62,7 @@ void sky_view(uint3 id: SV_DispatchThreadID) {
     // Air under a deck of cloud scatters less sun.
     l = through_deck(fx_of(f), l) * (1 - 0.72 * smoothstep(0.7, 1, fx_of(f).cover));
     // Night: airglow and the lights of the city.
-    l += float3(0.72, 0.55, 0.40) * 0.06 * saturate(0.3 - f.sun_dir.y * 5) * (0.25 + exp(-5 * max(d.y, 0))) + float3(0.30, 0.42, 0.80) * lerp(0.002, 0.11, saturate(-f.sun_dir.y * 5 - 0.3));
+    l += float3(0.76, 0.54, 0.36) * 0.22 * saturate(0.3 - f.sun_dir.y * 5) * (0.12 + 1.2 * exp(-7 * max(d.y, 0))) + float3(0.30, 0.42, 0.80) * lerp(0.002, 0.11, saturate(-f.sun_dir.y * 5 - 0.3));
     rw2d[IMG_SKYVIEW][id.xy] = float4(l, 1);
 }
 

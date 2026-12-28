@@ -22,7 +22,7 @@ fn Sim.ride_spots(mut s: Sim, net: traffic.Net) { s.rides_spots(net) }
 fn Sim.ride_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) { s.rides_used(w, net, q) }
 
 /// `contract.CMD_RIDE`: what a menu of RIDE asked for. `a` 1 calls a taxi, 2 sends it to goal `b`, 3 leaves out the ride.
-/// For scripts: 4 puts the person into the `b`-th tram wherever it is, 5 on the nearest cycle.
+/// For scripts: 4 puts the person into the `b`-th tram wherever it is, 5 on the nearest cycle (`b` 1: kick scooter), 6 before the `b`-th busker, 7 into the taxi that waits.
 fn Sim.ride_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {
     match i.a {
         1 => { let _ = s.call_taxi(net) }
@@ -38,9 +38,19 @@ fn Sim.ride_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Ti
         }
         5 => {
             let best: u64 = 0
-            for k in 0..s.life.rides.park.len() { if flat_gap(s.life.rides.park[k].at, s.life.walker.pos) < flat_gap(s.life.rides.park[best].at, s.life.walker.pos) { best = k } }
-            s.cycle_used(w, net, contract.Spot { id: 0x4100_0000 + best.to_u32(), arg: best.to_u32() })
+            let least: f32 = 1.0e9
+            for k in 0..s.life.rides.park.len() {
+                let far = flat_gap(s.life.rides.park[k].at, s.life.walker.pos)
+                if far < least && (i.b != 1 || s.life.rides.park[k].kind == KICK) { least = far; best = k }
+            }
+            if least < 1.0e9 { s.cycle_used(w, net, contract.Spot { id: 0x4100_0000 + best.to_u32(), arg: best.to_u32() }) }
         }
+        6 => if i.b >= 0 && i.b.to_u64() < s.life.rides.buskers.len() {
+            let b = s.life.rides.buskers[i.b.to_u64()]
+            let q = b.at.add(walk.ahead(b.heading).scale(2.2)).add(walk.ahead(b.heading + 1.5707964).scale(0.5))
+            s.set_down(w, q.x, q.z, q.y + 0.3, b.heading + 3.1415927)
+        }
+        7 => if s.traffic.fare.arrived && s.life.rides.kind == RIDE_NONE { s.board_taxi(net) }
         _ => ()
     }
 }
@@ -65,6 +75,9 @@ fn ride_word(id: u16) -> (str, str) {
         3024 => ("Gran Madre", "Gran Madre")
         3025 => ("Piazza Vittorio Veneto", "Piazza Vittorio Veneto")
         3026 => ("la tua auto", "your car")
+        3050 => ("Lascia una moneta", "Leave a coin")
+        3051 => ("al fisarmonicista", "for the accordion player")
+        3052 => ("Saluta", "Say hello")
         3040 => ("Prendi", "Take")
         3041 => ("Bicicletta", "Bicycle")
         3042 => ("Monopattino", "Kick scooter")

@@ -85,6 +85,14 @@ fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, a
         // Whoever is inside sees it all.
         let eye = q.pose.rot.conjugate().mul_vec3(r.cam.pose.pos.sub(q.pose.pos))
         if eye.x.abs() < 1.3 && eye.y > 0.3 && eye.y < 3.1 && eye.z.abs() < size.half + 0.5 && aim.is_none() { fade = 1.0 }
+        // The tubes and globes light the saloon. Only the nearest sections have it, lest the lamps of the street go out.
+        if flags != 0 && !c.coaches.plain && far < 32.0 {
+            let n: u32 = if far < 14.0 { 3 } else { 1 }
+            for i in 0..n {
+                let z = if n == 1 { 0.0 } else { (i.to_f32() - 1.0) * size.half * 0.62 }
+                r.lights.push(contract.Light { pos: q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(0.0, 2.25, z))), lumens: (if old { 330.0f32 } else { 520.0 }) * (if n == 1 { 2.0 } else { 1.0 }), kelvin: if old { 2900.0 } else { 3900.0 }, range: 4.2 })
+            }
+        }
         let turned = c.coaches.plain && q.clip == 2
         let body = contract.DynInstance { mesh, seed: q.id, flags, fade, now: if turned { a.mul(half) } else { a }, prev: if turned { b.mul(half) } else { b } }
         r.instances.push(body)

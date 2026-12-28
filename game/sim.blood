@@ -61,6 +61,8 @@ pub struct Sim {
     pub shapes: Vec<CarShape>
     pub assist: vehicle.Assist = vehicle.Assist {}
     pub present: bool = true
+    /// The other cars of the garage that stand somewhere in the city.
+    pub fleet: Vec<vehicle.Car>
     /// The player as a person.
     pub life: Life
     /// Share of the usual traffic: the setting, and what a mission asks for.
@@ -117,7 +119,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
         loose: Vec.with_capacity(LOOSE_MOST + 1), scratch: vehicle.Scratch.new(), movers: Vec.with_capacity(256), obstacles: Vec.with_capacity(64)
         raw: Vec.with_capacity(s.cars.to_u64() + 8), others: Vec.with_capacity(16), trams: Vec.with_capacity(s.trams.to_u64() * 3 + 3)
         boxes: Vec.with_capacity(512), reds: Vec.with_capacity(256), still: Vec.with_capacity(1024), around: Vec.with_capacity(2048)
-        rolled: Vec.filled(s.cars.to_u64() + 1, 0.0), rng: std.rand.seeded(s.seed ^ 0xca11), present: s.player, density: s.density, life: Life.new(w)
+        rolled: Vec.filled(s.cars.to_u64() + 1, 0.0), rng: std.rand.seeded(s.seed ^ 0xca11), present: s.player, density: s.density, life: Life.new(w), fleet: Vec.with_capacity(4)
     }
     q.day = s.save.day
     q.minute = s.save.minute.to_f64()
@@ -139,6 +141,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
     q.places_start(s.save)
     q.ride_start(w, net, s.save)
     if s.player && s.save.foot { q.set_down(w, s.save.fx, s.save.fz, s.save.fy, s.save.fheading * 0.017453292) }
+    if s.player { q.park_fleet(w, s.save) }
     q.dark = q.is_dark()
     q.lamps = q.dark
     traffic.populate_at(mut q.traffic, net, q.focus(), s.per_line, q.clock())
@@ -209,6 +212,8 @@ pub fn Sim.look_after_driver(mut s: Sim, net: traffic.Net) -> bool {
 fn Sim.see_parked(mut s: Sim, net: traffic.Net) {
     s.parked.clear()
     let f = s.focus()
+    for c in s.fleet { s.traffic.keep_space(net, c.position()) }
+    if !s.drives() && s.present { s.traffic.keep_space(net, s.cars[0].position()) }
     s.traffic.parked_views(net, f.pos, 260.0, mut s.parked)
     if f.keep == 0.0 { return }
     let k: u64 = 0
@@ -439,7 +444,7 @@ fn Sim.carry_out(mut s: Sim, w: world.World, net: traffic.Net) {
                 s.sky = sky
                 s.weather = sky_of(sky)
             }
-            .SetCar { model, paint } => s.change_car(w, model, paint)
+            .SetCar { model, paint } => s.bring_car(w, net, model, paint)
             .Repair => s.cars[0].damage = vehicle.Damage {}
             .Density(d) => s.mission_density = d
             .Won { mission, .. } => s.life.story.won(mission)
@@ -516,6 +521,10 @@ fn Sim.look_round(mut s: Sim, net: traffic.Net) {
     }
     let q = s.life.walker
     if !s.drives() && q.room == contract.OUTSIDE && (q.stance == contract.ON_FOOT || q.stance == contract.FALLEN) { s.around.push(rules.Body { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: 0.6, half_width: 0.6 }) }
+    for c in s.fleet {
+        let q = s.params[c.model.to_u64()].hull
+        s.around.push(rules.Body { pos: c.position(), dir: walk.ahead(c.heading()), half_len: q.x, half_width: q.y })
+    }
     s.rules.meet(s.around)
 }
 
@@ -563,6 +572,7 @@ fn Sim.meet(mut s: Sim, w: world.World, net: traffic.Net) {
         let dir = v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
         s.movers.push(vehicle.Mover { id: v.id, pos: v.pose.pos.add(math.Vec3.new(0.0, 0.85, 0.0)), half: math.Vec3.new(half.x, half.z, half.y), heading: dir.x.atan2(-dir.z), vel: v.vel })
     }
+    for c in s.fleet { s.movers.push(s.fleet_mover(c)) }
     for t in s.trams {
         let near = false
         for c in s.cars { if flat_gap(c.position(), t.pose.pos) < 40.0 { near = true } }
@@ -755,6 +765,10 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         let q = s.life.walker
         s.obstacles.push(traffic.Obstacle { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: if s.life.rides.kind == RIDE_CYCLE { 0.85 } else { 0.3 }, half_width: 0.3, walks: s.life.rides.kind != RIDE_CYCLE })
     }
+    for c in s.fleet {
+        let q = s.params[c.model.to_u64()].hull
+        s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: walk.ahead(c.heading()), half_len: q.x, half_width: q.y })
+    }
     s.life.story.block(s.life.walker.pos, mut s.obstacles)
     for v in s.others { s.obstacles.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
     traffic.step(mut s.traffic, net, s.focus(), s.obstacles, s.clock(), mut s.events)
@@ -775,6 +789,10 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
             ctl.handbrake = 1.0
             ctl.brake = 1.0
             ctl.clutch = 1.0
+        }
+        else if i.throttle < 1500 && i.brake < 1500 && s.cars[0].speed().abs() < 0.25 {
+            // At a stand with no foot on a pedal the driver holds it, or it would roll off down the slope.
+            ctl.handbrake = 1.0
         }
         if s.rules.run.phase is .Countdown {
             // The driver may rev on the start line.
@@ -834,6 +852,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
 pub fn Sim.fingerprint(s: Sim) -> u64 {
     let h: u64 = 0x7091_0000 + s.tick.to_u64()
     for c in s.cars { h = c.hash(h) }
+    for c in s.fleet { h = c.hash(h) }
     h = s.life.hash(h)
     let r = s.rules.run
     for x in [
@@ -866,6 +885,11 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.rules = s.rules.view()
     v.vehicles.clear()
     for k in 1..s.cars.len() { v.vehicles.push(s.view_of(s.cars[k], contract.LAMP_LEFT | contract.LAMP_RIGHT | (if s.dark { contract.LAMP_LOW } else { 0 }))) }
+    for q in s.fleet {
+        let c = s.view_of(q, 0)
+        c.rpm = 0.0
+        v.vehicles.push(c)
+    }
     for o in s.others {
         let c = o
         c.model = if o.model == rules.MODEL_POLICE { MODEL_POLICE } else { o.model }

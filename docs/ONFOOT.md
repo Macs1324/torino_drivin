@@ -27,7 +27,7 @@ A `Spot` is one plain row: `id, kind, flags, verb, name, room, at, reach, stand,
 * `poised: true`: the person first walks to `stand` and turns to `face` (radians, clockwise from north), then the use begins.
 * Fixed spots go into `spots` in `*_rooms(w, rooms, spots)`. Spots that move go into `s.life.spots.moving` in `*_spots`, anew each tick.
 * `verb` 0 is the usual word of the kind. Other words: a number in your range, answered by your `*_word`.
-* `SPOT_OFF` hides it, `SPOT_ANY_SIDE` works from behind, `SPOT_SEATED` is offered to somebody who sits (order at the table).
+* `SPOT_OFF` hides it, `SPOT_ANY_SIDE` works from behind, `SPOT_SEATED` is offered to somebody who sits (order at the table), `SPOT_LAST` gives way to anything else within reach.
 
 | Kind | Who does it | `arg` |
 |---|---|---|
@@ -75,6 +75,10 @@ Keys: the driving keys walk, Shift runs, the use key (F, pad Y) does everything;
 ## Saves
 
 `rules.Save` has words for each owner: `story[64]`, `shops[32]`, `rides[32]`. Read them in `*_start`, write them in `*_save`. 0 must mean a new game.
+
+## The cars of the garage
+
+`game/garage.blood`: `Sim.fleet` holds the cars that stand somewhere in the city. On foot, choosing another car in the garage has it brought to a free parking space near by; the one from before stays where it is, solid and saved (`Save.left`). The key at any of them takes it. A driver changes on the spot, as before.
 
 ## Camera, body and prompt
 

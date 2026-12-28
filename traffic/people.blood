@@ -32,6 +32,8 @@ pub const CLIP_UMBRELLA: u16 = 7
 pub const CLIP_LISTEN: u16 = 8
 /// On a chair at a table.
 pub const CLIP_TABLE: u16 = 9
+/// A hand goes up for somebody who said hello.
+pub const CLIP_GREET: u16 = 12
 
 pub const PERSON_MODELS: u32 = 47
 /// Metres that one cycle of the walk covers, men and women.
@@ -89,6 +91,10 @@ pub struct People {
     pub on: Vec<u16> = []
     pub open: Vec<f32> = []
     pub rest: Vec<f32> = []
+    /// Whoever stands still for the player, seconds left, and where the player is.
+    pub met: u32 = 0xffff_ffff
+    pub met_s: f32 = 0.0
+    met_at: math.Vec3 = math.Vec3 {}
 }
 
 priv fn people_rows(n: u64, net: Net) -> People {
@@ -129,6 +135,8 @@ const CROWD_OF: [u8; 48] = [
 /// The row of `actors.geo`'s people for a look.
 pub fn person_model(look: u32) -> u16 {
     let k = look % 192
+    // Now and then the municipal police go by on foot.
+    if k == 77 { return 16 }
     CROWD_OF[(k * 11 % 48).to_u64()].to_u16()
 }
 
@@ -241,6 +249,7 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         } else { t.people.open[k] -= DT }
     }
     if clock.tick % 6 == 0 { sort_people(mut t) }
+    if t.people.met_s > 0.0 { t.people.met_s -= DT }
     for i in 0..t.people.state.len() {
         let state = t.people.state[i]
         if state == WALK_GONE { continue }
@@ -255,7 +264,7 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         // Face where the feet go, or where the place says.
         let scared = t.people.state[i] == WALK_DODGE
         let moved = t.people.vx[i] * t.people.vx[i] + t.people.vz[i] * t.people.vz[i]
-        let to = if (scared || t.people.state[i] >= WALK_BOARD) && moved > 0.2 { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else { math.Vec3 { x: p.dir.x - p.dir.z * aside, y: 0.0, z: p.dir.z + p.dir.x * aside } }
+        let to = if (scared || t.people.state[i] >= WALK_BOARD) && moved > 0.2 { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else if t.meets(i) { t.people.met_at.sub(p.pos) } else { math.Vec3 { x: p.dir.x - p.dir.z * aside, y: 0.0, z: p.dir.z + p.dir.x * aside } }
         let off = (std.f32.atan2(-to.x, -to.z) - t.people.face[i]) % 6.2831855
         if off > 3.1415927 { off -= 6.2831855 }
         if off < -3.1415927 { off += 6.2831855 }
@@ -300,10 +309,12 @@ priv fn walk(mut t: Traffic, net: Net, f: Focus, i: u64, think: bool) {
     if here != NONE { want = t.people.pace[i] * 1.2 }
     if think && want > 0.0 { want = pass_by(mut t, i, l.width, want) } else if want > 0.0 && t.people.timer[i] > 0.0 { want *= 0.45 }
     if t.people.timer[i] > 0.0 { t.people.timer[i] -= DT }
+    if t.meets(i) && here == NONE { want = 0.0 }
     t.people.side[i] += std.f32.clamp(t.people.lean[i] - t.people.side[i], -0.45 * DT, 0.45 * DT)
     t.people.v[i] += std.f32.clamp(want - t.people.v[i], -3.0 * DT, 3.0 * DT)
     t.people.s[i] += t.people.dir[i] * t.people.v[i] * DT
     step_legs(mut t, i)
+    if t.people.met == i.to_u32() && t.people.met_s > 0.0 { t.people.clip[i] = if t.people.met_s > 1.6 { CLIP_GREET } else { CLIP_LISTEN } }
     let gone = if t.people.dir[i] > 0.0 { t.people.s[i] >= net.lanes[t.people.lane[i].to_u64()].len } else { t.people.s[i] <= 0.0 }
     if !gone { return }
     if here != NONE { t.people.on[here.to_u64()] -= 1 }
@@ -831,6 +842,8 @@ priv fn take_nook(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anyw
     if n == 0 { return 0 }
     let k = net.nook_cells.rows[(net.nook_cells.at[c] + t.rng.below(n.to_u64()).to_u32()).to_u64()]
     let q = net.nooks[k.to_u64()]
+    // A cafe is never quite full: some seats stay free for the player.
+    if (q.why == NOOK_SIT || q.why == NOOK_CAFE) && k % 5 == 0 { return 0 }
     // Who would sit or stand about in the rain?
     let wet = clock.rain > 0.2 && !q.roofed
     if t.people.taken[k.to_u64()] != NONE || flat(q.pos, mid) > CROWD || flat(q.pos, f.eye) < f.keep || (wet && q.why != NOOK_TRAM && q.why != NOOK_BUS) { return 0 }
@@ -865,6 +878,35 @@ priv fn take_nook(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anyw
     stand_out(mut t, i)
     1
 }
+
+// ---- a word with a passer-by ----
+
+/// Seconds that somebody stands still for a greeting.
+const MEETS: f32 = 3.4
+
+priv fn Traffic.meets(t: Traffic, i: u64) -> bool { t.people.met_s > 0.0 && (t.people.met == i.to_u32() || t.people.mate[i] == t.people.met) }
+
+priv fn Traffic.row_of(t: Traffic, id: u32) -> u64 {
+    let i = (id & 0x7ff).to_u64()
+    if i < t.people.state.len() && t.people.state[i] != WALK_GONE { i } else { 0xffff_ffff }
+}
+
+/// Whether the person with this id of the picture walks by and has not been greeted just now.
+pub fn Traffic.greets(t: Traffic, id: u32) -> bool {
+    let i = t.row_of(id)
+    i != 0xffff_ffff && t.people.state[i] == WALK_ON && t.people.nook[i] == NONE && t.people.mate[i] == NONE && t.people.met != i.to_u32()
+}
+
+pub fn Traffic.greet(mut t: Traffic, id: u32, from: math.Vec3) {
+    let i = t.row_of(id)
+    if i == 0xffff_ffff { return }
+    t.people.met = i.to_u32()
+    t.people.met_s = MEETS
+    t.people.met_at = from
+    t.people.phase[i] = 0.0
+}
+
+pub fn Traffic.model_of(t: Traffic, id: u32) -> u16 { let i = t.row_of(id); if i == 0xffff_ffff { 0 } else { person_model(t.people.look[i]) } }
 
 // ---- places that the player takes ----
 

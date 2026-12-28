@@ -4,6 +4,7 @@ namespace cook.mesh
 pub enum Part {
     Arcade { kit: u64 }
     Vault { kit: u64 }
+    Hung { kit: u64 }
     Storey { kit: u64, i: u64, head: u8, shut: u8 }
     Cornice { kit: u64 }
     Shop { kit: u64, kind: u64, series: u64 }
@@ -51,6 +52,7 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
     match p {
         .Arcade(kit) => "${ks[kit].name}/arcade"
         .Vault(kit) => "${ks[kit].name}/vault"
+        .Hung(kit) => "${ks[kit].name}/hung"
         .Storey { kit, i, head, shut } => storey_name(ks[kit].name, i, head, shut)
         .Cornice(kit) => "${ks[kit].name}/cornice"
         .Shop { kit, kind, series } => "${ks[kit].name}/shop$kind.$series"
@@ -75,7 +77,8 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
 pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
     match p {
         .Arcade(kit) => arcade(ks[kit], d)
-        .Vault(kit) => vault(ks[kit], d)
+        .Vault(kit) => vault(ks[kit], d, false)
+        .Hung(kit) => vault(ks[kit], d, true)
         .Storey { kit, i, head, shut } => storey(ks[kit], i, head, shut, d)
         .Cornice(kit) => cornice(ks[kit], d)
         .Shop { kit, kind, series } => shop(ks[kit].pitch, ks[kit].ground_height(), kind, series, ks[kit].ground_mat(), ks[kit].arcade != ARCADE_NONE, ks[kit].rustic, d)
@@ -103,7 +106,7 @@ pub fn states(k: Kit) -> Vec<u8> { if k.louvres { [SHUT_OPEN, SHUT_CLOSED, SHUT_
 pub fn catalogue(ks: [Kit]) -> Vec<Part> {
     let out: Vec<Part> = []
     for k in 0..ks.len() {
-        if ks[k].arcade != ARCADE_NONE { out.push(.Arcade(k)); out.push(.Vault(k)) }
+        if ks[k].arcade != ARCADE_NONE { out.push(.Arcade(k)); out.push(.Vault(k)); out.push(.Hung(k)) }
         out.push(.Cornice(k))
         for s in 0..SHOPS { for v in 0..4 { out.push(.Shop { kit: k, kind: s, series: v }) } }
         if open_bays(ks[k]) > 0 { out.push(.Open { kit: k, bays: open_bays(ks[k]) }) }

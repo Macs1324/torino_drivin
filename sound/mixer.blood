@@ -8,7 +8,10 @@
 namespace sound
 
 priv const HIT_VOICES: u64 = 24
-priv const SHOTS: u64 = 6
+priv const SHOTS: u64 = 8
+priv const POINTS: u64 = 5
+/// Seconds from stroke to stroke of a church bell.
+priv const TOLL_S: f32 = 1.9
 
 /// Design levels of the layers before levelling, set against -24 LUFS in a brisk city drive.
 priv const L_ENGINE: f32 = 0.38
@@ -26,6 +29,10 @@ priv const L_VOICE: f32 = 0.55
 @derive(Copy)
 priv struct Shot { v: Voice = Voice {}, pos: math.Vec3 = math.Vec3 {}, near: f32 = 5.0, level: f32 = 1.0, at: Place3 = Place3 {} }
 
+/// A sound that stays at its place while the scene lists it.
+@derive(Copy)
+priv struct Spring { v: Voice = Voice {}, of: contract.SoundPoint = contract.SoundPoint {}, wanted: bool = false, dull: Lp = Lp {}, at: Place3 = Place3 {} }
+
 /// Low-pass over a stereo group, skipped while open.
 @derive(Copy)
 priv struct Veil { l: Svf = Svf {}, r: Svf = Svf {}, hz: f32 = 20000.0, shut: bool = false }
@@ -39,6 +46,11 @@ pub struct Mixer {
     scrape: Scrape
     hits: Vec<Hit>
     shots: Vec<Shot>
+    springs: Vec<Spring>
+    /// Strokes that the hour still has, seconds to the next one, and where the bell hangs.
+    toll: u32
+    toll_s: f32
+    toll_at: math.Vec3
     cars: Cars
     trams: Trams
     ambience: Ambience
@@ -90,7 +102,7 @@ pub struct Mixer {
 pub fn Mixer.new(move bank: Bank) -> Mixer {
     let m = Mixer {
         bank: move bank, ear: Ear {}, room: Room.new(), engine: Engine.new(), tyres: Tyres.new(), scrape: Scrape.new()
-        hits: Vec.filled(HIT_VOICES, Hit {}), shots: Vec.filled(SHOTS, Shot {}), cars: Cars.new(), trams: Trams.new(), ambience: Ambience.new()
+        hits: Vec.filled(HIT_VOICES, Hit {}), shots: Vec.filled(SHOTS, Shot {}), springs: Vec.filled(POINTS, Spring {}), toll: 0, toll_s: 0.0, toll_at: math.Vec3 {}, cars: Cars.new(), trams: Trams.new(), ambience: Ambience.new()
         radio: Radio.new(), master: Master.new(), horn: Horn {}, siren: Siren {}, own: bus(), world: bus(), beds: bus(), music: bus(), ui: zeros(BLOCK), speech: zeros(BLOCK)
         send: zeros(BLOCK), a: zeros(BLOCK), b: zeros(BLOCK), tail_at: Place3 {}, front_at: Place3 {}, left_at: Place3 {}, right_at: Place3 {}
         front_dull: Lp {}, tail_dull: Lp {}, own_veil: Veil {}, world_veil: Veil {}, boom_l: svf(112.0, 1.1), boom_r: svf(118.0, 1.1), cabin: Ramp {}
@@ -184,6 +196,18 @@ priv fn Mixer.hear(mut m: Mixer, e: contract.SimEvent, me: u32) {
         contract.EVT_STEP => m.hit(if e.other == 6 || e.other == 7 || e.other == 14 { HIT_TREAD } else { HIT_STEP }, 0.10 + 0.30 * p, e.pos, 0)
         contract.EVT_DOOR => m.shot(if p > 0.5 { CLIP_DOOR_CLOSE } else { CLIP_DOOR_OPEN }, e.pos, if p > 0.5 { 0.75 } else { 0.5 }, 5.0)
         contract.EVT_FALL => m.hit(HIT_THUMP, 0.35 + 0.05 * std.f32.min(e.power, 8.0), e.pos, 0)
+        // The punch of the ticket machine, twice.
+        contract.EVT_STAMP => { m.hit(HIT_CLUNK, 0.55, e.pos, 0); m.hit(HIT_CLUNK, 0.35, e.pos, 5200) }
+        contract.EVT_GONG => m.hit(HIT_BELL, 0.45, e.pos, 0)
+        contract.EVT_TRAM_DOOR => m.shot(CLIP_TRAM_DOORS, e.pos, 0.55, 4.0)
+        contract.EVT_TICK => m.hit(HIT_TICK, 0.10, e.pos, 0)
+        contract.EVT_BIKE_BELL => { m.hit(HIT_RING, 0.45, e.pos, 0); m.hit(HIT_RING, 0.40, e.pos, 6200) }
+        contract.EVT_SKID => m.hit(HIT_TREAD, 0.5, e.pos, 0)
+        contract.EVT_COINS => m.hit(HIT_COIN, 0.35 + 0.2 * p, e.pos, 9600)
+        contract.EVT_VOICE => m.shot(SAY_STREET + e.id % 20, e.pos, 0.8, 2.5)
+        contract.EVT_FLOCK => m.shot(CLIP_PIGEONS, e.pos, 0.9, 6.0)
+        contract.EVT_MEOW => m.shot(CLIP_MEOW, e.pos, 0.35, 2.0)
+        contract.EVT_HOUR => { m.toll = std.num.min(e.id, 12); m.toll_s = 0.0; m.toll_at = finite3(e.pos) }
         contract.EVT_SPEED_CAMERA => m.hit(HIT_MOVE, 1.0, e.pos, 0)
         contract.EVT_MISSION => m.hit(HIT_CONFIRM, 1.0, e.pos, 0)
         _ => {}
@@ -270,6 +294,11 @@ priv fn Mixer.control(mut m: Mixer, s: contract.SoundScene) {
         h.at.to(a.l, a.r, a.send)
         h.v.gain.to(h.level * h.v.clip.gain)
     }
+    m.points(s)
+    if m.toll > 0 {
+        m.toll_s -= BLOCK_S
+        if m.toll_s <= 0.0 { m.shot(CLIP_CHURCH_BELL, m.toll_at, 0.75, 45.0); m.toll -= 1; m.toll_s = TOLL_S }
+    }
     let a = m.ear.aim(m.scrape.pos, math.Vec3 {}, 5.0)
     m.scrape.at.to(a.l, a.r, a.send)
     // A blow pulls everything else down for half a second.
@@ -299,6 +328,33 @@ priv fn Mixer.control(mut m: Mixer, s: contract.SoundScene) {
     m.own_veil.to(if mix.paused { 700.0 } else if inside { 1800.0 } else { 20000.0 })
     m.world_veil.to(if mix.paused { 700.0 } else if inside { 1100.0 } else { 20000.0 })
     m.cabin.to(m.cabin.v + ((if inside { 0.8 } else { 0.0 }) - m.cabin.v) * 0.05)
+}
+
+/// Begins, moves and ends what the scene lists. A clip that is over begins again.
+priv fn Mixer.points(mut m: Mixer, s: contract.SoundScene) {
+    for q in mut m.springs { q.wanted = false }
+    for p in s.points {
+        let k = POINTS
+        for i in 0..POINTS { if m.springs[i].of.id == p.id && m.springs[i].v.playing() { k = i; break } }
+        if k == POINTS {
+            for i in 0..POINTS { if !m.springs[i].v.playing() { k = i; break } }
+            if k == POINTS { continue }
+            m.springs[k] = Spring { of: p }
+            // Not from the beginning: somebody has been playing for a while.
+            m.springs[k].v.start(m.bank, p.clip, if m.bank.has(p.clip) { m.rng.unit() * 0.5 * m.bank.clip(p.clip).frames.to_f32() / RATE } else { 0.0 })
+        }
+        m.springs[k].of = p
+        m.springs[k].wanted = true
+    }
+    for q in mut m.springs {
+        if !q.v.playing() { continue }
+        let a = m.ear.aim(finite3(q.of.pos), math.Vec3 {}, q.of.near)
+        q.at.to(a.l, a.r, a.send)
+        q.dull.a = a.dull
+        let want = if q.wanted { unit(q.of.level) * q.v.clip.gain } else { 0.0 }
+        q.v.gain.to(q.v.gain.v + (want - q.v.gain.v) * follow(0.25, BLOCK_S))
+        if !q.wanted && q.v.gain.v < 0.0004 { q.v.id = 0 }
+    }
 }
 
 /// Adds a mono block, dulled and scaled, to a bus and the send.
@@ -332,6 +388,12 @@ priv fn Mixer.sources(mut m: Mixer, s: contract.SoundScene) {
         clear(mut m.a)
         m.shots[i].v.play(m.bank, 1.0, mut m.a, mut m.b)
         put(mut m.a, L_HITS, mut flat, mut m.shots[i].at, mut m.world, mut m.send)
+    }
+    for i in 0..POINTS {
+        if !m.springs[i].v.playing() { continue }
+        clear(mut m.a)
+        m.springs[i].v.play(m.bank, 1.0, mut m.a, mut m.b)
+        put(mut m.a, L_HITS, mut m.springs[i].dull, mut m.springs[i].at, mut m.world, mut m.send)
     }
     if m.scrape.block(mut m.a) { put(mut m.a, 0.30, mut flat, mut m.scrape.at, mut m.world, mut m.send) }
 }

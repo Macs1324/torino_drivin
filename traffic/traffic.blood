@@ -711,3 +711,26 @@ pub fn Traffic.hash(t: Traffic) -> u64 {
     for c in t.colours { h = (h ^ c.to_u64()) * 0x100_0000_01b3 }
     h
 }
+
+/// The nearest parking space for a car from `near` to `far` metres away that is free with one free space behind it. It is kept.
+pub fn Traffic.free_space(mut t: Traffic, net: Net, p: math.Vec3, near: f32, far: f32) -> Option<Spot> {
+    let best = NONE
+    let least = far
+    for k in 1..net.slot_spots.len() {
+        let d = flat(net.slot_spots[k].pos, p)
+        if d < near || d >= least || t.slots[k] != 0 || t.slots[k - 1] == 2 || net.slots[k].rank || net.slots[k].bay { continue }
+        least = d
+        best = k.to_u32()
+    }
+    if best == NONE { return .None }
+    t.slots[best.to_u64()] = SPACE_KEPT
+    .Some(net.slot_spots[best.to_u64()])
+}
+
+/// Neither free nor taken by a car of the traffic: one of the player's own stands there.
+const SPACE_KEPT: u8 = 3
+
+/// Nobody of the traffic parks where one of the player's cars stands.
+pub fn Traffic.keep_space(mut t: Traffic, net: Net, p: math.Vec3) {
+    for k in 0..net.slot_spots.len() { if t.slots[k] != 2 && flat(net.slot_spots[k].pos.sub(net.slot_spots[k].dir.scale(2.2)), p) < 3.6 { t.slots[k] = SPACE_KEPT } }
+}

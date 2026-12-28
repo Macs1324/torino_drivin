@@ -69,6 +69,42 @@ test "lamps reach as far as there is room for them" {
     assert lamp_reach(all, math.Vec3 {}, 0) >= 1.0
 }
 
+/// Level of the Po, `WATER_Y` in tools/geo/hill.py.
+const RIVER_Y: f32 = -24.72
+
+/// The lamps the river mirrors brightest for an eye: those that stand low over it, by what reaches the eye. The last ones are faded
+/// in, so that none jumps into the picture. `out` must be empty.
+fn choose_river(lamps: [Lamp], eye: math.Vec3, most: u64, mut out: Vec<contract.Light>) {
+    let least: f32 = 0.0
+    if most == 0 || (eye.y - RIVER_Y).abs() > 90.0 { return }
+    for i in 0..lamps.len() {
+        let q = lamps[i]
+        let d2 = q.pos.sub(eye).length_sq()
+        if q.pos.y < RIVER_Y || q.pos.y > RIVER_Y + 26.0 || d2 > 900.0 * 900.0 { continue }
+        let l = burning(q, i.to_u32())
+        // Shaders do not need the reach of these: it carries their weight here. A quay wall hides most of what stands high.
+        l.range = l.lumens / (d2 + 2500.0) / (1.0 + ((q.pos.y - RIVER_Y) / 9.0).pow(3.0))
+        if out.len() < most { out.push(l); continue }
+        let k: u64 = 0
+        for j in 1..most { if out[j].range < out[k].range { k = j } }
+        if l.range > out[k].range { least = std.f32.max(least, out[k].range); out[k] = l } else { least = std.f32.max(least, l.range) }
+    }
+    for j in 0..out.len() { if least > 0.0 { out[j].lumens *= ((out[j].range / least - 1.0) * 2.0).clamp(0.0, 1.0) } }
+}
+
+test "the river mirrors the strongest lamps over it and fades the last" {
+    let all: Vec<Lamp> = []
+    for i in 0..100u32 { all.push(Lamp { pos: math.Vec3 { x: 20.0 + i.to_f32() * 8.0, y: RIVER_Y + 6.0, z: 0.0 }, lumens: 5000.0, dir: math.Vec3 {}, kelvin: 3000.0 }) }
+    all.push(Lamp { pos: math.Vec3 { x: 5.0, y: RIVER_Y + 60.0, z: 0.0 }, lumens: 90000.0, dir: math.Vec3 {}, kelvin: 3000.0 })
+    let out: Vec<contract.Light> = Vec.with_capacity(12)
+    choose_river(all, math.Vec3 { x: 0.0, y: RIVER_Y + 2.0, z: 0.0 }, 12, mut out)
+    assert out.len() == 12
+    for l in out { assert l.pos.y < RIVER_Y + 26.0 && l.pos.x < 400.0 && l.lumens >= 0.0 }
+    let none: Vec<contract.Light> = Vec.with_capacity(12)
+    choose_river(all, math.Vec3 { x: 0.0, y: 200.0, z: 0.0 }, 12, mut none)
+    assert none.len() == 0
+}
+
 // ---- Floodlights ----
 
 const FLOOD_CELL: f32 = 16.0

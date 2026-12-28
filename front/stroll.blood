@@ -17,6 +17,8 @@ pub struct Stroll {
     priv fresh: bool = true
     priv rest: f32 = 10.0
     priv arm: f32 = 1.0
+    /// How far the piers of an arcade let it back. Slower than walls: a walk along them must not pump.
+    priv pier: f32 = 1.0
     priv back: f32 = 3.3
     priv side: f32 = 0.42
     /// The shoulder it looks over: 1 right, -1 left, and seconds since it last changed.
@@ -75,6 +77,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         r.pitch = -0.15
         r.foot = pos
         r.arm = 1.0
+        r.pier = 1.0
         r.fresh = false
         if !r.turned { r.glide = 1.0 }
         r.turned = false
@@ -84,7 +87,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let carried = a.carried + angle_between(a.carried, b.carried) * alpha
     if b.aboard && r.aboard { r.yaw += angle_between(r.carried, carried) }
     r.carried = carried
-    if b.aboard != r.aboard { if !cut { let last = r.shown; r.leave(last) }; r.aboard = b.aboard; r.pitch = -0.10; r.drop = 0.0; r.rest = 10.0 }
+    if b.aboard != r.aboard { if !cut { let last = r.shown; r.leave(last) }; r.aboard = b.aboard; r.pitch = -0.10; if b.aboard && b.seat > 0.1 { r.yaw = carried }; r.drop = 0.0; r.rest = 10.0 }
     let eyes = r.eyes || b.aboard
     let cycles = b.stance == contract.IN_RIDE && !b.aboard
     let turned = look.x.abs() + look.y.abs() > 0.02 || look.mouse_x.abs() + look.mouse_y.abs() > 0.0005
@@ -159,7 +162,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 }) * r.hand - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
     // First out to the shoulder, then back: both only as far as nothing is in the way.
     let shoulder = pivot.add(right.scale(r.side))
-    let reach = w.sweep(pivot, shoulder, 0.16)
+    let reach = w.sweep_piers(pivot, shoulder, 0.16)
     let start = pivot.lerp(shoulder, reach)
     let full = start.sub(dir.scale(r.back)).add(math.Vec3.new(0.0, 0.16, 0.0))
     let free = w.sweep(start, full, 0.17)
@@ -171,7 +174,11 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     if full.y > top && full.y > start.y { free = std.f32.min(free, std.f32.max((top - start.y) / (full.y - start.y), 0.12)) }
     if full.y < bottom && full.y < start.y { free = std.f32.min(free, std.f32.max((bottom - start.y) / (full.y - start.y), 0.12)) }
     r.arm += (free - r.arm) * (if cut { 1.0 } else { decay(dt, if free < r.arm { 0.035 } else { 0.38 }) })
-    let at = start.lerp(full, r.arm)
+    // Not only the lens itself: a pier that it has just slipped past would fill half the picture.
+    let wide = right.scale(0.5)
+    let open = std.f32.min(w.sweep_piers(start, full, 0.14), std.f32.min(w.sweep_piers(start, full.add(wide), 0.14), w.sweep_piers(start, full.sub(wide), 0.14)))
+    r.pier += (open - r.pier) * (if cut { 1.0 } else { decay(dt, if open > r.pier { 0.7 } else if speed > 0.7 { 0.32 } else { 0.14 }) })
+    let at = start.lerp(full, std.f32.min(r.arm, r.pier))
     let gap = at.distance(pivot)
     r.solid = smooth(0.45, NEAR_BODY, gap)
     r.settle(contract.Camera { pose: aim(at, r.yaw, r.pitch, 0.0), vfov: r.fov, near: 0.06, cut, shutter }, 0.8, dt)
@@ -180,8 +187,8 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
 /// The free share of the way back from the shoulder `side` metres to the right.
 priv fn behind<P: Probe>(mut w: P, pivot: math.Vec3, right: math.Vec3, dir: math.Vec3, side: f32, back: f32) -> f32 {
     let out = pivot.add(right.scale(side))
-    let start = pivot.lerp(out, w.sweep(pivot, out, 0.16))
-    w.sweep(start, start.sub(dir.scale(back)).add(math.Vec3.new(0.0, 0.16, 0.0)), 0.17)
+    let start = pivot.lerp(out, w.sweep_piers(pivot, out, 0.16))
+    w.sweep_piers(start, start.sub(dir.scale(back)).add(math.Vec3.new(0.0, 0.16, 0.0)), 0.17)
 }
 
 /// Where the player wants to walk, by the stick or the keys, seen from the camera: a heading in the world and how hard.

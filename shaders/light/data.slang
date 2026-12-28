@@ -31,4 +31,5 @@ struct LightData {
     uint truth_count;      // pictures already in the reference
     uint truth_bounces;
     uint flood_count;      // 0 by day
+    uint river_count;      // lamps that the river mirrors, after the others in `lights`
 };
