@@ -76,7 +76,21 @@ Keys: the driving keys walk, Shift runs, the use key (F, pad Y) does everything;
 
 `rules.Save` has words for each owner: `story[64]`, `shops[32]`, `rides[32]`. Read them in `*_start`, write them in `*_save`. 0 must mean a new game.
 
+## Camera, body and prompt
+
+- `front/stroll.blood` is the camera on foot: over a shoulder (it changes sides at a wall), or through the eyes with the camera key. Left alone it comes round behind a walker; seated it looks out; in a talk (`WalkerView.minded`) it stands aside of the two. A change of rig is a glide, never a cut.
+- `game/figure.blood` makes the body: gaits by speed with one step cycle, feet put on the ground, an umbrella in the rain. A new `DOING_*` gets its clip in the `match now.doing` of `figure_step`.
+- The prompt comes from `walker.reach` and the words of `game/words.blood`; nobody draws one by hand. `EVT_STEP`, `EVT_DOOR` and `EVT_FALL` have sounds in `sound/mixer.blood`.
+- Clips from Mesh2Motion (CC0) come in through `cook/asset/moves.blood`: add a row to `MOVES`, run `build/cook-asset anim`.
+- Clothes: `Game.dress(true)` opens the choice; `CMD_LOOKS` a model, b seed of the coat's colour. New games open it; so does Right in the pause screen on foot.
+
 ## Scripts and facts
 
-`foot X Z [HEADING] [HEIGHT]` puts the person somewhere on foot. `walk X Z [run]` walks there, `use` presses the key, `wait foot.busy=false`.
-Facts: `foot.stance`, `foot.x`, `foot.z`, `foot.y`, `foot.speed`, `foot.room`, `foot.reach`, `foot.kind`, `foot.using`, `foot.doing`, `foot.busy`, `foot.there`.
+    {"do":"foot","pose":[x, z, heading], "height":y}   stand there on foot; without height on the highest ground
+    {"do":"foot","near":KIND}                          stand before the nearest free thing of a USE_* kind out of doors
+    {"do":"walk","to":[x, z], "run":true}              or "along":[[x, z], ...]; finds its way round walls (walk/path.blood)
+    {"do":"use"}                                       press the key once
+    {"do":"dress","model":41,"tint":7}
+    {"do":"wait","until":"foot.busy == false"}
+
+Facts: `foot.stance x y z heading speed gait metres room reach kind using doing over_ground model stuck missed left car_m rooms spots drives busy there done`. `missed` counts goals with no way to them, `over_ground` is metres above the floor below.

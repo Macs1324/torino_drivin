@@ -1,0 +1,326 @@
+/// The glazed galleries. The survey has them as passages under one low slab; here the slab and its roof are taken out of the shell, and
+/// two storeys of windows, a balcony, iron and glass and a patterned floor stand in their place.
+namespace cook.mesh
+
+/// Volumes of torino.world: Galleria Subalpina, Galleria San Federico, and the two parts of Galleria Umberto I.
+pub const HALLS: [(u32, str); 4] = [(11426, "subalpina"), (2124, "federico"), (459, "umberto"), (714, "umberto_south")]
+
+const FAR_OUT: f32 = 1.0e9
+
+/// The shell without the ceilings and roofs of the galleries.
+pub fn ShellFile.open_halls(s: ShellFile) -> ShellFile {
+    let (head, tri) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for i in 0..s.tiles() {
+        let from = contract.pak.u32_at(s.head, i * 32 + 20).to_u64()
+        let start = (tri.len() / 16).to_u32()
+        for k in from..from + contract.pak.u32_at(s.head, i * 32 + 24).to_u64() {
+            let tag = contract.pak.u32_at(s.triangles, k * 16 + 12)
+            let (mat, of) = (tag >> 24, tag & 0xff_ffff)
+            let gone = false
+            if mat >= 37 && mat <= 40 { for h in HALLS { if h.0 == of { gone = true } } }
+            if !gone { tri.push_bytes(s.triangles[k * 16..k * 16 + 16]) }
+        }
+        for k in 0..5u64 { head.push_u32_le(contract.pak.u32_at(s.head, i * 32 + k * 4)) }
+        for x in [start, (tri.len() / 16).to_u32() - start, 0] { head.push_u32_le(x) }
+    }
+    ShellFile { head: std.bytes.Bytes.into_vec(move head), vertices: s.vertices.clone(), triangles: std.bytes.Bytes.into_vec(move tri) }
+}
+
+/// The ceiling of volume `of` as flat triangles, x and z.
+fn ShellFile.slab(s: ShellFile, of: u32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..s.tiles() {
+        let at = i * 32
+        let (cx, cz) = (contract.pak.f32_at(s.head, at), contract.pak.f32_at(s.head, at + 8))
+        let (v0, from) = (contract.pak.u32_at(s.head, at + 12).to_u64(), contract.pak.u32_at(s.head, at + 20).to_u64())
+        for k in from..from + contract.pak.u32_at(s.head, at + 24).to_u64() {
+            if contract.pak.u32_at(s.triangles, k * 16 + 12) != (37 << 24 | of) { continue }
+            for c in 0..3u64 { let v = (v0 + contract.pak.u32_at(s.triangles, k * 16 + c * 4).to_u64()) * 20; out.push(v2(cx + contract.pak.i16_at(s.vertices, v).to_f32() / 128.0, cz + contract.pak.i16_at(s.vertices, v + 4).to_f32() / 128.0)) }
+        }
+    }
+    out
+}
+
+/// One gallery in a frame of its own: `ring` runs so that the hall lies on the side `tangent x up`.
+pub struct Hall { pub name: str, pub mid: math.Vec2, pub ring: Vec<math.Vec2>, pub low: f32, pub high: f32, pub slab: Vec<math.Vec2>, pub floor: Vec<math.Vec3>, pub axis: math.Vec2 }
+
+pub fn hall_of(w: Town, s: ShellFile, of: u32, name: str) -> Hall {
+    let body = w.bodies[of.to_u64()]
+    let (low, high, longest) = (0.0f32, body.eaves, 0.0f32)
+    let axis = v2(1.0, 0.0)
+    let twice: f32 = 0.0
+    let ring: Vec<math.Vec2> = [q.sub(body.mid) for q in body.outline]
+    for q in w.walls { if q.volume == of || q.other == of { if q.soffit < high - 1.0 && q.soffit > low && q.volume == of { low = q.soffit } } }
+    if low == 0.0 { low = high - 5.0 }
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+        twice += a.x * b.y - b.x * a.y
+        if a.distance(b) > longest { longest = a.distance(b); axis = b.sub(a).scale(1.0 / longest) }
+    }
+    // Tangent x up is (-t.z, t.x): it must point inwards.
+    if twice < 0.0 { ring.reverse() }
+    let h = Hall { name: name.clone(), mid: body.mid, ring, low, high, slab: s.slab(of), floor: [], axis }
+    h.floor = s.ground_in(h)
+    h
+}
+
+/// The triangles of the pavement within the outline, about the hall's middle.
+fn ShellFile.ground_in(s: ShellFile, h: Hall) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..s.tiles() {
+        let at = i * 32
+        let c = v3(contract.pak.f32_at(s.head, at), contract.pak.f32_at(s.head, at + 4), contract.pak.f32_at(s.head, at + 8))
+        if v2(c.x, c.z).distance(h.mid) > 200.0 { continue }
+        let (v0, from) = (contract.pak.u32_at(s.head, at + 12).to_u64(), contract.pak.u32_at(s.head, at + 20).to_u64())
+        for k in from..from + contract.pak.u32_at(s.head, at + 24).to_u64() {
+            if contract.pak.u32_at(s.triangles, k * 16 + 12) >> 24 > 12 { continue }
+            let q: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+            for e in 0..3u64 { let v = (v0 + contract.pak.u32_at(s.triangles, k * 16 + e * 4).to_u64()) * 20; q[e] = v3(c.x + contract.pak.i16_at(s.vertices, v).to_f32() / 128.0 - h.mid.x, c.y + contract.pak.i16_at(s.vertices, v + 2).to_f32() / 128.0, c.z + contract.pak.i16_at(s.vertices, v + 4).to_f32() / 128.0 - h.mid.y) }
+            let m = q[0].add(q[1]).add(q[2]).scale(1.0 / 3.0)
+            if h.depth(v2(m.x, m.z)) > -0.5 { for e in q { out.push(e) } }
+        }
+    }
+    out
+}
+
+/// Height of the pavement at `p`; that of the nearest corner where no triangle lies.
+fn Hall.ground(h: Hall, p: math.Vec2) -> f32 {
+    let (best, y) = (FAR_OUT, 0.0f32)
+    for i in 0..h.floor.len() / 3 {
+        let (a, b, c) = (h.floor[i * 3], h.floor[i * 3 + 1], h.floor[i * 3 + 2])
+        let det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z)
+        if det.abs() < 1.0e-6 { continue }
+        let u = ((b.z - c.z) * (p.x - c.x) + (c.x - b.x) * (p.y - c.z)) / det
+        let v = ((c.z - a.z) * (p.x - c.x) + (a.x - c.x) * (p.y - c.z)) / det
+        // How far outside, in shares of the triangle: 0 within.
+        let off = (-u).max(-v).max(u + v - 1.0).max(0.0)
+        if off < best { best = off; y = a.y * u + b.y * v + c.y * (1.0 - u - v); if off == 0.0 { return y } }
+    }
+    y
+}
+
+/// How far `p` lies inside the outline; negative outside.
+fn Hall.depth(h: Hall, p: math.Vec2) -> f32 {
+    let (near, odd) = (FAR_OUT, false)
+    for i in 0..h.ring.len() {
+        let (a, b) = (h.ring[i], h.ring[(i + 1) % h.ring.len()])
+        let e = b.sub(a)
+        let t = (p.sub(a).dot(e) / e.length_sq()).clamp(0.0, 1.0)
+        near = near.min(p.distance(a.add(e.scale(t))))
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + e.x * (p.y - a.y) / e.y { odd = !odd }
+    }
+    if odd { near } else { -near }
+}
+
+/// Where the line p + t d crosses the outline, in order.
+fn Hall.crossings(h: Hall, p: math.Vec2, d: math.Vec2) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..h.ring.len() {
+        let (a, b) = (h.ring[i], h.ring[(i + 1) % h.ring.len()])
+        let (u, v) = ((a.x - p.x) * d.y - (a.y - p.y) * d.x, (b.x - p.x) * d.y - (b.y - p.y) * d.x)
+        if (u > 0.0) != (v > 0.0) { let q = a.lerp(b, u / (u - v)); out.push(q.sub(p).dot(d)) }
+    }
+    out.sort()
+    out
+}
+
+/// Bounds along and across the axis: from, to.
+fn Hall.box_of(h: Hall) -> (math.Vec2, math.Vec2) {
+    let (lo, hi) = (v2(FAR_OUT, FAR_OUT), v2(-FAR_OUT, -FAR_OUT))
+    for q in h.ring { let c = v2(q.dot(h.axis), q.y * h.axis.x - q.x * h.axis.y); lo = lo.min(c); hi = hi.max(c) }
+    (lo, hi)
+}
+
+fn Hall.at(h: Hall, u: f32, v: f32, y: f32) -> math.Vec3 { v3(h.axis.x * u - h.axis.y * v, y, h.axis.y * u + h.axis.x * v) }
+
+/// A vault wants a plain long room.
+fn Hall.vaulted(h: Hall) -> bool { let (lo, hi) = h.box_of(); h.slab.len() >= 3 && h.surface() > (hi.x - lo.x) * (hi.y - lo.y) * 0.9 }
+
+fn Hall.surface(h: Hall) -> f32 { let a: f32 = 0.0; for i in 0..h.slab.len() / 3 { let (p, q, r) = (h.slab[i * 3], h.slab[i * 3 + 1], h.slab[i * 3 + 2]); a += ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)).abs() * 0.5 }; a }
+
+fn Hall.path(h: Hall, y: f32) -> Vec<math.Vec3> { [v3(q.x, y, q.y) for q in h.ring] }
+
+/// The storeys above the shops.
+pub fn hall_walls(h: Hall, d: u64) -> Build {
+    let b = Build {}
+    let (y0, y1) = (h.low - 0.02, h.high)
+    let two = y1 - y0 > 8.0
+    let split = if two { y0 + (y1 - y0) * 0.56 } else { y1 - 0.75 }
+    let ring = h.ring.clone()
+    for i in 0..ring.len() {
+        let (a, c) = (ring[i], ring[(i + 1) % ring.len()])
+        let len = a.distance(c)
+        if len < 0.05 { continue }
+        let t = c.sub(a).scale(1.0 / len)
+        b.xf = math.Transform { x_axis: v3(t.x, 0.0, t.y), y_axis: math.Vec3.Y, z_axis: v3(-t.y, 0.0, t.x), translation: v3(a.x, 0.0, a.y) }
+        let n = if len < 2.4 { 0.0 } else { (len / 3.3).round().max(1.0) }
+        let holes: Vec<Rect> = []
+        let half: f32 = 0.78
+        for k in 0..n.to_u64() {
+            let x = len * (k.to_f32() + 0.5) / n
+            holes.push(Rect { x0: x - half, x1: x + half, y0: y0 + 0.32, y1: (y0 + 3.55).min(split - 0.85) })
+            if two { holes.push(Rect { x0: x - half * 0.86, x1: x + half * 0.86, y0: split + 0.95, y1: (split + 3.1).min(y1 - 1.05) }) }
+        }
+        b.wall(R_CREAM, Rect { x0: 0.0, x1: len, y0, y1: y1 + 0.35 }, 0.05, holes)
+        for q in holes {
+            b.recess(R_CREAM, M_GLASS, q, 0.05, 0.16, 0)
+            let x = (q.x0 + q.x1) * 0.5
+            if d < 2 {
+                // Frames, bars and a surround with its hood.
+                for e in [q.x0, x - 0.03, q.x1 - 0.06] { b.cuboid(R_WALNUT, v3(e, q.y0, -0.10), v3(e + 0.06, q.y1, -0.05), F_BACK | F_TOP | F_BOTTOM) }
+                for y in [q.y0, q.y1 - 0.55, q.y1 - 0.06] { b.cuboid(R_WALNUT, v3(q.x0, y, -0.10), v3(q.x1, y + 0.06, -0.055), F_BACK | F_LEFT | F_RIGHT) }
+                b.surround(R_WHITE, Hole { x0: q.x0, x1: q.x1, y0: q.y0, spring: q.y1 }, 0.05, 1, [v2(0.15, 0.0), v2(0.15, 0.05), v2(0.09, 0.07), v2(0.03, 0.05), v2(0.0, 0.0)])
+                b.hood(R_WHITE, q.x0 - 0.17, q.x1 + 0.17, q.y1 + 0.16, 0.05, [v2(0.0, 0.0), v2(0.05, 0.02), v2(0.08, 0.07), v2(0.16, 0.10), v2(0.18, 0.16)])
+                if d == 0 { b.boss(R_GILT, 10, x, q.y1 + 0.08, 0.10, 0.10, 0.17) }
+            }
+        }
+        for k in 0..=n.to_u64() {
+            if n == 0.0 { break }
+            let x = (len * k.to_f32() / n).clamp(0.24, len - 0.24)
+            b.great_pilaster(R_GOLD_MARBLE, x, 0.05, y0 + 0.05, split - 0.42, 0.36, 0.10, false, d + 1)
+            if two { b.great_pilaster(R_CREAM, x, 0.05, split + 0.35, y1 - 0.42, 0.32, 0.09, d == 0, d + 1) }
+        }
+    }
+    b.xf = math.Transform.IDENTITY
+    let cornice: Vec<math.Vec2> = [v2(0.05, 0.0), v2(0.08, 0.02), v2(0.09, 0.12), v2(0.16, 0.16), v2(0.17, 0.22), v2(0.34, 0.27), v2(0.40, 0.36), v2(0.42, 0.42), v2(0.05, 0.44)]
+    b.sweep(R_IVORY, h.path(y1 - 0.42), true, math.Vec3.Y, cornice)
+    b.sweep(R_IVORY, h.path(split - 0.42), true, math.Vec3.Y, cornice)
+    // The balcony over the shops: slab, brackets below, and an iron rail.
+    b.sweep(R_IVORY, h.path(y0 - 0.02), true, math.Vec3.Y, [v2(0.0, -0.20), v2(0.10, -0.20), v2(0.16, -0.08), v2(0.92, -0.06), v2(0.95, 0.0), v2(0.95, 0.08), v2(0.90, 0.10), v2(0.0, 0.10)])
+    b.sweep(R_GILT, h.path(y0 - 0.02), true, math.Vec3.Y, [v2(0.951, 0.015), v2(0.965, 0.03), v2(0.965, 0.05), v2(0.951, 0.065)])
+    for (y, r) in [(1.02f32, 0.024f32), (0.18, 0.014), (0.80, 0.012)] { b.sweep(R_IRON, h.path(y0 + y), true, math.Vec3.Y, [v2(0.87 - r, -r), v2(0.87 + r, -r), v2(0.87 + r, r), v2(0.87 - r, r), v2(0.87 - r, -r)]) }
+    if d < 2 { for i in 0..ring.len() {
+        let (a, c) = (ring[i], ring[(i + 1) % ring.len()])
+        let len = a.distance(c)
+        if len < 2.0 { continue }
+        let t = c.sub(a).scale(1.0 / len)
+        b.xf = math.Transform { x_axis: v3(t.x, 0.0, t.y), y_axis: math.Vec3.Y, z_axis: v3(-t.y, 0.0, t.x), translation: v3(a.x, y0, a.y) }
+        let n = ((len - 1.8) / (if d == 0 { 0.15f32 } else { 0.30 })).floor()
+        for k in 0..n.to_u64() {
+            let x = 0.9 + (len - 1.8) * (k.to_f32() + 0.5) / n
+            b.cuboid(R_IRON, v3(x - 0.008, 0.08, 0.862), v3(x + 0.008, 1.0, 0.878), F_TOP | F_BOTTOM)
+        }
+        let m = (len / 1.65).round().max(1.0)
+        for k in 0..m.to_u64() { let x = len * (k.to_f32() + 0.5) / m; b.cuboid(R_IVORY, v3(x - 0.09, -0.34, 0.0), v3(x + 0.09, -0.08, 0.62), F_BACK | F_TOP); if d == 0 { b.boss(R_GILT, 8, x, -0.21, 0.06, 0.09, 0.66) } }
+    } }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// Iron ribs and glass over the hall: a vault over a long room, a flat lattice over a branched one.
+pub fn hall_roof(h: Hall, d: u64, glass: bool) -> Build {
+    let b = Build {}
+    let (lo, hi) = h.box_of()
+    let y = h.high + 0.30
+    if h.vaulted() {
+        let (mid, half) = ((lo.y + hi.y) * 0.5, (hi.y - lo.y) * 0.5)
+        let rise = half * 0.62
+        let curve = 12u64
+        let n = ((hi.x - lo.x) / 2.1).round()
+        if glass {
+            for side in 0..2u64 { b.sheet(R_PANE, 1, curve) { s, t =>
+                let a = std.f32.PI * (if side == 0 { t } else { 1.0 - t })
+                h.at(lo.x + (hi.x - lo.x) * s, mid + half * a.cos(), y + rise * a.sin() - 0.02 * side.to_f32())
+            } }
+            return b
+        }
+        for i in 0..=n.to_u64() {
+            let u = lo.x + (hi.x - lo.x) * i.to_f32() / n
+            let q: Vec<math.Vec3> = [h.at(u, mid + (half - 0.05) * (std.f32.PI * k.to_f32() / 12.0).cos(), y - 0.06 + (rise - 0.05) * (std.f32.PI * k.to_f32() / 12.0).sin()) for k in 0..=curve]
+            b.tube(R_IRON, q, [if i % 2 == 0 { 0.075 } else { 0.04 }], if d == 0 { 6 } else { 4 })
+            if i % 2 == 0 && d < 2 { b.tube(R_IRON, [h.at(u, mid - half + 0.1, y), h.at(u, mid + half - 0.1, y)], [0.018], 4); b.tube(R_IRON, [h.at(u, mid, y), h.at(u, mid, y + rise - 0.1)], [0.014], 4) }
+        }
+        for k in 1..curve { let a = std.f32.PI * k.to_f32() / 12.0; let (v, up) = (mid + (half - 0.04) * a.cos(), y - 0.05 + (rise - 0.04) * a.sin()); b.tube(R_IRON, [h.at(lo.x, v, up), h.at(hi.x, v, up)], [0.026], 4) }
+        // The gables of the vault are glass bars too.
+        for u in [lo.x + 0.1, hi.x - 0.1] { for k in 1..6 { let v = mid + half * (k.to_f32() / 3.0 - 1.0); b.tube(R_IRON, [h.at(u, v, y), h.at(u, v, y + rise * (1.0 - ((v - mid) / half) * ((v - mid) / half)).max(0.0).sqrt())], [0.022], 4) } }
+    } else {
+        if glass {
+            for i in 0..h.slab.len() / 3 {
+                let q = [v3(h.slab[i * 3 + k].x - h.mid.x, y, h.slab[i * 3 + k].y - h.mid.y) for k in 0..3u64]
+                b.tri_both([q[0], q[1], q[2]], 0.02)
+            }
+            return b
+        }
+        for turn in 0..2u64 {
+            let (from, to) = if turn == 0 { (lo.y, hi.y) } else { (lo.x, hi.x) }
+            let n = ((to - from) / 1.15).round()
+            for i in 1..n.to_u64() {
+                let c = from + (to - from) * i.to_f32() / n
+                let p = if turn == 0 { h.at(0.0, c, 0.0) } else { h.at(c, 0.0, 0.0) }
+                let e = if turn == 0 { h.axis } else { v2(-h.axis.y, h.axis.x) }
+                let cut = h.crossings(v2(p.x, p.z), e)
+                let big = i % 4 == 0
+                for k in 0..cut.len() / 2 {
+                    let (s, t) = (cut[k * 2], cut[k * 2 + 1])
+                    let (a, z) = (v2(p.x, p.z).add(e.scale(s)), v2(p.x, p.z).add(e.scale(t)))
+                    let up = y - (if big { 0.16 } else { 0.05 }) - (if turn == 0 { 0.0 } else { 0.012 })
+                    b.run(if big { R_IVORY } else { R_IRON }, [v3(a.x, up, a.y), v3(z.x, up, z.y)], math.Vec3.Y, if big { [v2(-0.11, -0.14), v2(0.11, -0.14), v2(0.11, 0.14), v2(-0.11, 0.14), v2(-0.11, -0.14)] } else { [v2(-0.025, -0.035), v2(0.025, -0.035), v2(0.025, 0.035), v2(-0.025, 0.035), v2(-0.025, -0.035)] })
+                }
+            }
+        }
+    }
+    // A gutter of sheet metal closes the gap to the houses.
+    b.sweep(M_IRON, h.path(y), true, math.Vec3.Y, [v2(0.12, -0.02), v2(0.12, 0.06), v2(-0.7, 0.10), v2(-0.7, 0.02), v2(0.12, -0.02)])
+    b
+}
+
+/// One triangle seen from both sides.
+fn Build.tri_both(mut b: Build, q: [math.Vec3; 3], gap: f32) {
+    let up = q[1].sub(q[0]).cross(q[2].sub(q[0])).y > 0.0
+    let (a, c, e) = if up { (q[0], q[1], q[2]) } else { (q[0], q[2], q[1]) }
+    let low = v3(0.0, -gap, 0.0)
+    b.face(R_PANE, [a, c, e])
+    b.face(R_PANE, [a.add(low), e.add(low), c.add(low)])
+}
+
+/// Marbles laid into the floor: a band along the walls and a field of lozenges, a finger's breadth over the slabs of the street.
+pub fn hall_floor(h: Hall, d: u64) -> Build {
+    let b = Build {}
+    let (lo, hi) = h.box_of()
+    let cell: f32 = 1.1
+    let (nu, nv) = (((hi.x - lo.x) / cell).round(), ((hi.y - lo.y) / cell).round())
+    let (wu, wv) = ((hi.x - lo.x) / nu, (hi.y - lo.y) / nv)
+    let up: f32 = 0.018
+    for i in 0..nu.to_u64() { for j in 0..nv.to_u64() {
+        let (u, v) = (lo.x + wu * (i.to_f32() + 0.5), lo.y + wv * (j.to_f32() + 0.5))
+        let c = h.at(u, v, 0.0)
+        let deep = h.depth(v2(c.x, c.z))
+        if deep < 0.86 { continue }
+        let q = [h.on(u - wu * 0.5, v - wv * 0.5, up), h.on(u + wu * 0.5, v - wv * 0.5, up), h.on(u + wu * 0.5, v + wv * 0.5, up), h.on(u - wu * 0.5, v + wv * 0.5, up)]
+        // `at` keeps the turn of (u, v), so this order looks down; turn it over.
+        let edge = deep < 1.75
+        b.quad(if edge { R_BLACK } else if (i + j) % 2 == 0 { R_WHITE } else { R_GOLD_MARBLE }, q[3], q[2], q[1], q[0])
+        if d < 2 && !edge {
+            let (r, y) = (0.30f32, up + 0.004)
+            let s = [h.on(u - r, v, y), h.on(u, v - r, y), h.on(u + r, v, y), h.on(u, v + r, y)]
+            b.quad(if (i + j) % 2 == 0 { R_RED } else { R_BLACK }, s[3], s[2], s[1], s[0])
+        }
+    } }
+    b
+}
+
+fn Hall.on(h: Hall, u: f32, v: f32, up: f32) -> math.Vec3 { let p = h.at(u, v, 0.0); v3(p.x, h.ground(v2(p.x, p.z)) + up, p.z) }
+
+/// Where the globes under the balcony hang.
+pub fn hall_lamps(h: Hall) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..h.ring.len() {
+        let (a, c) = (h.ring[i], h.ring[(i + 1) % h.ring.len()])
+        let len = a.distance(c)
+        if len < 6.0 { continue }
+        let t = c.sub(a).scale(1.0 / len)
+        let n = (len / 7.5).round().max(1.0)
+        for k in 0..n.to_u64() { let p = a.add(t.scale(len * (k.to_f32() + 0.5) / n)).add(v2(-t.y, t.x).scale(0.80)); out.push(v3(p.x, h.low + 1.3, p.y)) }
+    }
+    out
+}
+
+test "a square hall knows its inside and its floor" {
+    let h = Hall { name: "", mid: v2(0.0, 0.0), ring: [v2(-5.0, -5.0), v2(5.0, -5.0), v2(5.0, 5.0), v2(-5.0, 5.0)], low: 4.0, high: 9.0, slab: [], floor: [v3(-9.0, 0.1, -9.0), v3(-9.0, 0.1, 30.0), v3(30.0, 4.0, -9.0)], axis: v2(1.0, 0.0) }
+    assert (h.depth(v2(4.0, 0.0)) - 1.0).abs() < 1.0e-4 && h.depth(v2(6.0, 0.0)) < 0.0
+    let q = h.crossings(v2(0.0, 1.0), v2(1.0, 0.0))
+    assert q.len() == 2 && (q[0] + 5.0).abs() < 1.0e-4 && (q[1] - 5.0).abs() < 1.0e-4
+    assert (h.ground(v2(2.0, 3.0)) - 1.2).abs() < 1.0e-5
+    let (lo, hi) = h.box_of()
+    assert lo.x == -5.0 && hi.y == 5.0
+}

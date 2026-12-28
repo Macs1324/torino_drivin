@@ -350,7 +350,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     // Light that bounced inside a crevice has its colour (Jimenez). The rays saw the large shapes already.
     float3 a = 2.0404 * diffuse - 0.3324, b = -4.7951 * diffuse + 0.6417, k = 2.7552 * diffuse + 0.6903;
     // Under a roof the probes give too much of the day: calibrated on arcade walls against whole paths.
-    float roof = (1 - open_sky(f, f.eye + p + geo_n * 0.6)) * saturate(f.sun_dir.y * 12);
+    float roof = (1 - open_sky(f, f.eye + p + geo_n * 0.6, true)) * saturate(f.sun_dir.y * 12);
     around.light *= 1 - 0.45 * roof;
     around.gloss *= 1 - 0.45 * roof;
     float3 open = lerp(1, max(ao, ((ao * a + b) * ao + k) * ao), 0.9);

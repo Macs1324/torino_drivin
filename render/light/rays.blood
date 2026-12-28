@@ -27,10 +27,12 @@ const MASK_SHELL: u32 = 1
 const MASK_THING: u32 = 2
 const MASK_TREE: u32 = 4
 const MASK_MOVING: u32 = 8
+/// Glass roofs: only the map of the rain asks for them.
+const MASK_PANE: u32 = 16
 
 /// How a mesh of the raster scene looks to rays.
 @derive(Copy)
-struct RayShape { slot: u32 = 0, address: u64 = 0, first: u32 = 0, tree: bool = false, origin: [f32; 3] = [0.0; 3], size: f32 = 0.0 }
+struct RayShape { slot: u32 = 0, address: u64 = 0, first: u32 = 0, tree: bool = false, pane: bool = false, origin: [f32; 3] = [0.0; 3], size: f32 = 0.0 }
 
 /// A static instance that is not part of the shell.
 @derive(Copy)
@@ -53,7 +55,10 @@ pub struct Rays {
 }
 
 /// Whether rays should meet a mesh, and how many meshlets it may cost.
+fn is_pane(name: str) -> bool { name.starts_with("set/hall/") && name.ends_with("/glass") }
+
 fn ray_budget(name: str) -> u32 {
+    if is_pane(name) { return 24 }
     if name.starts_with("landmark/") { return 900 }
     if name.starts_with("room/") { return 260 }
     if name.starts_with("tree/") { return if name.ends_with("/bare") { 0 } else { 24 } }
@@ -292,7 +297,7 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
             if n == 0 { continue }
             let id = base[3].to_u64() + k
             let tree = names[k].starts_with("tree/")
-            r.shapes[id] = RayShape { first: first.to_u32(), tree, origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 }
+            r.shapes[id] = RayShape { first: first.to_u32(), tree, pane: is_pane(names[k]), origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 }
             // The index address is not known yet; `indices` holds the first triangle.
             jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16 | (if tree { native.ACCEL_ALPHA } else { 0 }), triangles: n, indices: first, vertices: geo.at[BUF_VERTICES.to_u64()], max_vertex: 0 })
             owner.push(id)
@@ -384,7 +389,7 @@ fn Rays.place(mut y: Rays, eye: math.Vec3, moving: [contract.DynInstance], mut r
             let s = y.shapes[q.mesh.to_u64()]
             let reach = FIXED_REACH + s.size * 12.0
             if dx * dx + dz * dz > reach * reach || n >= MAX_FIXED { continue }
-            scene_row(mut y.rows, packed(q.m, s), (y.shell_rows + n).to_u32(), if s.tree { MASK_TREE } else { MASK_THING }, s.tree, s.address)
+            scene_row(mut y.rows, packed(q.m, s), (y.shell_rows + n).to_u32(), if s.pane { MASK_PANE } else if s.tree { MASK_TREE } else { MASK_THING }, s.tree, s.address)
             ray_record(mut y.records, s.first, 1, 0, q.tint, q.seed, q.flags)
             n += 1
         }

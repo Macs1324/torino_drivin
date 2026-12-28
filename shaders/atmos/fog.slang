@@ -21,7 +21,7 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     float2 wind = q.wind * f.seconds;
     float swirl = q.fog > 0 ? tex3d[FX_NOISE].SampleLevel(samplers[WRAP], float3((p.xz + f.eye.xz - wind) / 90, height / 40).xzy, 0).a : 0.5;
     float mist = q.fog * 0.055 * exp(-max(height, 0) / 28) * (0.35 + 1.3 * swirl) + q.rain * 0.0011;
-    float roof = m < 60 ? 1 - open_sky(f, f.eye + p) : 0;
+    float roof = m < 60 ? 1 - open_sky(f, f.eye + p, true) : 0;
     mist *= 1 - roof;
     float e = dust + mist, c = dot(d, key);
     uint k;

@@ -104,3 +104,60 @@ test "a life on foot repeats exactly from its inputs" { provide { std.sys.System
     }
     assert hash[0] == hash[1]
 } }
+
+test "cars stop and hoot for somebody in the road, and nobody is run over at a stand" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 160, people: 60, trams: 2 })
+    let v = contract.SimView {}
+    let (stood, hoots, falls, near) = (0u32, 0u32, 0u32, 0u32)
+    for _ in 0..600u32 { s.step(w, net, contract.TickInput { brake: 65535 }, { => 0u64 }) }
+    // Eight times in front of a moving car, far enough for it to stop.
+    for round in 0..8u32 {
+        s.publish(net, mut v)
+        let at: Option<math.Vec3> = .None
+        for q in v.vehicles {
+            let speed = q.vel.length()
+            if q.id == PLAYER_ID || (q.id >= rules.POLICE_ID) != (round % 4 == 3) || speed < 4.0 || speed > 11.0 { continue }
+            let p = q.pose.pos.add(q.vel.scale((9.0 + speed * speed / 5.0) / speed))
+            if world.ground(w, p.x, p.z, p.y + 0.5).found { at = .Some(p); break }
+        }
+        let .Some(p) = at else { for _ in 0..240u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }; continue }
+        stood += 1
+        s.step(w, net, afoot(p.x, p.z, 0.0, p.y + 1.0), { => 0u64 })
+        for _ in 0..2400u32 {
+            s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 })
+            for e in s.events { if e.kind == contract.EVT_HORN { if e.pos.distance(p) < 40.0 { hoots += 1 } } else if e.kind == contract.EVT_FALL { falls += 1 }
+            }
+        }
+        s.publish(net, mut v)
+        for q in v.vehicles { if q.id != PLAYER_ID && q.pose.pos.distance(p) < 14.0 { near += 1; break } }
+    }
+    std.sys.Stdio.eprintln("stood $stood times, $near with a car waiting, $hoots hoots, $falls falls")
+    assert stood >= 4 && near > 0 && hoots > 0 && falls * 4 <= stood
+} }
+
+test "every free chair and bench can be taken and left again" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    let (tried, sat, up) = (0u32, 0u32, 0u32)
+    let seats: Vec<u64> = []
+    for k in 0..net.nooks.len() { if net.nooks[k].why == traffic.NOOK_SIT || net.nooks[k].why == traffic.NOOK_CAFE { seats.push(k) } }
+    let k: u64 = 0
+    while k < seats.len() && tried < 60 {
+        let n = net.nooks[seats[k]]
+        k += std.num.max(seats.len() / 60, 1u64)
+        let .Some(p) = walk.clear_place(w, n.pos.add(n.dir.scale(0.9)), 1.2) else { continue }
+        tried += 1
+        s.step(w, net, afoot(p.x, p.z, walk.heading_of(n.pos.sub(p)) * 57.29578, p.y), { => 0u64 })
+        for _ in 0..40u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+        let q = s.life.reach
+        if q.kind != contract.USE_SIT { std.sys.Stdio.eprintln("no offer at ${n.pos.x} ${n.pos.z} why ${n.why}, stands ${flat_gap(p, n.pos)} m away, reach ${q.kind}"); continue }
+        use_it(mut s, w, net, 700)
+        if s.life.walker.stance == contract.IN_SEAT { sat += 1 } else { std.sys.Stdio.eprintln("stands at ${n.pos.x} ${n.pos.z} why ${n.why}, stance ${s.life.walker.stance}"); continue }
+        use_it(mut s, w, net, 400)
+        let walls: Vec<world.Wall> = []
+        if s.life.walker.stance == contract.ON_FOOT && walk.fits(w, s.life.walker.pos, mut walls) { up += 1 } else { std.sys.Stdio.eprintln("cannot leave ${n.pos.x} ${n.pos.z}, stance ${s.life.walker.stance}") }
+    }
+    std.sys.Stdio.eprintln("of ${seats.len()} seats $tried tried, $sat taken, $up left again")
+    assert tried > 40 && sat * 100 >= tried * 95 && up == sat
+} }

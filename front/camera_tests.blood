@@ -190,3 +190,28 @@ test "the pad hears about changes only, and about silence" {
     }
     assert sent >= 2 && sent <= 8 && last.low == 0.0
 }
+
+test "the camera on foot stays behind, comes round after a turn, and looks out of the head when asked" {
+    let r = Stroll.new()
+    let p = Open {}
+    let w = contract.WalkerView {}
+    let set = Settings.new()
+    let head = math.Vec3.new(0.0, 1.65, 0.0)
+    let c = stroll_step(mut r, mut p, w, w, head, 1.0, Look {}, set, false, 0.016)
+    // Models face north; the lens stands to the south, above the waist and near enough to see the face of the street.
+    assert c.pose.pos.z > 2.0 && c.pose.pos.z < 4.5 && c.pose.pos.y > 1.0 && c.pose.pos.y < 2.6 && r.solid == 1.0
+    // A walk to the east for some seconds without a hand on the camera.
+    w.pose.rot = math.Quat.from_rotation_y(-1.5707964)
+    for _ in 0..900u32 {
+        let was = w
+        w.vel = math.Vec3.new(1.7, 0.0, 0.0)
+        w.pose.pos.x += 1.7 * 0.016
+        let d = stroll_step(mut r, mut p, was, w, w.pose.pos.add(head), 1.0, Look {}, set, false, 0.016)
+        assert d.pose.pos.distance(c.pose.pos) < 0.5
+        c = d
+    }
+    assert angle_between(r.yaw, 1.5707964).abs() < 0.1 && c.pose.pos.x < w.pose.pos.x - 2.0
+    r.eyes = true
+    for _ in 0..60u32 { c = stroll_step(mut r, mut p, w, w, w.pose.pos.add(head), 1.0, Look {}, set, false, 0.016) }
+    assert c.pose.pos.distance(w.pose.pos.add(head)) < 0.25 && r.solid == 0.0
+}

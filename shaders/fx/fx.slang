@@ -3,7 +3,9 @@
 #include "../shared/frame.slang"
 
 // Share of the rain that falls on a place in the world: 0 under arcades, bridges and trees' trunks, 1 in the open.
-float open_sky(FrameData* f, float3 at) {
+static const float UNDER_GLASS = 5000;
+
+float open_sky(FrameData* f, float3 at, bool light = false) {
     float2 d = abs(at.xz - f.eye.xz);
     uint level = max(d.x, d.y) < 60 ? 0 : 1;
     if (max(d.x, d.y) > 500) return 1;
@@ -12,6 +14,7 @@ float open_sky(FrameData* f, float3 at) {
     for (uint k = 0; k < 4; k++) {
         uint2 c = uint2(int2(low) + int2(k & 1, k >> 1)) & (COVER_SIDE - 1);
         float top = f.light.cover[level * COVER_SIDE * COVER_SIDE + c.y * COVER_SIDE + c.x];
+        if (light && top > UNDER_GLASS * 0.5) top = -UNDER_GLASS;
         open += (top < at.y + 0.6 ? 1 : 0) * ((k & 1) != 0 ? t.x : 1 - t.x) * ((k >> 1) != 0 ? t.y : 1 - t.y);
     }
     return open;

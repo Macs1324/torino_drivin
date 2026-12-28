@@ -410,6 +410,22 @@ pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.St
         table.push(room_table(r, s, y))
         std.sys.Stdio.write_out("${r.id}: ${two(s.w)} x ${two(r.deep)} m, ${two(s.ceiling(r))} m high, ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
     }
+    let shell = ShellFile.read(std.sys.Fs.read("$dir/shell.bin")?)?
+    for q in HALLS {
+        let h = hall_of(w, shell, q.0, q.1)
+        let at = move_to(h.mid.x, 0.0, h.mid.y)
+        let walls = l.geo.add("room/hall/${h.name}", packed({ d => hall_walls(h, d) }), 0)
+        let iron = l.geo.add("set/hall/${h.name}/iron", packed({ d => hall_roof(h, d, false) }), 0)
+        let glass = l.geo.add("set/hall/${h.name}/glass", packed({ d => hall_roof(h, d, true) }), 0)
+        let floor = l.geo.add("room/hall/${h.name}/floor", packed({ d => hall_floor(h, d) }), 0)
+        p.put(walls, at, 0xffff_ffff, 0, 0)
+        p.put(iron, at, 0xffff_ffff, 0, 0)
+        p.put(glass, at, 0xffff_ffff, 0, 1)
+        p.put(floor, at, 0xffff_ffff, 0, INST_MODULE)
+        let lamps = hall_lamps(h)
+        for c in lamps { p.put(l.mesh("pendant"), at.mul(move_to(c.x, h.low - 0.1, c.z)), 0xffff_ffff, 0, LOOSE); p.lights.push(GeoLight { pos: [c.x + h.mid.x, h.low - 1.3, c.z + h.mid.y], lumens: 1500.0, dir: INDOORS, kelvin: 3300.0 }) }
+        std.sys.Stdio.write_out("hall ${h.name}: ${h.ring.len()} corners, ${two(h.low)} to ${two(h.high)} m, vault ${h.vaulted()}, floor ${two(h.ground(v2(0.0, 0.0)))}, ${lamps.len()} lamps\n")?
+    }
     if seen != all.len() { std.sys.Stdio.write_out("ONLY $seen of ${all.len()} rooms found a wall\n")? }
     let Library { geo, .. } = move l
     geo.lights = p.lights.clone()

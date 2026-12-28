@@ -2,7 +2,7 @@
 #pragma once
 #include "light.slang"
 
-static const uint MASK_SHELL = 1, MASK_THING = 2, MASK_TREE = 4, MASK_MOVING = 8, MASK_ALL = 15, MASK_FIXED = 7;
+static const uint MASK_SHELL = 1, MASK_THING = 2, MASK_TREE = 4, MASK_MOVING = 8, MASK_ALL = 15, MASK_FIXED = 7, MASK_PANE = 16;
 
 struct Rand { uint s; [mutating] float next() { s = s * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return ((w >> 22 ^ w) & 0xffffff) / 16777216.0; } };
 Rand rand_at(uint2 p, uint salt) { Rand r; r.s = hash(p.x + hash(p.y + hash(salt))); return r; }

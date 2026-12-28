@@ -164,5 +164,12 @@ void cover(uint3 id: SV_DispatchThreadID) {
     RayDesc r = { from, 0.0, float3(0, -1, 0), 400 };
     q.TraceRayInline(tlas[0], RAY_FLAG_FORCE_OPAQUE, MASK_SHELL | MASK_THING, r);
     while (q.Proceed()) {}
-    f.light.cover[pc.a.x * COVER_SIDE * COVER_SIDE + uint(w.y) * COVER_SIDE + uint(w.x)] = from.y - q.CommittedRayT();
+    float top = from.y - q.CommittedRayT();
+    // Glass keeps the rain out and lets the light in: `UNDER_GLASS` higher than it is.
+    RayQuery<RAY_FLAG_NONE> g;
+    r.TMax = q.CommittedRayT();
+    g.TraceRayInline(tlas[0], RAY_FLAG_FORCE_OPAQUE, MASK_PANE, r);
+    while (g.Proceed()) {}
+    if (g.CommittedStatus() == COMMITTED_TRIANGLE_HIT) top = from.y - g.CommittedRayT() + UNDER_GLASS;
+    f.light.cover[pc.a.x * COVER_SIDE * COVER_SIDE + uint(w.y) * COVER_SIDE + uint(w.x)] = top;
 }
