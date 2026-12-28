@@ -58,7 +58,7 @@ def old_brick():
     x = x * (.72 + .5 * course)[..., None]
     x = x * (.55 + .8 * fbm(N, 4, 8, 6, .6))[..., None]
     # mortar smeared over, and soot
-    smear = soft(fbm(N, 8, 12, 7, .62), .66, .8) * .55
+    smear = soft(fbm(N, 16, 12, 7, .7), .62, .95) * .4
     x = mix(x, np.broadcast_to(hexlin("8f8272"), x.shape), smear)
     soot = soft(fbm(N, 4, 19, 6, .6, stretch=.5), .5, .85) * .6
     x = x * (1 - soot * .65)[..., None]
@@ -76,8 +76,8 @@ def old_brick():
     n[..., 0] += gx * 8; n[..., 1] -= gy * 8
     arm = arm.copy(); arm[..., 0] *= 1 - .8 * h; arm[..., 2] = 0
     grey = lum(x)[..., None]
-    x = grey + (x - grey) * .92
-    write("old_brick", x * (hexlin("6f4a39") / x.mean((0, 1))), n, arm, s0 + s1)
+    x = grey + (x - grey) * .7
+    write("old_brick", x * (hexlin("6f594b") / x.mean((0, 1))), n, arm, s0 + s1)
 
 
 def quay():

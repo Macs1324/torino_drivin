@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gen.py [models] [rooms] [prints] [fascias] [fronts] [art] [NAME ...]: bakes the pictures of data/raw/gen into build/extras/tex.
+"""gen.py [models] [prints] [fascias] [boards] [fronts] [art] [NAME ...]: bakes the pictures of data/raw/gen into build/extras/tex.
 
 `cook-asset extras` joins them into data/cooked/extras.pak. Everything read here has a row in data/manifest/gen.tsv.
 """
@@ -90,6 +90,10 @@ def models(want):
             d.polygon([*a, *b, *c], fill=255, outline=255)
         ok = np.asarray(m) > 0
         col = spread(lin(fit(q["col"])), ok)
+        if src == "scooter":
+            # The green lacquer becomes white, so that an instance's tint gives it any colour.
+            y, green = lum(col), np.clip((col[..., 1] - np.maximum(col[..., 0], col[..., 2])) / np.maximum(col[..., 1], 1e-3) * 14 - 0.2, 0, 1)
+            col = col * (1 - green[..., None]) + np.clip(y * 2.3, 0, 0.9)[..., None] * green[..., None]
         nrm = spread(fit(q["nrm"]).astype(np.float32) / 127.5 - 1, ok)
         orm = spread(fit(q["orm"]).astype(np.float32) / 255, ok)
         ao = occlusion(q, size // 2).repeat(2, 0).repeat(2, 1)
@@ -108,32 +112,6 @@ def models(want):
         save(f"{name}.nrm", "bc5", ns, sources)
         save(f"{name}.arm", "bc7", arms, sources)
         print(name, size, f"used {ok.mean():.2f} ao {ao[ok].mean():.2f}", flush=True)
-
-
-def rooms(want):
-    """4 x 4 rooms by day and by night, same cells. Alpha of the day set is the share of the lamp, as in the drawn sets."""
-    for name, src, n in (("shops2", "shop", 1024), ("rooms2", "room", 512)):
-        if want and name not in want:
-            continue
-        day, night, files = np.zeros((4 * n, 4 * n, 3), np.float32), np.zeros((4 * n, 4 * n, 3), np.float32), []
-        for i, s in enumerate("abcd"):
-            for out, tail in ((day, ""), (night, "_n")):
-                f = f"room/{src}_{s}{tail}.png"
-                files.append((tail, f"gen/{f}"))
-                im = Image.open(f"{GEN}/{f}").convert("RGB")
-                half_ = im.size[0] // 2
-                for k in range(4):
-                    x, y, e = k % 2 * half_, k // 2 * half_, half_ // 128   # the seam between two rooms stays out
-                    c = im.crop((x + e, y + e, x + half_ - e, y + half_ - e)).resize((n, n), Image.LANCZOS)
-                    X, Y = (i % 2 * 2 + k % 2) * n, (i // 2 * 2 + k // 2) * n
-                    out[Y:Y + n, X:X + n] = lin(np.asarray(c))
-        lamp = np.clip(lum(night) / np.maximum(lum(day), 0.02), 0, 1)
-        levels = n.bit_length()
-        a = [np.dstack([to8(srgb(c)), to8(l)]) for c, l in zip(chain(day), chain(lamp))][:levels]
-        b = [np.dstack([to8(srgb(c)), np.full(c.shape[:2], 255, np.uint8)]) for c in chain(night)][:levels]
-        save(f"{name}.col", "bc7s", a, [f for t, f in files if not t])
-        save(f"{name}_night.col", "bc7s", b, [f for t, f in files if t])
-        print(name, 4 * n, f"day {lum(day).mean():.3f} night {lum(night).mean():.3f}", flush=True)
 
 
 POSTERS = {"posters_a": "jazz cioccolato locandiera libri barocco tram", "posters_b2": "amaro caffe circo coppa cinema ballo", "posters_c": "gelato ottica cicli gomme olio musei"}
@@ -194,6 +172,56 @@ def fascias(want):
     print("fascias", len(rows), flush=True)
 
 
+CHALKS = "menu aperitivo colazione gelato vino bicerin piatti panini"
+BLADES = "bar tabacchi farmacia hotel gelato pizzeria libri pane"
+
+
+def flag(n, w, h):
+    """Italy, Europe, Piemonte and the blue of the city with a golden border."""
+    im = Image.new("RGB", (w * 2, h * 2), {"italia": "#f2f0e8", "europa": "#0b3b96", "piemonte": "#b3151d", "torino": "#163f8f"}[n])
+    d = ImageDraw.Draw(im)
+    W, H = im.size
+    if n == "italia":
+        d.rectangle((0, 0, W // 3, H), fill="#12813f")
+        d.rectangle((W * 2 // 3, 0, W, H), fill="#c5202c")
+    elif n == "europa":
+        for k in range(12):
+            a, b = W / 2 + H * 0.33 * np.sin(k * np.pi / 6), H / 2 - H * 0.33 * np.cos(k * np.pi / 6)
+            r = [(a + H * 0.055 * s * np.sin(i * np.pi / 5), b - H * 0.055 * s * np.cos(i * np.pi / 5)) for i, s in enumerate((1, 0.4) * 5)]
+            d.polygon(r, fill="#f7cf1c")
+    elif n == "piemonte":
+        d.rectangle((0, H * 0.4, W, H * 0.6), fill="#f0eee6")
+        d.rectangle((W * 0.42, 0, W * 0.58, H), fill="#f0eee6")
+        d.rectangle((0, H * 0.06, W, H * 0.13), fill="#1f4ea1")
+        for x in (0.17, 0.46, 0.75):
+            d.rectangle((W * x, H * 0.06, W * (x + 0.08), H * 0.3), fill="#1f4ea1")
+    else:
+        d.rectangle((H * 0.06, H * 0.06, W - H * 0.06, H * 0.94), outline="#d9ab35", width=H // 28)
+    return im.resize((w, h), Image.LANCZOS)
+
+
+def boards(want):
+    """Eight chalkboards of 512 x 768, eight projecting signs of 512 x 512 and four flags of 512 x 340 on one sheet of 4096 x 2048."""
+    out, rows = np.zeros((2048, 4096, 3), np.float32), []
+    w, h = Image.open(f"{GEN}/print/chalk.png").size
+    for k, n in enumerate(CHALKS.split()):
+        x, y = k % 4 * w // 4, k // 4 * h // 2
+        out[:768, k * 512:(k + 1) * 512] = lin(rgb("print/chalk.png", (512, 768), (x + 6, y + 6, x + w // 4 - 6, y + h // 2 - 6)))
+        rows.append((f"chalk_{n}", k * 512, 0, 512, 768, 0.62, 0.93))
+    w, h = Image.open(f"{GEN}/print/blades.png").size
+    for k, n in enumerate(BLADES.split()):
+        x, y = k % 4 * w // 4, k // 4 * h // 2
+        # Only the face inside the painted frame.
+        out[768:1280, k * 512:(k + 1) * 512] = lin(rgb("print/blades.png", (512, 512), (x + w * 0.0262, y + h * 0.061, x + w * 0.2325, y + h * 0.439)))
+        rows.append((f"blade_{n}", k * 512, 768, 512, 512, 0.62, 0.62))
+    for k, n in enumerate(("italia", "europa", "piemonte", "torino")):
+        out[1280:1620, k * 512:(k + 1) * 512] = lin(np.asarray(flag(n, 512, 340)))
+        rows.append((f"flag_{n}", k * 512, 1280, 512, 340, 1.5, 1.0))
+    save("boards.col", "bc7s", colour_mips(out)[:8], ["gen/print/chalk.png", "gen/print/blades.png"])
+    rects("boards", rows)
+    print("boards", len(rows), flush=True)
+
+
 FRONTS = "caffe libreria pasticceria farmacia"
 
 
@@ -223,7 +251,7 @@ def art(want):
     print("art", len(ART), flush=True)
 
 
-JOBS = {"models": models, "rooms": rooms, "prints": prints, "fascias": fascias, "fronts": fronts, "art": art}
+JOBS = {"models": models, "prints": prints, "fascias": fascias, "boards": boards, "fronts": fronts, "art": art}
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)

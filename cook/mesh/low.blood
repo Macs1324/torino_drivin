@@ -1,0 +1,92 @@
+/// Buildings of one floor that stand alone: green iron kiosks, and the halls and sheds of the markets.
+namespace cook.mesh
+
+const KIOSK_W: f32 = 1.5
+const HALL_W: f32 = 3.2
+/// Height of the walls the parts are made for, up to the band under the roof.
+const KIOSK_H: f32 = 2.45
+const HALL_H: f32 = 3.3
+pub const LOWS: u64 = 11
+
+pub fn low_name(i: u64) -> str { (["low/kiosk0", "low/kiosk1", "low/kiosk2", "low/kiosk3", "low/kiosk_band", "low/kiosk_post", "low/hall0", "low/hall1", "low/hall2", "low/hall_band", "low/hall_post"][i]).clone() }
+
+pub fn low_part(i: u64, d: u64) -> Build {
+    let b = Build {}
+    match i {
+        0 | 1 | 2 | 3 => kiosk(mut b, i, d)
+        4 => {
+            b.moulding(M_GREEN, -KIOSK_W * 0.5, KIOSK_W * 0.5, 0.0, 0.0, if d < 3 { [v2(0.0, 0.0), v2(0.07, 0.03), v2(0.07, 0.07), v2(0.04, 0.09), v2(0.04, 0.29), v2(0.10, 0.33)].to_vec() } else { [v2(0.04, 0.0), v2(0.04, 0.29)].to_vec() })
+            b.moulding(M_GREEN, -KIOSK_W * 0.5, KIOSK_W * 0.5, 0.0, 0.0, [v2(0.0, 0.33), v2(0.30, 0.33), v2(0.34, 0.36), v2(0.34, 0.42), v2(-0.3, 0.50)])
+        }
+        5 => b.cuboid(M_GREEN, v3(-0.06, 0.0, -0.06), v3(0.06, 1.0, 0.06), F_TOP | F_BOTTOM)
+        6 | 7 | 8 => hall(mut b, i - 6, d)
+        9 => {
+            b.moulding(M_TRIM, -HALL_W * 0.5, HALL_W * 0.5, 0.0, 0.0, [v2(0.0, 0.0), v2(0.05, 0.02), v2(0.05, 0.22), v2(0.12, 0.27), v2(0.12, 0.33), v2(0.0, 0.33)])
+            b.moulding(M_ZINC, -HALL_W * 0.5, HALL_W * 0.5, 0.0, 0.0, [v2(0.0, 0.33), v2(0.5, 0.33), v2(0.5, 0.45), v2(-0.3, 0.52)])
+        }
+        _ => b.cuboid(M_TRIM, v3(-0.09, 0.0, -0.09), v3(0.09, 1.0, 0.09), F_TOP | F_BOTTOM)
+    }
+    b
+}
+
+priv fn kiosk(mut b: Build, kind: u64, d: u64) {
+    let half = KIOSK_W * 0.5
+    b.moulding(M_STONE, -half, half, 0.0, 0.0, [v2(0.06, -1.5), v2(0.06, 0.14), v2(0.0, 0.16)])
+    let open = Rect { x0: -half + 0.09, x1: half - 0.09, y0: if kind == 0 { 0.95 } else { 0.86 }, y1: KIOSK_H - 0.12 }
+    if kind == 0 { b.quad(M_GREEN, v3(-half, 0.1, 0.0), v3(half, 0.1, 0.0), v3(half, KIOSK_H, 0.0), v3(-half, KIOSK_H, 0.0)) } else {
+        b.wall(M_GREEN, Rect { x0: -half, x1: half, y0: 0.1, y1: KIOSK_H }, 0.0, [open])
+        b.recess(M_GREEN, if kind == 1 { M_ROLLER } else if kind == 2 { M_SHOP_GLASS } else { M_GREEN }, open, 0.0, 0.07, 0)
+    }
+    for x in [-half, half - 0.05] { b.cuboid(M_GREEN, v3(x, 0.1, 0.0), v3(x + 0.05, KIOSK_H, 0.035), F_BACK | F_TOP | F_BOTTOM) }
+    if d > 2 { return }
+    b.frame(M_GREEN, Rect { x0: -half + 0.13, x1: half - 0.13, y0: 0.26, y1: 0.76 }, 0.0, 0.045, 0.022)
+    if kind == 0 { b.frame(M_GREEN, Rect { x0: -half + 0.13, x1: half - 0.13, y0: 0.98, y1: KIOSK_H - 0.16 }, 0.0, 0.045, 0.022) }
+    if kind == 1 { for i in 0..14 { let y = open.y0 + (open.y1 - open.y0) * i.to_f32() / 14.0; b.cuboid(M_ROLLER, v3(open.x0, y, -0.07), v3(open.x1, y + 0.05, -0.055), F_BACK) } }
+    // Small panes over a counter.
+    if kind == 2 {
+        b.cuboid(M_GREEN, v3(-half + 0.05, open.y0 - 0.05, 0.0), v3(half - 0.05, open.y0, 0.2), F_BACK)
+        b.cuboid(M_GREEN, v3(-0.02, open.y0, -0.06), v3(0.02, open.y1, -0.02), F_BACK)
+        b.cuboid(M_GREEN, v3(open.x0, open.y1 - 0.42, -0.06), v3(open.x1, open.y1 - 0.38, -0.02), F_BACK)
+    }
+}
+
+/// Stone foot, plastered pilasters, and between them a roller shutter, a wide steel window or both.
+priv fn hall(mut b: Build, kind: u64, d: u64) {
+    let half = HALL_W * 0.5
+    let open = Rect { x0: -half + 0.32, x1: half - 0.32, y0: if kind == 1 { 1.0 } else { 0.0 }, y1: HALL_H - 0.35 }
+    b.wall(M_PLASTER, Rect { x0: -half, x1: half, y0: -0.3, y1: HALL_H }, 0.0, [open])
+    let deep: f32 = 0.18
+    b.recess(M_TRIM, if kind == 0 { M_ROLLER } else { M_SHOP_GLASS }, open, 0.0, deep, 0)
+    let feet: Vec<(f32, f32)> = if kind == 1 { [(-half, half)] } else { [(-half, open.x0), (open.x1, half)] }
+    for f in feet { b.moulding(M_STONE, f.0, f.1, 0.0, 0.0, [v2(0.04, -1.5), v2(0.04, 0.6), v2(0.0, 0.62)]) }
+    if d > 2 { return }
+    for x in [-half, half - 0.2] { b.cuboid(M_PLASTER, v3(x, 0.62, 0.0), v3(x + 0.2, HALL_H, 0.06), F_BACK | F_TOP | F_BOTTOM) }
+    if kind == 0 {
+        for i in 0..22 { let y = open.y1 * i.to_f32() / 22.0; b.cuboid(M_ROLLER, v3(open.x0, y, -deep), v3(open.x1, y + 0.08, -deep + 0.018), F_BACK) }
+        b.cuboid(M_ROLLER, v3(open.x0, open.y1 - 0.28, -deep), v3(open.x1, open.y1, -0.02), F_BACK | F_TOP)
+        return
+    }
+    let bars: u64 = 4
+    for i in 0..=bars { let x = open.x0 + (open.x1 - open.x0 - 0.045) * i.to_f32() / bars.to_f32(); b.cuboid(M_FRAME_DARK, v3(x, open.y0, -deep), v3(x + 0.045, open.y1, -deep + 0.05), F_BACK) }
+    for y in [open.y0, open.y1 - 0.75, open.y1 - 0.05] { b.cuboid(M_FRAME_DARK, v3(open.x0, y, -deep), v3(open.x1, y + 0.05, -deep + 0.055), F_BACK) }
+    if kind == 2 { b.cuboid(M_FRAME_DARK, v3(open.x0, 0.0, -deep), v3(open.x1, 0.45, -deep + 0.045), F_BACK) }
+}
+
+/// Dresses one wall of a building that stands alone under a low roof.
+pub fn Placer.low_body(mut p: Placer, l: Library, f: Front, small: bool) {
+    let (w, h, band, first, kinds): (f32, f32, f32, u64, u32) = if small { (KIOSK_W, KIOSK_H, 0.42, 0, 4) } else { (HALL_W, HALL_H, 0.45, 6, 3) }
+    let n = (f.length / w).round().max(1.0)
+    let (sx, sy) = (f.length / n / w, (f.eaves - band) / h)
+    let paint = wall_tint(l.kits[6], f)
+    // Most of a market hall is shut or glazed alike; a kiosk sells from one side.
+    let main = dice(f.house, 3, 9)
+    for i in 0..n.to_u64() {
+        let r = dice(f.seed, i.to_u32(), 77)
+        let kind = if f.length / n < w * 0.55 { 0 } else if chance(r, 60) { main % kinds } else { (r >> 8) % kinds }
+        let x = f.length * (i.to_f32() + 0.5) / n
+        p.put(l.mesh(low_name(first + kind.to_u64())), f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), paint, home_seed(f.seed, i.to_u32(), 0, w, 3.0), INST_MODULE)
+        if small && kind == 3 { p.put(l.mesh("poster/${LARGE_PRINTS[(r >> 12).to_u64() % 6]}"), f.at.mul(stretched(x, 0.9 * sy, -0.06, 0.86 * sx, 0.82 * sy, 0.5)), 0xffff_ffff, r, INST_MODULE) }
+        p.put(l.mesh(low_name(if small { 4 } else { 9 })), f.at.mul(scaled(x, f.eaves - band, 0.0, sx, 1.0)), paint, r, INST_MODULE)
+    }
+    for x in [0.0f32, f.length] { p.put(l.mesh(low_name(if small { 5 } else { 10 })), f.at.mul(scaled(x, -0.3, 0.0, 1.0, f.eaves + 0.25)), paint, 0, INST_MODULE) }
+}

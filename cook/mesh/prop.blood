@@ -239,12 +239,13 @@ priv fn bollard(d: u64) -> Build {
 /// A granite post with a chain to its neighbour 1.5 m along +x.
 priv fn chain_post(d: u64) -> Build {
     let b = Build {}
-    b.lathe(M_GRANITE, [v2(0.16, -0.2), v2(0.16, 0.06), v2(0.12, 0.1), v2(0.11, 0.72), v2(0.14, 0.76), v2(0.12, 0.86), v2(0.0, 0.92)], segments(12, d), false)
+    // The bollard with a chain to the next one, 1.5 m on.
+    b = bollard(d)
     let n: u64 = if d == 0 { 24 } else { 8 }
     for i in 0..n {
         let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
-        let p = v3(0.1 + 1.3 * t0, 0.64 - 0.8 * t0 * (1.0 - t0), 0.0)
-        let q = v3(0.1 + 1.3 * t1, 0.64 - 0.8 * t1 * (1.0 - t1), 0.0)
+        let p = v3(0.05 + 1.4 * t0, 0.64 - 0.8 * t0 * (1.0 - t0), 0.0)
+        let q = v3(0.05 + 1.4 * t1, 0.64 - 0.8 * t1 * (1.0 - t1), 0.0)
         let off = if i % 2 == 0 { v3(0.0, 0.012, 0.0) } else { v3(0.0, 0.0, 0.012) }
         if d == 0 { b.tube(M_IRON, [p.add(off), q.add(off)], [0.006], 4); b.tube(M_IRON, [p.sub(off), q.sub(off)], [0.006], 4) } else { b.tube(M_IRON, [p, q], [0.014], 4) }
     }
@@ -516,11 +517,15 @@ priv fn parasol(d: u64) -> Build {
     let b = Build {}
     b.tube(M_SLAT, [v3(0.0, 0.0, 0.0), v3(0.0, 2.75, 0.0)], [0.025], 6)
     b.cuboid(M_CONCRETE, v3(-0.3, 0.0, -0.3), v3(0.3, 0.1, 0.3), F_BOTTOM)
-    let n: u64 = if d < 2 { 4 } else { 2 }
+    let n: u64 = if d == 0 { 14 } else if d == 1 { 8 } else { 2 }
     for i in 0..4 {
         b.xf = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI)
-        b.sheet(M_AWNING, n, n) { u, v => let w = 1.5 * (1.0 - v); v3((u * 2.0 - 1.0) * w, 2.15 + 0.62 * v - 0.12 * (1.0 - v) * 4.0 * u * (1.0 - u) * 0.3, w) }
-        b.quad(M_AWNING, v3(-1.5, 1.97, 1.5), v3(1.5, 1.97, 1.5), v3(1.5, 2.15, 1.5), v3(-1.5, 2.15, 1.5))
+        // Tight along the ribs, slack between them, with creases that run up to the top.
+        b.sheet(M_CANVAS, n, n) { u, v => let (w, x) = (1.5 * (1.0 - v), u * 2.0 - 1.0); v3(x * w, 2.15 + 0.62 * v - 0.13 * (std.f32.PI * u).sin().abs() * (1.0 - v) * (0.35 + v) - 0.05 * (std.f32.PI * v).sin() + 0.009 * (u * 31.0 + i.to_f32() * 2.0).sin() * (1.0 - v), w * (1.0 - 0.025 * (std.f32.PI * u).sin())) }
+        b.sheet(M_CANVAS, n * 2, if d < 2 { 2 } else { 1 }) { u, v =>
+            let (low, wave) = (1.0 - v, (u * 38.0 + i.to_f32() * 1.7).sin() * 0.6 + (u * 17.0).sin() * 0.4)
+            v3((u * 2.0 - 1.0) * 1.5, 2.15 - 0.13 * (std.f32.PI * u).sin() * 0.35 - low * (0.2 + 0.018 * (u * 38.0).cos()), 1.5 * (1.0 - 0.025 * (std.f32.PI * u).sin()) + low * (0.014 * wave - 0.012))
+        }
         b.tube(M_SLAT, [v3(0.0, 2.7, 0.0), v3(1.48, 2.12, 1.48)], [0.012], 4)
     }
     b

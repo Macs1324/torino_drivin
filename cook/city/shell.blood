@@ -66,6 +66,48 @@ pub fn Shell.flat(mut s: Shell, q: [math.Vec2; 3], y: f32, up: bool, tag: u32, t
     s.face(i, i + 1, i + 2, tag, tile)
 }
 
+pub const TREAD_H: f32 = 0.155
+
+/// Steps on a triangle that climbs: level treads, and a riser along every line of equal height. The slope itself stays below.
+pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], tag_: u32, tile: u32) {
+    let (lo, hi) = (min3(q[0].y, q[1].y, q[2].y), std.f32.max(std.f32.max(q[0].y, q[1].y), q[2].y))
+    let n = q[1].sub(q[0]).cross(q[2].sub(q[0]))
+    let flat = std.f32.hypot(n.x, n.z) / std.f32.max(std.f32.abs(n.y), 1.0e-6)
+    if hi - lo < 0.02 || flat < 0.03 || flat > 1.6 || hi - lo > 20.0 { return }
+    let (first, last) = (std.f32.floor(lo / TREAD_H).to_i32(), std.f32.ceil(hi / TREAD_H).to_i32())
+    for k in first..last {
+        let (y0, y1) = (k.to_f32() * TREAD_H, (k + 1).to_f32() * TREAD_H)
+        let band = cut(cut(q.to_vec(), y0, true), y1, false)
+        if band.len() < 3 { continue }
+        let top = y0 + TREAD_H * 0.92
+        for i in 1..band.len() - 1 { s.flat([math.Vec2 { x: band[0].x, y: band[0].z }, math.Vec2 { x: band[i].x, y: band[i].z }, math.Vec2 { x: band[i + 1].x, y: band[i + 1].z }], top, true, tag_, tile) }
+        // The riser stands where the band begins.
+        for i in 0..band.len() {
+            let (a, b) = (band[i], band[(i + 1) % band.len()])
+            if std.f32.abs(a.y - y0) > 1.0e-3 || std.f32.abs(b.y - y0) > 1.0e-3 || y0 <= lo + 1.0e-3 { continue }
+            let (e, f) = (math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: b.x, y: b.z })
+            // The slope's normal leans downhill whichever way the corners run.
+            let down = math.Vec2 { x: n.x, y: n.z }.scale(if n.y < 0.0 { -1.0 } else { 1.0 })
+            let d = f.sub(e)
+            let turned = d.y * down.x - d.x * down.y > 0.0
+            s.wall(if turned { e } else { f }, if turned { f } else { e }, top - TREAD_H, top - TREAD_H, top, top, 0.0, top, tag(world.MAT_KERB, NO_ID), tile)
+        }
+    }
+}
+
+/// The part of a polygon above or below `y`.
+priv fn cut(q: Vec<math.Vec3>, y: f32, above: bool) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let g: f32 = if above { 1.0 } else { -1.0 }
+    for i in 0..q.len() {
+        let (a, b) = (q[i], q[(i + 1) % q.len()])
+        let (u, v) = ((a.y - y) * g, (b.y - y) * g)
+        if u >= 0.0 { out.push(a) }
+        if u > 0.0 && v < 0.0 || u < 0.0 && v > 0.0 { let p = a.lerp(b, u / (u - v)); out.push(math.Vec3 { x: p.x, y, z: p.z }) }
+    }
+    out
+}
+
 pub fn at3(p: math.Vec2, y: f32) -> math.Vec3 { math.Vec3 { x: p.x, y, z: p.y } }
 
 priv fn oct(x: f32, y: f32, z: f32) -> (i16, i16) {

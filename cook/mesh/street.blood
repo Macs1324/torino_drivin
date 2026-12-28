@@ -10,6 +10,8 @@ pub const INST_SWAY: u32 = 4
 pub const INST_FAR: u32 = 8
 /// `seed` is a signal group; the red, amber and green materials glow by its state.
 pub const INST_SIGNAL: u32 = 16
+/// Glass of a landmark: great halls behind it instead of the rooms of homes (window.slang).
+pub const INST_HALL: u32 = 32
 
 /// A facade to cover. `at` maps the wall's frame (x along the wall from its left end as seen from the street, y up from
 /// the ground, z out) to the world.
@@ -37,6 +39,10 @@ pub struct Front {
     pub hang: f32 = 0.0
     /// The house, so that all its walls share pipes and shades.
     pub house: u32 = 0
+    /// Kit of the ground floor of a wall without an arcade, or `NO_ARCADE` for the wall's own.
+    pub shops: u64 = 0xffff
+    /// The pavement at the left and at the right end, against `at`.
+    pub fall: [f32; 2] = [0.0, 0.0]
 }
 
 pub const NO_ARCADE: u64 = 0xffff
@@ -72,12 +78,20 @@ pub fn fits(k: Kit, length: f32, eaves: f32, low: f32) -> bool {
 }
 
 /// `f.tint`, or the kit's colour, a few percent lighter or darker.
-priv fn wall_tint(k: Kit, f: Front) -> u32 {
+fn wall_tint(k: Kit, f: Front) -> u32 {
     let c = if f.tint != 0 { f.tint } else { tint(k.wall[0], k.wall[1], k.wall[2]) }
-    let g = 0.95 + 0.07 * (dice(f.house, 7, 7) & 255).to_f32() / 255.0
+    let h = dice(f.house, 7, 7)
+    let g = 0.93 + 0.09 * (h & 255).to_f32() / 255.0
     let out: u32 = 0xff00_0000
-    for i in 0..3u32 { out = out | ((c >> i * 8 & 255).to_f32() * g).min(255.0).to_u32() << i * 8 }
+    // No two pots of paint are the same.
+    for i in 0..3u32 { out = out | ((c >> i * 8 & 255).to_f32() * (g + ((h >> 8 + i * 5 & 31).to_f32() / 31.0 - 0.5) * 0.08)).min(255.0).to_u32() << i * 8 }
     out
+}
+
+/// Two houses in five have their ground floor in stone, or in a darker coat.
+priv fn foot_tint(f: Front, wall: u32) -> u32 {
+    let h = dice(f.house, 11, 2)
+    if chance(h, 26) { tint(204, 198, 186) } else if chance(h, 44) { shade(wall, 0.80) } else { wall }
 }
 
 /// Piers, arches and vaults.
@@ -104,7 +118,7 @@ priv fn Placer.arcade_row(mut p: Placer, l: Library, f: Front, tint: u32) {
             p.put(l.mesh("lantern/700"), f.at.mul(move_to(x, drop, -k.pier * 0.5)), 0xffff_ffff, h, 0)
             let q = f.at.transform_point3(v3(x, drop - 1.85, -k.pier * 0.5))
             p.lights.push(GeoLight { pos: [q.x, q.y, q.z], lumens: 3000.0, dir: [0.0; 3] })
-            p.put(l.mesh("${k.name}/shop${pick_shop(h, true)}.${h >> 9 & 3}"), f.at.mul(scaled(x, 0.0, -deep, w / k.pitch, sy)), 0xffff_ffff, shop_seed(pick_shop(h, true), (h >> 9 & 3).to_u64(), h), INST_MODULE)
+            p.put(l.mesh("${k.name}/shop${pick_shop(h, true)}.${h >> 9 & 3}"), f.at.mul(scaled(x, 0.0, -deep, w / k.pitch, sy)), 0xffff_ffff, shop_seed(f.seed, i.to_u32(), named_trade(pick_shop(h, true), (h >> 9 & 3).to_u64()), h), INST_MODULE)
         }
     }
 }
@@ -128,7 +142,8 @@ priv fn Placer.back(mut p: Placer, l: Library, f: Front, low: f32) {
 /// A rain pipe from the gutter at `top` down to the ground, or to the lower roof under a wall that hangs over one. In front
 /// of an arcade it needs a pier below it; without one the water runs down inside the house.
 priv fn Placer.pipe(mut p: Placer, l: Library, f: Front, x: f32, top: f32, base: f32, wall: u32) {
-    let low: f32 = if f.hang > 0.0 { base } else { 0.02 }
+    // It goes into the pavement, which may lie lower here.
+    let low: f32 = if f.hang > 0.0 { base } else { f.fall[0].min(f.fall[1]) - 0.1 }
     if f.arcade != NO_ARCADE {
         let k = l.kits[f.arcade]
         if k.arcade != ARCADE_PIER && k.arcade != ARCADE_POST { return }
@@ -138,7 +153,7 @@ priv fn Placer.pipe(mut p: Placer, l: Library, f: Front, x: f32, top: f32, base:
     let kind = dice(f.house, 21, 4) % 10
     let colour = if kind < 4 { tint(104, 72, 54) } else if kind < 6 { tint(126, 128, 126) } else { shade(wall, 0.86) }
     // Cast iron as far as a cart could reach.
-    let foot: f32 = if f.hang > 0.0 { low } else { low + 2.0 }
+    let foot: f32 = if f.hang > 0.0 { low } else { 2.0 }
     let mesh = l.mesh("pipe")
     if foot > low { p.put(mesh, f.at.mul(math.Transform { y_axis: v3(0.0, foot - low, 0.0), translation: v3(x, low, 0.05) }), tint(66, 66, 64), 0, INST_MODULE) }
     let n = ((top - foot) / 4.0).round().max(1.0)
@@ -153,29 +168,56 @@ pub fn shade(c: u32, g: f32) -> u32 {
     out
 }
 
+const LINEN: [u32; 5] = [0xffff_ffff, 0xffff_f4e8, 0xffe8_b89a, 0xff9a_9ae0, 0xffc8_e6e8]
+
+/// Kits of plain houses, where people hang out washing.
+priv fn homely(kit: str) -> bool { kit == "G" || kit == "T" || kit == "U" || kit == "N" }
+
+/// A house of one floor or a garage: a front of the side streets cut down to `f.eaves`, or a bare wall if it is too low for that.
+pub fn Placer.low_house(mut p: Placer, l: Library, f: Front) {
+    let k = l.kits[6]
+    let tint = wall_tint(k, f)
+    let top = f.eaves - k.cornice_h
+    let g = l.kits[f.shops]
+    let below = foot_tint(f, tint)
+    let base = if top > 5.2 { 4.4 } else { top }
+    p.back(l, f, 0.05)
+    p.foot(l, f.at, f.length, f.fall)
+    let n = (f.length / g.pitch).round().max(1.0)
+    if f.length < 2.2 || base < 3.9 { p.put(l.mesh("${g.name}/blank${g.storeys.len()}"), f.at.mul(scaled(f.length * 0.5, 0.0, 0.0, f.length / g.pitch, base / g.ground_height())), below, 0, INST_MODULE) }
+    else { let _ = p.ground_floor(l, f, g, 0.0, n.to_u64(), f.length, base, below) }
+    if top > base + 0.01 { p.put(l.mesh("G/blank0"), f.at.mul(scaled(f.length * 0.5, base, 0.0, f.length / k.pitch, (top - base) / k.storeys[0].h)), tint, 0, INST_MODULE) }
+    p.put(l.mesh("G/crown"), f.at.mul(scaled(f.length * 0.5, top, 0.0, f.length / k.pitch, 1.0)), tint, 0, INST_MODULE)
+}
+
+/// The foundation of a wall whose pavement falls by `fall` at its two ends; level ones need none.
+pub fn Placer.foot(mut p: Placer, l: Library, at: math.Transform, length: f32, fall: [f32; 2]) {
+    if fall[0].min(fall[1]) < -0.02 { p.put(l.mesh("foot"), at.mul(scaled(0.0, 0.0, 0.0, length, 1.0)), 0xffff_ffff, 0, INST_MODULE) }
+}
+
+/// A strip just behind the end of a front. At an inner corner it reaches into the next house, for the two fronts there only touch.
+pub fn Placer.seam(mut p: Placer, l: Library, f: Front, right: bool, inner: bool) {
+    let low = if f.hang > 0.0 { f.hang } else { f.fall[0].min(f.fall[1]) - 0.2 }
+    if f.eaves - low < 0.8 || f.length < 0.3 { return }
+    let (from, to): (f32, f32) = if inner { (-0.06, 0.09) } else { (0.012, 0.09) }
+    p.put(l.mesh("seam"), f.at.mul(stretched(if right { f.length - to } else { from }, low, -0.012, to - from, f.eaves - 0.3 - low, 1.0)), wall_tint(l.kits[f.kit], f), 0, INST_MODULE)
+}
+
 /// Lays every part of one facade.
 pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     let k = l.kits[f.kit]
     let name = k.name
     let tint = wall_tint(k, f)
     let arcaded = f.arcade != NO_ARCADE
-    let base = if f.hang > 0.0 { f.hang } else if arcaded { if f.soffit > 0.0 { f.soffit } else { l.kits[f.arcade].base } } else { k.base }
+    let base = if f.hang > 0.0 { f.hang } else if arcaded { if f.soffit > 0.0 { f.soffit } else { l.kits[f.arcade].base } } else { l.kits[if f.shops == NO_ARCADE { f.kit } else { f.shops }].base }
     if arcaded { p.arcade_row(l, f, tint) }
     p.back(l, f, if arcaded || f.hang > 0.0 { base - 0.3 } else { 0.05 })
     let blank = !has_windows(k, f.length)
-    let corner: f32 = if !arcaded && f.hang <= 0.0 && f.length > 4.0 * k.pitch && k.louvres { 0.5 } else { 0.0 }
+    let g = grid(k, f, base)
+    let (corner, n, count) = (g.corner, g.bays, g.storeys)
     let room = f.length - corner * 2.0
-    // The same bays above and below when the kit is its own arcade.
-    let n = if arcaded && f.arcade == f.kit && f.bays > 0 { f.bays } else { (room / k.pitch).round().max(1.0).to_u64() }
     let sx = room / (n.to_f32() * k.pitch)
     let nominal: f32 = 0.0
-    let mean: f32 = 0.0
-    for s in k.storeys { mean += s.h / k.storeys.len().to_f32() }
-    let count = k.storeys.len()
-    if f.eaves > 0.0 {
-        let wanted = (f.eaves - base - k.cornice_h) / mean
-        count = wanted.round().clamp(1.0, 12.0).to_u64()
-    }
     // More storeys than the kit has repeat its second one, fewer drop from the top but one.
     let pick: Vec<u64> = []
     let last = k.storeys.len() - 1
@@ -183,15 +225,25 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     for i in pick { nominal += k.storeys[i].h }
     let sy = if f.eaves > 0.0 { ((f.eaves - base - k.cornice_h) / nominal).max(0.4) } else { 1.0 }
     let crown = l.mesh(if blank { "$name/crown" } else { "$name/cornice" })
+    let g = l.kits[if f.shops == NO_ARCADE { f.kit } else { f.shops }]
+    let below = foot_tint(f, tint)
+    if !arcaded && f.hang <= 0.0 { p.foot(l, f.at, f.length, f.fall) }
     if blank {
         let at = f.length * 0.5
-        if !arcaded && f.hang <= 0.0 { p.put(l.mesh(if name == "S" { "plinth" } else { "$name/blank${k.storeys.len()}" }), f.at.mul(scaled(at, 0.0, 0.0, f.length / (if name == "S" { 4.6 } else { k.pitch }), if name == "S" { 1.0 } else { base / k.ground_height() })), tint, 0, INST_MODULE) }
+        if !arcaded && f.hang <= 0.0 { p.put(l.mesh(if name == "S" { "plinth" } else { "${g.name}/blank${g.storeys.len()}" }), f.at.mul(scaled(at, 0.0, 0.0, f.length / (if name == "S" { 4.6 } else { g.pitch }), if name == "S" { 1.0 } else { base / g.ground_height() })), below, 0, INST_MODULE) }
         let y = base
         for s in pick { p.put(l.mesh("$name/blank$s"), f.at.mul(scaled(at, y, 0.0, sx, sy)), tint, 0, INST_MODULE); y += k.storeys[s].h * sy }
         p.put(crown, f.at.mul(scaled(at, y, 0.0, sx, 1.0)), tint, 0, INST_MODULE)
         return
     }
-    if !arcaded && f.hang <= 0.0 && name != "S" { p.ground_floor(l, f, corner, n, sx, base, tint) }
+    let joints: Vec<f32> = []
+    // A pipe that would run down over a shop window waits for the next joint.
+    let due = false
+    if !arcaded && f.hang <= 0.0 && name != "S" {
+        // Shops of another kit keep their own width where the bays above are too different.
+        let own = (room / g.pitch).round().max(1.0).to_u64()
+        joints = p.ground_floor(l, f, g, corner, if (k.pitch / g.pitch - 1.0).abs() < 0.16 { n } else { own }, room, base, below)
+    }
     for i in 0..n {
         let x = corner + k.pitch * sx * (i.to_f32() + 0.5)
         let h = dice(f.seed, i.to_u32(), 1)
@@ -200,14 +252,27 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
         for s in 0..count {
             let st = k.storeys[pick[s]]
             let r = dice(f.seed, i.to_u32(), 10 + s.to_u32())
-            let shut = if !k.louvres { if chance(r, 22) && name != "M" && name != "R" && name != "S" { SHUT_ROLLER } else { SHUT_NONE } } else if chance(r, 64) { SHUT_OPEN } else if chance(r, 78) && st.win_h > 1.9 { SHUT_SPLIT } else if chance(r, 86) { SHUT_AJAR } else { SHUT_CLOSED }
+            let shut = if !k.louvres { if chance(r, 22) && name != "K" && name != "M" && name != "R" && name != "S" { SHUT_ROLLER } else { SHUT_NONE } } else if chance(r, 64) { SHUT_OPEN } else if chance(r, 78) && st.win_h > 1.9 { SHUT_SPLIT } else if chance(r, 86) { SHUT_AJAR } else { SHUT_CLOSED }
             let head = if pick[s] == 0 && k.alternate { if i % 2 == 0 { HEAD_TRIANGLE } else { HEAD_CURVED } } else { st.head }
-            p.put(l.mesh(storey_name(name, pick[s], head, shut)), f.at.mul(scaled(x, y, 0.0, sx, sy)), tint, r, INST_MODULE)
-            let wants = k.balcony_every > 0 && k.louvres && (s == 0 && (i % k.balcony_every == 0 || i + 1 == n) || !arcaded && s > 0 && s < 3 && chance(r >> 8, 38) || name == "F" && s == 1)
+            // Ceilings of 4.3 m at most, except where the window goes higher. Behind the windows of a church it is dark.
+            let ceiling = (st.h * sy - 0.3).min(((st.sill + st.win_h) * sy + 0.3).max(4.3))
+            p.put(l.mesh(storey_name(name, pick[s], head, shut)), f.at.mul(scaled(x, y, 0.0, sx, sy)), tint, if name == "S" { 0 } else { home_seed(f.seed, i.to_u32(), s.to_u32(), k.pitch * sx, ceiling) }, INST_MODULE)
+            // Balconies stand in columns; a house has them on two floors or three, or on the first alone.
+            let column = (i + f.house.to_u64()) % 3 == 0
+            let rank = dice(f.house, 31, 6) % 5
+            let wants = k.balcony_every > 0 && k.louvres && st.win_h > 1.5 && (s == 0 && (i % k.balcony_every == 0 && name != "F" || i + 1 == n || name == "F" && i % 2 == 0) || !arcaded && column && s > 0 && (s == 1 && rank > 0 || s == 2 && rank > 2))
             if wants {
-                let wide: str = if name == "G" || name == "H" { "balcony/16" } else { "balcony/24" }
-                let green = chance(r >> 16, if arcaded { 12 } else { 35 })
-                p.put(l.mesh(if green { "$wide/plants" } else { wide.clone() }), f.at.mul(move_to(x, y + (st.sill - 0.08) * sy, 0.0)), 0xffff_ffff, r, INST_MODULE)
+                let small = name == "G" || name == "H" || name == "T" || s > 0
+                let wide: str = if small { "balcony/16" } else { "balcony/24" }
+                let sit = f.at.mul(move_to(x, y + (st.sill - 0.08) * sy, 0.0))
+                p.put(l.mesh(if chance(r >> 16, if arcaded { 12 } else { 24 }) { "$wide/plants" } else { wide.clone() }), sit, 0xffff_ffff, r, INST_MODULE)
+                // Geraniums hang on the rail.
+                if chance(r >> 20, if arcaded { 12 } else { 30 }) { for e in [-0.42f32, 0.42] { p.put(l.mesh("prop/geranium"), sit.mul(turn_to(e, 0.68, if small { 0.80 } else { 1.0 }, std.f32.PI)).mul(math.Transform.from_scale(v3(0.95, 0.9, 0.7))), 0xffff_ffff, r, INST_MODULE) } }
+            } else if homely(name) && !arcaded && (st.win_h > 1.0) {
+                if chance(r >> 12, 5) { p.put(l.mesh("prop/geranium"), f.at.mul(turn_to(x, y + st.sill * sy, 0.05, std.f32.PI)).mul(math.Transform.from_scale(v3(1.0, 0.75, 0.5))), 0xffff_ffff, r, INST_MODULE) }
+                else if s > 0 && f.length > 9.0 && chance(r >> 12, 8) { p.put(l.mesh(if chance(r >> 21, 50) { "laundry/a" } else { "laundry/b" }), f.at.mul(move_to(x, y + st.sill * sy - 0.22, 0.03)), LINEN[(r >> 24).to_u64() % 5], r, INST_MODULE) }
+                else if chance(r >> 12, 11) { p.put(l.mesh("cooler"), f.at.mul(move_to(x + k.pitch * sx * 0.5 - 0.3, y + st.sill * sy - 0.1, 0.0)), 0xffff_ffff, r, INST_MODULE) }
+                else if s + 2 > count && chance(r >> 12, 15) { p.put(l.mesh("dish"), f.at.mul(turn_to(x - k.pitch * sx * 0.5 + 0.3, y + 1.5, 0.0, 0.5)), 0xffff_ffff, r, INST_MODULE) }
             }
             // Post-war blocks stack their balconies in columns.
             if name == "N" && chance(dice(f.seed, i.to_u32(), 5), 42) { p.put(l.mesh("balcony/modern"), f.at.mul(scaled(x, y + 0.12, 0.0, sx.min(1.05), 1.0)), 0xffff_ffff, r, INST_MODULE) }
@@ -220,7 +285,17 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
             if k.dormers && chance(h >> 5, 45) { p.put(l.mesh(if h & 1 == 0 { "chimney/a" } else { "chimney/c" }), f.at.mul(move_to(x + k.pitch * 0.5, y2 + 2.0, -3.2)), tint, h, INST_MODULE) }
             if chance(h >> 7, 14) { p.put(l.mesh("aerial"), f.at.mul(move_to(x + 1.0, y2 + 2.4, -4.5)), 0xffff_ffff, h, INST_MODULE) }
         }
-        if i > 0 && (i + f.house.to_u64()) % 3 == 0 && k.louvres { p.pipe(l, f, x - k.pitch * sx * 0.5, y, base, tint) }
+        let clear = joints.len() == 0
+        for q in joints { if (q - x + k.pitch * sx * 0.5).abs() < 0.2 { clear = true } }
+        if i > 0 && (i + f.house.to_u64()) % 3 == 0 { due = true }
+        if due && clear && k.louvres { due = false; p.pipe(l, f, x - k.pitch * sx * 0.5, y, base, tint) }
+    }
+    // Flags over the gate of a public building, and old cables under the first string course of the others.
+    if !arcaded && f.hang <= 0.0 && (name == "M" || name == "R") && n > 4 && chance(dice(f.house, 41, 2), 60) {
+        let gate = corner + k.pitch * sx * ((n / 2).to_f32() + 0.5)
+        for j in 0..3u64 { p.put(l.mesh("flag/${["europa", "italia", if chance(f.house, 50) { "piemonte" } else { "torino" }][j]}"), f.at.mul(move_to(gate + (j.to_f32() - 1.0) * 0.75, base + 0.05, 0.02)), 0xffff_ffff, 0, INST_MODULE) }
+    } else if !arcaded && f.hang <= 0.0 && homely(name) && f.length > 5.0 {
+        for j in 0..1 + dice(f.house, 41, 3) % 3 { p.put(l.mesh("wire"), f.at.mul(math.Transform { x_axis: v3(f.length - 0.1, 0.0, 0.0), y_axis: v3(0.0, 1.6, 0.0), z_axis: v3(0.0, 0.0, 1.6), translation: v3(0.05, base - 0.10 - 0.05 * j.to_f32(), 0.045) }), 0xffff_ffff, 0, INST_MODULE) }
     }
     p.put(l.mesh("cap"), f.at.mul(scaled(corner, base, 0.0, room, nominal * sy)), tint, 0, INST_MODULE)
     if corner > 0.0 {
@@ -229,6 +304,8 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
         for side in 0..2 {
             let x0 = if side == 0 { 0.0 } else { f.length - corner }
             for j in 0..rows.to_u64() { p.put(l.mesh("quoin"), f.at.mul(scaled(x0, y1 * j.to_f32() / rows, 0.0, corner, y1 / rows)), tint, 0, INST_MODULE) }
+            // Its stone foot also reaches below falling ground.
+            p.put(l.mesh("foot/corner"), f.at.mul(scaled(x0, 0.0, 0.0, corner, 1.0)), tint, 0, INST_MODULE)
             p.put(l.mesh("$name/crown"), f.at.mul(scaled(x0 + corner * 0.5, y1, 0.0, corner / k.pitch, 1.0)), tint, 0, INST_MODULE)
         }
     }

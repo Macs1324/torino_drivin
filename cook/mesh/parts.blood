@@ -19,6 +19,12 @@ pub enum Part {
     Tram { i: u64 }
     Landmark { i: u64 }
     Detail { i: u64 }
+    /// Mouth of a passage, in `passage.blood`.
+    Gate { i: u64 }
+    /// Kiosks and market halls, in `low.blood`.
+    Low { i: u64 }
+    /// Closes the crack where two fronts meet: a strip 1 m wide and high, to be scaled.
+    Seam
     /// Monuments, banks and hill, in `land.blood`.
     Land { i: u64 }
 }
@@ -56,6 +62,9 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
         .Tram(i) => tram_name(i)
         .Landmark(i) => landmark_name(i)
         .Detail(i) => detail_name(i)
+        .Gate(i) => gate_name(i)
+        .Low(i) => low_name(i)
+        .Seam => "seam"
         .Land(i) => land_name(i)
     }
 }
@@ -66,7 +75,7 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
         .Vault(kit) => vault(ks[kit], d)
         .Storey { kit, i, head, shut } => storey(ks[kit], i, head, shut, d)
         .Cornice(kit) => cornice(ks[kit], d)
-        .Shop { kit, kind, series } => shop(ks[kit].pitch, ks[kit].ground_height(), kind, series, ks[kit].ground_mat(), ks[kit].arcade != ARCADE_NONE, d)
+        .Shop { kit, kind, series } => shop(ks[kit].pitch, ks[kit].ground_height(), kind, series, ks[kit].ground_mat(), ks[kit].arcade != ARCADE_NONE, ks[kit].rustic, d)
         .Open { kit, bays } => shop_open(ks[kit], bays, d)
         .Blank { kit, i } => blank(ks[kit], i, d)
         .Crown(kit) => crown(ks[kit], d)
@@ -77,6 +86,9 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
         .Tram(i) => tram(i, d)
         .Landmark(i) => landmark(i, d)
         .Detail(i) => detail(i, d)
+        .Gate(i) => gate(i, d)
+        .Low(i) => low_part(i, d)
+        .Seam => { let b = Build {}; b.quad(M_PLASTER, v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0)); b }
         .Land(i) => land_part(i, d)
     }
 }
@@ -104,6 +116,9 @@ pub fn catalogue(ks: [Kit]) -> Vec<Part> {
     for i in 0..PROPS { out.push(.Prop(i)) }
     for i in 0..TRAM_PARTS { out.push(.Tram(i)) }
     for i in 0..DETAILS { out.push(.Detail(i)) }
+    for i in 0..GATES { out.push(.Gate(i)) }
+    for i in 0..LOWS { out.push(.Low(i)) }
+    out.push(.Seam)
     out
 }
 
@@ -117,7 +132,7 @@ pub fn Library.build_from(all: [Part], defs: [MatDef]) -> Library needs { Meshop
     let ready = std.tasks.par_map_dynamic(all, 4) { p =>
         let levels: Vec<Model> = []
         // Leaf cards do not survive simplification, so trees come with all four levels.
-        let (n, errors): (u64, [f32; 3]) = match p { .Tree { .. } => (4, [0.05, 0.16, 0.5]), .Landmark(_) => (3, [0.03, 0.12, 0.5]), .Land(i) if i >= 7 && i < 7 + HILL_PARTS => (4, [0.15, 0.5, 1.1]), .Land(i) if i >= 7 => (4, [0.02, 0.06, 0.2]), _ => (3, [0.012, 0.04, 0.12]) }
+        let (n, errors): (u64, [f32; 3]) = match p { .Tree { .. } => (4, [0.05, 0.16, 0.5]), .Landmark(_) => (3, [0.03, 0.12, 0.5]), .Land(i) if i >= OWN_PARTS && i < OWN_PARTS + HILL_PARTS => (4, [0.15, 0.5, 1.1]), .Land(i) if i >= LAND_PARTS - 2 => (4, [0.008, 0.024, 0.07]), .Land(i) if i >= 7 => (4, [0.02, 0.06, 0.2]), _ => (3, [0.012, 0.04, 0.12]) }
         for d in 0..n { levels.push(p.build(ks, d).done()) }
         pack_levels(levels, errors, PackOptions { ratio: [0.5, 0.3, 0.3] })
     }

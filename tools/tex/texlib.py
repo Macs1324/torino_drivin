@@ -12,6 +12,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RAW = os.path.join(ROOT, "data/raw/assets")
 OUT = os.path.join(ROOT, "data/cooked/tex")
 THREADS = os.environ.get("TEX_THREADS", "4")
+# Bakes side by side: each holds up to 3 GB, so a small machine runs three.
+WORKERS = max(3, min(10, (os.cpu_count() or 4) // 3))
 
 _x = np.arange(256, dtype=np.float32) / 255
 S2L = np.where(_x <= 0.04045, _x / 12.92, ((_x + 0.055) / 1.055) ** 2.4).astype(np.float32)

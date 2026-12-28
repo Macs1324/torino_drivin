@@ -53,6 +53,6 @@ if __name__ == "__main__":
     big = [n for n in names if SETS[n][1] > 2048]
     for n in big:
         print(one(n), flush=True)
-    with ProcessPoolExecutor(3) as p:
+    with ProcessPoolExecutor(WORKERS) as p:
         for line in p.map(one, [n for n in names if n not in big]):
             print(line, flush=True)

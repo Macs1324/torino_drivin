@@ -28,7 +28,7 @@ GRASS, WOOD, WATER, TOWN = range(4)
 # The order of `hill_name` in cook/mesh/hill.blood.
 GROVE, LONE, HOUSE, BLOCK, TREE = range(5)
 # From here on the order of `bank_name` in cook/mesh/bank.blood.
-ARCH, SHUT, BLIND, COPING, ROWING, BARGE, RAIL, LAMP = range(5, 13)
+ARCH, SHUT, BLIND, COPING, ROWING, BARGE, RAIL, LAMP, WEIR, TURF, PLANT, TURF_SMALL, SPAN, PIER = range(5, 19)
 WATER_Y = -24.72
 LAYERS = {"wood": "060101_BOSCO", "green": "060401_AREA_VERDE", "field": "060106_COLTURA_AGRICOLA", "house": "020101_UNITA_VOLUMETRICA",
           "road": "010107_ELEMENTO_STRADALE", "water": "040101_AREA_BAGNATA_DI_CORSO_ACQUA"}
@@ -189,6 +189,14 @@ def banks(r):
     for side in (-1, 1):
         e = top[(top[:, 2] < -7) if side < 0 else (top[:, 2] > 1.5)]
         edge = np.polyfit(e[:, 0], e[:, 2], 1)
+        # The survey's edge wavers; the stone stands before its outermost point.
+        mid = e[np.abs(e[:, 0] - 9) < 70]
+        front = edge + (0, side * (side * (mid[:, 2] - np.polyval(edge, mid[:, 0]))).max())
+        # Five arches of stone; the city's vaults run from -67.6 to 86 m.
+        deck = np.polyfit(e[:, 0], e[:, 1], 1)
+        for i in range(-1, 10):
+            x = -67.6 + 15.36 * (i + 1)
+            kept.append((*(p := c + u * x + w * np.polyval(front, x))[:1], float(np.polyval(deck, x)), p[1], float(np.arctan2(*(w * side))), 1, 1, 1, 0, 0, SPAN if i % 2 == 0 else PIER, 0, 0))
         for i in range(56):
             x = -65 + 2.5 * (i + .5)
             z = np.polyval(edge, x) - side * .16
@@ -197,6 +205,65 @@ def banks(r):
             kept.append((*(p := c + u * x + w * z)[:1], y, p[1], float(np.arctan2(*(w * side))), 1, 1, 1, 0, 0, RAIL, 0, 0))
     print(f"{arches} arches on {length:.0f} m of wall, {sum(t[9] == ROWING for t in kept)} boats, {sum(t[9] == BARGE for t in kept)} barges")
     return kept
+
+
+def lawns(r):
+    """Turf on the city's grass in squares of 4 and 2 m, trees on its wild slopes beyond the river, plants at the water's edge."""
+    m = shell((6, 7, 8, 9, 3))
+    x0, z0, s = CITY[0], CITY[2], 4
+    w, h = (CITY[1] - x0) * s, (CITY[3] - z0) * s
+    tris, ids = [], Image.new("I", (w, h), 0)
+    d = ImageDraw.Draw(ids)
+    for k in (8, 3, 7, 9, 6):
+        for t in m[k]:
+            n = np.cross(t[1] - t[0], t[2] - t[0])
+            if abs(n[1]) < .5 * np.linalg.norm(n) or not np.linalg.norm(n) > 1e-6: continue
+            tris.append((k, *t[0], -n[0] / n[1], -n[2] / n[1]))
+            d.polygon([((p[0] - x0) * s, (p[2] - z0) * s) for p in t], fill=len(tris))
+    ids = np.asarray(ids); T = np.array([(0, 0, 0, 0, 0, 0)] + tris)
+    kind = T[ids, 0].astype(np.uint8)
+    def height(x, z, i=None):
+        i = ids[int((z - z0) * s), int((x - x0) * s)] if i is None else i
+        _, a, b, c, gx, gz = T[i]
+        return float(b + (x - a) * gx + (z - c) * gz), gx, gz
+    out, free = [], kind == 6
+    for size, name in ((4, TURF), (2, TURF_SMALL)):
+        q = size * s
+        ok = free[:h // q * q, :w // q * q].reshape(h // q, q, w // q, q).all((1, 3))
+        for i, j in zip(*np.nonzero(ok)):
+            x, z = x0 + (j + .5) * size, z0 + (i + .5) * size
+            y, gx, gz = height(x, z)
+            # A square bends no more than its triangles do: leave out those that a slope's edge would lift.
+            e = [height(x + a * size * .45, z + b * size * .45)[0] - y - a * size * .45 * gx - b * size * .45 * gz for a in (-1, 1) for b in (-1, 1)]
+            if max(map(abs, e)) > .07 * size: continue
+            out.append((x, y, z, 0, 1, 1, 1, gx, gz, name, r.integers(1 << 20), 0))
+        free = free & ~np.kron(ok, np.ones((q, q), bool)) if free.shape == tuple(np.array(ok.shape) * q) else free & ~np.pad(np.kron(ok, np.ones((q, q), bool)), ((0, h - ok.shape[0] * q), (0, w - ok.shape[1] * q)))
+    turf = len(out)
+    # The slopes under the Cappuccini and behind the Gran Madre are wooded.
+    for x in np.arange(860, CITY[1] - 6, 6.6):
+        for z in np.arange(700, CITY[3] - 6, 6.6):
+            px, pz = x + r.uniform(-2.4, 2.4), z + r.uniform(-2.4, 2.4)
+            i = ids[int((pz - z0) * s), int((px - x0) * s)]
+            if T[i, 0] not in (3, 6, 7, 8): continue
+            y, gx, gz = height(px, pz, i)
+            tilt = np.hypot(gx, gz)
+            if y < -20 or tilt < (.16 if T[i, 0] in (6, 7) else .3) or r.random() > .9: continue
+            # The square before the church stays open.
+            if np.hypot(px - 966, pz - 1300) < 30: continue
+            out.append((px, y - .2, pz, 0, r.uniform(.6, 1.05), r.uniform(.5, .85), 1, 0, 0, TREE, r.integers(1 << 20), 0))
+    trees = len(out)
+    # Willows and reeds where grass or gravel meets the water.
+    wet = kind == 9
+    near = np.zeros_like(wet)
+    for a in range(-6, 7, 3):
+        for b in range(-6, 7, 3): near |= np.roll(np.roll(wet, a, 0), b, 1)
+    zz, xx = np.nonzero(near & ((kind == 6) | (kind == 7)))
+    for k in r.permutation(len(zz))[:len(zz) // 90]:
+        x, z = x0 + (xx[k] + .5) / s, z0 + (zz[k] + .5) / s
+        y = height(x, z)[0]
+        if y < -20: out.append((x, y - .1, z, 0, (k_ := r.uniform(.3, .95)), k_ * r.uniform(.45, .8), 1, 0, 0, PLANT, r.integers(1 << 20), 0))
+    print(f"{turf} squares of turf, {trees - turf} trees on slopes, {len(out) - trees} plants by the water")
+    return out
 
 
 def main(out):
@@ -222,6 +289,8 @@ def main(out):
     CX, CZ = np.meshgrid(cx, cz)
     far_side = np.asarray(Image.fromarray((wood | green | field | water | raster(L["house"])).astype(np.uint8) * 255).resize((NX // 30, NZ // 30), Image.BOX).resize((NX, NZ), Image.BILINEAR)) < 40
     outside = far_side & (CX > 2400)
+    # What stands between the trees: nothing grows in houses and on roads.
+    solid = np.asarray(Image.fromarray(raster(L["house"], 4).astype(np.uint8) * 255).resize((NX, NZ), Image.BOX)) > 40
     wood = wood | (outside & (sl > .1) & (blobs(24, 3) + .35 * blobs(7, 4) < .85))
     kind = np.where(water, WATER, np.where(wood, WOOD, GRASS))
     in_city = (CX > CITY[0]) & (CX < CITY[1] - 5) & (CZ > CITY[2] + 5) & (CZ < CITY[3] - 5)
@@ -275,14 +344,14 @@ def main(out):
             if share > .6:
                 k = r.uniform(.85, 1.25)
                 things.append((px, float(ground(px, pz)) - .4, pz, 0, k, k * r.uniform(.8, 1.15), k, sx, sz, GROVE, r.integers(1 << 20), 0))
-            elif not water[q] and (green[q] or share > 0) and (sl[q] > .04 or share > 0) and r.random() < (.62 if sl[q] > .1 else .3):
-                k = r.uniform(.7, 1.05)
+            elif not water[q] and not solid[q] and not (field[q] and sl[q] < .1) and r.random() < (.9 if sl[q] > .1 or share > 0 else .5):
+                k = r.uniform(.75, 1.3)
                 things.append((px, float(ground(px, pz)) - .3, pz, r.uniform(0, 6.28), k, k * r.uniform(.7, 1.1), k, 0, 0, LONE, r.integers(1 << 20), 0))
     trees = len(things)
     for x in np.arange(X0, X1, 40.0):
         for z in np.arange(Z0, Z1, 40.0):
             q = cell(x + 20, z + 20)
-            if q is None or in_city[q] or not seen[q] or away[q] <= CANOPY + 100 or wood[q] or water[q] or not (green[q] or outside[q]) or sl[q] < .05 or r.random() > .55: continue
+            if q is None or in_city[q] or not seen[q] or away[q] <= CANOPY + 100 or wood[q] or water[q] or solid[q] or sl[q] < .05 or r.random() > .85: continue
             px, pz = x + r.uniform(0, 40), z + r.uniform(0, 40)
             things.append((px, float(ground(px, pz)) - .3, pz, r.uniform(0, 6.28), 1.1, r.uniform(.8, 1.1), 1.1, 0, 0, LONE, r.integers(1 << 20), 0))
     # Woods inside the city's mesh, on the slopes behind the Gran Madre and under the Cappuccini: single trees.
@@ -337,7 +406,8 @@ def main(out):
         for k in np.unique(where):
             u, inv = np.unique(q[where == k], return_inverse=True)
             tiles.append((nv, len(u), ni, inv.size, 4, 0, 0, 0)); V.append(V2[u]); I.append(inv.reshape(-1).astype(np.uint32)); nv += len(u); ni += inv.size
-    things = np.array(things + banks(r), np.float32)
+    weir = (1076 - 4.2 * .711, WATER_Y + .06, 763.5 + 4.2 * .703, float(np.arctan2(.711, -.703)), 1, 1, 1, 0, 0, WEIR, 0, 0)
+    things = np.array(things + banks(r) + [weir] + lawns(r), np.float32)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     data = container(b"THIL", 1, [(1, 32, np.array(tiles, "<u4").tobytes()), (2, 24, np.concatenate(V).astype("<f4").tobytes()), (3, 4, np.concatenate(I).astype("<u4").tobytes()), (4, 48, things.astype("<f4").tobytes())])
     open(out + ".part", "wb").write(data); os.replace(out + ".part", out)

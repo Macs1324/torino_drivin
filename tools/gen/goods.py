@@ -64,6 +64,76 @@ def box(m, lo, hi, uv=(0.5, 0.5)):
         m.quad(c, [uv] * 4)
 
 
+def face(m, r, corners, size=(4096, 2048), rim=1):
+    """A quad that shows the whole picture `r`: corners from its lower left, counter-clockwise."""
+    x, y, w, h = r[:4]
+    u0, u1, v0, v1 = (x + rim) / size[0], (x + w - rim) / size[0], (y + rim) / size[1], (y + h - rim) / size[1]
+    m.quad(corners, [(u0, v1), (u1, v1), (u1, v0), (u0, v0)])
+
+
+def easel(r):
+    """A folding chalkboard on the pavement: two boards that lean against each other. Front to -z."""
+    m, w, h, y, z = Mesh(), r[4] / 2, r[5], 0.08, 0.24
+    top = y + h * 0.97
+    face(m, r, [(w, y, -z), (-w, y, -z), (-w, top, -0.02), (w, top, -0.02)])
+    face(m, r, [(-w, y, z), (w, y, z), (w, top, 0.02), (-w, top, 0.02)])
+    f = Mesh()
+    for s in (-1, 1):
+        for x in (-w - 0.015, w + 0.015):
+            a, b = 0.018, 0.02
+            c = [(x - a, 0, s * z - b), (x + a, 0, s * z - b), (x + a, top + 0.02, s * 0.022 - b), (x - a, top + 0.02, s * 0.022 - b)]
+            e = [(v[0], v[1], v[2] + 2 * b) for v in c]
+            f.quad([c[1], c[0], c[3], c[2]], [(0.5, 0.5)] * 4)
+            f.quad(e, [(0.5, 0.5)] * 4)
+            f.quad([c[0], e[0], e[3], c[3]], [(0.5, 0.5)] * 4)
+            f.quad([e[1], c[1], c[2], e[2]], [(0.5, 0.5)] * 4)
+    box(f, (-w, top - 0.01, -0.03), (w, top + 0.02, 0.03))
+    return m, f
+
+
+def blade(r):
+    """A sign that stands out from the wall on two arms, with a picture on both sides; its middle is at y = 0."""
+    m, f, h, z0, z1, x = Mesh(), Mesh(), r[5] / 2, 0.16, 0.16 + r[4], 0.055
+    face(m, r, [(-x, -h, z0), (-x, -h, z1), (-x, h, z1), (-x, h, z0)])
+    face(m, r, [(x, -h, z1), (x, -h, z0), (x, h, z0), (x, h, z1)])
+    e = 0.022
+    for a, b in (((-x - 0.008, -h - e, z0 - e), (x + 0.008, -h, z1 + e)), ((-x - 0.008, h, z0 - e), (x + 0.008, h + e, z1 + e)), ((-x - 0.008, -h, z0 - e), (x + 0.008, h, z0)), ((-x - 0.008, -h, z1), (x + 0.008, h, z1 + e))):
+        box(f, a, b)
+    for y in (-h * 0.6, h * 0.6):
+        box(f, (-0.02, y - 0.02, 0), (0.02, y + 0.02, z0 - e))
+    box(f, (-0.05, -h * 0.8, 0), (0.05, h * 0.8, 0.02))
+    return m, f
+
+
+def flag(r):
+    """A cloth that hangs in folds from a pole slanting out of the wall. The pole's foot is the origin."""
+    m, f, n = Mesh(), Mesh(), 14
+    a = np.array((0, np.sin(0.85), np.cos(0.85)))          # along the pole
+    x, y, w, h = r[:4]
+    at = lambda i, j: (np.array((0.05 * np.sin(i * 1.7 + j * 0.5) * (0.3 + j / 8), 0, 0)) + a * (0.75 + 1.0 * (1 - j / 8) + 0.04 * i / n)
+                       + np.array((0, -1, 0)) * 1.35 * (i / n) + np.array((0, 0, -0.55)) * (i / n) * (1 - j / 8) * 0.9)
+    uv = lambda i, j: ((x + 2 + (w - 4) * i / n) / 4096, (y + 2 + (h - 4) * j / 8) / 2048)
+    grid = np.array([[at(i, j) for j in range(9)] for i in range(n + 1)])
+    out = np.cross(np.gradient(grid, axis=1), np.gradient(grid, axis=0))
+    out /= np.linalg.norm(out, axis=2, keepdims=True)
+    for back in (0, 1):
+        first = len(m.p)
+        for i in range(n + 1):
+            for j in range(9):
+                m.p.append(grid[i, j]); m.n.append(out[i, j] * (1 - 2 * back)); m.uv.append(uv(i, j))
+        for i in range(n):
+            for j in range(8):
+                q = [first + i * 9 + j, first + i * 9 + j + 1, first + i * 9 + j + 10, first + i * 9 + j + 9][::1 - 2 * back]
+                m.t += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+    for k in range(6):
+        g = [(0.02 * np.cos(b * np.pi / 3), 0.02 * np.sin(b * np.pi / 3)) for b in (k, k + 1)]
+        up = np.array((0, np.cos(0.85), -np.sin(0.85)))
+        p = [np.array((c, 0, 0)) + up * s for c, s in g]
+        f.quad([p[0], p[1], p[1] + a * 1.85, p[0] + a * 1.85], [(0.5, 0.5)] * 4)
+    box(f, (-0.05, -0.12, 0), (0.05, 0.12, 0.05))
+    return m, f
+
+
 # Measured in the picture, 966 units a side. body: x left, right. top, cornice foot, ground. board: y of the name board.
 # door: xa xb xc xd (mouth, then the door behind it), y of ceiling front and back, y of floor back and front.
 FRONTS = {
@@ -176,6 +246,11 @@ def main():
             put(f"poster/{n}", board(r, 0.7, 1.05, 0.006, 6, (4096, 4096)), "prints")
     for n, r in rects("fascias").items():
         put(f"sign/{n}", board(r, 3.6, 0.6, 0.07, 8, (4096, 2048)), "fascias")
+    for n, r in rects("boards").items():
+        kind, what = n.split("_")
+        a, b = {"chalk": easel, "blade": blade, "flag": flag}[kind](r)
+        put(f"{kind}/{what}", a, "blades" if kind == "blade" else "boards")
+        put(f"{kind}/{what}", b, "poster_frame" if kind != "chalk" else "easel")
     for n, f in FRONTS.items():
         a, b = shopfront(n, f)
         print(n, put(f"front/{n}", a, "fronts", 0.22), "triangles,", put(f"front/{n}", b, "front_glass"), "of glass")

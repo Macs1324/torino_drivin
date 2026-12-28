@@ -1,0 +1,76 @@
+/// Where a street runs under a house: one wide arch at each end, and walls behind it as in an arcade.
+namespace cook.mesh
+
+/// Widths the arches are made for, and heights of their ceilings. Others are stretched from the nearest.
+const GATE_W: [f32; 6] = [2.8, 4.0, 5.6, 7.6, 10.5, 14.5]
+const GATE_H: [f32; 3] = [4.0, 5.2, 7.0]
+/// The last three in the stone of Via Roma, with a level beam.
+pub const GATES: u64 = 24
+const GATE_DEEP: f32 = 0.62
+const GATE_JAMB: f32 = 0.34
+
+pub fn gate_name(i: u64) -> str { "gate/$i" }
+
+/// The mesh for an opening `w` wide under a ceiling `h` high, with its own width and height.
+pub fn gate_of(w: f32, h: f32, beam: bool) -> (u64, f32, f32) {
+    let i: u64 = 0
+    for k in 1..6u64 { if (w / GATE_W[k]).ln().abs() < (w / GATE_W[i]).ln().abs() { i = k } }
+    let j: u64 = 0
+    for k in 1..3u64 { if (h - GATE_H[k]).abs() < (h - GATE_H[j]).abs() { j = k } }
+    if beam { (18 + i, GATE_W[i], GATE_H[2]) } else { (j * 6 + i, GATE_W[i], GATE_H[j]) }
+}
+
+/// A basket arch from jamb to jamb, seen from both sides. A van must pass, so it springs 2.7 m up at least and is flat where the ceiling is low.
+pub fn gate(i: u64, d: u64) -> Build {
+    let b = Build {}
+    let beam = i >= 18
+    let (w, h) = (GATE_W[i % 6], if beam { GATE_H[2] } else { GATE_H[i / 6] })
+    let (half, o) = (w * 0.5, w * 0.5 - GATE_JAMB)
+    let seg = segments(28, d)
+    let (wall, trim) = if beam { (M_ROMA, M_ROMA) } else { (M_PLASTER, M_TRIM) }
+    let crown = h - (if beam { 0.5 } else { 0.42 })
+    let rise: f32 = if beam { 0.0 } else { (crown - 2.75).min(o * 0.72).max(0.3) }
+    let spring = crown - rise
+    // From right to left; an ellipse, so that the arch keeps its height at the sides.
+    let arc: Vec<math.Vec2> = []
+    if beam { arc = [v2(o, spring), v2(-o, spring)] } else { for k in 0..=seg { let (s, c) = (std.f32.PI * k.to_f32() / seg.to_f32()).sin_cos(); arc.push(v2(o * c, spring + rise * s)) } }
+    let path: Vec<math.Vec3> = [v3(o, -1.5, 0.0)]
+    for p in arc { path.push(p.extend(0.0)) }
+    path.push(v3(-o, -1.5, 0.0))
+    b.sweep(wall, path, false, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, -GATE_DEEP)])
+    let keep = b.xf
+    for face in 0..2 {
+        let mat = if face == 0 { wall } else if beam { M_ROMA } else { M_VAULT }
+        if face == 1 { b.xf = keep.mul(turn_to(0.0, 0.0, -GATE_DEEP, std.f32.PI)) }
+        for s in [-1.0f32, 1.0] { let (x0, x1) = if s < 0.0 { (-half, -o) } else { (o, half) }; b.quad(mat, v3(x0, -1.5, 0.0), v3(x1, -1.5, 0.0), v3(x1, h, 0.0), v3(x0, h, 0.0)) }
+        for k in 0..arc.len() - 1 { b.quad(mat, v3(arc[k + 1].x, arc[k + 1].y, 0.0), v3(arc[k].x, arc[k].y, 0.0), v3(arc[k].x, h, 0.0), v3(arc[k + 1].x, h, 0.0)) }
+        // The other side only shows inside.
+        if face == 1 { continue }
+        if d < 3 && !beam {
+            let ring: Vec<math.Vec3> = [p.extend(0.0) for p in arc]
+            let q: Vec<math.Vec2> = if d < 2 { [v2(0.3, 0.0), v2(0.3, 0.05), v2(0.25, 0.08), v2(0.2, 0.055), v2(0.1, 0.045), v2(0.09, 0.03), v2(0.0, 0.03), v2(0.0, 0.0)] } else { [v2(0.3, 0.0), v2(0.3, 0.06), v2(0.0, 0.03), v2(0.0, 0.0)] }
+            b.sweep(trim, ring, false, math.Vec3.Z, q)
+            b.extrude(trim, [v2(-0.13, crown - 0.03), v2(0.13, crown - 0.03), v2(0.19, crown + 0.36), v2(-0.19, crown + 0.36)], 0.0, 0.12)
+        }
+    }
+    b.xf = keep
+    for s in [-1.0f32, 1.0] {
+        // From the wall round the jamb, counter-clockwise from above.
+        let round = [v3(s * half, 0.0, 0.0), v3(s * o, 0.0, 0.0), v3(s * o, 0.0, -GATE_DEEP), v3(s * half, 0.0, -GATE_DEEP)]
+        let p: Vec<math.Vec3> = if s < 0.0 { round.to_vec() } else { [round[3], round[2], round[1], round[0]] }
+        let foot: Vec<math.Vec2> = if d < 2 { [v2(0.045, -1.5), v2(0.045, 0.82), v2(0.03, 0.87), v2(0.0, 0.89)] } else { [v2(0.045, -1.5), v2(0.045, 0.82), v2(0.0, 0.89)] }
+        b.sweep(M_STONE, p, false, math.Vec3.Y, foot)
+        if d < 3 && !beam {
+            let up: Vec<math.Vec3> = [v3(q.x, spring - 0.24, q.z) for q in p]
+            b.sweep(trim, up, false, math.Vec3.Y, [v2(0.0, 0.0), v2(0.03, 0.02), v2(0.03, 0.10), v2(0.08, 0.17), v2(0.08, 0.23), v2(0.0, 0.25)])
+        }
+    }
+    b
+}
+
+/// Lines the mouth of a passage: `f` as for a facade, `room` the height of the ceiling.
+pub fn Placer.mouth(mut p: Placer, l: Library, at: math.Transform, length: f32, room: f32, beam: bool, tint: u32) {
+    if length < 1.6 || room < 3.3 { return }
+    let (i, w, h) = gate_of(length, room, beam)
+    p.put(l.mesh(gate_name(i)), at.mul(scaled(length * 0.5, 0.0, 0.0, length / w, room / h)), tint, 0, INST_MODULE)
+}

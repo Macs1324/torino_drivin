@@ -10,6 +10,8 @@ Levels 1 to 3 go to NAME.1.glb and so on. A coarse triangle often covers several
 such triangle takes the picture of the place at its middle instead. build/extras/levels.tsv holds the error of each level in metres.
 """
 import json, os, struct, subprocess, sys
+from concurrent.futures import ProcessPoolExecutor
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 import numpy as np
 from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -82,10 +84,20 @@ def nearest(q, cloud):
     return out
 
 
+def reduce(path, out, share, *more):
+    """gltfpack down to `share` of the triangles. What its careful way leaves too heavy, such as loose petals, it does roughly."""
+    want = share * sum(len(x["t"]) for x in glb(path))
+    for rough in ([], ["-sa"]):
+        subprocess.run(["gltfpack", "-i", path, "-o", out, "-noq", "-kn", "-km", "-kv", "-si", str(share), *more, *rough], check=True, stdout=subprocess.DEVNULL)
+        if sum(len(x["t"]) for x in glb(out)) < want * 1.6:
+            break
+    return bool(rough)
+
+
 def level(path, out, share, full, lab, chart):
     """Writes one coarser level and returns its error."""
     p, uv, t = full
-    subprocess.run(["gltfpack", "-i", path, "-o", out, "-noq", "-kn", "-km", "-kv", "-sp", "-si", str(share), "-se", "0.4"], check=True, stdout=subprocess.DEVNULL)
+    reduce(path, out, share, "-sp", "-se", "0.05")
     g = glb(out)[0]
     P, N, U, T = g["p"].astype(np.float64), g["n"], g["uv"].astype(np.float64), g["t"]
     order = np.argsort(uv[:, 0] + uv[:, 1] * 3.7)
@@ -135,65 +147,70 @@ def level(path, out, share, full, lab, chart):
     return len(T2), (~good).mean(), max(0.002, far(mine[:4000], cloud), far(cloud[:4000], mine))
 
 
+def model(row):
+    """Makes one model and returns its name and errors."""
+    name, src, faces, front, metres, axis, base, cut, keep, tris, _ = row
+    q = glb(os.path.join(ROOT, f"data/raw/gen/glb/{src}.glb"))[0]
+    p, n, uv, t = q["p"].astype(np.float64), q["n"], q["uv"], q["t"]
+    k = (TURN[front] - TURN[faces]) % 4 * np.pi / 2
+    r = np.round(np.array([[np.cos(k), 0, np.sin(k)], [0, 1, 0], [-np.sin(k), 0, np.cos(k)]]))
+    p, n = p @ r.T, n @ r.T
+    gone = 0
+    if float(keep) > 0:
+        lab, all_ = pieces(p, t), np.linalg.norm(np.ptp(p, 0))
+        ok = np.zeros(len(t), bool)
+        for l in np.unique(lab):
+            s = lab == l
+            if np.linalg.norm(np.ptp(p[t[s]].reshape(-1, 3), 0)) > float(keep) * all_:
+                ok |= s
+        gone = int((~ok).sum())
+        t = t[ok]
+    used = p[np.unique(t)]
+    p *= float(metres) / np.ptp(used[:, "xyz".index(axis)])
+    used = p[np.unique(t)]
+    lo, hi = used.min(0), used.max(0)
+    move = [-(lo[0] + hi[0]) / 2, -lo[1], -(lo[2] + hi[2]) / 2]
+    if base in ("back", "face"):
+        move[2] = -lo[2]
+    if base == "face":
+        tri = p[t]
+        f = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        a = np.linalg.norm(f, axis=1)
+        flat = f[:, 2] > 0.97 * a
+        h, e = np.histogram(tri[flat].mean(1)[:, 2], 60, weights=a[flat])
+        move[2] = -(e[h.argmax()] + e[h.argmax() + 1]) / 2
+    p += move
+    if cut != "-":
+        t = t[p[t][:, :, 2].max(1) > -float(cut)]
+    ids, inv = np.unique(t, return_inverse=True)
+    p, n, uv, t = p[ids], n[ids], uv[ids], inv.reshape(-1, 3)
+    path = os.path.join(OUT, name.replace("/", "_") + ".glb")
+    write_glb(path + ".full.glb", p, n, uv, t)
+    share = min(1, int(tris) / len(t))
+    rough = reduce(path + ".full.glb", path, share)
+    lab, chart = islands(uv, t, len(p))
+    if rough:
+        level(path + ".full.glb", path, share, (p, uv, t), lab, chart)      # with every triangle painted anew
+    os.remove(path + ".full.glb")
+    errors, note = [], ""
+    for i, share in enumerate((0.45, 0.18, 0.06)):
+        count, moved, e = level(path, path.replace(".glb", f".{i + 1}.glb"), share, (p, uv, t), lab, chart)
+        errors.append(max(e, *errors, 0.002) if errors else e)
+        if i == 2:
+            errors[1] = max(errors[1], errors[2] / 4)     # the file bounds level 3 by four times level 2
+        note += f"  {count} ({moved:.0%} repainted, {errors[-1] * 1000:.0f} mm)"
+    z = glb(path)
+    m = np.concatenate([x["p"] for x in z])
+    print(f"{name}\t{sum(len(x['t']) for x in z)} of {len(t)} triangles, {gone} of debris gone\tlow {np.round(m.min(0), 3)} high {np.round(m.max(0), 3)}\n   {note}", flush=True)
+    return name, *errors
+
+
 def main():
-    levels = []
     want = set(sys.argv[1:])
     os.makedirs(OUT, exist_ok=True)
     rows = [l.rstrip("\n").split("\t") for l in open(os.path.join(ROOT, "tools/gen/models.tsv"))][1:]
-    for name, src, faces, front, metres, axis, base, cut, keep, tris, _ in rows:
-        if want and name not in want:
-            continue
-        q = glb(os.path.join(ROOT, f"data/raw/gen/glb/{src}.glb"))[0]
-        p, n, uv, t = q["p"].astype(np.float64), q["n"], q["uv"], q["t"]
-        k = (TURN[front] - TURN[faces]) % 4 * np.pi / 2
-        r = np.round(np.array([[np.cos(k), 0, np.sin(k)], [0, 1, 0], [-np.sin(k), 0, np.cos(k)]]))
-        p, n = p @ r.T, n @ r.T
-        gone = 0
-        if float(keep) > 0:
-            lab, all_ = pieces(p, t), np.linalg.norm(np.ptp(p, 0))
-            ok = np.zeros(len(t), bool)
-            for l in np.unique(lab):
-                s = lab == l
-                if np.linalg.norm(np.ptp(p[t[s]].reshape(-1, 3), 0)) > float(keep) * all_:
-                    ok |= s
-            gone = int((~ok).sum())
-            t = t[ok]
-        used = p[np.unique(t)]
-        p *= float(metres) / np.ptp(used[:, "xyz".index(axis)])
-        used = p[np.unique(t)]
-        lo, hi = used.min(0), used.max(0)
-        move = [-(lo[0] + hi[0]) / 2, -lo[1], -(lo[2] + hi[2]) / 2]
-        if base in ("back", "face"):
-            move[2] = -lo[2]
-        if base == "face":
-            tri = p[t]
-            f = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-            a = np.linalg.norm(f, axis=1)
-            flat = f[:, 2] > 0.97 * a
-            h, e = np.histogram(tri[flat].mean(1)[:, 2], 60, weights=a[flat])
-            move[2] = -(e[h.argmax()] + e[h.argmax() + 1]) / 2
-        p += move
-        if cut != "-":
-            t = t[p[t][:, :, 2].max(1) > -float(cut)]
-        ids, inv = np.unique(t, return_inverse=True)
-        p, n, uv, t = p[ids], n[ids], uv[ids], inv.reshape(-1, 3)
-        path = os.path.join(OUT, name.replace("/", "_") + ".glb")
-        write_glb(path + ".full.glb", p, n, uv, t)
-        subprocess.run(["gltfpack", "-i", path + ".full.glb", "-o", path, "-noq", "-kn", "-km", "-kv", "-si", str(min(1, int(tris) / len(t)))], check=True, stdout=subprocess.DEVNULL)
-        os.remove(path + ".full.glb")
-        lab, chart = islands(uv, t, len(p))
-        errors, note = [], ""
-        for i, share in enumerate((0.45, 0.18, 0.06)):
-            count, moved, e = level(path, path.replace(".glb", f".{i + 1}.glb"), share, (p, uv, t), lab, chart)
-            errors.append(max(e, *errors, 0.002) if errors else e)
-            if i == 2:
-                errors[1] = max(errors[1], errors[2] / 4)     # the file bounds level 3 by four times level 2
-            note += f"  {count} ({moved:.0%} repainted, {errors[-1] * 1000:.0f} mm)"
-        levels.append((name, *errors))
-        z = glb(path)
-        m = np.concatenate([x["p"] for x in z])
-        print(f"{name}\t{sum(len(x['t']) for x in z)} of {len(t)} triangles, {gone} of debris gone\tlow {np.round(m.min(0), 3)} high {np.round(m.max(0), 3)}\n   {note}", flush=True)
-
+    with ProcessPoolExecutor(4) as pool:
+        levels = list(pool.map(model, [r for r in rows if not want or r[0] in want]))
     if not want:
         with open(os.path.join(ROOT, "build/extras/levels.tsv"), "w") as f:
             f.write("mesh\tlod1\tlod2\tlod3\n" + "".join("\t".join([r[0], *(f"{v:.4f}" for v in r[1:])]) + "\n" for r in levels))

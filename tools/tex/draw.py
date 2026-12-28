@@ -4,7 +4,7 @@ name, x, y, w, h in pixels of level 0, and the real width and height in metres."
 import math, os, random, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from texlib import *
-from PIL import ImageDraw, ImageFont, ImageFilter, ImageChops
+from PIL import ImageDraw, ImageFont, ImageFilter, ImageChops, ImageOps
 
 FONT = f"{RAW}/font"
 SS = 4
@@ -184,14 +184,11 @@ def markings():
         nonlocal k
         k += 1
         w, h = mask.size
-        m = np.asarray(mask).astype(np.float32) / 255
-        n = noise(h, w, k, 60)
-        fine = noise(h, w, k + 100, 4)
-        cover = np.clip((n * 0.6 + fine * 0.4 - (0.24 + 0.22 * wear)) * 9, 0, 1)
+        # Only the shape, with a soft rim: how the paint wears is up to shaders/material/ground.slang.
+        m = np.asarray(ImageOps.expand(mask, 3, 0).filter(ImageFilter.GaussianBlur(1.2)).crop((3, 3, w + 3, h + 3))).astype(np.float32) / 255
         dirt = 0.80 + 0.2 * noise(h, w, k + 200, 90)
-        a = m * (0.10 + 0.90 * cover)
         rgb = np.array(colour, np.float32) * dirt[..., None]
-        A.put(name, Image.fromarray(np.dstack([rgb, a * 255]).astype(np.uint8), "RGBA"), mw, mh)
+        A.put(name, Image.fromarray(np.dstack([rgb, m * 255]).astype(np.uint8), "RGBA"), mw, mh)
 
     full = lambda w, h: Image.new("L", (w, h), 255)
     txt = lambda s, w, h: text_mask(s, CONDENSED_B, w, h)

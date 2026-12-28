@@ -89,11 +89,11 @@ test "a wall faces the left of its line, and equal corners are stored once" {
     assert out.1 == 4
 }
 
-test "one square of street and one house become ground, walls and a facade" {
-    // Polygon 0 is a house, 1 the street east of it.
+/// Polygon 0 is a house of 8 m, 1 the street east of it.
+priv fn hamlet() -> Raw {
     let ring: Vec<(i32, i32)> = [(0, 0), (1024, 0), (1024, 1024), (0, 1024), (1024, 0), (2048, 0), (2048, 1024), (1024, 1024)]
     let base = Poly { solid: 0, cover: world.NONE, mat: 0, level: LV_ROAD, kind: K_VEHICLE, zone: Z_CITY, slope: world.NONE, bridge: world.NONE, deck_mat: 255, deck_level: 0, ring: 0, rings: 1 }
-    let raw = Raw {
+    Raw {
         polys: [base, Poly { solid: world.NONE, ring: 1, ..base }]
         rings: [world.Ring { first: 0, count: 4 }, world.Ring { first: 4, count: 4 }]
         ring_xz: ring, verts: [p2(8.0, 0.0), p2(16.0, 0.0), p2(16.0, 8.0), p2(8.0, 8.0)], tris: [[0, 3, 1, 1], [1, 3, 2, 1]]
@@ -101,8 +101,16 @@ test "one square of street and one house become ground, walls and a facade" {
         roof_corners: [], roof_volume: [], dtm_x: -20.0, dtm_z: -20.0, dtm_cols: 12, dtm_rows: 12, dtm: Vec.filled(144, 0.0), roads: [], road_points: [], names: [""]
         bridges: [], slopes: [], junctions: [], junction_rings: [], junction_points: [], monuments: [], canopy: [], canopy_id: [], trees: [], ways: [], way_points: [], nodes: []
     }
+}
+
+priv fn level_land() -> Terrain {
     let flat = Field { x: -20.0, z: -20.0, cols: 12, rows: 12, h: Vec.filled(144, 0.0) }
-    let t = Terrain { city: flat.clone(), low: flat.clone(), wet: flat.clone(), slopes: [] }
+    Terrain { city: flat.clone(), low: flat.clone(), wet: flat.clone(), slopes: [] }
+}
+
+test "one square of street and one house become ground, walls and a facade" {
+    let raw = hamlet()
+    let t = level_land()
     let m = world.Map { names: [""] }
     let shell = Shell {}
     let streets = streets_of(raw)
@@ -117,6 +125,25 @@ test "one square of street and one house become ground, walls and a facade" {
         assert f.ax == 8.0 && f.bx == 8.0 && f.bz > f.az
     } }
     assert street == 1
+}
+
+priv fn corner_of(x: f32, size: f32) -> [math.Vec2; 3] { [math.Vec2 { x, y: 0.0 }, math.Vec2 { x: x + size, y: 0.0 }, math.Vec2 { x, y: size }] }
+
+test "only small roofs become sheets on posts, one over a place" {
+    assert canopy_stands([corner_of(0.0, 10.0)], [])
+    assert !canopy_stands([corner_of(0.0, 40.0)], []) && !canopy_stands([corner_of(0.0, 13.0), corner_of(50.0, 13.0)], [])
+    assert !canopy_stands([corner_of(1.0, 5.0)], [corner_of(0.0, 10.0)]) && canopy_stands([corner_of(30.0, 5.0)], [corner_of(0.0, 10.0)])
+}
+
+test "nothing with a foot stands on the rails" {
+    let m = world.Map { tracks: [world.Track { first: 0, count: 2 }], track_points: [math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }, math.Vec4 { x: 3.0, y: 0.0, z: 0.0, w: 3.0 }] }
+    let at = rails_of(m)
+    assert !at.free(math.Vec2 { x: 1.5, y: 1.2 }, 0.0) && at.free(math.Vec2 { x: 1.5, y: 2.5 }, 0.0)
+    assert std.f32.abs(track_gap(m, math.Vec2 { x: 1.5, y: 1.2 }) - 1.2) < 0.001
+    m.props.push(world.Prop { x: 1.0, z: 1.0, kind: world.PROP_LAMP_AVENUE })
+    m.props.push(world.Prop { x: 1.0, z: 0.0, kind: world.PROP_LAMP_ARCADE })
+    m.street_props.push(world.Prop { x: 1.0, z: 2.4, kind: world.PROP_BUS_STOP })
+    assert on_the_rails(m).len() == 1
 }
 
 test "street names find their marble plate" {
@@ -144,4 +171,59 @@ test "lanes without a way in or out are closed, one after the other" {
     close_loose(mut m)
     let open: Vec<bool> = [l.flags & world.LANE_CLOSED == 0 for l in m.lanes]
     assert open[0] && !open[1] && !open[2] && open[3]
+}
+
+test "a landing in the water lies as low as the quay, the street beside it does not" {
+    let base = Poly { solid: world.NONE, cover: world.NONE, mat: 0, level: LV_RAISED, kind: K_FOOT, zone: Z_CITY, slope: world.NONE, bridge: world.NONE, deck_mat: 255, deck_level: 0, ring: 0, rings: 1 }
+    // 0 water, 1 a landing that touches only water, 2 and 3 the street, of which 2 meets the water.
+    let raw = Raw {
+        polys: [Poly { level: LV_WATER, zone: Z_WET, ..base }, base, base, base], rings: [], ring_xz: []
+        verts: [p2(0.0, 0.0), p2(1.0, 0.0), p2(0.0, 1.0), p2(1.0, 1.0), p2(2.0, 1.0), p2(2.0, 2.0), p2(-1.0, 0.0)]
+        tris: [[0, 1, 2, 0], [0, 2, 6, 1], [1, 3, 4, 2], [3, 4, 5, 3]], volumes: [], roof_corners: [], roof_volume: []
+        dtm_x: 0.0, dtm_z: 0.0, dtm_cols: 1, dtm_rows: 1, dtm: [0.0], roads: [], road_points: [], names: [""], bridges: [], slopes: [], junctions: [], junction_rings: []
+        junction_points: [], monuments: [], canopy: [], canopy_id: [], trees: [], ways: [], way_points: [], nodes: []
+    }
+    let low = islets(raw)
+    assert low.len() == 1 && low[0] == 1
+}
+
+test "a passage has no hole under its ceiling" {
+    let raw = hamlet()
+    raw.polys[1].cover = 1
+    let m = world.Map { names: [""], volumes: [world.Volume { soffit: 6.0, eaves: 8.0, flags: world.VOL_PASSAGE }, world.Volume { soffit: 4.0, eaves: 9.0, flags: world.VOL_PASSAGE }] }
+    let shell = Shell {}
+    // The higher passage 0 lies west of x = 8 and meets the lower one there: its ceiling must come down to the other's.
+    make_facade(raw, level_land(), streets_of(raw), 0, Side { a: p2(8.0, 0.0), b: p2(8.0, 8.0), kind: world.FACE_PARTY, other: 1, q: 1, open: true }, mut m, mut shell)
+    let (lo, hi) = (100.0f32, -100.0f32)
+    for f in shell.faces { if f.tag >> 24 == world.MAT_CEILING.to_u32() { for i in [f.a, f.b, f.c] {
+        let c = shell.corners[i.to_u64()]
+        lo = std.f32.min(lo, c.p.y)
+        hi = std.f32.max(hi, c.p.y)
+        assert c.n.x < -0.99
+    } } }
+    assert lo == 4.0 && hi == 6.0
+    // A house almost as high as the ceiling is closed up to it, a low shed is not.
+    assert back_top(5.4, 6.0) == 6.0 && back_top(3.0, 6.0) == 3.0 && back_top(20.0, 6.0) == 6.0
+}
+
+test "a slope of stairs gets level treads and upright risers" {
+    let shell = Shell {}
+    shell.steps([at3(p2(0.0, 0.0), 0.0), at3(p2(0.0, 4.0), 0.0), at3(p2(4.0, 0.0), 1.5)], 0, 0)
+    let (treads, risers) = (0.0f32, 0u32)
+    for f in shell.faces {
+        let (a, b, c) = (shell.corners[f.a.to_u64()], shell.corners[f.b.to_u64()], shell.corners[f.c.to_u64()])
+        if a.n.y > 0.5 { assert a.p.y == b.p.y && b.p.y == c.p.y; treads += b.p.sub(a.p).cross(c.p.sub(a.p)).length() * 0.5 }
+        // Risers look down the slope, to the west.
+        else { assert a.n.x < -0.9; risers += 1 }
+    }
+    assert std.f32.abs(treads - 8.0) < 0.01 && risers == 18
+    let level = Shell {}
+    level.steps([at3(p2(0.0, 0.0), 1.0), at3(p2(0.0, 4.0), 1.0), at3(p2(4.0, 0.0), 1.0)], 0, 0)
+    assert level.faces.is_empty()
+}
+
+test "no cover lies under a rail" {
+    let m = world.Map { cols: 1, rows: 1, names: [""], tracks: [world.Track { first: 0, count: 2 }], track_points: [math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }, math.Vec4 { x: 100.0, y: 0.0, z: 0.0, w: 100.0 }] }
+    let cells = rail_cells(m)
+    for q in [(50.0f32, 0.72f32, true), (50.0, -0.72, true), (50.0, 1.1, true), (50.0, 0.0, false), (50.0, 2.0, false), (130.0, 0.7, false)] { assert near_rail(m, p2(q.0, q.1), cells) == q.2 }
 }

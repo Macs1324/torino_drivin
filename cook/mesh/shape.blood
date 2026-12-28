@@ -89,6 +89,13 @@ pub fn Build.triangle(mut b: Build, mat: u16, p: [math.Vec3; 3], n: [math.Vec3; 
     b.tri(k, i, i + 1, i + 2)
 }
 
+/// Gives the last triangle of `mat` 16 bits to carry in place of its tangents. All triangles of that material must have them.
+pub fn Build.marked(mut b: Build, mat: u16, n: [math.Vec3; 3], bits: u32) {
+    let k = b.part(mat)
+    let (sn, cs) = ((bits & 0x7fff).to_f32() / 32768.0 * std.f32.TAU).sin_cos()
+    for v in n { let (t, u) = basis(v); b.parts[k].tangents.push(t.scale(cs).add(u.scale(sn)).extend(if bits >> 15 != 0 { -1.0 } else { 1.0 })) }
+}
+
 pub fn Build.quad(mut b: Build, mat: u16, p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, p3: math.Vec3) { b.face(mat, [p0, p1, p2, p3]) }
 
 /// A quad whose uvs run 0..1, (0,0) at `p3` and (1,1) at `p1`: for signs, glass and leaf cards.
@@ -445,12 +452,13 @@ pub fn Build.done(move b: Build) -> Model needs { Meshopt } {
             m.positions.push(p.positions[j])
             m.normals.push(p.normals[j])
             m.uvs.push(p.uvs[j])
+            if !p.tangents.is_empty() { m.tangents.push(p.tangents[j]) }
         }
         for i in 0..p.indices.len() / 3 {
             let (x, y, z) = (remap[p.indices[i * 3].to_u64()], remap[p.indices[i * 3 + 1].to_u64()], remap[p.indices[i * 3 + 2].to_u64()])
             if x != y && y != z && z != x { m.indices.push(x); m.indices.push(y); m.indices.push(z) }
         }
-        m.make_tangents()
+        if m.tangents.is_empty() { m.make_tangents() }
         out.parts.push(move m)
     }
     out

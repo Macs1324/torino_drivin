@@ -2,18 +2,19 @@
 /// with instances and cells of their own, so that it is cooked apart from `city.geo`.
 namespace cook.mesh
 
-pub const LAND_PARTS: u64 = 7 + HILL_PARTS + BANK_PARTS
+pub const OWN_PARTS: u64 = 8
+pub const LAND_PARTS: u64 = OWN_PARTS + HILL_PARTS + BANK_PARTS
 
 pub fn land_name(i: u64) -> str {
-    if i >= 7 + HILL_PARTS { return bank_name(i - 7 - HILL_PARTS) }
-    if i >= 7 { return hill_name(i - 7) }
-    (["plinth/rider", "plinth/figure", "plinth/low", "plinth/tall", "obelisk", "frejus", "jets"][i]).clone()
+    if i >= OWN_PARTS + HILL_PARTS { return bank_name(i - OWN_PARTS - HILL_PARTS) }
+    if i >= OWN_PARTS { return hill_name(i - OWN_PARTS) }
+    (["plinth/rider", "plinth/figure", "plinth/low", "plinth/tall", "obelisk", "frejus", "jets", "projector"][i]).clone()
 }
 
 pub fn land_part(i: u64, d: u64) -> Build {
-    if i >= 7 + HILL_PARTS { return bank_part(i - 7 - HILL_PARTS, d) }
-    if i >= 7 { return hill_part(i - 7, d) }
-    if i == 0 { plinth_rider(d) } else if i == 1 { plinth_figure(d) } else if i == 2 { plinth_low(d) } else if i == 3 { plinth_tall(d) } else if i == 4 { obelisk(d) } else if i == 5 { frejus(d) } else { jets(d) }
+    if i >= OWN_PARTS + HILL_PARTS { return bank_part(i - OWN_PARTS - HILL_PARTS, d) }
+    if i >= OWN_PARTS { return hill_part(i - OWN_PARTS, d) }
+    if i == 0 { plinth_rider(d) } else if i == 1 { plinth_figure(d) } else if i == 2 { plinth_low(d) } else if i == 3 { plinth_tall(d) } else if i == 4 { obelisk(d) } else if i == 5 { frejus(d) } else if i == 6 { jets(d) } else { projector(d) }
 }
 
 /// Everything `land.geo` builds itself. Statues are copied from `extras.geo`.
@@ -227,14 +228,14 @@ priv fn Placer.monuments(mut p: Placer, l: Library, w: Town) {
     let all = known()
     for t in w.things {
         let h = dice((t.at.x * 8.0).to_i32().to_u32(), (t.at.z * 8.0).to_i32().to_u32(), 1)
-        if t.kind == 1 && flush(t.at) { p.put(l.mesh("jets"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); continue }
+        if t.kind == 1 && flush(t.at) { p.put(l.mesh("jets"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); p.flood_ring(move_to(t.at.x, t.at.y - 0.25, t.at.z), 3, 1.55, 1.2, 570.0, 0.80, 4600.0); continue }
         if t.kind != 0 { continue }
         let k: Option<Known> = .None
         for q in all { if v2(q.x - t.at.x, q.z - t.at.z).length() < 1.0 { k = .Some(q) } }
         // Second outlines of the same monument.
         if k is .None && (v2(98.8 - t.at.x, 55.2 - t.at.z).length() < 1.0 || v2(401.5 - t.at.x, 1438.1 - t.at.z).length() < 0.1 || v2(414.3 - t.at.x, -126.8 - t.at.z).length() < 0.1) { continue }
-        if v2(-607.3 - t.at.x, -431.4 - t.at.z).length() < 1.0 { p.put(l.mesh("obelisk"), turn_to(t.at.x, t.at.y, t.at.z, 0.48), 0xffff_ffff, h, 0); continue }
-        if v2(-1153.2 - t.at.x, -595.7 - t.at.z).length() < 1.5 { p.put(l.mesh("frejus"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); continue }
+        if v2(-607.3 - t.at.x, -431.4 - t.at.z).length() < 1.0 { p.put(l.mesh("obelisk"), turn_to(t.at.x, t.at.y, t.at.z, 0.48), 0xffff_ffff, h, 0); p.flood_ring(move_to(t.at.x, t.at.y, t.at.z), 4, 5.5, 13.0, 4800.0, 0.48, 3200.0); continue }
+        if v2(-1153.2 - t.at.x, -595.7 - t.at.z).length() < 1.5 { p.put(l.mesh("frejus"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); p.flood_ring(move_to(t.at.x, t.at.y, t.at.z), 6, 11.0, 8.0, 5400.0, 0.72, 3600.0); continue }
         let one = match k { .Some(q) => q, .None => Known { x: t.at.x, z: t.at.z, statue: if h % 3 == 0 { BEARER } else { STATESMAN }, scale: (t.size / 2.1).clamp(0.75, 1.3), look: 62.0 + 90.0 * (h >> 4 & 3).to_f32() } }
         let at = turn_to(t.at.x, t.at.y, t.at.z, one.look * std.f32.PI / 180.0)
         if k is .None && t.size < 1.0 {
@@ -250,12 +251,16 @@ priv fn Placer.monuments(mut p: Placer, l: Library, w: Town) {
             let k2 = if one.statue == RIDER { 1.0f32 } else { s * 0.82 }
             p.put(l.mesh("plinth/rider"), at.mul(math.Transform.from_scale(v3(k2, k2, k2))), 0xffff_ffff, h, 0)
             p.put(l.mesh(STATUES[one.statue.to_u64()]), at.mul(move_to(0.0, 4.12 * k2, 0.0)).mul(size), 0xffff_ffff, h, 0)
+            p.flood_ring(at, 4, 6.0, 5.2 * k2, 1700.0, 0.58, 3100.0)
         } else if s > 2.0 {
             p.put(l.mesh("plinth/tall"), at, 0xffff_ffff, h, 0)
             p.put(l.mesh(STATUES[one.statue.to_u64()]), at.mul(move_to(0.0, 20.05, 0.0)).mul(size), 0xffff_ffff, h, 0)
+            p.flood_ring(at, 4, 9.0, 11.0, 5400.0, 0.64, 2900.0)
+            p.flood_ring(at, 8, 9.0, 23.0, 7800.0, 0.32, 3400.0)
         } else {
             p.put(l.mesh("plinth/figure"), at.mul(size), 0xffff_ffff, h, 0)
             p.put(l.mesh(STATUES[one.statue.to_u64()]), at.mul(move_to(0.0, 3.42 * s, 0.0)).mul(size), 0xffff_ffff, h, 0)
+            p.flood_ring(at, 3, 3.4 * s, 4.0 * s, 1350.0, 0.58, 3000.0)
         }
     }
 }
@@ -268,14 +273,14 @@ priv fn figures() -> Vec<(u64, [f32; 5], str)> {
     let out: Vec<(u64, [f32; 5], str)> = [
         (4, [12.2, 4.4, 29.2, 1.0, 0.0], "stone/faith"), (4, [-12.2, 4.4, 29.2, 1.0, 0.0], "stone/religion")
         (2, [6.9, 20.3, 17.9, 0.95, 0.15], "stone/statesman"), (2, [-6.9, 20.3, 17.9, 0.95, -0.15], "stone/bearer")
-        (3, [8.7, 10.5, 15.4, 0.85, 0.2], "stone/statesman"), (3, [-8.7, 10.5, 15.4, 0.85, -0.2], "stone/bearer")
-        (3, [2.3, 10.5, 15.8, 0.7, 0.1], "stone/bearer"), (3, [-2.3, 10.5, 15.8, 0.7, -0.1], "stone/statesman")
+        (3, [8.6, 11.8, 15.4, 0.95, 0.25], "stone/statesman"), (3, [-8.6, 11.8, 15.4, 0.95, -0.25], "stone/bearer"), (3, [9.5, 11.8, 15.4, 0.9, 0.7], "stone/bearer"), (3, [-9.5, 11.8, 15.4, 0.9, -0.7], "stone/statesman")
+        (3, [2.0, 10.5, 15.5, 0.62, 0.5], "stone/religion"), (3, [-2.0, 10.5, 15.5, 0.62, -0.5], "stone/faith")
         (10, [6.2, 3.35, 0.0, 0.95, 0.5], "statue/tamer"), (10, [-6.2, 3.35, 0.0, 0.95, -0.5], "statue/tamer")
     ]
-    // Twelve on the roof of Palazzo Madama.
-    for i in 0..12u32 {
-        let q = madama_post(i)
-        if i % 3 == 1 { out.push((1, [q.x, q.y, q.z, 1.7, 0.0], "stone/vase")) } else { out.push((1, [q.x, q.y, q.z, 1.0, (i % 5).to_f32() * 0.25 - 0.5], if i % 2 == 0 { "stone/statesman" } else { "stone/bearer" })) }
+    // Four figures over the porch of Palazzo Madama, vases on the wings.
+    for i in 0..MADAMA_POSTS {
+        let (q, figure) = madama_post(i)
+        if figure { out.push((1, [q.x, q.y, q.z, 1.12, i.to_f32() * 0.25 - 0.4], if i % 2 == 0 { "stone/statesman" } else { "stone/bearer" })) } else { out.push((1, [q.x, q.y, q.z, 1.75, 0.0], "stone/vase")) }
     }
     out
 }
@@ -290,7 +295,7 @@ pub fn land(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt,
     for n in ["statue/faith", "statue/religion", "statue/bearer", "statue/statesman", "prop/vase"] { l.recast(extras, n, "stone/${n.split("/")[1]}", pale) }
     let w = Town.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
     let p = Placer {}
-    for i in 0..LANDMARKS { p.put(l.mesh(landmark_name(i)), site(i), landmark_tint(i), i.to_u32(), 0) }
+    for i in 0..LANDMARKS { p.put(l.mesh(landmark_name(i)), site(i), landmark_tint(i), i.to_u32(), INST_HALL) }
     for f in figures() {
         let (i, q, name) = (f.0, f.1, f.2.clone())
         p.put(l.mesh(name), site(i).mul(turn_to(q[0], q[1], q[2], std.f32.PI + q[4])).mul(math.Transform.from_scale(v3(q[3], q[3], q[3]))), 0xffff_ffff, i.to_u32(), 0)
@@ -298,6 +303,9 @@ pub fn land(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt,
     p.trees(l, w)
     p.monuments(l, w)
     p.hill(mut l, std.sys.Fs.read("build/land/hill.bin")?)?
+    p.floodlights([landmark(i, 1) for i in 0..LANDMARKS], w)
+    p.palace_lights(w)
+    p.fixtures(l.mesh("projector"))
     let Library { geo, .. } = move l
     geo.lights = p.lights.clone()
     geo.fill_cells(p.instances)

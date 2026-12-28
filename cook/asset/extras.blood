@@ -11,7 +11,7 @@ priv fn extra_material(r: Vec<str>, mut g: cook.mesh.Geo) fails { Broken } {
     let set = if r[1] == "-" { cook.mesh.NO_TEXTURE } else { g.texture(r[1]) }
     let c = hex_colour(r[2])?
     let m = gpuabi.GpuMaterial { albedo: set, tint: [c[0], c[1], c[2], number(r[3])?], uv_scale: 1.0, porosity: 0.2, model: model_of(r[5], r[6])? }
-    m.params = if m.model & cook.mesh.MODEL_GLOW != 0 { [1.0, 0.82, 0.6, 350.0] } else { [number(r[4])?, 0.0, 0.0, 0.0] }
+    m.params = if m.model & cook.mesh.MODEL_GLOW != 0 { [1.0, 0.82, 0.6, 80.0] } else { [number(r[4])?, 0.0, 0.0, 0.0] }
     g.materials.push(m)
     g.material_names.push(r[0].clone())
 }
@@ -100,7 +100,8 @@ pub fn check_extras(g: cook.mesh.Geo, t: TexIndex) fails { Broken } {
         if !(name.starts_with("statue/") || name.starts_with("prop/") || name == "wall/capital") && a.max.z <= 0.0 { fail Broken { why: "extras: ${name} is inside the wall" } }
         for l in 1..4u64 {
             let b = box_of(g, k, l)
-            if b.is_empty() || b.max.sub(a.max).length() > 0.2 || b.min.sub(a.min).length() > 0.2 { fail Broken { why: "extras: level ${l} of ${name} has another size" } }
+            // The thin pole of a flag may go at the coarsest level.
+            if b.is_empty() || !(name.starts_with("flag/") && l == 3) && ( b.max.sub(a.max).length() > 0.2 || b.min.sub(a.min).length() > 0.2) { fail Broken { why: "extras: level ${l} of ${name} has another size" } }
         }
     }
     for r in t.rects { if r.uv[0] < 0.0 || r.uv[1] < 0.0 || r.uv[2] > 1.0 || r.uv[3] > 1.0 || r.uv[0] >= r.uv[2] || r.uv[1] >= r.uv[3] { fail Broken { why: "extras: rectangle ${r.name}" } } }

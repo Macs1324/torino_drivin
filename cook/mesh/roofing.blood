@@ -1,10 +1,10 @@
 /// Things on and along the walls that are not one bay wide: dormers, chimneys, aerials, pipes, corner stones.
 namespace cook.mesh
 
-pub const ROOFINGS: u64 = 10
+pub const ROOFINGS: u64 = 16
 
 pub fn roofing_name(kind: u64) -> str {
-    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap"]
+    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap", "laundry/a", "laundry/b", "cooler", "dish", "foot", "foot/corner"]
     n[kind].clone()
 }
 
@@ -16,6 +16,10 @@ pub fn roofing(kind: u64, d: u64) -> Build {
     if kind == 5 { return pipe(d) }
     if kind == 6 { return quoin(d) }
     if kind == 9 { return cap() }
+    if kind == 10 || kind == 11 { return laundry(kind == 11, d) }
+    if kind == 12 { return cooler(d) }
+    if kind == 13 { return dish(d) }
+    if kind == 14 || kind == 15 { return foot(kind == 15) }
     if kind == 8 { return corner_pier() }
     chimney(5, d)
 }
@@ -96,6 +100,14 @@ priv fn cap() -> Build {
     b
 }
 
+/// What stands under a wall where the pavement falls away from it, 1 m long: a bare foundation, or the block below a corner's stones.
+priv fn foot(corner: bool) -> Build {
+    let b = Build {}
+    if corner { b.cuboid(M_STONE, v3(0.0, -1.5, -0.05), v3(1.0, 0.6, 0.075), F_BACK | F_BOTTOM) }
+    else { b.quad(M_STONE, v3(0.0, -1.5, -0.004), v3(1.0, -1.5, -0.004), v3(1.0, 0.02, -0.004), v3(0.0, 0.02, -0.004)) }
+    b
+}
+
 priv fn quoin(d: u64) -> Build {
     let b = Build {}
     let q: Vec<math.Vec2> = []
@@ -104,7 +116,53 @@ priv fn quoin(d: u64) -> Build {
     let h: f32 = 0.1
     for i in 0..n { let y = h * i.to_f32(); q.push(v2(0.02, y)); q.push(v2(0.05, y + h * 0.05)); q.push(v2(0.05, y + h * 0.95)) }
     if n == 0 { q.push(v2(0.05, 0.0)); q.push(v2(0.05, 1.0)) } else { q.push(v2(0.02, 1.0)) }
-    b.sweep(M_TRIM, [v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 0.0, -0.05)], false, math.Vec3.Y, q)
+    b.sweep(M_TRIM, [v3(0.0, 0.0, -0.05), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 0.0, -0.05)], false, math.Vec3.Y, q)
+    b
+}
+
+/// Washing on two lines under a window, 1.9 m long. The arms stand 0.6 m out of the wall at y = 0.
+priv fn laundry(sheets: bool, d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.95f32, 0.95] { b.cuboid(M_IRON, v3(x - 0.012, -0.012, 0.0), v3(x + 0.012, 0.012, 0.62), F_BACK) }
+    for z in [0.32f32, 0.58] { b.tube(M_WHITE, [v3(-0.95, 0.0, z), v3(0.0, -0.03, z), v3(0.95, 0.0, z)], [0.004], 3) }
+    // (line, from, to, length) of every piece; each hangs in shallow folds.
+    let all: [(f32, f32, f32, f32); 6] = if sheets { [(0.58, -0.9, 0.35, 0.95), (0.32, -0.7, 0.1, 0.7), (0.58, 0.45, 0.85, 0.5), (0.32, 0.2, 0.55, 0.62), (0.32, 0.62, 0.9, 0.35), (0.58, 0.88, 0.94, 0.2)] } else { [(0.58, -0.88, -0.4, 0.62), (0.58, -0.3, 0.12, 0.68), (0.58, 0.22, 0.6, 0.42), (0.32, -0.8, -0.1, 0.8), (0.32, 0.05, 0.35, 0.72), (0.32, 0.45, 0.9, 0.55)] }
+    for c in all {
+        let n: u64 = if d == 0 { 8 } else if d < 3 { 3 } else { 1 }
+        for i in 0..n {
+            let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+            let (x0, x1) = (c.1 + (c.2 - c.1) * t0, c.1 + (c.2 - c.1) * t1)
+            let (w0, w1) = ((t0 * 11.0 + c.3 * 9.0).sin() * 0.035, (t1 * 11.0 + c.3 * 9.0).sin() * 0.035)
+            let (a, e, g, h) = (v3(x0, -c.3 - 0.02, c.0 + w0), v3(x1, -c.3 - 0.02, c.0 + w1), v3(x1, -0.015, c.0 + 0.006), v3(x0, -0.015, c.0 + 0.006))
+            b.quad(M_LINEN, a, e, g, h)
+            b.quad(M_LINEN, e.sub(v3(0.0, 0.0, 0.006)), a.sub(v3(0.0, 0.0, 0.006)), h.sub(v3(0.0, 0.0, 0.006)), g.sub(v3(0.0, 0.0, 0.006)))
+        }
+    }
+    b
+}
+
+/// The outer half of an air conditioner on two arms; its middle is at the origin.
+priv fn cooler(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_WHITE, v3(-0.4, -0.28, 0.08), v3(0.4, 0.28, 0.36), 0)
+    for x in [-0.28f32, 0.26] { b.cuboid(M_STEEL, v3(x, -0.32, 0.0), v3(x + 0.03, -0.28, 0.38), F_BACK) }
+    if d < 3 {
+        let n = segments(18, d)
+        let rim: Vec<math.Vec2> = [v2(-0.1 + 0.21 * (std.f32.TAU * i.to_f32() / n.to_f32()).cos(), 0.21 * (std.f32.TAU * i.to_f32() / n.to_f32()).sin()) for i in 0..n]
+        b.plate(M_SHOP_BLACK, rim, 0.363)
+        for i in 0..5 { let y = -0.16 + 0.08 * i.to_f32(); let e = (0.0441 - y * y).max(0.001).sqrt(); b.cuboid(M_WHITE, v3(-0.1 - e, y - 0.006, 0.364), v3(-0.1 + e, y + 0.006, 0.372), F_BACK) }
+        b.tube(M_WHITE, [v3(0.34, -0.2, 0.1), v3(0.44, -0.3, 0.05), v3(0.44, -1.3, 0.03)], [0.018], 5)
+    }
+    b
+}
+
+/// A dish aerial on a short arm. The arm's foot is the origin.
+priv fn dish(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_STEEL, [v3(0.0, 0.0, 0.0), v3(0.0, 0.05, 0.22), v3(0.0, 0.3, 0.26)], [0.018], 5)
+    b.xf = move_to(0.0, 0.34, 0.32).mul(math.Transform.from_rotation_x(1.05))
+    b.lathe(M_WHITE, [v2(0.0, -0.02), v2(0.2, 0.01), v2(0.36, 0.075), v2(0.37, 0.085), v2(0.36, 0.09), v2(0.2, 0.025), v2(0.0, 0.0)], segments(18, d), false)
+    b.xf = math.Transform.IDENTITY
     b
 }
 

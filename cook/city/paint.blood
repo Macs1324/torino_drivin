@@ -424,9 +424,43 @@ pub fn mark_crossings(w: world.World, g: Graph, mut b: Brush, mut s: Shell) -> u
     count
 }
 
+/// Track segments by 16 m cell, each in every cell it may be near.
+priv fn rail_cells(m: world.Map) -> Map<u64, Vec<u32>> {
+    let out: Map<u64, Vec<u32>> = Map.new()
+    for t in m.tracks { for i in t.first..t.first + t.count - 1 {
+        let (a, b) = (m.track_points[i.to_u64()], m.track_points[(i + 1).to_u64()])
+        let n = (std.f32.hypot(b.x - a.x, b.z - a.z) / 8.0).to_u32() + 1
+        for k in 0..=n {
+            let u = k.to_f32() / n.to_f32()
+            let key = rail_cell(a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u)
+            let list = out.lookup(key) ?? []
+            if list.is_empty() || list[list.len() - 1] != i { list.push(i); out.insert(key, list) }
+        }
+    } }
+    out
+}
+
+priv fn rail_cell(x: f32, z: f32) -> u64 { std.f32.max((x + 4096.0) / 16.0, 0.0).to_u64() << 32 | std.f32.max((z + 4096.0) / 16.0, 0.0).to_u64() }
+
+/// Whether a cover of 0.74 m at `p` would touch a rail: 1.445 m apart, 0.72 m to each side of the middle.
+pub fn near_rail(m: world.Map, p: math.Vec2, cells: Map<u64, Vec<u32>>) -> bool {
+    for i in 0..3 { for j in 0..3 {
+        for q in cells.lookup(rail_cell(p.x + (i.to_f32() - 1.0) * 16.0, p.y + (j.to_f32() - 1.0) * 16.0)) ?? [] {
+            let (a, b) = (m.track_points[q.to_u64()], m.track_points[(q + 1).to_u64()])
+            let (s, e) = (math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: b.x, y: b.z })
+            let d = e.sub(s)
+            let u = std.f32.clamp(p.sub(s).dot(d) / std.f32.max(d.length_sq(), 1.0e-6), 0.0, 1.0)
+            let off = p.distance(s.add(d.scale(u)))
+            if off > 0.27 && off < 1.3 { return true }
+        }
+    } }
+    false
+}
+
 /// Covers in the middle of the lanes, gratings along the kerb and patches where the asphalt was opened.
 pub fn lay_covers(w: world.World, mut b: Brush, mut s: Shell) {
     let m = w.map
+    let rails = rail_cells(m)
     for i in 0..m.lanes.len() {
         let l = m.lanes[i]
         if l.flags & world.LANE_LINK != 0 || l.len < 14.0 { continue }
@@ -436,8 +470,10 @@ pub fn lay_covers(w: world.World, mut b: Brush, mut s: Shell) {
             let r = mix(h, at.to_u32())
             let (p, _) = spot(w, i.to_u32(), at, (r % 180).to_f32() / 100.0 - 0.9)
             let a = (r >> 9 & 63).to_f32() * 0.1
-            b.stamp(w, mut s, p, math.Vec2 { x: std.f32.cos(a), y: std.f32.sin(a) }, 0.74, 0.74, [0.0, 0.0, 1.0, 1.0], world.TRI_VEHICLE, tag(world.MAT_MANHOLE, NO_ID))
             at += 34.0 + (r >> 4 & 31).to_f32()
+            // Nobody could open one that lies under a rail.
+            if near_rail(m, p, rails) { continue }
+            b.stamp(w, mut s, p, math.Vec2 { x: std.f32.cos(a), y: std.f32.sin(a) }, 0.74, 0.74, [0.0, 0.0, 1.0, 1.0], world.TRI_VEHICLE, tag(world.MAT_MANHOLE, NO_ID))
         }
         let (mid, _) = spot(w, i.to_u32(), l.len * 0.5, 0.0)
         let under = world.ground(w, mid.x, mid.y, HIGH).mat

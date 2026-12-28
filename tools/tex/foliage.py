@@ -111,7 +111,7 @@ def spray(c, r, L, kind, x, y, a, length, count, z, m2p, shade=1.0):
         stalk = 0 if j == count else size * m2p * r.uniform(.15, .5)
         qx, qy = px + np.sin(e) * stalk, py - np.cos(e) * stalk
         c.stick(px, py, qx, qy, .0015 * m2p, z)
-        tint = np.float32(shade * r.uniform(.72, 1.25)) * np.array([r.uniform(.88, 1.16), 1, r.uniform(.8, 1.15)], np.float32)
+        tint = np.float32(shade * r.uniform(.6, 1.4)) * np.array([r.uniform(.88, 1.16), 1, r.uniform(.8, 1.15)], np.float32)
         lz = z + r.random() * .6
         sz = size * m2p * r.uniform(.65, 1.08)
         for k in range(fingers):
@@ -124,8 +124,8 @@ def clump(c, r, L, kind, metres):
     src, size, count, to, stem, fingers = KINDS[kind]
     m2p = C / metres
     per, length = max(6, count // 5), .42
-    lobes = [(r.uniform(.24, .76), r.uniform(.2, .72), r.uniform(.13, .22)) for _ in range(9)] + [(.5, .5, .25), (.5, .78, .12)]
-    want = int((metres / .23) ** 2 * (1.5 if fingers == 1 else 1.1))
+    lobes = [(.5 + np.cos(t) * q, .48 + np.sin(t) * q, r.uniform(.075, .15)) for t, q in ((r.uniform(0, 6.283), .31 * np.sqrt(r.random())) for _ in range(17))] + [(.5, .5, .2)]
+    want = int((metres / .23) ** 2 * (1.15 if fingers == 1 else .85))
     if L is None: want = int((metres / .3) ** 2 * 1.2)
     for i in range(want):
         z = i / want
@@ -135,7 +135,7 @@ def clump(c, r, L, kind, metres):
         out = np.arctan2(x - C * .5, C * .75 - y)
         ln = length * r.uniform(.5, 1)
         reach = min(x, C - x, y, C - y) / m2p
-        spray(c, r, L, kind, x, y, out + r.normal(0, .7), min(ln, max(reach - size, .05)), per, z * 3, m2p, .42 + .75 * z)
+        spray(c, r, L, kind, x, y, out + r.normal(0, .7), min(ln, max(reach - size, .05)), per, z * 3, m2p, .2 + 1.0 * z ** 1.5)
 
 
 def bake(name):
@@ -158,7 +158,7 @@ def bake(name):
             clump(c, r, L, name, METRES[cell])
         # the clump swells towards the eye
         Y, X = np.mgrid[0:C, 0:C].astype(np.float32) / C - .5
-        k = .5 if cell < 2 else .9
+        k = .5 if cell < 2 else .6
         c.px[..., 4] += X * 2 * k; c.px[..., 5] -= Y * 2 * k
         oy, ox = cell // 2 * C, cell % 2 * C
         px[oy:oy + C, ox:ox + C] = c.px
@@ -177,6 +177,34 @@ def bake(name):
     ns, arms = normal_arm_mips(px[..., 4:7], arm)
     save(f"{name}.nrm", "bc5", ns, files)
     save(f"{name}.arm", "bc7", arms, files)
+
+
+def turf():
+    """Four tufts of short grass, 30 cm wide, for `turf` in cook/mesh/bank.blood."""
+    r = np.random.default_rng(8)
+    px = np.zeros((N // 2, N // 2, 8), np.float32); px[..., 6] = 1
+    global C
+    C, keep = N // 4, C
+    for cell in range(4):
+        c = Card()
+        for i in range(58):
+            x, h, lean = r.uniform(.04, .96) * C, C * r.uniform(.35, .97) ** 1.3, r.normal(0, .16) * C
+            g, dry = r.uniform(.6, 1.35), r.random() < .14
+            rgb = np.array([.34, .28, .12] if dry else [.13, .19, .05]) * g
+            for k in range(6):
+                t, u = k / 6, (k + 1) / 6
+                c.stick(x + lean * t * t, C - h * t, x + lean * u * u, C - h * u, C * .0075 * (1.15 - u), i / 58, tuple(rgb * (.45 + .75 * t)))
+        oy, ox = cell // 2 * C, cell % 2 * C
+        px[oy:oy + C, ox:ox + C] = c.px
+    C = keep
+    a, x = px[..., 3], px[..., :3].copy()
+    bleed(x, (a > .5).astype(np.float32))
+    files = ["tools/tex/foliage.py"]
+    save("turf.col", "bc7s", colour_mips(x, np.clip(blur(a, .7), 0, 1), .5), files, (1, 1, 1))
+    ns, arms = normal_arm_mips(px[..., 4:7], np.dstack([np.ones_like(a), np.full(a.shape, .8, np.float32), np.zeros_like(a)]).astype(np.float32))
+    save("turf.nrm", "bc5", ns, files)
+    save("turf.arm", "bc7", arms, files)
+    print("turf covered %.2f" % (a > .5).mean(), flush=True)
 
 
 def canopy():
@@ -208,6 +236,6 @@ def canopy():
 
 
 if __name__ == "__main__":
-    for n in sys.argv[1:] or [*KINDS, "canopy"]:
-        if n == "canopy": canopy()
+    for n in sys.argv[1:] or [*KINDS, "canopy", "turf"]:
+        if n in ("canopy", "turf"): globals()[n]()
         else: bake(n)

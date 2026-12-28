@@ -5,6 +5,7 @@ A second reader, written from docs/formats-*.md alone, so it also checks the fil
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import texlib
 from texlib import *
 from PIL import ImageDraw, ImageFilter
 
@@ -63,7 +64,8 @@ class Geo:
             if m[0] not in self.cache:
                 n = self.tex[m[0]]
                 n = self.sets.get(n, f"{n}.col")
-                im = np.asarray(view(n, 1).convert("RGBA")); self.cache[m[0]] = im, np.array(json.load(open(f"{OUT}/{n}.json"))["mean"], np.float32)
+                texlib.OUT = OUT if os.path.exists(f"{OUT}/{n}.json") else f"{ROOT}/build/people/tex"
+                im = np.asarray(view(n, 1).convert("RGBA")); self.cache[m[0]] = im, np.array(json.load(open(f"{texlib.OUT}/{n}.json"))["mean"], np.float32)
             im, mean = self.cache[m[0]]
             h, w = im.shape[:2]
             q = im[(np.floor(uv[:, 1] * h)).astype(int) % h, (np.floor(uv[:, 0] * w)).astype(int) % w]

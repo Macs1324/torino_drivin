@@ -37,6 +37,7 @@ pub fn World.load(bytes: [u8], osm_bytes: [u8]) -> World fails { contract.pak.Ba
             PROP_POST_BOX | PROP_METER => 0.18
             PROP_BOLLARD => 0.12
             PROP_SIGN => 0.05
+            PROP_TWO_WHEELER => 0.38
             _ => 0.0
         }
         let tall: f32 = if p.kind == PROP_WIRE_POLE { 8.0 } else if p.kind == PROP_BUS_STOP || p.kind == PROP_TRAM_STOP || p.kind == PROP_SIGN || p.kind == PROP_SHELTER || p.kind == PROP_KIOSK { 2.6 } else { 1.1 }
@@ -47,7 +48,20 @@ pub fn World.load(bytes: [u8], osm_bytes: [u8]) -> World fails { contract.pak.Ba
     }
     for i in 0..m.heads.len() { if m.heads[i].kind == 0 { m.add_post(m.heads[i].pos.x, m.heads[i].pos.y, m.heads[i].pos.z, 0.07, 3.2, POST_HEAD | i.to_u32()) } }
     if m.walls.len() > before { m.index_walls() }
-    World.of(move m)
+    let w = World.of(move m)
+    for i in 0..w.map.lanes.len() { if w.walled(i) { w.map.lanes[i].flags = w.map.lanes[i].flags | LANE_WALLED } }
+    w
+}
+
+/// Whether a car on lane `i` would run into something solid.
+fn World.walled(w: World, i: u64) -> bool {
+    let l = w.map.lanes[i]
+    for k in l.first + 1..l.first + l.count {
+        let a = w.map.lane_points[(k - 1).to_u64()]
+        let e = w.map.lane_points[k.to_u64()]
+        if ray(w, math.Vec3 { x: a.x, y: a.y + 0.75, z: a.z }, math.Vec3 { x: e.x, y: e.y + 0.75, z: e.z }).is_some() { return true }
+    }
+    false
 }
 
 priv fn lane_cell(x: f32, z: f32) -> u32 {

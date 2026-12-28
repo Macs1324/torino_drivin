@@ -2,6 +2,16 @@
 /// plays on any of them. Face joints fold into the head. `tools/tex/fbx.sh` turns the FBX files into GLB first.
 namespace cook.asset
 
+/// Material models of people, see `person` in shaders/material/surface.slang: clothes and skin, a head, dark hair.
+const MODEL_WORN: u32 = 8
+const MODEL_HEAD: u32 = 9
+const MODEL_HAIR: u32 = 10
+/// All of a generated person in one picture; its alpha tells skin, hair, clothes and coat apart.
+const MODEL_WHOLE: u32 = 11
+
+/// Written by `tools/gen/people.py`.
+const MADE_DIR: str = "build/people"
+
 const GLB_DIR: str = "data/cooked/work/people"
 
 /// Joint names without the `Bip01 ` prefix, parents before children.
@@ -94,8 +104,46 @@ pub struct Person {
 @derive(Copy)
 pub struct Weight { pub joint: [u8; 4] = [0; 4], pub weight: [u8; 4] = [255, 0, 0, 0] }
 
-pub fn cook_person(mut g: cook.mesh.Geo, tex: TexIndex, name: str, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
-    let glb = Glb.open("${GLB_DIR}/${name}.glb")?
+/// A body as its file has it: parts at rest, the skeleton and what binds each vertex, part after part.
+struct Figure { skeleton: actors.Skeleton, parts: Vec<cook.mesh.RawMesh>, bound: Vec<Weight>, materials: Vec<str> }
+
+/// The material of one part of an avatar.
+priv fn avatar_material(mut g: cook.mesh.Geo, tex: TexIndex, name: str, mat: str, sets: [Vec<str>]) -> u16 fails { Broken } {
+    let set = ""
+    for r in sets { if r[0] == name && r[1] == mat { set = r[2].clone() } }
+    let .Some(k) = tex.set(set) else { fail Broken { why: "${name}: no texture set for ${mat}" } }
+    let s = tex.sets[k.to_u64()]
+    let mean = tex.images[s.albedo.to_u64() - 1].mean
+    let head = mat.ends_with("_head")
+    let cut = mat.ends_with("_opacity") || mat.ends_with("_glasses")
+    let light = 0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2]
+    // Uniforms keep their colour, and fair hair does.
+    let own = name.starts_with("Police")
+    let kind: u32 = if head { MODEL_HEAD } else if mat.ends_with("_opacity") && light < 0.05 && !mat.ends_with("glasses_opacity") { MODEL_HAIR } else if cut { 0 } else { MODEL_WORN }
+    let m = plain(mean, if head { 0.5 } else if cut { 0.45 } else { 0.8 }, 0.0, kind | if cut { cook.mesh.MODEL_ALPHA_TEST | cook.mesh.MODEL_TWO_SIDED } else { 0 })
+    m.params[2] = if own { 0.0 } else { light.max(0.004) }
+    let t = g.texture(set)
+    m.albedo = t
+    m.normal = if s.normal == 0 { 0 } else { t }
+    material_index(mut g, set, m)
+}
+
+/// The one material of a generated person.
+priv fn made_material(mut g: cook.mesh.Geo, tex: TexIndex, name: str) -> u16 fails { Broken } {
+    let .Some(k) = tex.set(name) else { fail Broken { why: "people.pak has no set ${name}" } }
+    let mean = tex.images[tex.sets[k.to_u64()].albedo.to_u64() - 1].mean
+    let m = plain(mean, 1.0, 1.0, MODEL_WHOLE)
+    m.params[2] = (0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2]).max(0.004)
+    let t = g.texture(name)
+    m.albedo = t
+    m.normal = t
+    m.arm = t
+    material_index(mut g, name, m)
+}
+
+/// The body in `file`. The caller gives its parts their materials.
+priv fn body_of(file: str, name: str) -> Figure needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let glb = Glb.open(file)?
     let names = joint_names()
     let joint_of = joint_nodes(glb, names)
     let rest = frames(glb, Pose {}, joint_of)?
@@ -117,32 +165,71 @@ pub fn cook_person(mut g: cook.mesh.Geo, tex: TexIndex, name: str, sets: [Vec<st
     }
     let parts: Vec<cook.mesh.RawMesh> = []
     let bound: Vec<Weight> = []
+    let materials: Vec<str> = []
     for p in glb.pieces(upright())? {
         if p.joints.is_empty() || p.material >= glb.root.materials.len() { fail Broken { why: "${name}: a part without skin or material" } }
-        let mat = glb.root.materials[p.material].name
-        let set = ""
-        for r in sets { if r[0] == name && r[1] == mat { set = r[2].clone() } }
-        let .Some(k) = tex.set(set) else { fail Broken { why: "${name}: no texture set for ${mat}" } }
-        let s = tex.sets[k.to_u64()]
-        let mean = tex.images[s.albedo.to_u64() - 1].mean
-        let head = mat.ends_with("_head")
-        let cut = mat.ends_with("_opacity") || mat.ends_with("_glasses")
-        let m = plain(mean, if head { 0.55 } else if cut { 0.45 } else { 0.8 }, 0.0, if cut { cook.mesh.MODEL_ALPHA_TEST | cook.mesh.MODEL_TWO_SIDED } else { 0 })
-        let t = g.texture(set)
-        m.albedo = t
-        m.normal = if s.normal == 0 { 0 } else { t }
         let raw = p.mesh.clone()
-        raw.material = material_index(mut g, set, m)
         for i in 0..raw.positions.len() { bound.push(blend(p.joints.view_of()[i * 4..i * 4 + 4], p.weights.view_of()[i * 4..i * 4 + 4], kept)?) }
         parts.push(raw)
+        materials.push(glb.root.materials[p.material].name.clone())
     }
-    let packed = cook.mesh.pack(parts, cook.mesh.PackOptions { max_error: [0.004, 0.014, 0.05], ratio: [0.5, 0.3, 0.15] })
+    Figure { skeleton: sk, parts, bound, materials }
+}
+
+priv fn avatar(mut g: cook.mesh.Geo, tex: TexIndex, name: str, sets: [Vec<str>]) -> Figure needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let body = body_of("${GLB_DIR}/${name}.glb", name)?
+    for i in 0..body.parts.len() { body.parts[i].material = avatar_material(mut g, tex, name, body.materials[i], sets)? }
+    body
+}
+
+pub fn cook_person(mut g: cook.mesh.Geo, tex: TexIndex, name: str, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let body = avatar(mut g, tex, name, sets)?
+    let packed = cook.mesh.pack(body.parts, cook.mesh.PackOptions { max_error: [0.004, 0.016, 0.06], ratio: [0.5, 0.22, 0.07] })
     let first = weights.len().to_u32()
-    for v in packed.source { weights.push(bound[v.to_u64()]) }
+    for v in packed.source { weights.push(body.bound[v.to_u64()]) }
     let top: f32 = 0.0
-    for p in parts { for v in p.positions { top = top.max(v.y) } }
+    for p in body.parts { for v in p.positions { top = top.max(v.y) } }
     let n = packed.vertices.len().to_u32()
-    Person { name: name.clone(), mesh: g.add("person_${name}", packed, 0), skeleton: sk, first_weight: first, vertices: n, height: top }
+    Person { name: name.clone(), mesh: g.add("person_${name}", packed, 0), skeleton: body.skeleton, first_weight: first, vertices: n, height: top }
+}
+
+/// A generated person of the second level, for a seat in a vehicle: `params[3]` says so.
+priv fn made_sitter(mut g: cook.mesh.Geo, tex: TexIndex, name: str) -> Figure needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let m = g.materials[made_material(mut g, tex, name)?.to_u64()]
+    m.params[3] = 1.0
+    let mi = material_index(mut g, "${name}_seated", m)
+    let body = body_of("${MADE_DIR}/${name}.1.glb", name)?
+    for i in 0..body.parts.len() { body.parts[i].material = mi }
+    body
+}
+
+/// A generated person brings the coarser levels too; `errors` are theirs.
+pub fn cook_made(mut g: cook.mesh.Geo, tex: TexIndex, name: str, errors: [f32; 3], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let mi = made_material(mut g, tex, name)?
+    let body = body_of("${MADE_DIR}/${name}.glb", name)?
+    for i in 0..body.parts.len() { body.parts[i].material = mi }
+    let bound: Vec<Vec<Weight>> = [body.bound.clone()]
+    let levels: Vec<cook.mesh.Model> = [cook.mesh.Model { parts: body.parts.clone() }]
+    for l in 1..4 {
+        let f = body_of("${MADE_DIR}/${name}.${l}.glb", name)?
+        for i in 0..f.parts.len() { f.parts[i].material = mi }
+        bound.push(f.bound.clone())
+        levels.push(cook.mesh.Model { parts: f.parts.clone() })
+    }
+    let packed = cook.mesh.pack_levels(levels, errors, cook.mesh.PackOptions {})
+    let first = weights.len().to_u32()
+    for l in 0..4u64 {
+        let (from, count) = cook.mesh.lod_range(packed.mesh, l)
+        for m in from..from + count {
+            let k = packed.meshlets[m]
+            if k.vertex_off.to_u64() != weights.len() - first.to_u64() { fail Broken { why: "${name}: meshlets out of order" } }
+            for v in k.vertex_off..k.vertex_off + (k.counts & 0xff) { weights.push(bound[l][packed.source[v.to_u64()].to_u64()]) }
+        }
+    }
+    let top: f32 = 0.0
+    for p in body.parts { for v in p.positions { top = top.max(v.y) } }
+    let n = packed.vertices.len().to_u32()
+    Person { name: name.clone(), mesh: g.add("person_${name}", packed, 0), skeleton: body.skeleton, first_weight: first, vertices: n, height: top }
 }
 
 /// Folds source joints into kept ones and rounds the weights so they add up to 255.

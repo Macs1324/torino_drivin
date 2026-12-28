@@ -1,0 +1,187 @@
+/// Porta Nuova, the station of 1868: an open arcade of grey stone, one tall storey of round windows in red and white,
+/// and the glazed arch of the hall between the wings. Outline from the survey (geodata.md, section 7), divisions from photographs.
+namespace cook.mesh
+
+const ARCADE: f32 = 9.6
+const SALON: f32 = 11.6
+const EAVES: f32 = 24.1
+
+/// One bay `p` wide, its face at z = 0: an arch below, a window or, where the hall stands, nothing above.
+priv fn Build.station_bay(mut b: Build, x: f32, p: f32, upper: bool, d: u64) {
+    let (g, m) = (M_SARIZZO, M_JUVARRA)
+    let (l, r) = (x - p * 0.5, x + p * 0.5)
+    let seg = segments(20, d)
+    let half = p * 0.5 - 0.95
+    let c = arch(x, half, 5.3, half, seg)
+    b.around_arch(g, Rect { x0: l, x1: r, y0: -1.2, y1: ARCADE - 1.0 }, 0.0, -1.2, c, 1.1)
+    b.quad(M_POMPEI, v3(l, ARCADE - 1.0, 0.0), v3(r, ARCADE - 1.0, 0.0), v3(r, SALON, 0.0), v3(l, SALON, 0.0))
+    // The covered walk: a plain back wall with a door, and the ceiling.
+    b.quad(M_OLD_PLASTER, v3(l, -1.2, -5.6), v3(r, -1.2, -5.6), v3(r, ARCADE - 0.6, -5.6), v3(l, ARCADE - 0.6, -5.6))
+    b.quad(M_OLD_PLASTER, v3(l, ARCADE - 0.9, -5.6), v3(r, ARCADE - 0.9, -5.6), v3(r, ARCADE - 0.9, -1.0), v3(l, ARCADE - 0.9, -1.0))
+    let door = arch(x, 1.15, 3.2, 1.15, seg)
+    b.plate(M_GLASS, outline(-0.6, door), -5.56)
+    if d < 3 {
+        b.follow(m, -0.6, door, -5.6, band(0.35, 0.12))
+        for y in [2.1f32, 3.2] { b.cuboid(M_SHOP_WOOD, v3(x - 1.15, y - 0.06, -5.56), v3(x + 1.15, y + 0.06, -5.46), F_BACK) }
+        for q in [-1.1f32, 0.0, 1.1] { b.cuboid(M_SHOP_WOOD, v3(x + q - 0.06, -0.6, -5.56), v3(x + q + 0.06, 3.2, -5.46), F_BACK) }
+        // Banded pillars with a foot and an impost, half on each side.
+        for s in [-1.0f32, 1.0] {
+            let (a, e) = if s < 0.0 { (l, l + 0.95) } else { (r - 0.95, r) }
+            b.cuboid(g, v3(a - 0.02, -1.2, -1.12), v3(e + 0.02, 1.1, 0.16), F_BACK | F_BOTTOM)
+            b.cuboid(g, v3(a - 0.04, 4.75, -1.14), v3(e + 0.04, 5.3, 0.2), F_BACK | F_BOTTOM)
+            if d < 2 { for k in 0..5 { let y = 1.16 + 0.72 * k.to_f32(); b.cuboid(g, v3(a - 0.02, y, -1.12), v3(e + 0.02, y + 0.66, 0.05), F_BACK) } }
+            if d < 2 { b.xf = b.xf.mul(move_to(if s < 0.0 { l } else { r }, 7.0, 0.0)); b.disc(m, 0.42, 0.1, 14); b.disc(M_POMPEI, 0.24, 0.13, 12); b.xf = b.xf.mul(move_to(if s < 0.0 { -l } else { -r }, -7.0, 0.0)) }
+        }
+        b.follow(m, 5.3, c, 0.0, [v2(0.62, 0.0), v2(0.62, 0.14), v2(0.5, 0.2), v2(0.42, 0.1), v2(0.08, 0.1), v2(0.0, 0.03), v2(0.0, 0.0)])
+        if d < 2 { b.mask(m, x, 5.3 + half + 0.45, 0.04, 0.5, 1) }
+        b.moulding(m, l, r, ARCADE - 0.7, 0.0, [v2(0.0, 0.0), v2(0.14, 0.05), v2(0.14, 0.16), v2(0.36, 0.3), v2(0.36, 0.4), v2(0.0, 0.46)])
+        // The red band with short white balusters, and the sill of the storey above.
+        let n: u64 = if d < 2 { (p / 0.34).to_u64() } else { (p / 0.7).to_u64() }
+        for k in 0..n { let u = l + p * (k.to_f32() + 0.5) / n.to_f32(); if (u - x).abs() < half + 0.2 { b.cuboid(m, v3(u - 0.08, ARCADE + 0.45, 0.0), v3(u + 0.08, ARCADE + 1.35, 0.09), F_BACK) } }
+    }
+    b.moulding(m, l, r, SALON - 0.55, 0.0, [v2(0.0, 0.0), v2(0.1, 0.06), v2(0.4, 0.3), v2(0.4, 0.46), v2(0.0, 0.55)])
+    if !upper { return }
+    let (h2, spring) = (p * 0.5 - 0.72, 17.0f32)
+    let w = arch(x, h2, spring, h2, seg)
+    let top = EAVES - 2.6
+    b.around_arch(M_POMPEI, Rect { x0: l, x1: r, y0: SALON, y1: top }, 0.0, SALON + 0.4, w, 0.7)
+    b.arched_sash(M_FRAME, SALON + 0.4, spring, w, -0.6, 4, 7, d)
+    if d < 3 {
+        b.follow(m, SALON + 0.4, w, 0.0, [v2(0.62, 0.0), v2(0.62, 0.16), v2(0.5, 0.24), v2(0.4, 0.12), v2(0.1, 0.12), v2(0.0, 0.05), v2(0.0, 0.0)])
+        for s in [-1.0f32, 1.0] {
+            let u = x + s * p * 0.5
+            b.cuboid(m, v3(if s < 0.0 { u } else { u - 0.42 }, SALON, 0.0), v3(if s < 0.0 { u + 0.42 } else { u }, spring, 0.3), F_BACK | F_BOTTOM)
+            b.cuboid(m, v3(if s < 0.0 { u } else { u - 0.5 }, spring - 0.5, 0.0), v3(if s < 0.0 { u + 0.5 } else { u }, spring, 0.42), F_BACK)
+        }
+        if d < 2 { b.mask(m, x, spring + h2 + 0.3, 0.05, 0.5, 1) }
+    }
+}
+
+/// The narrow stone bay where a wing meets the hall: a blind arch over a window, a round shield on the roof.
+priv fn Build.station_corner(mut b: Build, x: f32, p: f32, d: u64) {
+    let (g, m) = (M_SARIZZO, M_JUVARRA)
+    let (l, r) = (x - p * 0.5, x + p * 0.5)
+    let seg = segments(16, d)
+    let low = arch(x, 1.1, 5.0, 1.1, seg)
+    b.around_arch(g, Rect { x0: l, x1: r, y0: -1.2, y1: ARCADE }, 0.25, 0.0, low, 0.9)
+    b.plate(M_GLASS, outline(0.0, low), -0.6)
+    let mid = arch(x, 1.0, 16.6, 1.0, seg)
+    b.around_arch(m, Rect { x0: l, x1: r, y0: ARCADE, y1: EAVES - 2.6 }, 0.25, SALON + 0.4, mid, 0.6)
+    b.arched_sash(M_FRAME, SALON + 0.4, 16.6, mid, -0.3, 2, 6, d)
+    for s in [-1.0f32, 1.0] { b.quad(m, v3(x + s * p * 0.5 - (if s < 0.0 { 0.0f32 } else { 0.0 }), -1.2, if s < 0.0 { -0.6 } else { 0.25 }), v3(x + s * p * 0.5, -1.2, if s < 0.0 { 0.25 } else { -0.6 }), v3(x + s * p * 0.5, EAVES - 2.6, if s < 0.0 { 0.25 } else { -0.6 }), v3(x + s * p * 0.5, EAVES - 2.6, if s < 0.0 { -0.6 } else { 0.25 })) }
+    if d < 3 {
+        for c in [(0.0f32, low.clone()), (SALON + 0.4, mid.clone())] { b.follow(m, c.0, c.1, 0.25, band(0.42, 0.2)) }
+        for s in [-1.0f32, 1.0] { b.great_pilaster(m, x + s * (p * 0.5 - 0.42), 0.25, SALON, EAVES - 2.6, 0.7, 0.16, false, std.num.min(d + 1, 3)) }
+        b.moulding(m, l, r, ARCADE - 0.7, 0.25, [v2(0.0, 0.0), v2(0.14, 0.05), v2(0.36, 0.3), v2(0.36, 0.4), v2(0.0, 0.46)])
+        b.moulding(m, l, r, SALON - 0.55, 0.25, [v2(0.0, 0.0), v2(0.1, 0.06), v2(0.4, 0.3), v2(0.4, 0.46), v2(0.0, 0.55)])
+        b.boss(m, 6, x, 19.6, 0.6, 0.6, 0.55)
+    }
+}
+
+/// The two wings and the hall. The origin lies under the middle of the front building, 24 m deep.
+pub fn porta_nuova(d: u64) -> Build {
+    let b = Build {}
+    let m = M_JUVARRA
+    let (z, tower, w): (f32, f32, f32) = (12.0, 4.3, 50.0)
+    let p = (w - tower) / 7.0
+    for s in [-1.0f32, 1.0] {
+        let (inner, outer) = (s * 15.1, s * (15.1 + w))
+        b.xf = move_to(0.0, 0.0, z)
+        b.station_corner(inner + s * tower * 0.5, tower, d)
+        for i in 0..7 { b.station_bay(inner + s * (tower + p * (i.to_f32() + 0.5)), p, true, d) }
+        // The ends on the side streets, and the plain back.
+        b.xf = turn_to(outer, 0.0, 0.0, s * std.f32.HALF_PI)
+        for i in 0..4 { b.station_bay(-9.0 + 6.0 * i.to_f32(), 6.0, true, std.num.min(d + 1, 3)) }
+        b.xf = turn_to(s * (15.1 + w * 0.5), 0.0, -12.0, std.f32.PI)
+        b.quad(M_OLD_PLASTER, v3(-w * 0.5, -1.0, 0.0), v3(w * 0.5, -1.0, 0.0), v3(w * 0.5, EAVES, 0.0), v3(-w * 0.5, EAVES, 0.0))
+        b.xf = math.Transform.IDENTITY
+        let (x0, x1) = if s < 0.0 { (outer, inner) } else { (inner, outer) }
+        // Inside, seen through the arcade only.
+        b.cuboid(M_OLD_PLASTER, v3(x0 + 0.5, ARCADE - 0.8, -11.5), v3(x1 - 0.5, SALON, 11.0), 0)
+        let (e, zf) = (0.32f32, z + 0.32)
+        let top: Vec<math.Vec3> = if s < 0.0 { [v3(x0 - e, EAVES, -12.0), v3(x0 - e, EAVES, zf), v3(x1 - tower, EAVES, zf), v3(x1 - tower, EAVES, zf + 0.25), v3(x1, EAVES, zf + 0.25), v3(x1, EAVES, 0.0)] } else { [v3(x0, EAVES, 0.0), v3(x0, EAVES, zf + 0.25), v3(x0 + tower, EAVES, zf + 0.25), v3(x0 + tower, EAVES, zf), v3(x1 + e, EAVES, zf), v3(x1 + e, EAVES, -12.0)] }
+        b.rich_cornice(m, top, false, 2.6, 0.95, true, d)
+        let (a, c) = if s < 0.0 { (x0, x1 - tower) } else { (x0 + tower, x1) }
+        if d < 2 {
+            // Red fields between the brackets' feet, one a bay.
+            for i in 0..14 { let u = a + (c - a) * (i.to_f32() + 0.5) / 14.0; b.cuboid(M_POMPEI, v3(u - 0.6, EAVES - 1.42, zf), v3(u + 0.6, EAVES - 1.1, zf + 0.06), F_BACK) }
+        }
+        let rail: Vec<math.Vec3> = [v3(a + (c - a) * i.to_f32() / 7.0, EAVES + 0.05, z - 0.2) for i in 0..8]
+        b.parapet(m, rail, 1.3, std.num.min(d + 1, 3))
+        for q in rail { b.post(m, q, 0.7, 0.6, 1.5, std.num.max(d, 1)) }
+        // A round shield between scrolls over the corner.
+        let mid = inner + s * tower * 0.5
+        b.cuboid(m, v3(mid - tower * 0.5, EAVES, z - 0.7), v3(mid + tower * 0.5, EAVES + 1.5, z + 0.2), F_BOTTOM)
+        b.cuboid(m, v3(mid - 1.3, EAVES + 1.5, z - 0.6), v3(mid + 1.3, EAVES + 2.6, z + 0.1), F_BOTTOM)
+        b.xf = move_to(mid, EAVES + 1.9, z + 0.1)
+        b.disc(m, 0.95, 0.22, segments(18, d))
+        b.disc(M_POMPEI, 0.6, 0.26, segments(14, d))
+        b.xf = math.Transform.IDENTITY
+        let (rx0, rx1) = (x0 + 0.6, x1 - 0.6)
+        b.quad(M_ROOF, v3(rx0, EAVES + 0.1, 11.2), v3(rx1, EAVES + 0.1, 11.2), v3(rx1 - 7.0, EAVES + 4.2, 0.0), v3(rx0 + 7.0, EAVES + 4.2, 0.0))
+        b.quad(M_ROOF, v3(rx1, EAVES + 0.1, -11.6), v3(rx0, EAVES + 0.1, -11.6), v3(rx0 + 7.0, EAVES + 4.2, 0.0), v3(rx1 - 7.0, EAVES + 4.2, 0.0))
+        b.face(M_ROOF, [v3(rx1, EAVES + 0.1, 11.2), v3(rx1, EAVES + 0.1, -11.6), v3(rx1 - 7.0, EAVES + 4.2, 0.0)])
+        b.face(M_ROOF, [v3(rx0, EAVES + 0.1, -11.6), v3(rx0, EAVES + 0.1, 11.2), v3(rx0 + 7.0, EAVES + 4.2, 0.0)])
+    }
+    // The hall: five arches below, a wheel of glass and white iron above.
+    b.xf = move_to(0.0, 0.0, z)
+    for i in 0..5 { b.station_bay(-12.08 + 6.04 * i.to_f32(), 6.04, false, d) }
+    b.xf = move_to(0.0, 0.0, z)
+    let seg = segments(56, d)
+    let (r, spring): (f32, f32) = (12.6, 13.4)
+    let ring_ = Hole { x0: -r, x1: r, y0: SALON, spring, rise: r }
+    b.sweep(m, ring_.path(seg, 0.0), false, math.Vec3.Z, if d < 3 { [v2(3.0, -2.0), v2(3.0, 0.3), v2(2.8, 0.5), v2(2.62, 0.5), v2(2.5, 0.22), v2(2.3, 0.18), v2(0.9, 0.18), v2(0.8, 0.36), v2(0.55, 0.36), v2(0.45, 0.16), v2(0.0, 0.1), v2(0.0, -1.2)].to_vec() } else { [v2(3.0, -2.0), v2(3.0, 0.4), v2(0.0, 0.1), v2(0.0, -1.2)].to_vec() })
+    b.plate(M_GLASS, outline(SALON, ring_.curve(seg)), -1.0)
+    if d < 3 {
+        // Red lozenges round the ring.
+        let n: u64 = 29
+        for i in 0..n {
+            let a = std.f32.PI * (i.to_f32() + 0.5) / n.to_f32()
+            let (sn, cs) = a.sin_cos()
+            let k = b.xf
+            b.xf = k.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(a - std.f32.HALF_PI), v3((r + 1.6) * cs, spring + (r + 1.6) * sn, 0.18)))
+            if i % 2 == 0 { b.xf = b.xf.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(0.7854), v3(0.0, 0.0, 0.0))); b.cuboid(M_POMPEI, v3(-0.4, -0.4, 0.0), v3(0.4, 0.4, 0.05), F_BACK) } else { b.disc(M_POMPEI, 0.36, 0.05, 12) }
+            b.xf = k
+        }
+        // Seven tall lights with round heads, the middle one highest, then posts up to the ring.
+        let g: f32 = 2.0 * r / 7.0
+        for i in 0..7 {
+            let x = (i.to_f32() - 3.0) * g
+            let high = 17.0 + (3.0 - (i.to_f32() - 3.0).abs()) * 0.55
+            let edge = (r * r - (x.abs() + g * 0.5).min(r).pow(2.0)).max(0.0).sqrt() + spring
+            let top = high.min(edge.max(15.0))
+            b.follow(m, SALON, arch(x, g * 0.5 - 0.16, top, g * 0.5 - 0.16, 12), -1.0, [v2(0.34, 0.0), v2(0.34, 0.3), v2(0.1, 0.4), v2(0.0, 0.2), v2(0.0, 0.0)])
+            b.tube(M_FRAME, [v3(x, SALON, -0.9), v3(x, top + g * 0.4, -0.9)], [0.06], 4)
+            if d < 2 { for k in 1..5 { let y = SALON + (top - SALON) * k.to_f32() / 5.0; b.cuboid(M_FRAME, v3(x - g * 0.5, y - 0.035, -1.0), v3(x + g * 0.5, y + 0.035, -0.9), F_BACK) } }
+        }
+        for i in 0..23 {
+            let x = -r + 2.0 * r * (i.to_f32() + 1.0) / 24.0
+            let up = spring + (r * r - x * x).max(0.0).sqrt()
+            let from = 19.2 - x.abs() * 0.17
+            if up > from + 0.4 { b.cuboid(m, v3(x - 0.07, from, -1.0), v3(x + 0.07, up, -0.72), F_BACK) }
+        }
+        let ring2: Vec<math.Vec3> = [v3(p.x, p.y, -0.8) for p in (Hole { x0: -9.6, x1: 9.6, y0: 14.0, spring: 14.0, rise: 9.2 }).curve(seg)]
+        b.sweep(m, ring2, false, math.Vec3.Z, band(0.22, 0.12))
+        // The clock over the middle light.
+        b.xf = move_to(0.0, 20.9, z - 0.85)
+        b.disc(m, 1.35, 0.25, segments(32, d))
+        b.disc(M_WHITE, 1.05, 0.29, segments(32, d))
+        b.cuboid(M_IRON, v3(-0.05, -0.1, 0.29), v3(0.05, 0.85, 0.33), F_BACK)
+        b.cuboid(M_IRON, v3(-0.08, -0.06, 0.29), v3(0.6, 0.06, 0.33), F_BACK)
+        for i in 0..12 { let (s, c) = (std.f32.TAU * i.to_f32() / 12.0).sin_cos(); b.cuboid(M_IRON, v3(0.9 * c - 0.05, 0.9 * s - 0.05, 0.29), v3(0.9 * c + 0.05, 0.9 * s + 0.05, 0.31), F_BACK) }
+        b.xf = move_to(0.0, 0.0, z)
+        b.parapet(m, [v3(-14.6, SALON, 0.1), v3(0.0, SALON, 0.1), v3(14.6, SALON, 0.1)], 0.9, std.num.min(d + 1, 3))
+        b.tube(M_IRON, [v3(0.0, spring + r + 2.9, -0.6), v3(0.0, spring + r + 9.0, -0.6)], [0.07, 0.03], 5)
+    }
+    // Walls beside the ring, and the barrel vault behind.
+    b.xf = math.Transform.IDENTITY
+    let vault: Vec<math.Vec3> = [v3(p.x, p.y, -52.0) for p in (Hole { x0: -15.4, x1: 15.4, y0: spring, spring, rise: 15.4 }).curve(seg)]
+    b.sweep(M_ZINC, vault, false, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, 63.0)])
+    for s in [-1.0f32, 1.0] { b.cuboid(M_OLD_PLASTER, v3(s * 15.2 - 0.2, -1.0, -52.0), v3(s * 15.2 + 0.2, spring + 0.2, 10.0), F_BOTTOM) }
+    let rear: Vec<math.Vec2> = [v2(-15.4, -1.0), v2(15.4, -1.0)]
+    for p in vault { rear.push(v2(p.x, p.y)) }
+    b.xf = turn_to(0.0, 0.0, -52.0, std.f32.PI)
+    b.plate(M_OLD_PLASTER, rear, 0.0)
+    b.xf = math.Transform.IDENTITY
+    b
+}

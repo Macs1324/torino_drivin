@@ -105,11 +105,73 @@ def upright(n):
     return n
 
 
+def acc(j, blob, k):
+    a = j["accessors"][k]; v = j["bufferViews"][a["bufferView"]]
+    t = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}[a["componentType"]]
+    n = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
+    at, step = v.get("byteOffset", 0) + a.get("byteOffset", 0), v.get("byteStride", 0) or n * np.dtype(t).itemsize
+    return np.ndarray((a["count"], n), t, blob, at, (step, np.dtype(t).itemsize)).copy()
+
+
+def clothes(who, mat, im):
+    """What each pixel of a body is: 0 skin, .5 trousers, skirts and shoes, 1 whatever is worn above the belt."""
+    j, blob = open_gltf(f"{ROOT}/data/cooked/work/people/{who}.glb")
+    names = [j["nodes"][n]["name"] for n in j["skins"][0]["joints"]]
+    hand = np.array(["Hand" in n or "Finger" in n for n in names])
+    pos, uv, tri, held, low, high = [], [], [], [], 1e9, -1e9
+    for m in j["meshes"]:
+        for q in m["primitives"]:
+            p = acc(j, blob, q["attributes"]["POSITION"]); low, high = np.minimum(low, p.min(0)), np.maximum(high, p.max(0))
+            if j["materials"][q["material"]]["name"] != mat: continue
+            tri.append(acc(j, blob, q["indices"]).reshape(-1, 3) + sum(map(len, pos))); pos.append(p); uv.append(acc(j, blob, q["attributes"]["TEXCOORD_0"]))
+            w, jo = acc(j, blob, q["attributes"]["WEIGHTS_0"]).astype(float), acc(j, blob, q["attributes"]["JOINTS_0"])
+            held.append((w * hand[jo]).sum(1) > .5 * w.sum(1))
+    pos, uv, tri, held = np.concatenate(pos), np.concatenate(uv), np.concatenate(tri).astype(int), np.concatenate(held)
+    up = int(np.argmax(high - low)); tall = (pos[:, up] - low[up]) / (high - low)[up]
+    _, same = np.unique(np.round(np.c_[pos, uv * 1e3], 2), axis=0, return_inverse=True); same = same.reshape(-1)
+    # Pieces of the atlas: what hangs together by corners.
+    piece = np.arange(same.max() + 1); t = same[tri]
+    while True:
+        m = piece[t].min(1); new = piece.copy()
+        for c in range(3): np.minimum.at(new, t[:, c], m)
+        new = new[new]
+        if (new == piece).all(): break
+        piece = new
+    piece = piece[same]
+    a = np.asarray(im.convert("RGB")).astype(np.float32) / 255; h, w = a.shape[:2]
+    out = Image.new("L", (w, h), 0); d = ImageDraw.Draw(out); hands = Image.new("L", (w, h), 0); dh = ImageDraw.Draw(hands)
+    top = {k: np.quantile(tall[piece == k], .97) for k in np.unique(piece)}
+    for x in tri:
+        c = [(float(uv[i, 0] % 1.0001) * w, float(uv[i, 1] % 1.0001) * h) for i in x]
+        v = 255 if top[piece[x[0]]] > .66 else 128
+        d.polygon(c, fill=v, outline=v)
+        if held[x].all(): dh.polygon(c, fill=255)
+    out = np.asarray(out.filter(ImageFilter.MaxFilter(5))).astype(np.float32)
+    # Skin is what looks like the hands do.
+    ycc = np.asarray(im.convert("YCbCr")).astype(np.float32); s = ycc[np.asarray(hands) > 0]
+    mid, wide = np.median(s, 0), np.clip(np.percentile(np.abs(s - np.median(s, 0)), 80, 0), (26, 4, 4), (34, 6, 6))
+    skin = (np.abs(ycc - mid) < wide * (3, 2.4, 2.4)).all(-1) | (np.asarray(hands) > 0)
+    skin = Image.fromarray((skin * 255).astype(np.uint8)).filter(ImageFilter.MedianFilter(13 if w > 512 else 7))
+    return np.where(np.asarray(skin) > 127, 0, out)
+
+
+def hair(im):
+    """Dark hair on the picture of a head. Fair hair stays out: nothing tells it from skin."""
+    y = np.asarray(im.convert("L").filter(ImageFilter.GaussianBlur(im.size[0] / 340))).astype(np.float32); h, w = y.shape
+    face = np.median(y[int(.3 * h):int(.48 * h), int(.4 * w):int(.6 * w)])
+    m = np.clip((.72 * face - y) / (.2 * face), 0, 1)
+    m[int(.24 * h):int(.48 * h), int(.37 * w):int(.63 * w)] = 0   # eyes, brows and lips
+    m[int(.6 * h):, :int(.36 * w)] = 0                            # mouth and eyeball
+    return m * 255
+
+
 def one(job):
     os.environ["TEX_THREADS"] = "2"
     kind, name, parts, sources, scale = job
-    stamp = hashlib.md5(open(__file__, "rb").read() if any(e for _, e in parts) else name.encode()).hexdigest()
-    if os.path.exists(f"{OUT}/{name}.json") and (not any(e for _, e in parts) or os.path.exists(f"{OUT}/{name}.stamp") and open(f"{OUT}/{name}.stamp").read() == stamp):
+    body = scale if kind == "col" else None
+    made = body or any(e for _, e in parts)
+    stamp = hashlib.md5(open(__file__, "rb").read() if made else name.encode()).hexdigest()
+    if os.path.exists(f"{OUT}/{name}.json") and (not made or os.path.exists(f"{OUT}/{name}.stamp") and open(f"{OUT}/{name}.stamp").read() == stamp):
         return
     ims = []
     for data, edit in parts:
@@ -124,7 +186,15 @@ def one(job):
         rgb = lin(fit(ims[0], "RGB"))
         al = None if a is None or a[..., 3].min() > 250 else a[..., 3].astype(np.float32) / 255
         w = np.ones(rgb.shape[:2]) if al is None else al + 1e-4
-        save(name, "bc7s", colour_mips(rgb, al, None if al is None else .5), sources, (rgb * w[..., None]).sum((0, 1)) / w.sum())
+        levels = colour_mips(rgb, al, None if al is None else .5)
+        if body:
+            # Alpha says what is cloth; it does not weigh the colour.
+            small = ims[0].convert("RGB").resize(size, Image.LANCZOS)
+            worn = (hair(small) if body[1].endswith("_head") else clothes(*body, small)) / 255
+            for l, m in zip(levels, chain(worn)): l[..., 3] = to8(m)
+            top = (worn > .75)[..., None] if body[1].endswith("_body") else np.ones((*worn.shape, 1), bool)
+            save(name, "bc7s", levels, sources, (rgb * top).sum((0, 1)) / max(top.sum(), 1))   # the mean of what gets a new colour
+        else: save(name, "bc7s", levels, sources, (rgb * w[..., None]).sum((0, 1)) / w.sum())
     elif kind == "nrm":
         n = upright(fit(ims[0], "RGB").astype(np.float32) / 127.5 - 1)
         save(name, "bc5", normal_arm_mips(n)[0], sources)
@@ -134,7 +204,7 @@ def one(job):
         if ims[0] is not None: arm[..., 1:] = fit(ims[0], "RGB")[..., 1:] / 255
         arm = np.clip(arm * np.array([1, *scale], np.float32), 0, 1)
         save(name, "bc7", [np.dstack([to8(x), np.full(x.shape[:2], 255, np.uint8)]) for x in chain(arm)], sources)
-    if any(e for _, e in parts): open(f"{OUT}/{name}.stamp", "w").write(stamp)
+    if made: open(f"{OUT}/{name}.stamp", "w").write(stamp)
 
 
 def cars(jobs, rows):
@@ -176,7 +246,7 @@ def people(jobs, rows):
             mat = n[:-6]
             nf = files.get(mat.replace("_opacity", "") + "_normal")
             col, nrm = f"ped_{mat}.col", "-"
-            jobs[col] = ("col", col, [(f, n if n in EDIT else None)], [os.path.relpath(f, RAW)], None)
+            jobs[col] = ("col", col, [(f, n if n in EDIT else None)], [os.path.relpath(f, RAW)], (who, mat) if mat.endswith(("_body", "_head")) else None)
             if nf:
                 nrm = f"ped_{mat.replace('_opacity', '')}.nrm"
                 jobs[nrm] = ("nrm", nrm, [(nf, None)], [os.path.relpath(nf, RAW)], None)
@@ -188,7 +258,7 @@ if __name__ == "__main__":
     jobs, rows = {}, []
     cars(jobs, rows)
     people(jobs, rows)
-    with ProcessPoolExecutor(3) as p:
+    with ProcessPoolExecutor(WORKERS) as p:
         list(p.map(one, jobs.values()))
     with open(f"{OUT}/actors.sets.tsv", "w") as f:
         f.write("model\tmaterial\tset\tcol\tnrm\tarm\n")

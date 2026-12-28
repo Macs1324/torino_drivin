@@ -1,0 +1,80 @@
+/// What a window's `GpuInstance.seed` says about the room behind it. `shaders/material/window.slang` reads the same bits.
+/// Near modules, the drawn far wall and the walls that rays meet all name a room by wall, bay and storey, so they show the same one.
+namespace cook.mesh
+
+/// Short name of a wall, 12 bits. It also seeds everything that `Placer.front` rolls for the wall.
+pub fn wall_key(wall: u32) -> u32 { dice(wall, 77, 1) & 0xfff }
+
+/// How many bays share a room: rooms are about 5 m wide.
+pub fn bays_a_room(pitch: f32) -> u32 { (5.4 / pitch).round().clamp(1.0, 3.0).to_u32() }
+
+/// Bit 31 | key 12 | storey 4 | bay 6 | bay width 5, eighths of a metre from 2.4 | ceiling 3, steps of 0.45 m from 2.5.
+pub fn home_seed(key: u32, bay: u32, storey: u32, pitch: f32, ceiling: f32) -> u32 {
+    0x8000_0000 | (key & 0xfff) << 18 | (storey & 15) << 14 | (bay & 63) << 8 | ((pitch - 2.4) * 8.0).round().clamp(0.0, 31.0).to_u32() << 3 | ((ceiling - 2.5) / 0.45).clamp(0.0, 7.0).to_u32()
+}
+
+/// Bit 30 | key 12 | bay 6 | trade 4 | 8 to vary it.
+pub fn shop_seed(key: u32, bay: u32, trade: u32, h: u32) -> u32 { 0x4000_0000 | (key & 0xfff) << 18 | (bay & 63) << 12 | (trade & 15) << 8 | h >> 13 & 255 }
+
+/// How a wall is divided. `Placer.front` builds by it and the far shell draws by it.
+@derive(Copy)
+pub struct Grid {
+    /// Blank strip at both ends.
+    pub corner: f32 = 0.0
+    pub bays: u64 = 0
+    pub storeys: u64 = 1
+    /// Where the first storey begins above the ground.
+    pub foot: f32 = 0.0
+}
+
+pub fn grid(k: Kit, f: Front, foot: f32) -> Grid {
+    let arcaded = f.arcade != NO_ARCADE
+    let corner: f32 = if !arcaded && f.hang <= 0.0 && f.length > 4.0 * k.pitch && k.louvres { 0.5 } else { 0.0 }
+    let mean: f32 = 0.0
+    for s in k.storeys { mean += s.h / k.storeys.len().to_f32() }
+    Grid {
+        corner
+        // The same bays above and below when the kit is its own arcade.
+        bays: if arcaded && f.arcade == f.kit && f.bays > 0 { f.bays } else { ((f.length - corner * 2.0) / k.pitch).round().max(1.0).to_u64() }
+        storeys: if f.eaves > 0.0 { ((f.eaves - foot - k.cornice_h) / mean).round().clamp(1.0, 12.0).to_u64() } else { k.storeys.len() }
+        foot
+    }
+}
+
+/// The 16 bits a vertex of a drawn wall carries in place of its tangent: key 12 | bays a room 2 | two windows a bay | no shops.
+pub fn wall_bits(key: u32, a_room: u32, pairs: bool, homely: bool) -> u32 { (key & 0xfff) << 4 | (a_room - 1) << 2 | (if pairs { 2 } else { 0 }) | (if homely { 1 } else { 0 }) }
+
+/// Few shops in these houses.
+pub fn few_shops(house: u32) -> bool { chance(dice(house, 4, 9), 42) }
+
+test "a room's bits stay apart" {
+    let a = home_seed(0xabc, 41, 9, 3.4, 3.1)
+    assert a >> 30 == 2 && a >> 18 & 0xfff == 0xabc && a >> 14 & 15 == 9 && a >> 8 & 63 == 41 && a >> 3 & 31 == 8 && a & 7 == 1
+    assert home_seed(1, 1, 1, 9.0, 9.0) & 255 == 255 && home_seed(1, 1, 1, 1.0, 1.0) & 255 == 0
+    let b = shop_seed(0xfff, 63, 15, 0xffff_ffff)
+    assert b == 0x7fff_ffff && shop_seed(0, 0, 3, 0) == 0x4000_0300
+    assert wall_bits(0xfff, 3, true, true) == 0xfffb && bays_a_room(5.8) == 1 && bays_a_room(2.7) == 2 && bays_a_room(1.0) == 3
+}
+
+test "far walls count the bays that near ones have" {
+    let ks = kits()
+    let f = Front { at: math.Transform.IDENTITY, length: 30.0, kit: 6, eaves: 20.0 }
+    let g = grid(ks[6], f, ks[6].base)
+    assert g.corner == 0.5 && g.bays == 9 && g.storeys == 5
+    f.hang = 6.0
+    assert grid(ks[6], f, 6.0).corner == 0.0
+}
+
+test "a wall's bits survive packing" {
+    provide { Meshopt } {
+        let b = Build {}
+        let n = v3(0.6, 0.0, -0.8)
+        for i in 0..40u32 {
+            let x = i.to_f32()
+            b.triangle(M_FACADE, [v3(x * 0.8, 0.0, x * 0.6), v3(x * 0.8, 3.0, x * 0.6), v3(x * 0.8 + 0.4, 0.0, x * 0.6 + 0.3)], [n, n, n], [v2(x, 0.0), v2(x, 1.0), v2(x + 0.5, 0.0)])
+            b.marked(M_FACADE, [n, n, n], i * 1637)
+        }
+        let q = pack_single(b.done(), PackOptions { scale: 1.0 / 128.0 })
+        for v in q.vertices { assert (v.pos_z_tangent >> 16) == vertex_uv(v).x.floor().to_u32() * 1637 }
+    }
+}

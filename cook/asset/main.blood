@@ -1,4 +1,4 @@
-/// `cook-asset [textures] [actors] [anim] [extras] [extras-show] [land] [verify]`: builds the asset files; no words means all but the extras and the land.
+/// `cook-asset [textures] [people] [actors] [anim] [extras] [extras-show] [land] [mat] [verify]`: builds the asset files; no words means all but the extras, the land and the stone.
 namespace cook.asset
 
 pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad, contract.pak.Bad, Broken } {
@@ -12,8 +12,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
 }
 
 priv fn run(words: [str]) needs { std.sys.Stdio, std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, contract.pak.Bad, Broken } {
-    for w in ["textures", "actors", "anim", "extras", "extras-show", "land", "verify"] {
-        let on = words.is_empty() && !w.starts_with("extras") && w != "land"
+    for w in ["textures", "people", "actors", "anim", "extras", "extras-show", "land", "mat", "verify"] {
+        let on = words.is_empty() && !w.starts_with("extras") && w != "land" && w != "mat"
         for x in words { if x == w { on = true } }
         if !on { continue }
         if w == "textures" {
@@ -27,6 +27,8 @@ priv fn run(words: [str]) needs { std.sys.Stdio, std.sys.Fs, cook.mesh.Meshopt }
             let table = car_table(a.cars)
             std.sys.Fs.write("data/cooked/cars.tsv", std.bytes.of_str(table))?
             std.sys.Stdio.write_out("${table}actors.geo: ${a.geo.meshes.len()} meshes, ${a.geo.vertices.len()} vertices, ${a.geo.triangles.len()} triangles in all levels, ${a.geo.materials.len()} materials\n")?
+        } else if w == "people" {
+            std.sys.Stdio.write_out(cook_people()?)?
         } else if w == "anim" {
             let c = cook_clips()?
             std.sys.Fs.write(ANIM_OUT, c.write())?
@@ -35,12 +37,15 @@ priv fn run(words: [str]) needs { std.sys.Stdio, std.sys.Fs, cook.mesh.Meshopt }
             std.sys.Stdio.write_out(cook_extras()?)?
         } else if w == "land" {
             std.sys.Stdio.write_out(cook_land()?)?
+        } else if w == "mat" {
+            std.sys.Stdio.write_out(cook_mat()?)?
         } else if w == "extras-show" {
             std.sys.Stdio.write_out(cook_show()?)?
         } else {
             let t = open_textures(TEX_OUT, true)?
+            let made = open_textures(PEOPLE_PAK, true)?
             let g = cook.mesh.Geo.read(std.sys.Fs.read(ACTORS_OUT)?)?
-            for i in 1..g.texture_names.len() { if t.set(g.texture_names[i]) is .None { fail Broken { why: "actors.geo: no texture set ${g.texture_names[i]}" } } }
+            for i in 1..g.texture_names.len() { if t.set(g.texture_names[i]) is .None && made.set(g.texture_names[i]) is .None { fail Broken { why: "actors.geo: no texture set ${g.texture_names[i]}" } } }
             let c = actors.Clips.read(std.sys.Fs.read(ANIM_OUT)?)?
             std.sys.Stdio.write_out("verified: ${t.images.len()} images by hash, ${g.meshes.len()} meshes, ${c.clips.len()} clips, ${c.root.len()} frames\n")?
         }

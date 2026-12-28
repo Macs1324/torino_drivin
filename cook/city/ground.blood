@@ -105,6 +105,9 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
     let touch: Vec<Touch> = Vec.filled(raw.verts.len(), Touch {})
     // Stairs that join a quay to the street take each end from the polygon they meet there.
     let meets: Vec<u8> = Vec.filled(raw.polys.len(), 0)
+    // The plan gives landings on the quay and the noses of bridge piers no level: those that touch no street lie low.
+    let raw = raw
+    for i in islets(raw) { raw.polys[i.to_u64()].zone = Z_LOW }
     for q in raw.tris {
         let p = raw.polys[q[3].to_u64()]
         for k in 0..3u64 {
@@ -164,6 +167,8 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
         let e = raw.verts[c.v[2].to_u64()]
         let tile = tile_of((a.x + b.x + e.x) / 3.0, (a.y + b.y + e.y) / 3.0)
         shell.face(drawn[id[0].to_u64()], drawn[id[1].to_u64()], drawn[id[2].to_u64()], tag(mat, NO_ID), tile)
+        // The ramps of the Murazzi are long flights of low steps too.
+        if !c.deck && (p.level == LV_STAIRS || p.zone == Z_SLOPE) { shell.steps([at3(a, c.h[0]), at3(b, c.h[1]), at3(e, c.h[2])], tag(if p.zone == Z_SLOPE { world.MAT_STAIRS } else { mat }, NO_ID), tile) }
         if c.deck {
             let y: [f32; 3] = [vault(raw, t, p, a, c.h[0]), vault(raw, t, p, b, c.h[1]), vault(raw, t, p, e, c.h[2])]
             let n = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
@@ -177,6 +182,24 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
     join(raw, t, pieces, mut m, mut shell)
 }
 
+/// Polygons of the street level that meet water or a quay and no other polygon of that level.
+pub fn islets(raw: Raw) -> Vec<u32> {
+    let owner: Vec<u32> = Vec.filled(raw.verts.len(), world.NONE)
+    let shared: Vec<bool> = Vec.filled(raw.verts.len(), false)
+    let below: Vec<bool> = Vec.filled(raw.verts.len(), false)
+    for q in raw.tris {
+        let p = raw.polys[q[3].to_u64()]
+        for k in 0..3u64 {
+            let v = q[k].to_u64()
+            if p.zone == Z_WET || p.zone == Z_LOW { below[v] = true } else if p.bridge == world.NONE && p.level != LV_STAIRS { if owner[v] == world.NONE { owner[v] = q[3] } else if owner[v] != q[3] { shared[v] = true } }
+        }
+    }
+    let low: Vec<bool> = Vec.filled(raw.polys.len(), false)
+    let high: Vec<bool> = Vec.filled(raw.polys.len(), false)
+    for q in raw.tris { for k in 0..3u64 { if below[q[k].to_u64()] { low[q[3].to_u64()] = true }; if shared[q[k].to_u64()] { high[q[3].to_u64()] = true } } }
+    [i.to_u32() for i in 0..raw.polys.len() if low[i] && !high[i] && raw.polys[i].zone == Z_CITY && raw.polys[i].bridge == world.NONE && raw.polys[i].level != LV_STAIRS]
+}
+
 priv fn ground_corner(raw: Raw, t: Terrain, p: Poly, meets: u8, touch: Touch, at: math.Vec2) -> f32 {
     let q = p
     if p.zone == Z_SLOPE {
@@ -186,7 +209,8 @@ priv fn ground_corner(raw: Raw, t: Terrain, p: Poly, meets: u8, touch: Touch, at
         if u > 0.94 && touch.zones & (1 << Z_LOW) != 0 { q.zone = Z_LOW }
     }
     if p.level == LV_STAIRS && p.zone == Z_CITY && meets & (1 << Z_LOW) != 0 {
-        if touch.zones & (1 << Z_LOW) != 0 { q.zone = Z_LOW }
+        // Steps from a quay down to the river never reach the street.
+        if touch.zones & (1 << Z_LOW) != 0 || meets & (1 << Z_CITY) == 0 { q.zone = Z_LOW }
         else if touch.zones & (1 << Z_CITY) == 0 { return (t.city.at(at.x, at.y) + t.low.at(at.x, at.y)) * 0.5 }
     }
     t.under(raw, q, at.x, at.y) + (if p.zone == Z_WET { 0.0 } else { step_of(p.level, touch) })

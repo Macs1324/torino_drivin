@@ -7,8 +7,7 @@ const N_CROSSING: u32 = 2
 const N_BUS: u32 = 3
 const N_TRAM_STOP: u32 = 5
 
-pub fn build_osm(raw: Raw, w: world.World, g: Graph, mut m: world.Map) {
-    build_tracks(raw, w, mut m)
+pub fn build_osm(raw: Raw, w: world.World, g: Graph, rails: Taken, mut m: world.Map) {
     build_stops(raw, mut m)
     build_signals(raw, w, g, mut m)
     clear_heads(w, mut m)
@@ -18,11 +17,39 @@ pub fn build_osm(raw: Raw, w: world.World, g: Graph, mut m: world.Map) {
     for n in raw.nodes { for k in kinds {
         if k.0 != n.kind { continue }
         let q = world.ground(w, n.at.x, n.at.y, HIGH)
-        if !q.found || q.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || on_a_lane(w, n.at, 0.3) { continue }
+        if !q.found || q.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || on_a_lane(w, n.at, 0.3) || !rails.free(n.at, 0.0) { continue }
         let yaw: f32 = 0.0
         if world.lane_near(w, at3(n.at, q.y), math.Vec3 {}) is .Some(l) { yaw = yaw_of(math.Vec2 { x: l.pos.x - n.at.x, y: l.pos.z - n.at.y }.normalize_or_zero()) }
         m.street_props.push(world.Prop { x: n.at.x, y: q.y, z: n.at.y, yaw, kind: k.1 })
     } }
+}
+
+/// Where trams pass: they are 2.4 m wide and swing out in bends. Track points lie at most 3 m apart.
+pub fn rails_of(m: world.Map) -> Taken {
+    let t = Taken {}
+    for q in m.track_points { t.add(math.Vec2 { x: q.x, y: q.z }, 2.1) }
+    t
+}
+
+/// Everything with a foot on the ground less than 1.3 m from the middle of a track, as (kind, x, z). A tram would run it down.
+pub fn on_the_rails(m: world.Map) -> Vec<(u16, f32, f32)> {
+    let out: Vec<(u16, f32, f32)> = []
+    for p in m.props { if p.kind != world.PROP_LAMP_ARCADE && track_gap(m, math.Vec2 { x: p.x, y: p.z }) < 1.3 { out.push((p.kind, p.x, p.z)) } }
+    for p in m.street_props { if p.kind != world.PROP_PLATE && track_gap(m, math.Vec2 { x: p.x, y: p.z }) < 1.3 { out.push((p.kind, p.x, p.z)) } }
+    out
+}
+
+/// Distance to the middle of the nearest track.
+pub fn track_gap(m: world.Map, p: math.Vec2) -> f32 {
+    let best: f32 = 1.0e9
+    for t in m.tracks {
+        for k in t.first..t.first + t.count - 1 {
+            let (a, b) = (m.track_points[k.to_u64()], m.track_points[(k + 1).to_u64()])
+            if std.f32.abs(a.x - p.x) > 8.0 || std.f32.abs(a.z - p.y) > 8.0 { continue }
+            best = std.f32.min(best, seg_distance(p, math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: b.x, y: b.z }))
+        }
+    }
+    best
 }
 
 /// Cut the tram ways where they meet and smooth each piece.

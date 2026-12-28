@@ -120,6 +120,16 @@ priv fn car_material(mut g: cook.mesh.Geo, tex: TexIndex, key: str, src: GMateri
     material_index(mut g, name, m)
 }
 
+/// Cabins of near black swallow the driver: nothing in there is darker than worn plastic.
+priv fn lifted(mut g: cook.mesh.Geo, mi: u16) -> u16 {
+    let m = g.materials[mi.to_u64()]
+    let light = 0.2126 * m.tint[0] + 0.7152 * m.tint[1] + 0.0722 * m.tint[2]
+    if light >= 0.04 || m.model != 0 { return mi }
+    for i in 0..3u64 { m.tint[i] = m.tint[i] * 0.6 * 0.04 / light.max(0.0005) + 0.016 }
+    let name = "${g.material_names[mi.to_u64()]}_cabin"
+    material_index(mut g, name, m)
+}
+
 /// Copies the triangles of `src` listed in `keep` into a part with material `m`, dropping unused vertices.
 pub fn take(src: cook.mesh.RawMesh, keep: [u64], m: u16) -> cook.mesh.RawMesh {
     let out = cook.mesh.RawMesh { material: m }
@@ -168,6 +178,14 @@ priv fn centroid(m: cook.mesh.RawMesh, t: u64) -> math.Vec3 {
     m.positions[m.indices[t * 3].to_u64()].add(m.positions[m.indices[t * 3 + 1].to_u64()]).add(m.positions[m.indices[t * 3 + 2].to_u64()]).scale(1.0 / 3.0)
 }
 
+/// Swaps left and right.
+priv fn mirror(mut m: cook.mesh.RawMesh) {
+    for i in 0..m.positions.len() { m.positions[i].x = -m.positions[i].x }
+    for i in 0..m.normals.len() { m.normals[i].x = -m.normals[i].x }
+    for t in 0..m.indices.len() / 3 { let k = m.indices[t * 3 + 1]; m.indices[t * 3 + 1] = m.indices[t * 3 + 2]; m.indices[t * 3 + 2] = k }
+    m.make_tangents()
+}
+
 /// The nose of the source model to -z.
 priv fn facing(front: str) -> math.Transform fails { Broken } {
     let a: f32 = if front == "-z" { 0.0 } else if front == "+z" { std.f32.PI } else if front == "-x" { 0.0 - std.f32.PI / 2.0 } else if front == "+x" { std.f32.PI / 2.0 } else { fail Broken { why: "front ${front}" } }
@@ -187,7 +205,9 @@ pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str
     let name = row[0].clone()
     let key = row[2].clone()
     let glb = Glb.open(source_path(row[1])?)?
-    let pieces = glb.pieces(facing(row[3])?)?
+    let pieces = glb.pieces(facing(row[3].replace("*", ""))?)?
+    // A star: the source drives on the left of the road.
+    if row[3].ends_with("*") { for i in 0..pieces.len() { mirror(mut pieces[i].mesh) } }
     let wheel_words: Vec<str> = [w.clone() for w in row[5].split(",")]
     // One rule a material; a rule for this car beats a general one.
     let rule: Vec<Rule> = []
@@ -286,6 +306,7 @@ pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str
             if bins[b].is_empty() { continue }
             let lamp = if turn { LAMP_TURN } else if b == 7 { LAMP_TAIL } else { LAMP_HEAD }
             let mi = car_material(mut g, tex, key, m, set_of[p.material], r, lamp)?
+            if b == 2 { mi = lifted(mut g, mi) }
             let part = take(p.mesh, bins[b], mi)
             let is_lamp = g.materials[mi.to_u64()].model >> LAMP_SHIFT
             if is_lamp == LAMP_HEAD || is_lamp == LAMP_TAIL {

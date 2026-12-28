@@ -8,14 +8,14 @@ struct Taken { cells: Map<u64, Vec<[f32; 3]>> = Map.new() }
 
 priv fn cell8(x: f32, z: f32) -> u64 { std.f32.max((x + 4096.0) / 8.0, 0.0).to_u64() << 32 | std.f32.max((z + 4096.0) / 8.0, 0.0).to_u64() }
 
-priv fn Taken.add(mut t: Taken, p: math.Vec2, r: f32) {
+pub fn Taken.add(mut t: Taken, p: math.Vec2, r: f32) {
     let k = cell8(p.x, p.y)
     let list = t.cells.lookup(k) ?? []
     list.push([p.x, p.y, r])
     t.cells.insert(k, list)
 }
 
-priv fn Taken.free(t: Taken, p: math.Vec2, r: f32) -> bool {
+pub fn Taken.free(t: Taken, p: math.Vec2, r: f32) -> bool {
     for i in 0..3 { for j in 0..3 {
         for q in t.cells.lookup(cell8(p.x + (i.to_f32() - 1.0) * 8.0, p.y + (j.to_f32() - 1.0) * 8.0)) ?? [] {
             if std.f32.hypot(q[0] - p.x, q[1] - p.y) < q[2] + r { return false }
@@ -62,7 +62,7 @@ pub fn place_items(raw: Raw, w: world.World, g: Graph, mut m: world.Map) -> str 
         let (p, _) = spot(w, c.lane, c.s, 0.0)
         t.add(p, 5.0)
     }
-    // Trams are 2.4 m wide and swing out in bends.
+    // The same room as `rails_of` leaves for the trams.
     for i in 0..m.track_points.len() { let q = m.track_points[i]; t.add(math.Vec2 { x: q.x, y: q.z }, 2.1) }
     let from = m.street_props.len()
     tram_stops(w, mut t, mut m)
@@ -72,10 +72,11 @@ pub fn place_items(raw: Raw, w: world.World, g: Graph, mut m: world.Map) -> str 
     cafes(w, mut t, mut m)
     arcades(w, mut t, mut m)
     stalls(w, mut t, mut m)
+    market(w, mut t, mut m)
     plates(w, mut m)
-    let count: [u32; 16] = [0; 16]
+    let count: [u32; 17] = [0; 17]
     for i in from..m.street_props.len() { let k = m.street_props[i].kind; if k >= world.PROP_SHELTER { count[(k - world.PROP_SHELTER).to_u64()] += 1 } }
-    "items: ${count[0]} shelters, ${count[1]} tables, ${count[2]} parasols, ${count[3]} planters, ${count[4]} kiosks, ${count[5]} container rows, ${count[6]} post boxes, ${count[7]} meters, ${count[8]} bollards, ${count[9]} signs, ${count[10]} name plates, ${count[11]} book stalls, ${count[12]} lemon trees, ${count[13] + count[14]} flower and greens stalls, ${count[15]} tram stop poles"
+    "items: ${count[0]} shelters, ${count[1]} tables, ${count[2]} parasols, ${count[3]} planters, ${count[4]} kiosks, ${count[5]} container rows, ${count[6]} post boxes, ${count[7]} meters, ${count[8]} bollards, ${count[9]} signs, ${count[10]} name plates, ${count[11]} book stalls, ${count[12]} lemon trees, ${count[13] + count[14]} flower and greens stalls, ${count[15]} tram stop poles, ${count[16]} scooters and motorcycles"
 }
 
 /// A roof behind every stop pole with 2 m of footway to spare.
@@ -162,6 +163,44 @@ priv fn signs(w: world.World, g: Graph, mut t: Taken, mut m: world.Map) {
 }
 
 /// Containers, meters, post boxes and kiosks at the kerb of ordinary streets.
+/// Scooters side by side from `p` along `d`, their fronts to `face`. Returns how many found room.
+priv fn two_wheelers(w: world.World, mut t: Taken, mut m: world.Map, p: math.Vec2, d: math.Vec2, face: math.Vec2, count: u32, k: u32) -> u32 {
+    let stood: Vec<math.Vec2> = []
+    let seed = k
+    for j in 0..count {
+        seed = mix(seed, j + 1)
+        // Now and then somebody has just left.
+        if j > 0 && seed % 8 == 0 { continue }
+        let q = p.add(d.scale(j.to_f32() * 0.92 + (seed >> 5 & 7).to_f32() * 0.015)).add(face.scale((seed >> 8 & 7).to_f32() * 0.04))
+        if !room_for(w, t, q, 0.5) || !room_for(w, t, q.add(face.scale(0.65)), 0.4) || !room_for(w, t, q.sub(face.scale(0.65)), 0.4) { continue }
+        // Riders put them down a little askew.
+        let lean = face.add(d.scale(0.16 + ((seed >> 12 & 15).to_f32() / 15.0 - 0.5) * 0.22)).normalize_or_zero()
+        put(w, q, lean, world.PROP_TWO_WHEELER, (seed >> 16 & 15).to_u16(), mut m)
+        stood.push(q)
+    }
+    for q in stood { t.add(q, 0.85) }
+    stood.len().to_u32()
+}
+
+/// Whether a lane passes within 9 m of `p` on the side of `out`: nobody parks in a street for walkers.
+priv fn by_traffic(w: world.World, p: math.Vec2, out: math.Vec2) -> bool {
+    for i in 1..9 { if on_a_lane(w, p.add(out.scale(i.to_f32())), 0.5) { return true } }
+    false
+}
+
+/// Bollards with chains between them, 1.5 m apart, from `p` on along the kerb; the last one has none.
+priv fn chain(w: world.World, mut t: Taken, mut m: world.Map, p: math.Vec2, face: math.Vec2, count: u32) {
+    let d = math.Vec2 { x: -face.y, y: face.x }
+    let row: Vec<math.Vec2> = []
+    for j in 0..count {
+        let q = p.add(d.scale(j.to_f32() * 1.5))
+        if !room_for(w, t, q, 0.2) || world.ground(w, q.x, q.y, HIGH).y - world.ground(w, p.x, p.y, HIGH).y > 0.25 { break }
+        row.push(q)
+    }
+    if row.len() < 3 { return }
+    for j in 0..row.len() { put(w, row[j], face, world.PROP_BOLLARD, if j + 1 < row.len() { 1 } else { 0 }, mut m); t.add(row[j], 0.7) }
+}
+
 priv fn along_kerbs(raw: Raw, w: world.World, g: Graph, mut t: Taken, mut m: world.Map) {
     for i in 0..g.chains.len() {
         let c = g.chains[i]
@@ -169,7 +208,7 @@ priv fn along_kerbs(raw: Raw, w: world.World, g: Graph, mut t: Taken, mut m: wor
         let name = raw.names[raw.roads[c.road.to_u64()].name.to_u64()]
         let fine = name.starts_with("PIAZZA") || name.starts_with("VIA PO") || name.starts_with("VIA ROMA")
         let len = line_length(c.pts)
-        let s: f32 = 22.0
+        let s: f32 = 16.0
         let k = mix(i.to_u32(), 91)
         while s < len - 18.0 {
             let q = cut_line(c.pts, s - 0.5, s + 0.5)
@@ -178,7 +217,7 @@ priv fn along_kerbs(raw: Raw, w: world.World, g: Graph, mut t: Taken, mut m: wor
                 let d = q[q.len() - 1].sub(q[0]).normalize_or_zero()
                 let e = if k & 1 == 0 { math.Vec2 { x: -d.y, y: d.x } } else { math.Vec2 { x: d.y, y: -d.x } }
                 let r = (k >> 4) % 100
-                let (kind, wide, more): (u16, f32, f32) = if r < 12 && !fine { (world.PROP_CONTAINERS, 1.0, 1.15) } else if r < 34 { (world.PROP_METER, 0.3, 0.6) } else if r < 42 { (world.PROP_POST_BOX, 0.35, 0.7) } else if r < 52 { (world.PROP_KIOSK, 2.5, 3.0) } else { (0, 0.0, 0.0) }
+                let (kind, wide, more): (u16, f32, f32) = if r < 12 && !fine { (world.PROP_CONTAINERS, 1.0, 1.15) } else if r < 34 { (world.PROP_METER, 0.3, 0.6) } else if r < 42 { (world.PROP_POST_BOX, 0.35, 0.7) } else if r < 49 { (world.PROP_KIOSK, 2.0, 2.6) } else { (0, 0.0, 0.0) }
                 if kind != 0 { if past_kerb(w, q[0], e, more) is .Some(p) {
                     let wide_ok = kind != world.PROP_CONTAINERS || room_for(w, t, p.add(d.scale(1.4)), 0.8) && room_for(w, t, p.sub(d.scale(1.4)), 0.8)
                     if wide_ok && room_for(w, t, p, wide) {
@@ -186,8 +225,14 @@ priv fn along_kerbs(raw: Raw, w: world.World, g: Graph, mut t: Taken, mut m: wor
                         t.add(p, wide + 0.8)
                     }
                 } }
+                if r >= 94 || fine && r >= 86 { if past_kerb(w, q[0], e, 0.45) is .Some(p) { chain(w, mut t, mut m, p, e.scale(-1.0), 6 + (k >> 12) % 5) } }
+                // A row of scooters at the edge of the footway, or bicycles at a rack.
+                if r >= 49 && r < (if fine { 86 } else { 94 }) { if past_kerb(w, q[0], e, 1.2) is .Some(p) {
+                    if r < 83 { if !name.starts_with("VIA ROMA") { let _ = two_wheelers(w, mut t, mut m, p, d, e.scale(-1.0), 3 + (k >> 12) % 5, k) } }
+                    else if room_for(w, t, p, 0.9) { put(w, p, d, world.PROP_BIKES, 0, mut m); t.add(p, 1.1) }
+                } }
             }
-            s += 27.0
+            s += 12.0
         }
     }
 }
@@ -212,8 +257,10 @@ priv fn cafes(w: world.World, mut t: Taken, mut m: world.Map) {
         let k = mix(f.seed, 17)
         while s < len - 8.0 {
             k = mix(k, 5)
-            if k % 100 >= (if square { 84 } else if arcade { 62 } else { 22 }) { s += 7.0; continue }
+            if k % 100 >= (if square { 88 } else if arcade { 66 } else { 36 }) { s += 7.0; continue }
             let n = 2 + (k >> 9) % 4
+            // Laid tables with cloths at every other cafe.
+            let laid = (k >> 14 & 1).to_u16()
             let set: u32 = 0
             let second: Vec<math.Vec2> = []
             let first = math.Vec2 {}
@@ -224,14 +271,14 @@ priv fn cafes(w: world.World, mut t: Taken, mut m: world.Map) {
                 // Two metres stay free on the far side too.
                 if !room_for(w, t, p, 1.45) || !room_for(w, t, p.add(out.scale(2.9)), 0.8) { break }
                 put(w, p, out, world.PROP_PARASOL, 0, mut m)
-                put(w, p.add(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
-                put(w, p.sub(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
+                put(w, p.add(d.scale(0.75)), d, world.PROP_TABLE, laid, mut m)
+                put(w, p.sub(d.scale(0.75)), d, world.PROP_TABLE, laid, mut m)
                 // A second row on the great squares.
                 let p2 = p.add(out.scale(3.15))
                 if square && room_for(w, t, p2, 1.45) && room_for(w, t, p2.add(out.scale(2.9)), 0.8) {
                     put(w, p2, out, world.PROP_PARASOL, 0, mut m)
-                    put(w, p2.add(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
-                    put(w, p2.sub(d.scale(0.75)), d, world.PROP_TABLE, 0, mut m)
+                    put(w, p2.add(d.scale(0.75)), d, world.PROP_TABLE, laid, mut m)
+                    put(w, p2.sub(d.scale(0.75)), d, world.PROP_TABLE, laid, mut m)
                     second.push(p2)
                 }
                 if set == 0 { first = p }
@@ -288,7 +335,7 @@ priv fn arcades(w: world.World, mut t: Taken, mut m: world.Map) {
                     for s in [-0.95f32, 0.95] {
                         let p = c.add(d.scale(s))
                         if !room_under(w, t, p, 0.62) { continue }
-                        put(w, p, d, world.PROP_TABLE, 0, mut m)
+                        put(w, p, d, world.PROP_TABLE, (k >> 14 & 1).to_u16(), mut m)
                         t.add(p, 0.8)
                     }
                 }
@@ -332,19 +379,56 @@ priv fn stalls(w: world.World, mut t: Taken, mut m: world.Map) {
                 for q in sold { if q.distance(p) < 110.0 { far = false } }
                 let c = p.add(out.scale(1.4))
                 if far && room_for(w, t, c, 1.5) && room_for(w, t, c.add(out.scale(2.6)), 0.8) {
-                    put(w, c, out, if k & 0x1000 != 0 { world.PROP_FLOWERS } else { world.PROP_GREENS }, 0, mut m)
+                    put(w, c, out, if k & 0x1000 != 0 { world.PROP_FLOWERS } else { world.PROP_GREENS }, (k >> 13 & 1).to_u16(), mut m)
                     t.add(c, 1.9)
                     sold.push(c)
                 }
             } else if r < 46 && r >= 40 {
                 if room_for(w, t, p, 0.9) && room_for(w, t, p.add(out.scale(1.5)), 0.6) { put(w, p, d, world.PROP_BIKES, 0, mut m); t.add(p, 1.1) }
+            } else if r < 64 && r >= 50 {
+                // Benches with their back to the house, a pot at each side.
+                let c = a.add(d.scale(s)).add(out.scale(0.95))
+                if room_for(w, t, c, 0.75) && room_for(w, t, c.add(out.scale(1.8)), 0.6) {
+                    put(w, c, out, world.PROP_BENCH, 0, mut m)
+                    for e in [-1.45f32, 1.45] { let q = c.add(d.scale(e)).sub(out.scale(0.25)); if room_for(w, t, q, 0.4) { put(w, q, out, world.PROP_LEMON, 0, mut m); t.add(q, 0.5) } }
+                    t.add(c, 1.3)
+                }
+            } else if r < 76 && r >= 64 {
+                let c = a.add(d.scale(s)).add(out.scale(1.35))
+                if room_for(w, t, c.add(out.scale(1.9)), 0.6) && by_traffic(w, c, out) && !street.starts_with("VIA ROMA") { let _ = two_wheelers(w, mut t, mut m, c, d, out, 2 + (k >> 12) % 4, k) }
+            } else if r < 84 && r >= 76 {
+                if room_for(w, t, p, 0.65) && room_for(w, t, p.add(out.scale(1.6)), 0.6) { put(w, p, out, world.PROP_PLANTER, 0, mut m); t.add(p, 0.9) }
             } else if r < 50 && r >= 46 {
                 let c = a.add(d.scale(s)).add(out.scale(0.55))
                 if room_for(w, t, c, 0.32) { put(w, c, out, world.PROP_BIN, 0, mut m); t.add(c, 0.5) }
             }
-            s += 9.0
+            s += 7.5
         }
     }
+}
+
+/// Rows of market stands on the paved parts of Porta Palazzo, turned with the square, wherever no lane, track or tree is.
+priv fn market(w: world.World, mut t: Taken, mut m: world.Map) {
+    let mid = math.Vec2 { x: -135.0, y: -545.0 }
+    let turn: f32 = -27.7 * std.f32.PI / 180.0
+    let d = math.Vec2 { x: std.f32.cos(turn), y: -std.f32.sin(turn) }
+    let out = math.Vec2 { x: d.y, y: -d.x }
+    let count: u32 = 0
+    for row in -16i32..=16 { for i in -28i32..=28 {
+        // Every seventh place is a way through, and half of the blocks are left open to walk.
+        if count >= 110 || (i + 28) % 7 == 6 || mix(((i + 28) / 7 * 16 + (row + 16) / 4).to_u32(), 71) % 100 < 45 { continue }
+        // Two rows stand back to back, then comes an aisle.
+        let p = mid.add(d.scale(i.to_f32() * 3.7)).add(out.scale(row.to_f32() * 5.2 + (if row % 2 == 0 { 0.8 } else { -0.8 })))
+        let face = if row % 2 == 0 { out.scale(-1.0) } else { out }
+        let g = world.ground(w, p.x, p.y, HIGH)
+        if !g.found || g.flags & world.TRI_FOOT == 0 || !room_for(w, t, p, 1.65) || !room_for(w, t, p.add(face.scale(2.2)), 0.7) { continue }
+        let k = mix(((i + 28) * 64 + row + 16).to_u32(), 53)
+        if k % 100 < 12 { continue }
+        let (kind, variant): (u16, u16) = if k % 100 < 72 { (world.PROP_GREENS, 1) } else if k % 100 < 92 { (world.PROP_GREENS, 0) } else { (world.PROP_FLOWERS, 0) }
+        put(w, p, face, kind, variant, mut m)
+        t.add(p, 1.75)
+        count += 1
+    } }
 }
 
 /// Streets on the marble plates of the atlas, in its order.

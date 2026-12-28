@@ -30,10 +30,10 @@ priv fn Build.glazing(mut b: Build, mat: u16, x0: f32, x1: f32, y0: f32, y1: f32
 }
 
 /// `kind` 0 dark wood, 1 black glass with brass letters, 2 rolled down, 3 carriage gate, 4 cafe with marble base,
-/// 5 plain modern, 6 small arched door with an oval window, 7 pharmacy-like white front,
+/// 5 plain modern, 6 small arched door with an oval window, 7 white marble front,
 /// 8 no shop, a barred window over a cellar light.
 /// `h` is the height of the wall. `mezzanine` adds a window high up, as in the arcades.
-pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, d: u64) -> Build {
+pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, rustic: bool, d: u64) -> Build {
     let b = Build {}
     let half = w * 0.5
     let open = (w - 1.0).min(3.4) * 0.5
@@ -68,8 +68,15 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
                 let n = (r * 2.0 / 0.13).to_u64()
                 if d < 2 { for i in 1..n { let x = -r + r * 2.0 * i.to_f32() / n.to_f32(); b.tube(M_GATE, [v3(x, 1.45, -0.25), v3(x, spring + arch.rise * (1.0 - (x / r) * (x / r)).max(0.0).sqrt() - 0.02, -0.25)], [0.011], 4) } }
                 for s in [-1.0f32, 1.0] { b.slab(M_GATE, v3(s * r * 0.5 - r * 0.38, 0.2, -0.26), v3(s * r * 0.5 + r * 0.38, 1.25, -0.235), 0.012) }
-                b.cuboid(M_WHITE, v3(-0.2, 1.6, -0.23), v3(0.2, 2.1, -0.22), F_BACK)
-                b.cuboid(M_RED, v3(-0.16, 1.72, -0.22), v3(0.16, 2.0, -0.215), F_BACK)
+                // The small plate that keeps the way free, bells and a house number beside the gate.
+                b.cuboid(M_WHITE, v3(0.12, 1.6, -0.2), v3(0.34, 1.9, -0.19), F_BACK)
+                b.cuboid(M_RED, v3(0.15, 1.71, -0.19), v3(0.31, 1.87, -0.186), F_BACK)
+                b.cuboid(M_WHITE, v3(0.17, 1.77, -0.186), v3(0.29, 1.81, -0.183), F_BACK)
+                if half - r > 0.62 {
+                    b.cuboid(M_BRASS, v3(r + 0.36, 1.25, 0.0), v3(r + 0.52, 1.55, 0.035), F_BACK)
+                    b.cuboid(M_WHITE, v3(-r - 0.56, 2.05, 0.0), v3(-r - 0.36, 2.2, 0.03), F_BACK)
+                    if d < 2 { b.text(M_BLUE, "${7 + series * 9}", -r - 0.46, 2.125, 0.032, 0.09, 0.016) }
+                }
             }
         } else {
             b.pierced(M_SHOP_WOOD, -r, r, 0.0, arch.top(), -0.3, Hole { x0: -r + 0.12, x1: r - 0.12, y0: 1.1, spring, rise: r - 0.12 }, 0.03, segments(20, d))
@@ -120,12 +127,6 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
         for s in [-1.0f32, 1.0] { let (x0, x1) = if s < 0.0 { (-open - 0.3, -open + 0.1) } else { (open - 0.1, open + 0.3) }; b.cuboid(m, v3(x0, 0.0, -0.3), v3(x1, top, 0.05), F_BACK | F_BOTTOM) }
         b.cuboid(m, v3(-open - 0.3, top - 0.05, -0.3), v3(open + 0.3, top + 0.6, 0.06), F_BACK)
         if d < 2 { b.text(if kind == 1 { M_SIGN_GLOW } else { M_GATE }, name, 0.0, top + 0.27, 0.068, (0.28f32).min(open * 1.9 / text_width(name, 1.0)), 0.04) }
-        if kind == 7 && d < 3 {
-            // A green cross on an arm.
-            b.cuboid(M_STEEL, v3(open + 0.42, 3.35, 0.0), v3(open + 0.46, 3.4, 0.35), F_BACK)
-            b.cuboid(M_LIGHT_GREEN, v3(open + 0.39, 3.25, 0.3), v3(open + 0.49, 3.5, 1.0), 0)
-            b.cuboid(M_LIGHT_GREEN, v3(open + 0.385, 3.02, 0.53), v3(open + 0.495, 3.73, 0.77), 0)
-        }
     } else if kind == 2 {
         // Rolled down: ribbed steel, box above.
         let n: u64 = if d == 0 { 38 } else if d == 1 { 18 } else { 1 }
@@ -164,6 +165,11 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
         b.recess(wall, M_SHOP_BLACK, mez, 0.0, 0.16, F_BACK)
         b.casement(M_FRAME_DARK, mez, -0.12, 2, d)
         b.surround(M_STONE, Hole { x0: mez.x0, x1: mez.x1, y0: mez.y0, spring: mez.y1 }, 0.0, 1, band(0.13, 0.04))
+    }
+    if rustic {
+        // What each front covers of the wall: half its width, from where to where.
+        let (e, y0, y1): (f32, f32, f32) = if gate { ((w - 0.9).min(2.9) * 0.5 + 0.33, 0.0, 2.55 + (w - 0.9).min(2.9) * 0.31 + 0.32) } else if little { (half, 0.0, 9.0) } else if home { (0.83, 1.19, 3.32) } else { ((open + 0.36).max(w * 0.5 - 0.37), 0.0, top + 0.98) }
+        b.bands(wall, half, h, e, y0, y1, d)
     }
     // Grey stone skirting left and right of the opening.
     // Closes the gap where the pavement falls along the wall.

@@ -1,0 +1,199 @@
+/// What people carry, and people who sit: drivers, riders and passengers as still meshes that ride along with a vehicle.
+namespace cook.asset
+
+const TAU: f32 = std.f32.TAU
+
+/// Umbrella, bag, phone and taxi sign. The hand is at the origin, y is up and the owner looks along -z.
+pub fn cook_things(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
+    let cloth = plain([1.0, 1.0, 1.0], 0.62, 0.0, cook.mesh.MODEL_TINT | cook.mesh.MODEL_TWO_SIDED)
+    let hide = plain([1.0, 1.0, 1.0], 0.48, 0.0, cook.mesh.MODEL_TINT)
+    let c = material_index(mut g, "thing_cloth", cloth)
+    let h = material_index(mut g, "thing_hide", hide)
+    let steel = material_index(mut g, "thing_steel", plain([0.42, 0.42, 0.43], 0.3, 1.0, 0))
+    let dark = material_index(mut g, "thing_dark", plain([0.018, 0.017, 0.016], 0.4, 0.0, 0))
+    let screen = material_index(mut g, "thing_screen", plain([0.02, 0.022, 0.026], 0.08, 0.0, 0))
+
+    // Eight panels that sag between the ribs, 1.02 m across.
+    let b = cook.mesh.Build {}
+    let (top, r) = (0.80f32, 0.51f32)
+    b.sheet(c, 32, 7) { s, t =>
+        let a = -s * std.f32.TAU
+        let bay = (s * 8.0).fract() - 0.5
+        let sag = (0.25 - bay * bay) * 4.0 * t * t
+        let q = r * t * (1.0 - 0.07 * sag)
+        cook.mesh.v3(q * a.cos(), top - 0.21 * t * t - 0.018 * t + 0.028 * sag, q * a.sin())
+    }
+    b.tube(steel, [cook.mesh.v3(0.0, -0.02, 0.0), cook.mesh.v3(0.0, top + 0.05, 0.0)], [0.0055], 6)
+    b.tube(dark, [cook.mesh.v3(0.0, 0.05, 0.0), cook.mesh.v3(0.0, -0.08, 0.0), cook.mesh.v3(0.0, -0.105, 0.012), cook.mesh.v3(0.0, -0.115, 0.032), cook.mesh.v3(0.0, -0.105, 0.05), cook.mesh.v3(0.0, -0.085, 0.056)], [0.0115], 7)
+    for i in 0..8 {
+        let (s, k) = (i.to_f32() / 8.0 * TAU).sin_cos()
+        b.tube(steel, [cook.mesh.v3(0.0, top - 0.02, 0.0), cook.mesh.v3(k * 0.26, top - 0.085, s * 0.26), cook.mesh.v3(k * 0.50, top - 0.236, s * 0.50)], [0.0022], 3)
+        b.tube(steel, [cook.mesh.v3(0.0, top - 0.26, 0.0), cook.mesh.v3(k * 0.26, top - 0.088, s * 0.26)], [0.002], 3)
+    }
+    let _ = g.add("thing_umbrella", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // A soft shopper: the sides lean in to the top, two handles meet in the hand.
+    b = cook.mesh.Build {}
+    let (y0, y1) = (-0.58f32, -0.27f32)
+    b.sheet(h, 28, 8) { s, t =>
+        let (sn, cs) = (-s * std.f32.TAU).sin_cos()
+        let belly = 1.0 + 0.10 * (t * std.f32.PI).sin()
+        let deep = 0.065 * (1.0 - 0.72 * t) * belly
+        cook.mesh.v3(squarish(sn) * deep, -0.58 + 0.31 * t, squarish(cs) * 0.165 * (1.0 + 0.05 * t))
+    }
+    b.cuboid(h, cook.mesh.v3(-0.06, y0 - 0.002, -0.16), cook.mesh.v3(0.06, y0 + 0.004, 0.16), 0)
+    for x in [-0.012f32, 0.012] { b.tube(h, [cook.mesh.v3(x * 1.4, y1 - 0.05, -0.085), cook.mesh.v3(x * 1.4, y1 + 0.05, -0.075), cook.mesh.v3(x, -0.05, -0.035), cook.mesh.v3(x * 0.5, 0.0, 0.0), cook.mesh.v3(x, -0.05, 0.035), cook.mesh.v3(x * 1.4, y1 + 0.05, 0.075), cook.mesh.v3(x * 1.4, y1 - 0.05, 0.085)], [0.0065], 6) }
+    let _ = g.add("thing_bag", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // Along the fingers, screen to the palm.
+    b = cook.mesh.Build {}
+    b.slab(dark, cook.mesh.v3(-0.075, -0.037, -0.0045), cook.mesh.v3(0.075, 0.037, 0.0035), 0.003)
+    b.quad(screen, cook.mesh.v3(-0.071, -0.034, 0.0038), cook.mesh.v3(0.071, -0.034, 0.0038), cook.mesh.v3(0.071, 0.034, 0.0038), cook.mesh.v3(-0.071, 0.034, 0.0038))
+    let _ = g.add("thing_phone", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+}
+
+priv fn squarish(x: f32) -> f32 { if x < 0.0 { -(-x).pow(0.45) } else { x.pow(0.45) } }
+
+/// The sign on the roof of a taxi, both faces lit after dusk.
+priv fn taxi_sign(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
+    let white = plain([0.8, 0.79, 0.74], 0.35, 0.0, cook.mesh.MODEL_GLOW)
+    white.params = [1.0, 0.93, 0.78, 700.0]
+    let w = material_index(mut g, "thing_sign", white)
+    let ink = material_index(mut g, "thing_dark", plain([0.018, 0.017, 0.016], 0.4, 0.0, 0))
+    let b = cook.mesh.Build {}
+    b.slab(w, cook.mesh.v3(-0.20, 0.02, -0.05), cook.mesh.v3(0.20, 0.145, 0.05), 0.012)
+    b.cuboid(ink, cook.mesh.v3(-0.21, 0.0, -0.06), cook.mesh.v3(0.21, 0.022, 0.06), 0)
+    for a in [0.0f32, std.f32.PI] {
+        b.xf = cook.mesh.turn_to(0.0, 0.083, 0.0, a)
+        b.text(ink, "TAXI", 0.0, 0.0, 0.0515, 0.085, 0.013)
+    }
+    let _ = g.add("thing_taxi", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+}
+
+/// Turns the joint `from` and all below it about its own place.
+priv fn swing(mut out: [math.Transform; 52], s: actors.Skeleton, from: u64, turn: math.Quat) {
+    let at = out[from].mul(s.joints[from].inverse_bind.inverse()).translation
+    let m = math.Transform.from_translation(at).mul(math.Transform.from_rotation_translation(turn, math.Vec3.ZERO)).mul(math.Transform.from_translation(at.scale(-1.0)))
+    for j in from..JOINTS {
+        let up = j
+        while up > from && s.joints[up].parent >= 0 { up = s.joints[up].parent.to_u64() }
+        if up == from { out[j] = m.mul(out[j]) }
+    }
+}
+
+/// Puts the wrist of the arm whose upper arm is joint `arm` at `hand`, the elbow down and out.
+priv fn reach(mut out: [math.Transform; 52], s: actors.Skeleton, arm: u64, hand: math.Vec3) {
+    let places: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+    for k in 0..3u64 { places[k] = out[arm + k].mul(s.joints[arm + k].inverse_bind.inverse()).translation }
+    let (a, b) = (places[0].distance(places[1]), places[1].distance(places[2]))
+    let to = hand.sub(places[0])
+    let far = to.length().clamp((a - b).abs() + 0.02, a + b - 0.01)
+    let dir = to.normalize_or_zero()
+    let along = (a * a - b * b + far * far) / (2.0 * far)
+    let side: f32 = if places[0].x < 0.0 { -1.0 } else { 1.0 }
+    let pole = math.Vec3.new(side * 0.5, -1.0, 0.1)
+    let bow = pole.sub(dir.scale(pole.dot(dir))).normalize_or_zero()
+    let elbow = places[0].add(dir.scale(along)).add(bow.scale((a * a - along * along).max(0.0).sqrt()))
+    swing(mut out, s, arm, math.Quat.from_rotation_arc(places[1].sub(places[0]).normalize_or_zero(), elbow.sub(places[0]).normalize_or_zero()))
+    let wrist = out[arm + 2].mul(s.joints[arm + 2].inverse_bind.inverse()).translation
+    swing(mut out, s, arm + 1, math.Quat.from_rotation_arc(wrist.sub(elbow).normalize_or_zero(), places[0].add(dir.scale(far)).sub(elbow).normalize_or_zero()))
+}
+
+priv fn joint_at(out: [math.Transform; 52], s: actors.Skeleton, j: u64) -> math.Vec3 { out[j].mul(s.joints[j].inverse_bind.inverse()).translation }
+
+/// Closes the hand of the arm `arm` round a bar at `bar`: the fingers point along `dir` before they bend, the palm looks along `palm`.
+priv fn grip(mut out: [math.Transform; 52], s: actors.Skeleton, arm: u64, bar: math.Vec3, dir: math.Vec3, palm: math.Vec3) {
+    let d = dir.normalize_or_zero()
+    let p = palm.sub(d.scale(palm.dot(d))).normalize_or_zero()
+    reach(mut out, s, arm, bar.sub(d.scale(0.085)).sub(p.scale(0.03)))
+    let hand = joint_at(out, s, arm + 2)
+    let along = joint_at(out, s, arm + 9).sub(hand).normalize_or_zero()
+    let face = joint_at(out, s, arm + 6).sub(joint_at(out, s, arm + 15)).cross(along).normalize_or_zero()
+    // The thumb stands on the side of the palm.
+    if face.dot(joint_at(out, s, arm + 5).sub(hand)) < 0.0 { face = face.scale(-1.0) }
+    let turn = math.Quat.from_rotation_arc(along, d)
+    let now = turn.mul_vec3(face)
+    now = now.sub(d.scale(now.dot(d))).normalize_or_zero()
+    let roll = std.f32.atan2(now.cross(p).dot(d), now.dot(p))
+    swing(mut out, s, arm + 2, math.Quat.from_axis_angle(d, roll).mul(turn))
+    let axis = d.cross(p)
+    for f in 1..5u64 { for (k, bend) in [(0u64, 0.8f32), (1, 1.0), (2, 0.6)] { swing(mut out, s, arm + 3 + f * 3 + k, math.Quat.from_axis_angle(axis, bend)) } }
+    swing(mut out, s, arm + 3, math.Quat.from_axis_angle(axis, 0.35))
+}
+
+/// Who sits: a file, the clip, how far into it, and what the hands hold: 0 nothing, 1 a wheel, 2 handlebars (with a helmet), 3 a rail, standing.
+const SITTERS: [(str, str, f32, u8); 15] = [
+    ("Coat_Male_02", "s_m_sit_chair_idle_neutral_01", 0.1, 1), ("Coat_Female_05", "s_f_sit_chair_idle_neutral_01", 0.2, 1), ("Coat_Male_06", "s_m_sit_chair_idle_neutral_01", 0.5, 1), ("Coat_Female_06", "s_f_sit_chair_idle_neutral_01", 0.4, 1),
+    ("Coat_Male_05", "s_m_sit_chair_idle_neutral_01", 0.3, 2), ("Coat_Female_03", "s_f_sit_chair_idle_neutral_01", 0.6, 2), ("Coat_Male_04", "s_m_sit_chair_idle_neutral_01", 0.8, 2),
+    ("Coat_Male_01", "s_m_sit_chair_idle_neutral_01", 0.3, 0), ("Coat_Female_05", "s_f_sit_chair_idle_neutral_01", 0.7, 0), ("Coat_Male_03", "s_m_sit_chair_idle_neutral_01", 0.6, 0), ("Coat_Female_02", "s_f_sit_chair_idle_neutral_01", 0.9, 0), ("Coat_Male_04", "s_m_sit_chair_idle_neutral_01", 0.8, 0),
+    ("Coat_Male_01", "s_m_idle_neutral_01", 0.2, 3), ("Coat_Female_01", "s_f_idle_neutral_01", 0.5, 3), ("Coat_Male_02", "s_m_idle_neutral_01", 0.7, 3),
+]
+
+/// `sitter_N`: the hips at the origin, looking along -z.
+pub fn cook_sitters(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, sets: [Vec<str>]) needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+    let hide = material_index(mut g, "thing_helmet", plain([1.0, 1.0, 1.0], 0.22, 0.0, cook.mesh.MODEL_TINT))
+    let visor = material_index(mut g, "thing_visor", plain([0.015, 0.016, 0.018], 0.07, 0.0, 0))
+    let clips = actors.Clips {}
+    for i in 0..SITTERS.len() {
+        let (name, clip, phase, hold) = SITTERS[i]
+        let k = clips.find(clip) ?? NONE_CLIP
+        if k == NONE_CLIP { cook_clip(mut clips, clip, clip)?; k = clips.clips.len().to_u32() - 1 }
+        let body = if name.starts_with("Coat") { made_sitter(mut g, made, name)? } else { avatar(mut g, tex, name, sets)? }
+        let out: [math.Transform; 52] = [math.Transform {}; 52]
+        let _ = clips.sample(k, phase, body.skeleton, mut out)
+        let hips = out[0].mul(body.skeleton.joints[0].inverse_bind.inverse()).translation
+        if hold == 1 || hold == 2 {
+            // Eyes on the road.
+            let ahead = math.Quat.from_rotation_arc(out[5].transform_vector3(math.Vec3.new(0.0, 0.0, -1.0)).normalize_or_zero(), math.Vec3.new(0.0, -0.06, -1.0).normalize_or_zero())
+            swing(mut out, body.skeleton, 4, ahead)
+        }
+        if hold == 1 { for (arm, x) in [(7u64, -0.17f32), (30, 0.17)] { grip(mut out, body.skeleton, arm, hips.add(math.Vec3.new(x, 0.31, -0.50)), math.Vec3.new(x * -2.0, 0.35, -0.87), math.Vec3.new(x * -6.0, 0.0, -0.2)) } }
+        if hold == 2 {
+            swing(mut out, body.skeleton, 1, math.Quat.from_rotation_x(-0.12))
+            for (arm, x) in [(7u64, -0.29f32), (30, 0.29)] { grip(mut out, body.skeleton, arm, hips.add(math.Vec3.new(x, 0.11, -0.40)), math.Vec3.new(0.0, -0.25, -1.0), math.Vec3.new(0.0, -1.0, 0.0)) }
+        }
+        if hold == 3 { reach(mut out, body.skeleton, 30, hips.add(math.Vec3.new(0.26, 0.86, -0.16))) }
+        let base: u64 = 0
+        let parts: Vec<cook.mesh.RawMesh> = []
+        for p in body.parts {
+            let q = p.clone()
+            for v in 0..p.positions.len() {
+                let w = body.bound[base + v]
+                let (at, n) = (math.Vec3.ZERO, math.Vec3.ZERO)
+                for j in 0..4u64 {
+                    let share = w.weight[j].to_f32() / 255.0
+                    if share <= 0.0 { continue }
+                    at = at.add(out[w.joint[j].to_u64()].transform_point3(p.positions[v]).scale(share))
+                    n = n.add(out[w.joint[j].to_u64()].transform_vector3(p.normals[v]).scale(share))
+                }
+                q.positions[v] = at.sub(hips)
+                q.normals[v] = n.normalize_or_zero()
+            }
+            base += p.positions.len()
+            q.make_tangents()
+            parts.push(q)
+        }
+        if hold == 2 {
+            let head = out[5].mul(body.skeleton.joints[5].inverse_bind.inverse()).translation.sub(hips).add(math.Vec3.new(0.0, 0.108, -0.06))
+            let b = cook.mesh.Build {}
+            // An open helmet: a shell with a hole for the face, and a visor over it.
+            b.sheet(hide, 28, 12) { s, t =>
+                let a = (0.5 - s) * std.f32.TAU
+                let low = -0.55 - 0.40 * (1.0 - (1.0 - a.abs() / std.f32.PI))
+                let front = ((a.abs() - 0.75) * -4.0).clamp(0.0, 1.0)
+                let from = low + (0.42 - low) * front
+                let e = from + (std.f32.HALF_PI - from) * t
+                head.add(cook.mesh.v3(0.137 * e.cos() * a.sin(), 0.160 * e.sin(), -0.164 * e.cos() * a.cos()))
+            }
+            b.sheet(visor, 14, 6) { s, t =>
+                let a = (0.5 - s) * 2.0
+                let e = -0.42 + 0.95 * t
+                head.add(cook.mesh.v3(0.141 * e.cos() * a.sin(), 0.163 * e.sin(), -0.170 * e.cos() * a.cos()))
+            }
+            for p in b.done().parts { parts.push(p.clone()) }
+        }
+        let _ = g.add("sitter_${i}", cook.mesh.pack(parts, cook.mesh.PackOptions { max_error: [0.004, 0.016, 0.05], ratio: [0.5, 0.25, 0.1] }), 0)
+    }
+}
+
+const NONE_CLIP: u32 = 0xffff_ffff

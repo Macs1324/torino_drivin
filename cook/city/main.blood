@@ -37,16 +37,21 @@ pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fa
         if l.flags & world.LANE_MAIN != 0 { main_ += 1 }
     }
     say("roads: ${g.chains.len()} chains, ${m.lanes.len() - links} lanes, $links links, $main_ in the main network, ${m.junctions.len()} junctions\n")?
+    // The rails come first: nothing may stand on them.
+    build_tracks(raw, wr, mut m)
+    let rails = rails_of(m)
     let gone = place_trees(raw, wr, mut m)
-    place_monuments(raw, wr, mut m)
+    place_monuments(raw, wr, rails, mut m)
     name_squares(raw, wr, mut m)
-    place_lamps(raw, wr, g, mut m)
+    place_lamps(raw, wr, g, rails, mut m)
     fence(mut m)
     close_gates(mut m)
     m.index_walls()
-    build_osm(raw, wr, g, mut m)
+    build_osm(raw, wr, g, rails, mut m)
     let items = place_items(raw, world.World.of(m.clone()), g, mut m)
     say("$items\n")?
+    let stray = on_the_rails(m)
+    assert "$stray" == "[]"
     say("furniture: ${m.trees.len()} trees ($gone on lanes dropped), ${m.props.len()} props, ${m.places.len()} places\n")?
     say("osm: ${m.tracks.len()} tracks, ${m.signals.len()} signalled junctions, ${m.heads.len()} heads, ${m.stops.len()} stops, ${m.crossings.len()} crossings, ${m.tags.len()} tags, ${m.street_props.len()} props, ${m.wires.len()} wires\n")?
     let laid = paint_streets(world.World.of(m.clone()), g, mut shell)
