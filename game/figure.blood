@@ -37,6 +37,15 @@ pub struct Figure {
     rise: [f32; 2] = [0.0; 2]
     normal: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }; 2]
     plant: f32 = 1.0
+    /// On a cycle: how far astride, how far the hips are off the saddle, how much the kicking foot works and where in its swing it is.
+    astride: f32 = 0.0
+    rest: f32 = 1.0
+    kick: f32 = 0.0
+    swing: f32 = 0.0
+    /// The body slides to where it mounts and gets off.
+    slide: math.Vec3 = math.Vec3 {}
+    ridden: u32 = 0
+    at: math.Vec3 = math.Vec3 {}
     /// How far the umbrella is up.
     dry: f32 = 0.0
     pub bones: [math.Transform; 52] = [math.Transform {}; 52]
@@ -86,6 +95,12 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     let dt = if c.frozen { 0.0 } else { dt0 }
     let near = was.pose.pos.distance(now.pose.pos) < 2.0
     let pose = if near { blend(was.pose, now.pose, alpha) } else { now.pose }
+    let cycle = if c.stands.now.id == now.vehicle && now.stance == contract.IN_RIDE { c.stands.now } else { contract.CycleView {} }
+    if cycle.ridden { pose = cycle.pose }
+    if f.ridden != cycle.id { f.slide = if first || f.at.distance(pose.pos) > 1.6 { math.Vec3.ZERO } else { f.at.sub(pose.pos) }; f.ridden = cycle.id }
+    f.slide = f.slide.scale((-dt / 0.14).exp())
+    pose.pos = pose.pos.add(f.slide)
+    f.at = pose.pos
     let m = f.moves
     let size: f32 = 1.0
     let v = if near { was.vel.lerp(now.vel, alpha) } else { now.vel }
@@ -105,7 +120,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
             let sit = Going { clip: if at_table { m.table } else { m.sit }, drop: sunk - (now.seat - 0.475) }
             if now.leaving { want = Going { clip: m.getup, phase: (since / walk.STAND_UP).clamp(0.0, 0.998) } } else if since < walk.SIT_DOWN { want = Going { clip: m.sitdown, phase: (since / walk.SIT_DOWN).clamp(0.0, 0.998) } } else { want = sit; quick = 0.4 }
         }
-        contract.IN_RIDE => { if now.seat > 0.1 { afoot = false; want = Going { clip: m.sit, drop: sunk - (now.seat - 0.475) } } }
+        contract.IN_RIDE => { if cycle.ridden { afoot = false; want = Going { clip: if cycle.kind == BIKE { m.sit } else { m.stand } }; quick = 0.35 } else if now.seat > 0.1 { afoot = false; want = Going { clip: m.sit, drop: sunk - (now.seat - 0.475) } } }
         contract.AT_DOOR => {
             if now.into > 0.02 { afoot = false; want = Going { clip: m.drive, drop: c.clips.hip_height(m.drive, 0.0, p.skeleton) - now.seat } } else { want = Going {} }
             quick = 0.5
@@ -202,13 +217,15 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
         let g = world.ground(w, at.x, at.z, ground)
         let rise: f32 = 0.0
         let normal = math.Vec3.Y
-        if g.found && (g.y - pose.pos.y).abs() < 0.42 { rise = g.y - pose.pos.y; normal = g.normal }
+        if g.found && now.stance != contract.IN_RIDE && (g.y - pose.pos.y).abs() < 0.42 { rise = g.y - pose.pos.y; normal = g.normal }
         toward(mut f.rise[k], if first { 0.0 } else { rise }, dt, 0.055)
         f.normal[k] = f.normal[k].lerp(seen.mul_vec3(normal), 1.0 - (-dt / 0.08).exp()).normalize_or_zero()
         b.feet[k] = actors.Tread { rise: f.rise[k], normal: if f.normal[k].y > 0.5 { f.normal[k] } else { math.Vec3.Y } }
     }
     toward(mut f.plant, if afoot { 1.0 } else { 0.0 }, dt, 0.12)
     b.plant = if f.plant > 0.02 { f.plant } else { 0.0 }
+    toward(mut f.astride, if cycle.ridden { 1.0 } else { 0.0 }, dt, 0.10)
+    if cycle.ridden { f.hold_on(mut b, cycle, p.skeleton.pelvis, dt) }
     // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
     let open = rain > 0.12 && now.stance == contract.ON_FOOT && now.room == contract.OUTSIDE && now.doing == contract.DOING_NOTHING && !roofed(w, pose.pos)
     f.dry = if first { if open { 1.0f32 } else { 0.0f32 } } else if open { std.f32.min(f.dry + dt / 0.5, 1.0) } else { std.f32.max(f.dry - dt / 0.35, 0.0) }
@@ -221,6 +238,48 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     f.view = contract.ActorView { id: FIGURE_ID, model: now.model, pose, vel: v, tint: now.tint }
     f.shown = true
     c.figure = f
+}
+
+/// The rider of a cycle in its own frame: hips on the saddle or over the deck, feet on what they push, hands round the bar.
+fn Figure.hold_on(mut f: Figure, mut b: actors.Bearing, q: contract.CycleView, pelvis: f32, dt: f32) {
+    let k = q.kind.to_u64()
+    toward(mut f.rest, q.rest, dt, 0.09)
+    let share = f.astride
+    // The ground beside the left wheel, seen from the leaning frame.
+    let on_ground = q.pose.rot.conjugate().mul_vec3(q.pose.rot.mul_vec3(math.Vec3.new(-0.27, 0.0, 0.02)).mul(math.Vec3.new(1.0, 0.0, 1.0)))
+    let bar = bar_turn(k, q.steer)
+    let head = math.Vec3.new(0.0, HEAD[k][0], HEAD[k][1])
+    if q.kind == BIKE {
+        b.hips = math.Vec3.new(0.0, 1.025, 0.23).lerp(math.Vec3.new(-0.07, pelvis - 0.03, 0.03), f.rest)
+        for side in 0..2u64 {
+            let foot = pedal_at(q.crank, side).add(math.Vec3.new(0.0, 0.115, 0.125))
+            if side == 0 { foot = foot.lerp(on_ground.add(math.Vec3.new(0.0, 0.088, 0.06)), f.rest) }
+            b.feet[side].hold = foot
+        }
+        b.bow = 0.20 - 0.08 * f.rest
+        for a in 0..2u64 { b.grips[a] = bar.transform_point3(math.Vec3.new(if a == 0 { -0.285 } else { 0.285 }, 1.08, -0.08).sub(head)) }
+    } else {
+        toward(mut f.kick, if q.crank > 0.0 { 1.0 } else { 0.0 }, dt, 0.10)
+        if q.crank > 0.0 { f.swing = q.crank }
+        let deck: f32 = 0.166
+        let push = f.kick * (0.5 + 0.5 * f.swing.cos())
+        b.hips = math.Vec3.new(0.02, pelvis + deck - 0.045 - 0.05 * f.kick - 0.05 * f.rest, 0.10 - 0.04 * f.kick)
+        b.feet[1].hold = math.Vec3.new(0.035, deck + 0.088, 0.03)
+        // The other foot stands behind it, or swings: down in front, along the ground, up behind.
+        let s = f.swing.sin()
+        let swing = math.Vec3.new(-0.15, 0.10 + 0.13 * std.f32.max(s, 0.0), 0.14 - 0.30 * f.swing.cos())
+        b.feet[0].hold = math.Vec3.new(-0.04, deck + 0.088, 0.27).lerp(swing, f.kick).lerp(on_ground.add(math.Vec3.new(0.05, 0.088, 0.12)), f.rest)
+        b.bow = 0.07 + 0.10 * push
+        for a in 0..2u64 { b.grips[a] = bar.transform_point3(math.Vec3.new(if a == 0 { -0.25 } else { 0.25 }, 1.09, -0.222).sub(head)) }
+    }
+    b.hips_held = share
+    b.grips_held = share
+    b.plant = std.f32.max(share, 0.02)
+    b.arms = actors.Layer { clip: f.moves.drive, phase: 0.0, w: share }
+    b.which = 3
+    for side in 0..2u64 { b.feet[side].held = share; b.feet[side].rise = 0.0; b.feet[side].normal = math.Vec3.Y }
+    b.look = (q.steer * 0.9).clamp(-0.6, 0.6)
+    b.nod = 0.06
 }
 
 /// A vault, a balcony or a bridge within nine metres overhead.

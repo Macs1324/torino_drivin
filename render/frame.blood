@@ -21,11 +21,11 @@ const BUF_FILM: u32 = 22
 // Must match shaders/shared/frame.slang.
 const VIEWS: u32 = 7
 const REGIONS: u32 = 28
-const MAX_WORK: u64 = 393216
-const MAX_LATE: u64 = 131072
+const MAX_WORK: u64 = 786432
+const MAX_LATE: u64 = 262144
 const MAX_LATE_MESHLETS: u64 = 262144
 const MAX_SEEN: u64 = 131072
-const MAX_VISIBLE: u64 = 1851392
+const MAX_VISIBLE: u64 = 2146304
 const CULL_BYTES: u64 = 248
 const ARGS_LATE: u64 = 24
 const ARGS_LATE_SMALL: u64 = 36
@@ -449,7 +449,8 @@ pub fn Renderer.take_film(mut r: Renderer, i: u32) -> Vec<u8> needs { native.Nat
 
 /// Draws and submits. Only after `begin` gave a frame.
 pub fn Renderer.frame(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList) needs { native.Native } fails { core.Failed } {
-    let cut = s.reset_history || s.cam.cut
+    // When the hour or the weather jumps, the last picture shows a light that is gone.
+    let cut = s.reset_history || s.cam.cut || r.fx.jumps(s)
     if cut {
         r.history = false
         r.pyramid = false
@@ -492,7 +493,7 @@ pub fn Renderer.holding(r: Renderer) -> bool { r.hold > 0 }
 /// Entries of a list of `Visible`, as in shaders/shared/frame.slang.
 fn region_cap(r: u32) -> u32 {
     let (v, k) = (r / 4, r % 4)
-    if v == 0 { return [458752u32, 131072, 229376, 32768][k.to_u64()] }
+    if v == 0 { return [589824u32, 131072, 393216, 32768][k.to_u64()] }
     if v == 6 { return if k == 0 { 327680 } else if k == 2 { 131072 } else { 0 } }
     if k == 1 || k == 3 { return if v > 3 { 0 } else if k == 3 { 16384 } else if v == 3 { 65536 } else { 49152 } }
     if v > 2 { 0 } else if k == 0 { 131072 } else { 32768 }

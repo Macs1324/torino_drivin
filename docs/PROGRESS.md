@@ -31,7 +31,7 @@ Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, 
 0. The far walls of palaces show shutters and shop fronts that the near ones do not have: the change at 250 m is visible. A floodlight box hangs in the air near (40, -80); green pillars near (45, -70) end above the ground. Two equal cornice pieces overlap at a corner of Piazza Vittorio.
 
 1. Outlines of moving people and cars are ragged; dots trail beside walkers on bright paving (`tests/golden/L3/walkers.py` measures it).
-2. Speed gate (`tests/run/speed/run.sh`) fails on single frames over 16 ms: bridge at dusk, views 15, 17, 18. Measure with the desktop unlocked.
+2. Ultra keeps 60 fps at 3440 x 1440 and 4K by shrinking the picture to its floor (0.68 and 0.53 of each side on an Arc B60); at full size it takes about 17 ms at 3440 x 1440. `tests/run/speed/run.sh OUT --ultra` measures both. The gates take out the time of other programs: behind the lock screen, which takes 2 to 4 ms a frame, single frames do pass 16.6 ms.
 3. Puddles with straight edges and a lone bright blob, view 15; brass shop frames there at golden hour.
 4. Blank plaster block at the start of the hero route, near x 135, z 105.
 5. The Po is mostly black at night (views 08, 16); haze on closed shop windows; saw-tooth seam in the passage of view 19; the driver is hardly visible from behind.

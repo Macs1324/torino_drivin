@@ -200,7 +200,11 @@ test "a cut shows a busy street at once, and nobody stands before the camera" { 
     // Looking on from the same place is no cut.
     assert !s.look_from(net, contract.Pose { pos: math.Vec3.new(760.0, 1.7, 560.0) })
     // The sections of a tram keep the length of its bellows between them.
-    for k in 1..v.trams.len() { if v.trams[k].clip > 0 { assert (v.trams[k].pose.pos.distance(v.trams[k - 1].pose.pos) - 9.15).abs() < 0.3 } }
+    for k in 1..v.trams.len() { if v.trams[k].clip > 0 {
+        let (m, part) = (v.trams[k].model, v.trams[k].clip.to_u32())
+        let apart = traffic.section(m, part).mid - traffic.section(m, part - 1).mid
+        assert (v.trams[k].pose.pos.distance(v.trams[k - 1].pose.pos) - apart).abs() < 0.3
+    } }
 } }
 
 test "people who stand at the door hold the autopilot up for a while only" {
@@ -244,9 +248,10 @@ test "a car that the player has nudged drives on by itself" { provide { std.sys.
             }
             s.step(w, net, contract.TickInput { buttons: contract.BTN_HANDBRAKE }, { => 0u64 })
         }
-        // One out of its parking place has nowhere to drive to.
+        // One out of its parking place has nowhere to drive to, and one that touches the player's standing car waits for him.
         let still: u64 = 0
         for k in 1..s.cars.len() {
+            if flat_gap(s.cars[k].position(), s.cars[0].position()) < 6.0 { continue }
             let h = s.cars[k].heading()
             if s.traffic.fix(net, s.cars[k].position(), math.Vec3.new(h.sin(), 0.0, -h.cos())).lane != NO_LANE { still += 1 }
         }

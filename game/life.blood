@@ -192,13 +192,13 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
         _ => ()
     }
     if s.life.door.stage is .Round { s.step_round(w) }
-    let free = s.life.walker.free() && s.life.walker.doing == contract.DOING_NOTHING
+    let rides = s.life.walker.stance == contract.IN_RIDE
+    let free = (rides || s.life.walker.free()) && s.life.walker.doing == contract.DOING_NOTHING
     let seated = s.life.walker.stance == contract.IN_SEAT && s.life.walker.errand is .None
     if free || seated {
-        s.offer(net)
+        if !rides { s.offer(net) }
         s.ride_spots(net)
-        s.story_spots(net)
-        s.places_spots(net)
+        if !rides { s.story_spots(net); s.places_spots(net) }
         let last = s.life.reach.id
         s.life.reach = s.life.spots.pick(s.life.walker, last)
         if key && s.life.reach.id != 0 { s.use_spot(w, net, s.life.reach) } else if key && seated { s.get_up() }
@@ -212,7 +212,7 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
     let done = s.life.walker.step(w, go, i.buttons, mut s.life.around, s.tick, mut s.events)
     if s.life.walker.stance == contract.FALLEN && s.life.using.id != 0 { s.leave_spot() }
     if done { s.arrived(w, net) }
-    if s.tick % 6 == 0 && !(s.life.walker.errand is .Pass) { s.life.walker.room = s.room_at(s.life.walker.pos) }
+    if s.tick % 6 == 0 && !rides && !(s.life.walker.errand is .Pass) { s.life.walker.room = s.room_at(s.life.walker.pos) }
 }
 
 /// What stands and moves around the person, from the last tick.

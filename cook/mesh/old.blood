@@ -1,0 +1,209 @@
+/// Two more ways to build a house: brick with pointed windows, as the Borgo Medievale has it, and the Liberty of about 1905 with
+/// segment arches, flowers in cement and bowed iron. Parts one bay wide, in the frame of `facade.blood`.
+namespace cook.mesh
+
+/// Brick wall with one pointed window, or a pair on the first floor under one great arch.
+pub fn gothic(k: Kit, i: u64, d: u64) -> Build {
+    let b = Build {}
+    let s = k.storeys[i]
+    let half = k.pitch * 0.5
+    let seg = segments(14, d)
+    let w = s.win_w * 0.5
+    let spring = s.sill + s.win_h
+    let c = arch(0.0, w, spring, w * 1.35, seg)
+    b.around_arch(k.wall_mat, Rect { x0: -half, x1: half, y0: 0.0, y1: s.h }, 0.0, s.sill, c, 0.3)
+    b.card(M_GLASS, v3(-w, s.sill, -0.26), v3(w, s.sill, -0.26), v3(w, spring + w * 1.35, -0.26), v3(-w, spring + w * 1.35, -0.26), math.Vec3.Z)
+    if d >= 3 { return b }
+    // Moulded bricks round the arch, a stone sill, a shutter board of iron bars or a stone post with two small arches.
+    b.follow(M_TRIM, s.sill, c, 0.0, band(0.2, 0.05))
+    b.follow(k.wall_mat, spring, arch(0.0, w + 0.2, spring, w * 1.35 + 0.22, seg), 0.0, band(0.13, 0.1))
+    b.hood(M_STONE, -w - 0.2, w + 0.2, s.sill - 0.14, 0.0, [v2(0.0, 0.0), v2(0.08, 0.03), v2(0.14, 0.08), v2(0.14, 0.14), v2(0.0, 0.15)])
+    if i == 0 {
+        if d < 2 { b.column(M_STONE, 0.0, -0.12, s.sill, spring - 0.1, 0.07, d + 1) } else { b.cuboid(M_STONE, v3(-0.06, s.sill, -0.2), v3(0.06, spring, -0.06), F_BACK) }
+        for e in [-1.0f32, 1.0] {
+            let q = arch(e * w * 0.5, w * 0.42, spring - 0.08, w * 0.62, std.num.max(seg / 2, 6))
+            let left = if e < 0.0 { -w } else { 0.0 }
+            b.around_arch(M_STONE, Rect { x0: left, x1: left + w, y0: spring - 0.1, y1: spring + w * 0.62 }, -0.1, spring - 0.1, q, 0.08)
+        }
+    } else if d < 2 {
+        for x in [-0.33f32, 0.0, 0.33] { b.cuboid(M_IRON, v3(x * w * 1.8 - 0.012, s.sill, -0.09), v3(x * w * 1.8 + 0.012, spring + w * 0.7, -0.066), F_BOTTOM | F_TOP) }
+        for j in 0..4 { let y = s.sill + s.win_h * (j.to_f32() + 0.5) / 4.0; b.cuboid(M_IRON, v3(-w, y - 0.012, -0.085), v3(w, y + 0.012, -0.06), F_LEFT | F_RIGHT) }
+    }
+    // A row of bricks set on edge at each floor.
+    if i > 0 {
+        b.moulding(k.wall_mat, -half, half, 0.0, 0.0, [v2(0.0, -0.02), v2(0.05, 0.0), v2(0.05, 0.08), v2(0.0, 0.1)])
+        if d < 2 { let n = (k.pitch / 0.26).round(); for j in 0..n.to_u64() { let x = -half + k.pitch * (j.to_f32() + 0.5) / n; b.cuboid(k.wall_mat, v3(x - 0.06, 0.1, 0.0), v3(x + 0.06, 0.22, 0.05), F_BACK) } }
+        b.moulding(k.wall_mat, -half, half, 0.22, 0.0, [v2(0.0, -0.02), v2(0.07, 0.0), v2(0.07, 0.08), v2(0.0, 0.1)])
+    }
+    b
+}
+
+/// The head of such a wall: a row of small hanging arches, and on towers and gates forked battlements.
+pub fn corbels(k: Kit, battle: bool, d: u64) -> Build {
+    let b = Build {}
+    let half = k.pitch * 0.5
+    let h = k.cornice_h
+    let m = k.wall_mat
+    let (y, out) = (h - 0.5, 0.22f32)
+    b.quad(m, v3(-half, 0.0, 0.0), v3(half, 0.0, 0.0), v3(half, y, 0.0), v3(-half, y, 0.0))
+    let n: u64 = 5
+    let p = k.pitch / n.to_f32()
+    if d < 2 {
+        for j in 0..n {
+            let x = -half + p * (j.to_f32() + 0.5)
+            b.around_arch(m, Rect { x0: x - p * 0.5, x1: x + p * 0.5, y0: 0.2, y1: y }, out, 0.2, arch(x, p * 0.36, 0.28, p * 0.36, 6), out)
+            b.bracket(M_STONE, x - p * 0.5, 0.2, 0.14, 0.18, out, d)
+        }
+    } else { b.quad(m, v3(-half, 0.3, out), v3(half, 0.3, out), v3(half, y, out), v3(-half, y, out)); b.quad(m, v3(-half, 0.3, 0.0), v3(half, 0.3, 0.0), v3(half, 0.3, out), v3(-half, 0.3, out)) }
+    b.moulding(m, -half, half, y, 0.0, [v2(out, 0.0), v2(out + 0.08, 0.05), v2(out + 0.08, 0.16), v2(out + 0.16, 0.22), v2(out + 0.16, 0.34), v2(-0.3, 0.5)])
+    if !battle { return b }
+    // The wall walk's parapet, and on it a merlon with its swallow's tail at each half bay.
+    let t: f32 = 0.42
+    b.cuboid(m, v3(-half, h - 0.12, out - t), v3(half, h + 0.75, out), F_BOTTOM | F_LEFT | F_RIGHT)
+    for e in [-1.0f32, 1.0] {
+        let (x, w) = (e * half * 0.5, half * 0.29)
+        let q: Vec<math.Vec2> = [v2(x - w, h + 0.75), v2(x + w, h + 0.75), v2(x + w, h + 2.05), v2(x + w * 0.45, h + 1.85), v2(x, h + 1.45), v2(x - w * 0.45, h + 1.85), v2(x - w, h + 2.05)]
+        b.extrude(m, q, out - t, out)
+        b.xf = turn_to(0.0, 0.0, out - t, std.f32.PI)
+        b.plate(m, [v2(-q[q.len() - 1 - j].x, q[q.len() - 1 - j].y) for j in 0..q.len()], 0.0)
+        b.xf = math.Transform.IDENTITY
+    }
+    b
+}
+
+/// A flower of cement: five petals about a boss.
+priv fn Build.blossom(mut b: Build, x: f32, y: f32, z: f32, r: f32, d: u64) {
+    if d > 1 { return }
+    let keep = b.xf
+    for i in 0..5 {
+        b.xf = keep.mul(move_to(x, y, z)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(i.to_f32() * std.f32.TAU / 5.0), math.Vec3.ZERO)).mul(move_to(0.0, r * 0.58, 0.0)).mul(math.Transform.from_scale(v3(r * 0.42, r * 0.55, r * 0.3)))
+        b.lathe(M_TRIM, oval(1.0, 1.0, if d == 0 { 6 } else { 4 }), if d == 0 { 8 } else { 5 }, false)
+    }
+    b.xf = keep.mul(move_to(x, y, z)).mul(math.Transform.from_scale(v3(r * 0.3, r * 0.3, r * 0.42)))
+    b.lathe(M_TRIM, oval(1.0, 1.0, 4), 6, false)
+    b.xf = keep
+}
+
+/// A storey of a Liberty house. Windows close in a flat arc under a brow that ends in curls; on the first floor every second
+/// one opens on a balcony that swells like a bell, the others stand over a panel of flowers.
+pub fn liberty(k: Kit, i: u64, head: u8, shut: u8, d: u64) -> Build {
+    let b = Build {}
+    let s = k.storeys[i]
+    let half = k.pitch * 0.5
+    let seg = segments(12, d)
+    let w = s.win_w * 0.5
+    let bowed = i == 0 && head == HEAD_CURVED
+    let sill = if bowed { 0.1f32 } else { s.sill }
+    let hole = Hole { x0: -w, x1: w, y0: sill, spring: s.sill + s.win_h - 0.2, rise: 0.24 }
+    let top = hole.top()
+    b.pierced(k.wall_mat, -half, half, 0.0, s.h, 0.0, hole, 0.22, seg)
+    let r = Rect { x0: -w, x1: w, y0: sill, y1: top }
+    b.casement(k.frame, r, -0.19, s.rows, d)
+    b.shutters(k.shutter, Rect { x0: -w, x1: w, y0: sill, y1: hole.spring }, shut, d)
+    if d < 3 {
+        b.surround(M_TRIM, hole, 0.0, seg, [v2(0.17, 0.0), v2(0.17, 0.045), v2(0.1, 0.075), v2(0.0, 0.05), v2(0.0, 0.0)])
+        // The brow follows the arc, then drops on both sides and rolls up.
+        let brow: Vec<math.Vec3> = [v3(w + 0.36, hole.spring - 0.34, 0.0), v3(w + 0.3, hole.spring - 0.02, 0.0)]
+        for q in hole.curve(seg) { let t = (q.x / w).clamp(-1.0, 1.0); brow.push(v3(q.x * 1.12, q.y + 0.3 + 0.1 * (1.0 - t * t), 0.0)) }
+        brow.push(v3(-w - 0.3, hole.spring - 0.02, 0.0))
+        brow.push(v3(-w - 0.36, hole.spring - 0.34, 0.0))
+        b.sweep(M_TRIM, brow, false, math.Vec3.Z, [v2(0.09, 0.0), v2(0.1, 0.12), v2(0.05, 0.17), v2(0.0, 0.08), v2(0.0, 0.0)])
+        for e in [-1.0f32, 1.0] { b.blossom(e * (w + 0.36), hole.spring - 0.44, 0.03, 0.13, d) }
+        if i < 2 { b.mask(M_TRIM, 0.0, top + 0.26, 0.05, 0.34, d) } else { b.blossom(0.0, top + 0.3, 0.05, 0.17, d) }
+        if !bowed { b.hood(M_TRIM, -w - 0.16, w + 0.16, sill - 0.12, 0.0, [v2(0.0, 0.0), v2(0.07, 0.02), v2(0.12, 0.07), v2(0.12, 0.12), v2(0.0, 0.13)]) }
+    }
+    if i == 0 && !bowed && d < 2 {
+        // Between sill and floor a branch with its flowers.
+        for e in [-1.0f32, 1.0] { b.tube(M_TRIM, [v3(0.0, sill * 0.35, 0.03), v3(e * 0.3, sill * 0.22, 0.04), v3(e * 0.58, sill * 0.5, 0.05), v3(e * 0.82, sill * 0.4, 0.03)], [0.028, 0.034, 0.028, 0.012], 5) }
+        b.blossom(0.0, sill * 0.42, 0.03, 0.15, d)
+        for e in [-1.0f32, 1.0] { b.blossom(e * 0.6, sill * 0.55, 0.03, 0.1, d) }
+    }
+    if bowed { b.bell_rail(1.75, d) }
+    // A sunk line at each floor in place of a string course, and rough courses at the joint of the bays.
+    if d < 3 { b.moulding(M_TRIM, -half, half, 0.0, 0.0, if i == 0 { [v2(0.0, -0.06), v2(0.1, 0.0), v2(0.14, 0.05), v2(0.14, 0.09), v2(0.0, 0.1)].to_vec() } else { [v2(0.0, 0.0), v2(0.035, 0.015), v2(0.035, 0.07), v2(0.0, 0.085)].to_vec() }) }
+    b
+}
+
+/// A whip of iron between two uprights: share of the gap, and height.
+const WHIP: [[f32; 2]; 4] = [[0.0, 0.76], [0.5, 0.96], [0.95, 0.88], [0.7, 0.8]]
+
+/// Slab on two brackets, and a rail of uprights that swell out at the belly with whips of iron between them.
+priv fn Build.bell_rail(mut b: Build, w: f32, d: u64) {
+    let (h, out) = (w * 0.5, 0.72f32)
+    let edge: Vec<math.Vec2> = [v2(0.0, -0.16), v2(0.04, -0.1), v2(0.06, -0.02), v2(0.0, 0.0)]
+    let path: Vec<math.Vec3> = [v3(-h, 0.05, 0.0), v3(-h, 0.05, out * 0.7), v3(-h * 0.72, 0.05, out), v3(h * 0.72, 0.05, out), v3(h, 0.05, out * 0.7), v3(h, 0.05, 0.0)]
+    b.sweep(M_TRIM, path, false, math.Vec3.Y, edge)
+    b.face(M_TRIM, path)
+    b.face(M_TRIM, [v3(path[5 - i].x, -0.11, path[5 - i].z) for i in 0..6])
+    if d < 3 { for x in [-h * 0.62, h * 0.62] { b.bracket(M_TRIM, x, -0.11, 0.18, 0.5, 0.56, d) } }
+    // Points along the rail with the way out at each.
+    let along: Vec<(math.Vec3, math.Vec3)> = []
+    let n: u64 = [15u64, 9, 5, 4][d]
+    let len = [0.0f32, 0.7 * out, 0.7 * out + 0.38 * h, 0.7 * out + 1.82 * h, 0.7 * out + 2.2 * h, 1.4 * out + 2.2 * h]
+    for i in 0..=n {
+        let t = len[5] * i.to_f32() / n.to_f32()
+        let k: u64 = 0
+        while k < 4 && t > len[k + 1] { k += 1 }
+        let p = path[k].lerp(path[k + 1], (t - len[k]) / (len[k + 1] - len[k]).max(0.01))
+        let o = path[k + 1].sub(path[k]).normalize_or_zero().cross(math.Vec3.Y).scale(1.0)
+        along.push((v3(p.x * 0.94, 0.0, (p.z - 0.05).max(0.02)), o))
+    }
+    let bulge: [[f32; 2]; 5] = [[0.02, 0.06], [0.1, 0.26], [0.09, 0.42], [0.0, 0.72], [0.02, 1.02]]
+    for a in along { if d < 3 { b.tube(M_IRON, [a.0.add(a.1.scale(q[0])).add(v3(0.0, q[1], 0.0)) for q in bulge], [0.011], if d == 0 { 5 } else { 3 }) } }
+    for y in [0.72f32, 1.02] { b.tube(M_IRON, [a.0.add(a.1.scale(if y > 1.0 { 0.02 } else { 0.0 })).add(v3(0.0, y, 0.0)) for a in along], [if y > 1.0 { 0.022 } else { 0.012 }], if d < 2 { 5 } else { 3 }) }
+    if d == 0 {
+        for i in 0..along.len() - 1 {
+            let (p, q) = (along[i], along[i + 1])
+            let (u, dir) = if i % 2 == 0 { (p.0, q.0.sub(p.0)) } else { (q.0, p.0.sub(q.0)) }
+            let o = p.1.scale(0.01)
+            b.tube(M_IRON, [u.add(dir.scale(c[0])).add(o).add(v3(0.0, c[1], 0.0)) for c in WHIP], [0.008], 4)
+        }
+    }
+}
+
+/// Its cornice: a band of painted flowers between tiles, thin slab, curved iron brackets.
+pub fn liberty_eaves(k: Kit, brackets: bool, d: u64) -> Build {
+    let b = Build {}
+    let half = k.pitch * 0.5
+    let (h, o) = (k.cornice_h, k.cornice_out)
+    b.quad(k.wall_mat, v3(-half, 0.0, 0.0), v3(half, 0.0, 0.0), v3(half, h - 0.2, 0.0), v3(-half, h - 0.2, 0.0))
+    b.quad(M_SHUTTER_GREEN, v3(-half, 0.16, 0.012), v3(half, 0.16, 0.012), v3(half, h - 0.42, 0.012), v3(-half, h - 0.42, 0.012))
+    for y in [0.08f32, h - 0.42] { b.moulding(M_TRIM, -half, half, y, 0.0, [v2(0.0, 0.0), v2(0.05, 0.01), v2(0.05, 0.07), v2(0.0, 0.08)]) }
+    b.moulding(M_TRIM, -half, half, h - 0.2, 0.0, [v2(0.0, 0.0), v2(o - 0.12, 0.05), v2(o - 0.04, 0.09), v2(o, 0.14), v2(o, 0.2), v2(-0.4, 0.3)])
+    if d < 2 { for i in 0..4 { b.blossom(-half + k.pitch * (i.to_f32() + 0.5) / 4.0, (h - 0.26) * 0.5, 0.0, (h - 0.6) * 0.42, d) } }
+    if brackets && d < 3 { for i in 0..3 { let x = -half + k.pitch * (i.to_f32() + 0.5) / 3.0; b.bracket(M_TRIM, x, h - 0.2, 0.15, h - 0.3, o - 0.2, d) } }
+    let g: Vec<math.Vec2> = [v2(o - 0.02, h - 0.02), v2(o + 0.07, h - 0.05), v2(o + 0.13, h + 0.03), v2(o + 0.11, h + 0.05)]
+    if d < 3 { b.moulding(M_ZINC, -half, half, 0.0, 0.0, g) }
+    b
+}
+
+/// A floor of a courtyard house: every flat has its door and a small window on a gallery of stone with an iron rail, which runs
+/// from bay to bay on brackets.
+pub fn gallery(k: Kit, i: u64, shut: u8, d: u64) -> Build {
+    let b = Build {}
+    let s = k.storeys[i]
+    let half = k.pitch * 0.5
+    let door = Rect { x0: -0.98, x1: -0.02, y0: 0.12, y1: 2.42 }
+    let small = Rect { x0: 0.52, x1: 1.12, y0: 1.12, y1: 2.2 }
+    b.wall(k.wall_mat, Rect { x0: -half, x1: half, y0: 0.0, y1: s.h }, 0.0, [door, small])
+    for r in [door, small] { b.recess(k.trim, M_TRIM, r, 0.0, 0.2, F_BACK); b.casement(k.frame, r, -0.17, if r.x0 < 0.0 { 3 } else { 1 }, d) }
+    b.shutters(k.shutter, door, shut, d)
+    if d < 3 {
+        for r in [door, small] { b.surround(k.trim, Hole { x0: r.x0, x1: r.x1, y0: r.y0, spring: r.y1 }, 0.0, 1, [v2(0.12, 0.0), v2(0.12, 0.025), v2(0.0, 0.025), v2(0.0, 0.0)]) }
+        for x in [0.66f32, 0.82, 0.98] { b.cuboid(M_IRON, v3(x - 0.009, small.y0, -0.05), v3(x + 0.009, small.y1, -0.032), F_TOP | F_BOTTOM) }
+    }
+    let out: f32 = 1.12
+    b.moulding(M_STONE, -half, half, 0.0, 0.0, [v2(0.0, -0.02), v2(out - 0.03, -0.02), v2(out, 0.0), v2(out, 0.07), v2(out - 0.02, 0.09), v2(0.0, 0.1)])
+    if d < 3 {
+        // Two stone tongues, one over the other, carry each joint.
+        for q in [(-0.02f32, 0.13f32, 1.0f32), (-0.15, 0.13, 0.62)] { b.cuboid(M_STONE, v3(-half - 0.09, q.0 - q.1, 0.0), v3(-half + 0.09, q.0, out * q.2 - 0.06), F_BACK) }
+    }
+    let z = out - 0.07
+    b.cuboid(M_IRON, v3(-half, 1.04, z - 0.022), v3(half, 1.068, z + 0.022), F_LEFT | F_RIGHT)
+    b.cuboid(M_IRON, v3(-half, 0.18, z - 0.014), v3(half, 0.2, z + 0.014), F_LEFT | F_RIGHT)
+    let n: u64 = if d < 2 { 24 } else if d == 2 { 12 } else { 6 }
+    let t: f32 = if d < 2 { 0.008 } else { 0.014 }
+    for j in 0..n { let x = -half + k.pitch * (j.to_f32() + 0.5) / n.to_f32(); b.cuboid(M_IRON, v3(x - t, 0.1, z - t), v3(x + t, 1.04, z + t), F_TOP | F_BOTTOM) }
+    b.cuboid(M_IRON, v3(-half - 0.015, 0.09, z - 0.015), v3(-half + 0.015, 1.1, z + 0.015), F_BOTTOM)
+    b
+}

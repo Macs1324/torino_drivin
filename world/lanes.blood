@@ -23,10 +23,10 @@ priv fn nearest(w: World, pos: math.Vec3, dir: Option<math.Vec2>, reach: f32) ->
     let best = reach
     let pick: Option<Piece> = .None
     // A piece may start up to half its length outside its cell, so look one cell further.
-    let r0 = std.f32.clamp((pos.z - MIN_Z - reach) / LANE_CELL - 1.0, 0.0, 83.0).to_u32()
-    let r1 = std.f32.clamp((pos.z - MIN_Z + reach) / LANE_CELL + 1.0, 0.0, 83.0).to_u32()
-    let c0 = std.f32.clamp((pos.x - MIN_X - reach) / LANE_CELL - 1.0, 0.0, 99.0).to_u32()
-    let c1 = std.f32.clamp((pos.x - MIN_X + reach) / LANE_CELL + 1.0, 0.0, 99.0).to_u32()
+    let r0 = std.f32.clamp((pos.z - MIN_Z - reach) / LANE_CELL - 1.0, 0.0, (LANE_ROWS - 1).to_f32()).to_u32()
+    let r1 = std.f32.clamp((pos.z - MIN_Z + reach) / LANE_CELL + 1.0, 0.0, (LANE_ROWS - 1).to_f32()).to_u32()
+    let c0 = std.f32.clamp((pos.x - MIN_X - reach) / LANE_CELL - 1.0, 0.0, (LANE_COLS - 1).to_f32()).to_u32()
+    let c1 = std.f32.clamp((pos.x - MIN_X + reach) / LANE_CELL + 1.0, 0.0, (LANE_COLS - 1).to_f32()).to_u32()
     for r in r0..r1 + 1 {
         for c in c0..c1 + 1 {
             // Nothing filed here can be nearer than the cell itself, less half a piece.
@@ -194,7 +194,7 @@ priv fn reach(w: World, mut r: Router, from: u32, next: u32, c: f32, goal: math.
 /// Seconds to drive a lane, longer where one should not be.
 priv fn time_of(l: Lane) -> f32 {
     let t = l.len / high(l.speed, 2.0) + (if l.turn == 1 { 2.0 } else if l.turn == 3 { 12.0 } else { 0.0 })
-    if l.flags & LANE_WALLED != 0 { t * 60.0 } else if l.flags & LANE_CLOSED != 0 { t * 6.0 } else if l.flags & LANE_ZTL != 0 { t * 2.0 } else { t }
+    if l.flags & (LANE_WALLED | LANE_OUT) != 0 { t * 60.0 } else if l.flags & LANE_CLOSED != 0 { t * 6.0 } else if l.flags & LANE_ZTL != 0 { t * 2.0 } else { t }
 }
 
 /// Never more than the true time: straight line at the highest speed limit in the city.

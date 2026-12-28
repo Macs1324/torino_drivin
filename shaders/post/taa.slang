@@ -98,6 +98,22 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // Only where nothing has moved for a while: a walker's past would stay behind him as a ghost. What moves never gets older than 22.
         // The sky has no motion of its own, so a moving eye never counts as rest: every wire would stay in it.
         float still = smoothstep(0.004, 0.001, length(f.eye_step)) * (moves_of(kept) ? 0 : 1) * saturate(1 - speed * 4) * smoothstep(0.08, 0.03, strays) * saturate((h.a - 13) / 8) * smoothstep(0.1, 0.02, change);
+        // When the light changes, nearly all places around get brighter, or all darker. Bars before a wall get both. Then the old light has to go,
+        // or whoever passes would wipe a patch of the new light into it.
+        float turned = 0;
+        if (still > 0) {
+            float up = 0, down = 0;
+            for (uint k = 0; k < 36; k++) {
+                int2 q = clamp(near + int2(k % 6, k / 6) * 3 - 7, 0, last);
+                float2 then = (q + 0.5 - f.jitter) / f.size + motion;
+                float is = to_ycc(squeeze(tex2d[pc.a.z][q].rgb)).x;
+                float was = to_ycc(squeeze(tex2d[pc.a.x].SampleLevel(samplers[CLAMP], then, 0).rgb * f.exposure.ratio)).x;
+                up += is > was * 1.03 ? 1 : 0;
+                down += was > is * 1.03 ? 1 : 0;
+            }
+            turned = smoothstep(0.7, 0.9, max(up, down) / 36);
+            still *= 1 - turned;
+        }
         float3 span = dev * lerp(lerp(2.2, 1.35, saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(0.25, 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
         // Clip towards the mean.
         float3 e = (b + a) * 0.5, r = max((b - a) * 0.5, 1e-5), v = c - e, k = abs(v / r);
@@ -105,7 +121,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         if (m > 1) c = e + v / m;
         // Trust in the history grows with its age, and a sample far from this output pixel says little about it: it counts, and adds to the
         // age, by how near it lies. The age is kept in whole numbers, so a part of one is added by chance.
-        float near_by = lerp(1, clamp(weight, 0.12, 1), saturate(scale * 2 - 2));
+        float near_by = lerp(1, clamp(weight, 0.12, 1), saturate(scale * 2 - 2) * (1 - turned));
         float age = min(floor(h.a + near_by + ign(id.xy, f.frame + 7)), speed > 0.25 ? 22 : 32);
         // Where the shadow of a walker comes or goes the past is wrong over a whole patch. What the clip leaves of it would break up into
         // dots, so it goes at once.

@@ -83,6 +83,9 @@ pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fa
     if report.faults > 0 { fail contract.pak.Bad { fault: .Range, kind: report.faults } }
 }
 
+/// Whether a ramp ends on a quay, which has a field of its own.
+pub fn foot_low(o: Zones, s: Slope) -> bool { o.near(s.foot.x, s.foot.y, 10) & (1u32 << Z_LOW.to_u32()) != 0 }
+
 pub fn make_terrain(raw: Raw) -> (Terrain, u32, f32) {
     let o = zones(raw)
     let centre: Vec<math.Vec2> = Vec.filled(raw.volumes.len(), math.Vec2 {})
@@ -101,6 +104,7 @@ pub fn make_terrain(raw: Raw) -> (Terrain, u32, f32) {
     let a = anchor(mut city, raw, centre)
     let low = zone_field(raw, o, Z_LOW)
     let wet = zone_field(raw, o, Z_WET)
-    let slopes: Vec<[f32; 2]> = [[city.at(s.top.x, s.top.y), low.at(s.foot.x, s.foot.y)] for s in raw.slopes]
+    // A ramp may also come down to a path that no quay is near; there the ground of the banks goes on.
+    let slopes: Vec<[f32; 2]> = [[city.at(s.top.x, s.top.y), if foot_low(o, s) { low.at(s.foot.x, s.foot.y) } else { city.at(s.foot.x, s.foot.y) }] for s in raw.slopes]
     (Terrain { city, low, wet, slopes }, a.0, a.1)
 }

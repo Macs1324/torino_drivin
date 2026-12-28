@@ -1,0 +1,195 @@
+/// What `rides.geo` holds: the trams one can ride in, with doors of their own, and their materials.
+namespace cook.mesh
+
+pub const RIDE_PARTS: u64 = 14 + 43 + 3 + CYCLE_PARTS
+
+pub const M_RIDE: u16 = 260
+pub const M_TRAM_ORANGE: u16 = 260
+pub const M_TRAM_CREAM: u16 = 261
+pub const M_TRAM_GREEN: u16 = 262
+pub const M_TRAM_PALE: u16 = 263
+pub const M_TRAM_GREY: u16 = 264
+pub const M_VARNISH: u16 = 265
+pub const M_WOOD_FLOOR: u16 = 266
+pub const M_ENAMEL: u16 = 267
+pub const M_PANEL_IN: u16 = 268
+pub const M_LINO: u16 = 269
+pub const M_MOQUETTE: u16 = 270
+pub const M_SHELL_GREY: u16 = 271
+pub const M_LEATHER: u16 = 272
+pub const M_CHROME: u16 = 273
+pub const M_TUBE_LIGHT: u16 = 274
+pub const M_MILK_LIGHT: u16 = 275
+pub const M_SCREEN: u16 = 276
+pub const M_BLIND: u16 = 277
+/// Diodes that can be read by day too.
+pub const M_DIODE: u16 = 278
+pub const M_WING: u16 = 279
+pub const M_WING_BAR: u16 = 280
+pub const M_PLUSH: u16 = 281
+
+priv fn plain(move name: str, rgb: [u8; 3], rough: f32) -> MatDef { MatDef { name, rgb, rough, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0; 4] } }
+priv fn paint(move name: str, rgb: [u8; 3]) -> MatDef { MatDef { name, rgb, rough: 0.28, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_CAR_PAINT, params: [0.0, 1.0, 0.0, 0.0] } }
+priv fn cloth(move name: str, rgb: [u8; 3], rough: f32, move set: str, repeat: f32) -> MatDef { MatDef { name, rgb, rough, metal: 0.0, set, repeat, porosity: 0.1, model: MODEL_BOX_UV, params: [0.0; 4] } }
+priv fn glow(move name: str, rgb: [u8; 3], light: [f32; 4]) -> MatDef { MatDef { name, rgb, rough: 0.35, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: MODEL_GLOW, params: light } }
+
+/// The city's and the land's materials, then those of this file.
+pub fn ride_materials() -> Vec<MatDef> {
+    let out = all_materials()
+    assert out.len() <= M_RIDE.to_u64()
+    while out.len() < M_RIDE.to_u64() { out.push(plain(move "spare/${out.len()}", [128, 128, 128], 0.9)) }
+    out.push(paint(move "tram_orange", [234, 122, 30]))
+    out.push(paint(move "tram_cream", [226, 214, 178]))
+    out.push(paint(move "tram_green", [40, 78, 52]))
+    out.push(paint(move "tram_pale", [150, 176, 132]))
+    out.push(plain(move "tram_grey", [122, 124, 122], 0.55))
+    out.push(cloth(move "varnish", [150, 92, 46], 0.32, move "PaintedWood009C", 1.4))
+    out.push(cloth(move "wood_floor", [112, 86, 62], 0.72, move "PaintedWood009C", 2.0))
+    out.push(plain(move "enamel", [226, 216, 188], 0.38))
+    out.push(plain(move "panel_in", [206, 207, 203], 0.45))
+    out.push(cloth(move "lino", [92, 95, 100], 0.55, move "Granite005A", 2.6))
+    out.push(cloth(move "moquette", [44, 74, 138], 0.95, move "Fabric061", 2.5))
+    out.push(plain(move "shell_grey", [96, 100, 106], 0.5))
+    out.push(plain(move "leather", [104, 62, 34], 0.55))
+    out.push(MatDef { name: "chrome", rgb: [186, 188, 190], rough: 0.36, metal: 1.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [1.0, 0.0, 0.0, 0.0] })
+    out.push(glow(move "tube_light", [238, 240, 238], [1.0, 0.95, 0.86, 1400.0]))
+    out.push(glow(move "milk_light", [240, 234, 214], [1.0, 0.80, 0.52, 2600.0]))
+    out.push(glow(move "screen", [22, 40, 58], [0.35, 0.65, 1.0, 60.0]))
+    let diode = glow(move "diode", [255, 150, 24], [1.0, 0.55, 0.08, 420.0])
+    out.push(glow(move "blind", [232, 226, 206], [1.0, 0.90, 0.70, 260.0]))
+    out.push(diode)
+    out.push(plain(move "wing", [138, 146, 158], 0.8))
+    out.push(plain(move "wing_bar", [46, 48, 54], 0.8))
+    out.push(plain(move "plush", [112, 22, 30], 0.95))
+    out
+}
+
+/// The letters of the boards, one mesh each: 0 to 9, A to Z, and a few signs.
+pub const LETTERS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.-<>:+"
+
+pub fn ride_name(i: u64) -> str {
+    if i >= 60 { return cycle_name(i - 60) }
+    if i >= 57 { return (["ride/wing", "ride/stool", "ride/case"][i - 57]).clone() }
+    if i >= 14 { return "ride/letter/${LETTERS.byte(i - 14)}" }
+    (["ride/front", "ride/middle", "ride/rear", "ride/joint", "ride/leaf", "ride/orange_front", "ride/orange_rear", "ride/orange_leaf", "ride/green_front", "ride/green_rear", "ride/green_leaf", "ride/old_joint", "ride/leaf_fore", "ride/board"][i]).clone()
+}
+
+pub fn ride_part(i: u64, d: u64) -> Build {
+    if i >= 60 { return cycle_part(i - 60, d) }
+    if i >= 57 { return if i == 57 { wing() } else if i == 58 { folding_stool(d) } else { music_case(d) } }
+    if i >= 14 { return letter(LETTERS.byte(i - 14)) }
+    match i {
+        0 => tram_end(1.0, d)
+        1 => tram_middle(1.0, d)
+        // Turned round, its left is the side of the platform.
+        2 => tram_end(-1.0, d)
+        3 => tram_joint(d)
+        4 => { let b = Build {}; b.tram_leaf(1.0, d); b }
+        5 | 8 => old_front((i - 5) / 3, d)
+        6 | 9 => old_rear((i - 5) / 3, d)
+        7 | 10 => old_leaf((i - 5) / 3, d)
+        11 => old_joint(d)
+        12 => { let b = Build {}; b.tram_leaf(-1.0, d); b }
+        _ => board(d)
+    }
+}
+
+/// One letter a metre high round its own middle, facing +z.
+priv fn letter(c: u8) -> Build {
+    let b = Build {}
+    let wide: f32 = 0.62
+    for line in strokes(c) { for k in 0..line.len() - 1 {
+        let (p, q) = (v2((line[k].x - 0.5) * wide, line[k].y - 0.5), v2((line[k + 1].x - 0.5) * wide, line[k + 1].y - 0.5))
+        let e = q.sub(p).normalize_or_zero().scale(0.06)
+        let n = v2(e.y, -e.x)
+        let (a, z) = (p.sub(e.scale(0.8)), q.add(e.scale(0.8)))
+        b.quad(M_DIODE, a.add(n).extend(0.0), z.add(n).extend(0.0), z.sub(n).extend(0.0), a.sub(n).extend(0.0))
+    } }
+    b
+}
+
+/// The board of the next trams, round a stop's pole whose foot is the origin. Its words are set by the game.
+priv fn board(d: u64) -> Build {
+    let b = Build {}
+    b.slab(M_SHOP_BLACK, v3(-0.56, 1.98, -0.062), v3(0.56, 2.425, 0.062), 0.012)
+    if d < 2 { for s in [0.0f32, std.f32.PI] {
+        b.xf = turn_to(0.0, 0.0, 0.0, s)
+        b.text(M_YELLOW, "PROSSIMI TRAM", 0.0, 2.385, 0.0628, 0.036, 0.006)
+    } }
+    b
+}
+
+/// The right wing of a pigeon in flight, from the shoulder along +x: grey, two dark bars, dark finger feathers.
+priv fn wing() -> Build {
+    let b = Build {}
+    let rib = [v3(0.0, 0.004, -0.045), v3(0.075, 0.016, -0.062), v3(0.15, 0.018, -0.070), v3(0.235, 0.008, -0.040), v3(0.315, -0.004, 0.030)]
+    let tail = [v3(0.0, 0.0, 0.085), v3(0.075, 0.004, 0.082), v3(0.15, 0.004, 0.070), v3(0.235, -0.002, 0.052), v3(0.312, -0.006, 0.040)]
+    for i in 0..4 {
+        let (p, q, s, r) = (rib[i], rib[i + 1], tail[i], tail[i + 1])
+        let far = i >= 2
+        let cut: [f32; 5] = [0.0, 0.52, 0.66, 0.80, 1.0]
+        for k in 0..4 {
+            let m = if far { if k == 0 && i == 2 { M_WING } else { M_WING_BAR } } else if k == 1 || k == 3 { M_WING_BAR } else { M_WING }
+            b.both(m, p.lerp(s, cut[k + 1]), q.lerp(r, cut[k + 1]), q.lerp(r, cut[k]), p.lerp(s, cut[k]))
+        }
+    }
+    b
+}
+
+/// A folding stool of wood and leather, 0.475 m high.
+priv fn folding_stool(d: u64) -> Build {
+    let b = Build {}
+    b.slab_up(M_LEATHER, v3(-0.19, 0.445, -0.16), v3(0.19, 0.475, 0.16), 0.01)
+    for x in [-0.17f32, 0.17] { for s in [-1.0f32, 1.0] { b.tube(M_VARNISH, [v3(x, 0.0, s * 0.18), v3(x * 0.96, 0.45, -s * 0.14)], [0.014], if d == 0 { 8 } else { 5 }) } }
+    for s in [-1.0f32, 1.0] { b.tube(M_VARNISH, [v3(-0.17, 0.10, s * 0.14), v3(0.17, 0.10, s * 0.14)], [0.010], 6) }
+    b
+}
+
+/// The open case of an accordion with a few coins in it; the lid leans back.
+priv fn music_case(d: u64) -> Build {
+    let b = Build {}
+    let (w, l, h) = (0.27f32, 0.20f32, 0.16f32)
+    for (lo, hi) in [(v3(-w, 0.0, -l), v3(w, 0.012, l)), (v3(-w, 0.012, -l), v3(w, h, -l + 0.012)), (v3(-w, 0.012, l - 0.012), v3(w, h, l)), (v3(-w, 0.012, -l + 0.012), v3(-w + 0.012, h, l - 0.012)), (v3(w - 0.012, 0.012, -l + 0.012), v3(w, h, l - 0.012))] { b.cuboid(M_LEATHER, lo, hi, 0) }
+    b.quad(M_PLUSH, v3(-w + 0.012, 0.03, l - 0.012), v3(w - 0.012, 0.03, l - 0.012), v3(w - 0.012, 0.03, -l + 0.012), v3(-w + 0.012, 0.03, -l + 0.012))
+    b.xf = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.42), v3(0.0, h, l))
+    b.cuboid(M_LEATHER, v3(-w, 0.0, 0.0), v3(w, 2.0 * l, 0.03), 0)
+    b.quad(M_PLUSH, v3(w - 0.015, 0.015, -0.002), v3(-w + 0.015, 0.015, -0.002), v3(-w + 0.015, 2.0 * l - 0.015, -0.002), v3(w - 0.015, 2.0 * l - 0.015, -0.002))
+    b.xf = math.Transform {}
+    if d < 2 { for i in 0..17u32 {
+        let a = i.to_f32() * 2.39996
+        let r = 0.012 + 0.035 * i.to_f32().sqrt()
+        b.lathe_at(if i % 3 == 0 { M_CHROME } else { M_BRASS }, v3(a.cos() * r, 0.031, a.sin() * r * 0.8), [v2(0.012, 0.0), v2(0.012, 0.0022), v2(0.0, 0.0022)], 10)
+    } }
+    b
+}
+
+/// Animals and jointed things of `extras.geo`, with what binds their vertices, in the sections that people have in actors.geo.
+priv fn Library.take_beasts(mut l: Library, from: Geo) {
+    let (who, weights) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let n: u32 = 0
+    for kind in 0..actors.BEASTS.len() {
+        let first = l.geo.vertices.len()
+        let .Some(k) = l.borrow(from, actors.BEASTS[kind]) else { continue }
+        let m = l.geo.meshes[k.to_u64()]
+        let count = (l.geo.vertices.len() - first).to_u32()
+        words([k, n, first.to_u32(), count, 0, 0, 0, 0], mut who)
+        for v in first..l.geo.vertices.len() { let b = actors.bind_beast(kind, vertex_position(l.geo.vertices[v], m)); weights.push_bytes(b.joint); weights.push_bytes(b.share) }
+        n += count
+    }
+    let _ = l.borrow(from, "prop/cat")
+    l.geo.extra.push(Extra { kind: 66, elem_size: 32, data: who.view_of().to_vec() })
+    l.geo.extra.push(Extra { kind: 69, elem_size: 8, data: weights.view_of().to_vec() })
+}
+
+pub fn ride_parts() -> Vec<Part> { [.Ride(i) for i in 0..RIDE_PARTS] }
+
+/// Writes `rides.geo` in `dir`: meshes only, no place in the world.
+pub fn rides(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, contract.pak.Bad } {
+    let t0 = std.sys.Clock.now()
+    let l = Library.build_from(ride_parts(), ride_materials())
+    l.take_beasts(Geo.read(std.sys.Fs.read("$dir/extras.geo")?)?)
+    let bytes = l.geo.write()
+    std.sys.Fs.write("$dir/rides.geo.part", bytes)?
+    std.sys.Fs.rename("$dir/rides.geo.part", "$dir/rides.geo")?
+    std.sys.Stdio.write_out("rides: ${l.geo.meshes.len()} meshes, ${l.geo.meshlets.len()} meshlets, ${l.geo.triangles.len()} triangles, ${bytes.len() / 1024} KiB, ${(std.sys.Clock.now() - t0) / 1000000} ms\n")?
+}

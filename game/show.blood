@@ -8,6 +8,19 @@ fn Game.showroom(g: Game) -> contract.Pose {
     contract.Pose { pos: math.Vec3.new(SHOWROOM[0], g.town.ground(SHOWROOM[0], SHOWROOM[1]), SHOWROOM[1]), rot: math.Quat.from_rotation_y(-SHOWROOM[2] * 0.017453292) }
 }
 
+/// A scripted camera that rides in a tram.
+@derive(Copy)
+pub struct Perch { pub tram: u32, pub part: u32, pub pose: contract.Pose }
+
+/// Where section `part` of tram `id` is in the picture between two ticks.
+fn Game.tram_between(g: Game, id: u32, alpha: f32) -> Option<contract.Pose> {
+    for q in g.town.now.trams { if q.id == id {
+        for o in g.town.was.trams { if o.id == id && o.pose.pos.distance(q.pose.pos) < 5.0 { return .Some(blend(o.pose, q.pose, alpha)) } }
+        return .Some(q.pose)
+    } }
+    .None
+}
+
 /// Chooses the camera and the player's car, and fills the scene.
 pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     let t0 = g.seconds
@@ -51,7 +64,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             let look = g.f.input.look(set)
             let afoot = !g.town.sim.drives()
             g.f.ui.afoot = afoot
-            g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city)
+            g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city)
             if afoot { cam = g.stroll_look(alpha, look, dt, flow.ticks()) }
             else if flow.ticks() || g.rig_fresh {
                 if !g.drove && !g.rig_fresh { g.rig.snap(); let c = g.cam; g.stroll.leave(c) }
@@ -83,6 +96,12 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         }
         if !(flow.screen is .Photo) { cam.ev_bias = set.stops() }
     } else { g.rig_fresh = true }
+    if g.held { if g.perch is .Some(k) {
+        let n: u32 = 0
+        // 99 goes with the person.
+        if k.tram == 99 { let p = blend(g.town.was.walker.pose, g.town.now.walker.pose, alpha); cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } }
+        for q in g.town.now.trams { if q.clip == 0 { if n == k.tram { if g.tram_between(q.id | k.part << 12, alpha) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }; n += 1 } }
+    } }
     // Life goes on around the driver, or around a camera that looks at another place than his.
     if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0) { g.town.look_after_driver() } else { g.town.look_from(cam.pose) }
     if g.held && g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0 { g.town.sim.watch = .None }
@@ -109,7 +128,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.scenery.frozen = flow.world && !flow.ticks()
     let drives = g.town.sim.drives()
     g.scenery.at_wheel = drives || !flow.world
-    if g.held { g.scenery.body = 1.0; g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }
+    if g.held { g.scenery.body = 1.0; g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }
     if garage || !flow.world { g.scenery.body = 0.0 }
     g.scenery.from_seat = drives && flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
     g.scenery.follows = drives && flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR

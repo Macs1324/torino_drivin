@@ -11,12 +11,12 @@ from shapely.ops import linemerge, unary_union
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pack import ROOT, write_pak
 
-SRC = os.path.join(ROOT, "data/raw/geo/core.gpkg")
+SRC = os.path.join(ROOT, "data/raw/geo/core_wide.gpkg")
 TMP = os.path.join(ROOT, "build/front-map")
 LAYERS = {"010107": "010107_ELEMENTO_STRADALE", "020102": "020102_EDIFICIO", "040101": "040101_AREA_BAGNATA_DI_CORSO_ACQUA",
           "060401": "060401_AREA_VERDE", "060101": "060101_BOSCO"}
 E0, N0 = 396500.0, 4991700.0
-CLIP = box(394797, 4989417, 398250, 4992514)
+CLIP = box(394700, 4988950, 398250, 4992900)
 BLOCK, WATER, PARK = 0, 1, 2
 PEDESTRIAN, LOCAL, MAIN, AVENUE = 0, 1, 2, 3
 EDGES = []
@@ -28,8 +28,10 @@ PLACES = ["PIAZZA S. CARLO", "PIAZZA CASTELLO", "PIAZZA VITTORIO VENETO", (39595
 
 def load(key):
     path = os.path.join(TMP, key + ".json")
-    if not os.path.exists(path):
+    if not os.path.exists(path) or os.path.getmtime(path) < os.path.getmtime(SRC):
         os.makedirs(TMP, exist_ok=True)
+        if os.path.exists(path):
+            os.remove(path)
         subprocess.run(["ogr2ogr", "-f", "GeoJSON", path, SRC, LAYERS[key] + "_ETRF2000"], check=True)
     with open(path, encoding="utf-8") as f:
         return [(x["properties"], shape(x["geometry"])) for x in json.load(f)["features"] if x["geometry"]]

@@ -38,8 +38,8 @@ struct View {
 // Buckets of a view: opaque, two-sided, alpha-tested, glass.
 static const uint BUCKETS = 4;
 static const uint REGIONS = VIEWS * BUCKETS;
-static const uint MAX_WORK = 393216;
-static const uint MAX_LATE = 131072;
+static const uint MAX_WORK = 786432;
+static const uint MAX_LATE = 262144;
 static const uint MAX_LATE_MESHLETS = 262144;
 static const uint MAX_SEEN = 131072;
 
@@ -47,18 +47,18 @@ static const uint MAX_SEEN = 131072;
 // What stands goes through view 6, and at once only into the two near cascades. The same numbers are in render/frame.blood.
 uint region_cap(uint r) {
     uint v = r / 4, k = r % 4;
-    if (v == 0) return k == 0 ? 458752 : k == 1 ? 131072 : k == 2 ? 229376 : 32768;
+    if (v == 0) return k == 0 ? 589824 : k == 1 ? 131072 : k == 2 ? 393216 : 32768;
     if (v == 6) return k == 0 ? 327680 : k == 2 ? 131072 : 0;
     if (k == 1 || k == 3) return v > 3 ? 0 : k == 3 ? 16384 : v == 3 ? 65536 : 49152;
     return v > 2 ? 0 : k == 0 ? 131072 : 32768;
 }
 uint region_base(uint r) {
     uint v = r / 4, k = r % 4;
-    if (v == 0) return k == 0 ? 0 : k == 1 ? 458752 : k == 2 ? 589824 : 819200;
-    if (v == 6) return k == 0 ? 1392640 : 1720320;
+    if (v == 0) return k == 0 ? 0 : k == 1 ? 589824 : k == 2 ? 720896 : 1114112;
+    if (v == 6) return k == 0 ? 1687552 : 2015232;
     // Each view: 131072 whole, 32768 cut out, 49152 and 16384 that move; the third sees a whole crowded square.
-    if (v < 3) return 851968 + (v - 1) * 229376 + (k == 0 ? 0 : k == 2 ? 131072 : k == 1 ? 163840 : 212992);
-    return 1310720 + (k == 3 ? 65536 : 0);
+    if (v < 3) return 1146880 + (v - 1) * 229376 + (k == 0 ? 0 : k == 2 ? 131072 : k == 1 ? 163840 : 212992);
+    return 1605632 + (k == 3 ? 65536 : 0);
 }
 
 struct Work { uint instance; uint meshlet; uint count_view; };

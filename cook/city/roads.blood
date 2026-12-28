@@ -445,12 +445,10 @@ pub fn setback(raw: Raw, g: Graph, p: Vec<math.Vec2>, cluster: u32, arms: u32) -
     std.f32.min(least, len * 0.3)
 }
 
-const EDGE_X0: f32 = -1594.0
-const EDGE_X1: f32 = 1444.0
-const EDGE_Z0: f32 = -694.0
-const EDGE_Z1: f32 = 1794.0
+/// Lanes and rails go on for this far behind the fence, so that nobody sees a car come out of nothing.
+const BEYOND: f32 = 45.0
 
-pub fn near_edge(p: math.Vec2) -> bool { p.x < EDGE_X0 + 2.0 || p.x > EDGE_X1 - 2.0 || p.y < EDGE_Z0 + 2.0 || p.y > EDGE_Z1 - 2.0 }
+pub fn near_edge(p: math.Vec2) -> bool { !world.in_city(p.x, p.y, 2.0 - BEYOND) }
 
 /// The parts of a line inside the map.
 pub fn clip_line(p: Vec<math.Vec2>) -> Vec<Vec<math.Vec2>> {
@@ -459,23 +457,31 @@ pub fn clip_line(p: Vec<math.Vec2>) -> Vec<Vec<math.Vec2>> {
     for i in 1..p.len() {
         let a = p[i - 1]
         let d = p[i].sub(a)
-        let lo: f32 = 0.0
-        let hi: f32 = 1.0
-        for s in [(a.x, d.x, EDGE_X0, EDGE_X1), (a.y, d.y, EDGE_Z0, EDGE_Z1)] {
-            if std.f32.abs(s.1) < 1.0e-6 {
-                if s.0 < s.2 || s.0 > s.3 { hi = -1.0 }
-                continue
+        // The stretch inside each area, then those that touch as one.
+        let spans: Vec<(f32, f32)> = []
+        for r in world.AREAS {
+            let (lo, hi): (f32, f32) = (0.0, 1.0)
+            for s in [(a.x, d.x, r[0] - BEYOND, r[2] + BEYOND), (a.y, d.y, r[1] - BEYOND, r[3] + BEYOND)] {
+                if std.f32.abs(s.1) < 1.0e-6 {
+                    if s.0 < s.2 || s.0 > s.3 { hi = -1.0 }
+                    continue
+                }
+                let t0 = (s.2 - s.0) / s.1
+                let t1 = (s.3 - s.0) / s.1
+                lo = std.f32.max(lo, std.f32.min(t0, t1))
+                hi = std.f32.min(hi, std.f32.max(t0, t1))
             }
-            let t0 = (s.2 - s.0) / s.1
-            let t1 = (s.3 - s.0) / s.1
-            lo = std.f32.max(lo, std.f32.min(t0, t1))
-            hi = std.f32.min(hi, std.f32.max(t0, t1))
+            if lo < hi { spans.push((lo, hi)) }
         }
-        if lo >= hi { continue }
-        if part.is_empty() { part.push(if lo == 0.0 { a } else { a.add(d.scale(lo)) }) }
-        part.push(if hi == 1.0 { p[i] } else { a.add(d.scale(hi)) })
-        if hi < 1.0 {
-            out.push(std.mem.take(mut part))
+        spans.sort_by { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } }
+        let k: u64 = 0
+        while k < spans.len() {
+            let (lo, hi) = spans[k]
+            k += 1
+            while k < spans.len() && spans[k].0 <= hi { hi = std.f32.max(hi, spans[k].1); k += 1 }
+            if part.is_empty() { part.push(if lo == 0.0 { a } else { a.add(d.scale(lo)) }) }
+            part.push(if hi == 1.0 { p[i] } else { a.add(d.scale(hi)) })
+            if hi < 1.0 { out.push(std.mem.take(mut part)) }
         }
     }
     if part.len() > 1 { out.push(part.clone()) }

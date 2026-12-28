@@ -27,6 +27,8 @@ pub enum Part {
     Seam
     /// Monuments, banks and hill, in `land.blood`.
     Land { i: u64 }
+    /// Trams, cycles, stops and animals, in `rides.blood`.
+    Ride { i: u64 }
 }
 
 pub struct Library {
@@ -66,6 +68,7 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
         .Low(i) => low_name(i)
         .Seam => "seam"
         .Land(i) => land_name(i)
+        .Ride(i) => ride_name(i)
     }
 }
 
@@ -83,13 +86,14 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
         .Roofing(kind) => roofing(kind, d)
         .Prop(kind) => prop(kind, d)
         .Tree { i, bare } => tree(species()[i], bare, d)
-        .Tram(i) => tram(i, d)
+        .Tram(i) => city_tram(i, d)
         .Landmark(i) => landmark(i, d)
         .Detail(i) => detail(i, d)
         .Gate(i) => gate(i, d)
         .Low(i) => low_part(i, d)
         .Seam => { let b = Build {}; b.quad(M_PLASTER, v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0)); b }
         .Land(i) => land_part(i, d)
+        .Ride(i) => ride_part(i, d)
     }
 }
 
@@ -123,6 +127,18 @@ pub fn catalogue(ks: [Kit]) -> Vec<Part> {
 }
 
 /// Builds and packs every part, three authored levels and one simplified.
+/// A tram for `city.geo`, which does not hold the materials of `rides.blood`: what is made of those is plain here.
+priv fn city_tram(i: u64, d: u64) -> Build {
+    let b = tram(i, d)
+    for k in 0..b.parts.len() { if b.parts[k].material >= M_RIDE { b.parts[k].material = M_PLASTER } }
+    b
+}
+
+test "the city's trams keep to the city's materials" {
+    let n = materials().len()
+    for i in 0..TRAM_PARTS { for p in city_tram(i, 0).parts { assert p.material.to_u64() < n } }
+}
+
 pub fn Library.build(all: [Part]) -> Library needs { Meshopt, std.tasks.Tasks } { Library.build_from(all, materials()) }
 
 pub fn Library.build_from(all: [Part], defs: [MatDef]) -> Library needs { Meshopt, std.tasks.Tasks } {
@@ -132,7 +148,7 @@ pub fn Library.build_from(all: [Part], defs: [MatDef]) -> Library needs { Meshop
     let ready = std.tasks.par_map_dynamic(all, 4) { p =>
         let levels: Vec<Model> = []
         // Leaf cards do not survive simplification, so trees come with all four levels.
-        let (n, errors): (u64, [f32; 3]) = match p { .Tree { .. } => (4, [0.05, 0.16, 0.5]), .Landmark(_) => (3, [0.03, 0.12, 0.5]), .Land(i) if i >= OWN_PARTS && i < OWN_PARTS + HILL_PARTS => (4, [0.15, 0.5, 1.1]), .Land(i) if i >= LAND_PARTS - 2 => (4, [0.008, 0.024, 0.07]), .Land(i) if i >= 7 => (4, [0.02, 0.06, 0.2]), _ => (3, [0.012, 0.04, 0.12]) }
+        let (n, errors): (u64, [f32; 3]) = match p { .Tree { .. } => (4, [0.05, 0.16, 0.5]), .Landmark(_) => (3, [0.03, 0.12, 0.5]), .Land(i) if i >= OWN_PARTS && i < OWN_PARTS + HILL_PARTS => (4, [0.15, 0.5, 1.1]), .Land(i) if i >= LAND_PARTS - 2 => (4, [0.008, 0.024, 0.07]), .Land(i) if i >= 7 => (4, [0.02, 0.06, 0.2]), .Ride(_) => (4, [0.008, 0.03, 0.09]), _ => (3, [0.012, 0.04, 0.12]) }
         for d in 0..n { levels.push(p.build(ks, d).done()) }
         pack_levels(levels, errors, PackOptions { ratio: [0.5, 0.3, 0.3] })
     }

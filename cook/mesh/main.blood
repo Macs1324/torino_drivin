@@ -8,7 +8,7 @@ namespace cook.mesh
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
     let args = std.os.args()
     provide { Meshopt, std.tasks.PoolTasks } {
-        if args.len() >= 2 && args[0] == "city" { city(args[1])? } else if args.len() >= 2 && args[0] == "land" { land(args[1])? } else if args.len() >= 3 && args[0] == "places" { places(args[1], args[2])? } else if args.len() >= 5 && args[0] == "shoot" { shoot(args)? } else if args.len() >= 3 && args[0] == "view" { view(args[1], args[2])? } else { std.sys.Stdio.write_out("usage: cook-mesh city DIR | land DIR | places DIR ROOMS.blood | shoot GEO OUT.png X,Y,Z X,Y,Z [night] | view NAME OUT.png\n")? }
+        if args.len() >= 2 && args[0] == "city" { city(args[1])? } else if args.len() >= 2 && args[0] == "land" { land(args[1])? } else if args.len() >= 2 && args[0] == "rides" { rides(args[1])? } else if args.len() >= 3 && args[0] == "places" { places(args[1], args[2])? } else if args.len() >= 5 && args[0] == "view" { show(args[1], args[2], args[3], args[4])? } else if args.len() >= 5 && args[0] == "shoot" { shoot(args)? } else if args.len() >= 3 && args[0] == "view" { view(args[1], args[2])? } else { std.sys.Stdio.write_out("usage: cook-mesh city DIR | land DIR | rides DIR | places DIR ROOMS.blood | shoot GEO OUT.png X,Y,Z X,Y,Z [night] | view NAME OUT.png | view show:PART OUT.png X,Y,Z X,Y,Z\n")? }
     }
 }
 
@@ -31,7 +31,7 @@ priv fn ground(s: f32) -> Build {
 }
 
 priv fn view(name: str, out: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
-    if name.starts_with("show") { return show(name, out)? }
+    if name.starts_with("show") { return show(name, out, "", "")? }
     if name.starts_with("props") { return props(name, out)? }
     let t0 = std.sys.Clock.now()
     let ks = kits()
@@ -40,7 +40,7 @@ priv fn view(name: str, out: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Std
     let parts: Vec<Part> = []
     for p in catalogue(ks) {
         let n = p.name(ks)
-        if n.starts_with("${ks[want].name}/") || n.starts_with("balcony") || n.starts_with("dormer") || n.starts_with("chimney") || n.starts_with("lantern") || n == "aerial" || n == "pipe" || n == "quoin" || n == "cap" || n == "backing" || n == "plinth" { parts.push(move p) }
+        if n.starts_with("${ks[want].name}/") || n.starts_with("balcony") || n.starts_with("dormer") || n.starts_with("chimney") || n.starts_with("lantern") || n.starts_with("foot") || n == "aerial" || n == "pipe" || n == "quoin" || n == "cap" || n == "backing" || n == "plinth" { parts.push(move p) }
     }
     let l = Library.build(parts)
     l.borrow_all(Geo.read(std.sys.Fs.read("data/cooked/extras.geo")?)?)
@@ -99,15 +99,16 @@ priv fn props(name: str, out: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, s
 }
 
 /// One part by itself: `show:NAME`, or `show:NAME@LOD`. The camera fits it.
-priv fn show(name: str, out: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn show(name: str, out: str, from_point: str, at_point: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError } {
     let ks = kits()
     let lod: u64 = if name.contains("@1") { 1 } else if name.contains("@2") { 2 } else if name.contains("@3") { 3 } else { 0 }
     let parts: Vec<Part> = []
     let all = catalogue(ks)
     all.append_move(land_parts())
+    all.append_move(ride_parts())
     for p in all { let n = p.name(ks); if name == "show:$n" || name.starts_with("show:$n@") { parts.push(move p) } }
     if parts.len() == 0 { std.sys.Stdio.write_out("no part $name\n")?; return }
-    let l = Library.build_from(parts, all_materials())
+    let l = Library.build_from(parts, ride_materials())
     let m = l.geo.meshes[0]
     let floor = l.geo.add("ground", pack(ground(400.0).done().parts, PackOptions {}), 0)
     l.geo.instances.push(instance(floor, move_to(0.0, 0.0, 0.0), 0xffff_ffff, 0, 0))
@@ -124,6 +125,7 @@ priv fn show(name: str, out: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, st
     eye.y = if name.contains("high") { mid.y + r * 0.7 } else { 1.8 }
     let shot = Shot { eye, at: mid, vfov: 46.0, w: 1000, h: 800, samples: 20, sun: v3(from.x * 0.4 + 0.35, 0.75, from.z * 0.7) }
     if name.contains("front") { shot.eye = v3(mid.x, 2.0, mid.z + (if name.contains("landmark") { r } else { -r }) * far) }
+    if from_point != "" { shot.eye = point(from_point); shot.at = point(at_point); shot.vfov = 68.0; shot.samples = 40; if name.contains("bright") { shot.exposure = 3.0 } }
     let tracer = Tracer.new(l.geo, lod)
     std.sys.Fs.write(out, png(shot.w, shot.h, tracer.render(l.geo, shot)))?
     std.sys.Stdio.write_out("$name: radius $r,")?
@@ -144,10 +146,11 @@ priv fn city(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt
     let w = Town.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
     let p = Placer {}
     let plan = p.city(l, w)
+    p.drop_twins(l)
     let covered: u64 = 0
     for c in plan.covered { if c { covered += 1 } }
     std.sys.Stdio.write_out("placed: ${p.instances.len()} instances, ${p.lights.len()} lights, $covered of ${w.walls.len()} walls have modules\n")?
-    let full = ShellFile.read(std.sys.Fs.read("$dir/shell.bin")?)?.open_halls()
+    let full = ShellFile.read(std.sys.Fs.read("$dir/shell.bin")?)?.open_halls(w.halls())
     let s = full.slim()
     std.sys.Stdio.write_out("shell: ${full.triangles.len() / 16} triangles, ${s.triangles.len() / 16} with slim roofs\n")?
     let Library { geo, .. } = move l

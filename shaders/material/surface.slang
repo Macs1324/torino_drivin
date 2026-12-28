@@ -52,19 +52,52 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
 // A far wall draws its windows: surround, sill, shutters, sashes, string courses and shop fronts, each as soft as a pixel is wide.
 // Returns false where there is glass.
 float box1(float x, float lo, float hi, float w) { return saturate((x - lo) / w + 0.5) * saturate((hi - x) / w + 0.5); }
-bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, uint house, float2 w, uint key, uint pair, bool homely) {
+bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, uint house, float2 w, uint key, uint pair, bool homely, uint manner) {
     float v = frac(s.uv.y);
     r.rough = 0.9;
+    // 1: a great front, without shutters and shops. 2: a courtyard, with doors, garages and windows below.
+    bool great = manner == 1, court = manner == 2;
     float3 trim = saturate(r.base * 1.12 + 0.05);
     // String course and the shade under it.
     r.base = lerp(r.base, trim, box1(v, 0, 0.035, w.y));
     r.base *= 1 - 0.35 * box1(v, 0.965, 0.995, w.y);
     if (shop) {
         float y = s.uv.y;
+        uint trade = great ? 17 : far_trade(key, uint(int(floor(s.uv.x))) & 63, homely), roll = dice(key, uint(int(floor(s.uv.x))) & 63, 6);
+        if (court) {
+            trade = 17; homely = roll % 8 < 4;
+            if (roll % 8 == 7) return true;
+            if (roll % 8 > 3) {
+                // A plain door, or a wide one of ribbed steel or planks for a car or a workshop.
+                float half_ = roll % 8 == 4 ? 0.13 : 0.36, lid = roll % 8 == 4 ? -0.42 : -0.34;
+                float leaf_ = box1(c.x, -half_, half_, w.x) * box1(y, -1, lid, w.y);
+                float3 paint = (roll >> 4 & 3) == 0 ? float3(0.035, 0.065, 0.045) : (roll >> 4 & 3) == 1 ? float3(0.11, 0.065, 0.035) : float3(0.20, 0.20, 0.19);
+                float ribs = roll % 8 == 4 ? 1 : 0.85 + 0.15 * sin((roll >> 6 & 1) != 0 ? y * 260 : c.x * 180) * saturate(1.5 - max(w.x, w.y) * 60);
+                r.base = lerp(r.base, trim, box1(c.x, -half_ - 0.03, half_ + 0.03, w.x) * box1(y, -1, lid + 0.03, w.y));
+                r.base = lerp(r.base, paint * ribs * (1 - 0.5 * box1(abs(c.x), 0, 0.008, w.x)), leaf_);
+                r.rough = lerp(r.rough, 0.55, leaf_);
+                return true;
+            }
+        }
+        if (trade == 17 && (great || homely)) {
+            // No shop: a barred window in a stone frame, over a cellar light.
+            r.base = lerp(r.base, trim, box1(c.x, -0.20, 0.20, w.x) * box1(y, -0.735, -0.27, w.y));
+            float pane = box1(c.x, -0.157, 0.157, w.x) * box1(y, -0.70, -0.30, w.y), bars_ = 0.35 * saturate(1.5 - w.x * 40) * step(0.75, frac(c.x * 22));
+            r.base = lerp(r.base, 0.035 + 0.25 * bars_ + 0.06 * box1(abs(c.x), 0, 0.012, w.x), max(pane, box1(c.x, -0.128, 0.128, w.x) * box1(y, -0.96, -0.88, w.y)));
+            r.rough = lerp(r.rough, 0.35, pane);
+            return true;
+        }
+        if (trade == 17) {
+            // A carriage gate: green leaves under a round head.
+            float head = -0.43 + 0.2 * sqrt(saturate(1 - c.x * c.x * 7.5)), leaf_ = box1(c.x, -0.365, 0.365, w.x) * box1(y, -1, head, w.y);
+            r.base = lerp(r.base, trim, box1(c.x, -0.43, 0.43, w.x) * box1(y, -1, head + 0.05, w.y));
+            r.base = lerp(r.base, float3(0.022, 0.045, 0.030) * (y > -0.68 ? 0.45 : 1) * (1 - 0.5 * box1(abs(c.x), 0, 0.01, w.x)), leaf_);
+            r.rough = lerp(r.rough, 0.5, leaf_);
+            return true;
+        }
         float3 board = hash_colour(seed) * float3(0.10, 0.09, 0.07) + 0.012;
         float front = box1(c.x, -0.37, 0.37, w.x) * box1(y, -1, -0.08, w.y);
         float glass = box1(c.x, -0.33, 0.33, w.x) * box1(y, -0.8, -0.2, w.y) * (1 - box1(abs(c.x), 0, 0.012, w.x));
-        uint trade = far_trade(key, uint(int(floor(s.uv.x))) & 63, homely);
         if (glass > 0.5 && trade < 16) return false;
         r.base = lerp(r.base, board, front);
         r.rough = lerp(r.rough, 0.45, front);
@@ -79,10 +112,15 @@ bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, u
     r.base = lerp(r.base, trim, box1(c.x, -inner - 0.035, inner + 0.035, w.x) * box1(y, -0.03, open.y + 0.045, w.y));
     r.base = lerp(r.base, trim * 1.06, box1(c.x, -inner - 0.055, inner + 0.055, w.x) * box1(y, -0.04, -0.005, w.y));
     r.base *= 1 - 0.4 * box1(c.x, -inner - 0.05, inner + 0.05, w.x) * box1(y, -0.065, -0.04, w.y);
-    uint how = roll % 100 > 85 ? 0 : 3;   // 0: closed, else open against the wall
+    if (great) {
+        // A pediment on its own shade.
+        r.base = lerp(r.base, trim * 1.06, box1(c.x, -inner - 0.10, inner + 0.10, w.x) * box1(y, open.y + 0.05, open.y + 0.085 + 0.06 * saturate(1 - abs(c.x) / (inner + 0.10)), w.y));
+        r.base *= 1 - 0.35 * box1(c.x, -inner - 0.08, inner + 0.08, w.x) * box1(y, open.y + 0.025, open.y + 0.05, w.y);
+    }
+    uint how = roll % 100 > 85 && !great ? 0 : 3;   // 0: closed, else open against the wall
     float3 slat = (house & 3) == 0 ? float3(0.055, 0.085, 0.058) : (house & 3) == 1 ? float3(0.10, 0.075, 0.05) : float3(0.27, 0.25, 0.20);
     slat *= 0.82 + 0.3 * sin(y * 330) * saturate(1.5 - w.y * 100);
-    float leafs = how == 0 ? box1(c.x, -inner, inner, w.x) : box1(abs(c.x), inner + 0.01, open.x, w.x);
+    float leafs = how == 0 ? box1(c.x, -inner, inner, w.x) : great ? 0 : box1(abs(c.x), inner + 0.01, open.x, w.x);
     leafs *= box1(y, 0, open.y, w.y);
     r.base = lerp(r.base, slat * (1 - 0.6 * box1(abs(c.x), 0, 0.008, w.x)), leafs);
     r.rough = lerp(r.rough, 0.6, leafs);
@@ -128,7 +166,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
             Tap w = { s.uv * 4.4 * m.uv_scale, s.dx * 4.4 * m.uv_scale, s.dy * 4.4 * m.uv_scale };
             if (m.albedo != 0) r.base *= tap(m.albedo, w).rgb;
             float2 wide = max(abs(s.dx) + abs(s.dy), 1e-4);
-            if (wall(r, s, c, shop, float2(m.params[0], m.params[1]), seed, house, wide, house, pair, (see.bits & 1) != 0)) {
+            if (wall(r, s, c, shop, float2(m.params[0], m.params[1]), seed, house, wide, house, pair, (see.bits & 1) != 0, uint(m.params[3]))) {
                 r.metal = 0;
                 r.model = 0;
                 if (fx_of(f).wear != 0) weather(f, PLASTER, r, place, n, 10, float2(wide.x * 4, 0), float2(0, wide.y * 4), 0);
@@ -233,6 +271,8 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
     if (r.model == 1) r.normal = normalize(r.normal + beads(f, local, n, t, b, ddx_local(f, it, local).x) * r.coat);
     // Dry stone that soaks up water has open grains: it does not shine like a photograph's gloss map says.
     if (n.y > 0.7 && (m.model >> 16 < ASPHALT || kind >= PLASTER && kind != POLISHED)) r.rough = max(r.rough, 0.68 * smoothstep(0.1, 0.4, m.porosity) * (1 - r.metal));
+    // The colour of brass is what it mirrors times its own: tints picked by eye glow orange before a sunlit house. Old brass is paler.
+    if (r.coat < 0.4) r.base = lerp(r.base, lerp(luma(r.base), r.base, 0.55), r.metal);
     if (f.wet > 0 && r.metal < 0.5) rain_on(f, m, r, n, place, length(max(abs(s.dx), abs(s.dy))) / max(m.uv_scale, 1e-3));
     r.base = saturate(r.base);
     r.rough = clamp(r.rough, 0.03, 1);

@@ -1,0 +1,141 @@
+/// Words that change: when the next trams come, and which stop is next. The tick says what stands where; stands.blood shows it.
+namespace game
+
+/// The board on a stop's pole.
+@derive(Copy)
+struct StopBoard { at: math.Vec3 = math.Vec3 {}, yaw: f32 = 0.0, stop: u32 = 0 }
+
+const BOARD_FAR: f32 = 45.0
+
+/// Which stop each pole belongs to.
+fn stop_boards(w: world.World, net: traffic.Net) -> Vec<StopBoard> {
+    let out: Vec<StopBoard> = []
+    for p in w.map.street_props {
+        if p.kind != world.PROP_TRAM_STOP { continue }
+        let at = math.Vec3.new(p.x, p.y, p.z)
+        let best = StopBoard { at, yaw: p.yaw, stop: 0xffff_ffff }
+        let least: f32 = 16.0
+        for k in 0..net.stops.len() {
+            let s = net.stops[k]
+            if net.lanes[s.lane.to_u64()].kind != traffic.LANE_TRAM { continue }
+            let d = flat_gap(net.at(s.lane, s.s).pos, at)
+            if d < least { least = d; best.stop = k.to_u32() }
+        }
+        if best.stop != 0xffff_ffff { out.push(best) }
+    }
+    out
+}
+
+/// Capitals without accents, for the letters that the boards have.
+fn plain_letters(s: str, most: u64) -> str {
+    let out: Vec<u8> = Vec.with_capacity(24)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if out.len() >= most { break }
+        // The second byte of an accented Italian letter tells which vowel it is.
+        if c == 0xc3 { continue }
+        if c >= 0x80 {
+            let v = c & 0x1f
+            out.push(if v < 6 { 'A' } else if v < 12 { 'E' } else if v < 16 { 'I' } else if v < 23 { 'O' } else { 'U' })
+            out.push('\'')
+        } else { out.push(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The end of a line, as its board says it.
+fn line_end(line: u16) -> str { if line == 15 { "COLLINA" } else if line == 13 { "CAMPANELLA" } else { "CENTRO" } }
+
+/// Makes the signs around the eye anew, twice a second.
+fn Sim.make_signs(mut s: Sim, w_street: [str], net: traffic.Net) {
+    let eye = s.focus().eye
+    if s.tick % 60 != 0 && flat_gap(eye, s.life.rides.signs_at) < 12.0 { return }
+    s.life.rides.signs_at = eye
+    s.life.rides.signs.clear()
+    for k in 0..s.life.rides.boards.len() {
+        let b = s.life.rides.boards[k]
+        if flat_gap(b.at, eye) > BOARD_FAR { continue }
+        let turn = math.Quat.from_rotation_y(b.yaw)
+        // Only the side that the eye can see.
+        let front = turn.mul_vec3(math.Vec3.new(0.0, 0.0, 1.0)).dot(eye.sub(b.at)) >= 0.0
+        let rot = if front { turn } else { turn.mul(math.Quat.from_rotation_y(3.1415927)) }
+        let come = s.traffic.arrivals(net, b.stop)
+        let row: u32 = 0
+        for a in come {
+            if row >= 3 || a.seconds > 3600.0 { continue }
+            let minutes = (a.seconds / 60.0).round().to_u32()
+            let at = b.at.add(rot.mul_vec3(math.Vec3.new(0.0, 2.29 - row.to_f32() * 0.115, 0.0665)))
+            // Two columns: where it goes to the left, minutes to the right.
+            let left = contract.Sign.of("${a.line} ${line_end(a.line)}", contract.Pose { pos: at.sub(rot.mul_vec3(math.Vec3.new(0.5, 0.0, 0.0))), rot }, 0.078)
+            left.side = 1
+            let right = contract.Sign.of(if minutes == 0 { "<<" } else { "$minutes'" }, contract.Pose { pos: at.add(rot.mul_vec3(math.Vec3.new(0.5, 0.0, 0.0))), rot }, 0.078)
+            right.side = -1
+            s.life.rides.signs.push(left)
+            s.life.rides.signs.push(right)
+            row += 1
+        }
+    }
+    // The next stop, under the ceiling of the modern trams that are near enough to look into.
+    for q in s.trams {
+        if traffic.is_old(q.model) || flat_gap(q.pose.pos, eye) > 26.0 { continue }
+        let .Some((stop, _)) = s.traffic.next_stop(net, q.id & 0xffff_0fff) else { continue }
+        let name = if stop.to_u64() < w_street.len() { w_street[stop.to_u64()].clone() } else { "" }
+        if name.len() == 0 { continue }
+        for turned in [false, true] {
+            // The middle of the saloon, which the cabs push aside.
+            let mid: f32 = if q.clip == 0 { 1.36 } else if q.clip == 2 { -1.36 } else { 0.0 }
+            let sign = contract.Sign.of(name, contract.Pose { pos: math.Vec3.new(0.0, 2.262, mid + if turned { -0.0375 } else { 0.0375 }), rot: math.Quat.from_rotation_y(if turned { 3.1415927 } else { 0.0 }) }, if name.len() > 15 { 0.058 } else { 0.074 })
+            sign.carrier = q.id
+            s.life.rides.signs.push(sign)
+        }
+    }
+}
+
+/// The names of all stops, after the streets where they are.
+fn stop_names(w: world.World, net: traffic.Net) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in net.stops { out.push(short_name(plain_letters(world.street(w, net.at(s.lane, s.s).pos), 60))) }
+    out
+}
+
+/// A name that fits on a board: the kind of street by its first letter, and no more whole words than there is room for.
+fn short_name(s: str) -> str {
+    if s.len() <= 20 { return s.clone() }
+    let short = s.clone()
+    for (long, letter) in [("CORSO ", "C. "), ("PIAZZA ", "P. "), ("VIA ", "V. ")] { if short.starts_with(long) { short = "$letter${short[long.len()..short.len()]}" } }
+    if short.len() <= 20 { return short }
+    let end: u64 = 20
+    while end > 4 && short.byte(end) != ' ' { end -= 1 }
+    short[0..end].clone()
+}
+
+/// What the picture needs of all rides.
+fn Sim.publish_rides(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
+    let names = std.mem.take(mut s.life.rides.stop_names)
+    s.make_signs(names, net)
+    s.life.rides.stop_names = names
+    v.signs.clear()
+    for q in s.life.rides.signs { v.signs.push(q) }
+    v.cycles.clear()
+    if s.life.rides.kind == RIDE_CYCLE {
+        let c = s.life.rides.cycle
+        let rot = math.Quat.from_rotation_y(-c.heading).mul(math.Quat.from_rotation_x(c.pitch)).mul(math.Quat.from_rotation_z(-c.lean))
+        v.cycles.push(contract.CycleView { id: CYCLE_ID + c.kind.to_u32(), kind: c.kind, ridden: true, pose: contract.Pose { pos: math.Vec3.new(c.x, c.y + c.hop * 0.05, c.z), rot }, steer: c.steer, crank: c.crank, roll: c.roll, rest: c.rest })
+    }
+    let eye = s.focus().eye
+    for k in 0..s.life.rides.park.len() {
+        let c = s.life.rides.park[k]
+        if flat_gap(c.at, eye) > 130.0 || v.cycles.len() >= 40 { continue }
+        // One that fell lies on its bar and pedal.
+        let up = if c.lean.abs() > 1.0 { 0.16f32 } else { 0.0 }
+        let rot = math.Quat.from_rotation_y(-c.heading).mul(math.Quat.from_rotation_z(-c.lean))
+        v.cycles.push(contract.CycleView { id: 1 + k.to_u32(), kind: c.kind, pose: contract.Pose { pos: c.at.add(math.Vec3.new(0.0, up, 0.0)), rot } })
+    }
+}
+
+test "letters of the boards have no accents" {
+    assert plain_letters("Corso Unità d'Italia", 20) == "CORSO UNITA' D'ITALI"
+    assert plain_letters("Via Po", 20) == "VIA PO"
+    assert short_name("CORSO VITTORIO EMANUELE II") == "C. VITTORIO EMANUELE"
+    assert short_name("VIA PO") == "VIA PO"
+}

@@ -1,0 +1,183 @@
+/// A taxi with an errand: it comes to where the player waits, and carries him where he wants to go. It is a car of the
+/// traffic like any other and keeps to all rules; only its way is not left to chance.
+namespace traffic
+
+/// Metres from every lane's end to the goal, along the lanes; `NEVER` where no way leads there.
+const NEVER: f32 = 1.0e9
+
+pub struct Fare {
+    /// The car's id, or 0 without an errand.
+    pub id: u32 = 0
+    pub lane: u32 = 0xffff_ffff
+    pub s: f32 = 0.0
+    pub arrived: bool = false
+    priv left: Vec<f32> = []
+}
+
+/// How far a car has to go from the end of each lane.
+priv fn ways_to(net: Net, goal: u32) -> Vec<f32> {
+    let n = net.lanes.len()
+    let out: Vec<f32> = Vec.filled(n, NEVER)
+    // Who leads where, turned round.
+    let at: Vec<u32> = Vec.filled(n + 1, 0)
+    for l in net.lanes { for k in l.next_at..l.next_at + l.next_n { at[net.next[k.to_u64()].to_u64() + 1] += 1 } }
+    for i in 0..n { at[i + 1] += at[i] }
+    let from: Vec<u32> = Vec.filled(at[n].to_u64(), 0)
+    let used: Vec<u32> = Vec.filled(n, 0)
+    for i in 0..n {
+        let l = net.lanes[i]
+        for k in l.next_at..l.next_at + l.next_n {
+            let to = net.next[k.to_u64()].to_u64()
+            from[(at[to] + used[to]).to_u64()] = i.to_u32()
+            used[to] += 1
+        }
+    }
+    // `out` holds the way from the start of a lane until the end; then it is moved to its end.
+    let list: Vec<u32> = [goal]
+    let waits: Vec<bool> = Vec.filled(n, false)
+    out[goal.to_u64()] = 0.0
+    let head: u64 = 0
+    while head < list.len() {
+        let i = list[head]
+        head += 1
+        waits[i.to_u64()] = false
+        for k in at[i.to_u64()]..at[i.to_u64() + 1] {
+            let p = from[k.to_u64()]
+            let l = net.lanes[p.to_u64()]
+            if l.kind != LANE_CAR { continue }
+            // A closed street is a detour, a turn on the spot a last resort.
+            let d = out[i.to_u64()] + l.len + (if l.flags & LANE_CLOSED != 0 { 300.0f32 } else { 0.0 }) + (if l.tight { 60.0f32 } else { 0.0 })
+            if d >= out[p.to_u64()] - 0.01 || p == goal { continue }
+            out[p.to_u64()] = d
+            if !waits[p.to_u64()] { waits[p.to_u64()] = true; list.push(p) }
+        }
+    }
+    out
+}
+
+/// The next lane of the car with the errand, or `NONE` if chance may choose.
+fn Traffic.led(t: Traffic, net: Net, i: u64, at: u32) -> u32 {
+    if t.fare.id == 0 || t.fare.id != t.cars.id[i] { return NONE }
+    let l = net.lanes[at.to_u64()]
+    let best = NONE
+    let least = NEVER
+    for k in l.next_at..l.next_at + l.next_n {
+        let n = net.next[k.to_u64()]
+        let d = t.fare.left[n.to_u64()]
+        if d < least { least = d; best = n }
+    }
+    best
+}
+
+/// Where a taxi can stop for somebody at `p`: the kerb lane of the nearest street.
+pub fn Traffic.kerb(mut t: Traffic, net: Net, p: math.Vec3, r: f32) -> Option<Hit> {
+    let hits = std.mem.take(mut t.hits)
+    net.near(p, r, LANE_CAR, mut hits)
+    let best: Option<Hit> = .None
+    let least: f32 = 1.0e9
+    for h in hits {
+        let l = net.lanes[h.lane.to_u64()]
+        if l.is_link() || l.len < 24.0 || l.flags & LANE_CLOSED != 0 { continue }
+        // The door is on the right, so the side of the person is better.
+        let score = h.dist + (if h.side < 0.0 { 6.0f32 } else { 0.0 }) + (if l.right != NONE { 5.0f32 } else { 0.0 })
+        if score < least { least = score; best = .Some(Hit { s: std.f32.clamp(h.s + 1.5, 12.0, l.len - 9.0), ..h }) }
+    }
+    t.hits = hits
+    best
+}
+
+/// Gives car `i` the errand to go to `goal`.
+priv fn send(mut t: Traffic, net: Net, i: u64, goal: Hit) {
+    t.fare = Fare { id: t.cars.id[i], lane: goal.lane, s: goal.s, left: ways_to(net, goal.lane) }
+    if t.cars.held[i] == 0 {
+        for q in 0..AHEAD.to_u64() { t.cars.route[i * AHEAD.to_u64() + q] = NONE }
+        plan(mut t, net, i)
+    }
+}
+
+/// Calls a taxi to `goal`: the nearest free one that can get there. Says how many metres it has to come.
+pub fn Traffic.call_taxi(mut t: Traffic, net: Net, goal: Hit) -> Option<(u32, f32)> {
+    let left = ways_to(net, goal.lane)
+    let best: u64 = 0xffff_ffff
+    let least: f32 = 1500.0
+    let p = net.at(goal.lane, goal.s).pos
+    for pass in 0..2u32 {
+        for i in 0..(t.max_cars - t.buses).to_u64() {
+            if t.cars.mode[i] != MODE_DRIVE || t.cars.held[i] > 0 { continue }
+            // If no taxi is about, a car that nobody sees is one from now on.
+            if t.cars.model[i] != MODEL_TAXI && (pass == 0 || t.cars.model[i] != MODEL_SEDAN || flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, p) < 90.0) { continue }
+            let l = net.lanes[t.cars.lane[i].to_u64()]
+            if l.is_link() { continue }
+            let d = if t.cars.lane[i] == goal.lane && t.cars.s[i] < goal.s - 20.0 { goal.s - t.cars.s[i] } else {
+                let on = NEVER
+                for k in l.next_at..l.next_at + l.next_n { on = std.f32.min(on, left[net.next[k.to_u64()].to_u64()]) }
+                on + l.len - t.cars.s[i] + goal.s
+            }
+            if d < least && d > 25.0 { least = d; best = i }
+        }
+        if best != 0xffff_ffff { break }
+    }
+    if best == 0xffff_ffff { return .None }
+    t.cars.model[best] = MODEL_TAXI
+    t.cars.paint[best] = PAINT_TAXI
+    t.cars.permit[best] = true
+    send(mut t, net, best, goal)
+    .Some((t.cars.id[best], least))
+}
+
+/// The taxi with its guest sets off for `goal`.
+pub fn Traffic.drive_to(mut t: Traffic, net: Net, goal: Hit) -> bool {
+    let .Some(i) = t.fare_row() else { return false }
+    send(mut t, net, i, goal)
+    t.cars.mode[i] = MODE_DRIVE
+    t.cars.timer[i] = 0.0
+    true
+}
+
+/// The taxi is free again and drives on.
+pub fn Traffic.end_fare(mut t: Traffic) {
+    if t.fare_row() is .Some(i) { if t.cars.mode[i] == MODE_DWELL { t.cars.timer[i] = 2.5 } }
+    t.fare = Fare {}
+}
+
+/// Somebody is at the door: it waits on.
+pub fn Traffic.hold_taxi(mut t: Traffic, seconds: f32) { if t.fare_row() is .Some(i) { if t.cars.mode[i] == MODE_DWELL { t.cars.timer[i] = std.f32.max(t.cars.timer[i], seconds) } } }
+
+pub fn Traffic.fare_row(t: Traffic) -> Option<u64> {
+    let i = (t.fare.id & 0xffff).to_u64()
+    if t.fare.id == 0 || i >= t.cars.mode.len() || t.cars.mode[i] == MODE_FREE || t.cars.id[i] != t.fare.id { return .None }
+    .Some(i)
+}
+
+/// Metres that the taxi still has to go.
+pub fn Traffic.fare_left(t: Traffic, net: Net) -> f32 {
+    let .Some(i) = t.fare_row() else { return 0.0 }
+    if t.fare.arrived { return 0.0 }
+    let at = t.cars.lane[i]
+    if at == t.fare.lane && t.cars.s[i] <= t.fare.s + 1.0 { return t.fare.s - t.cars.s[i] }
+    let l = net.lanes[at.to_u64()]
+    let on = NEVER
+    for k in l.next_at..l.next_at + l.next_n { on = std.f32.min(on, t.fare.left[net.next[k.to_u64()].to_u64()]) }
+    if on >= NEVER { return NEVER }
+    on + l.len - t.cars.s[i] + t.fare.s
+}
+
+/// The taxi and its guest are there at once: the ride is left out. It needs room at the kerb.
+pub fn Traffic.jump_fare(mut t: Traffic, net: Net) -> bool {
+    let .Some(i) = t.fare_row() else { return false }
+    let (lane, s, id) = (t.fare.lane, t.fare.s, t.cars.id[i])
+    // Whoever stands there has driven on by the time the taxi comes.
+    for k in 0..(t.max_cars - t.buses).to_u64() { if k != i && t.cars.mode[k] != MODE_FREE && t.cars.lane[k] == lane && (t.cars.s[k] - s).abs() < 16.0 { drop_car(mut t, k) } }
+    let left = std.mem.take(mut t.fare.left)
+    drop_car(mut t, i)
+    set_row(mut t, net, i, lane, s, 0.0, MODEL_TAXI, PAINT_TAXI)
+    t.cars.id[i] = id
+    t.live += 1
+    t.fare.id = id
+    t.fare.left = left
+    plan(mut t, net, i)
+    t.cars.mode[i] = MODE_DWELL
+    t.cars.timer[i] = 60.0
+    t.fare.arrived = true
+    true
+}

@@ -166,9 +166,14 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
         let b = raw.verts[c.v[1].to_u64()]
         let e = raw.verts[c.v[2].to_u64()]
         let tile = tile_of((a.x + b.x + e.x) / 3.0, (a.y + b.y + e.y) / 3.0)
-        shell.face(drawn[id[0].to_u64()], drawn[id[1].to_u64()], drawn[id[2].to_u64()], tag(mat, NO_ID), tile)
-        // The ramps of the Murazzi are long flights of low steps too.
-        if !c.deck && (p.level == LV_STAIRS || p.zone == Z_SLOPE) { shell.steps([at3(a, c.h[0]), at3(b, c.h[1]), at3(e, c.h[2])], tag(if p.zone == Z_SLOPE { world.MAT_STAIRS } else { mat }, NO_ID), tile) }
+        // The ramps of the Murazzi are long flights of low steps too. The slope itself then lies under all of them.
+        let stepped = !c.deck && (p.level == LV_STAIRS || p.zone == Z_SLOPE) && shell.steps([at3(a, c.h[0]), at3(b, c.h[1]), at3(e, c.h[2])], tag(if p.zone == Z_SLOPE { world.MAT_STAIRS } else { mat }, NO_ID), tile)
+        let face = if stepped { shell.corner(Corner { p: at3(a, c.h[0] - TREAD_H), n: math.Vec3.Y, u: a.x, v: a.y }) } else { 0 }
+        if stepped {
+            let _ = shell.corner(Corner { p: at3(b, c.h[1] - TREAD_H), n: math.Vec3.Y, u: b.x, v: b.y })
+            let _ = shell.corner(Corner { p: at3(e, c.h[2] - TREAD_H), n: math.Vec3.Y, u: e.x, v: e.y })
+            shell.face(face, face + 1, face + 2, tag(mat, NO_ID), tile)
+        } else { shell.face(drawn[id[0].to_u64()], drawn[id[1].to_u64()], drawn[id[2].to_u64()], tag(mat, NO_ID), tile) }
         if c.deck {
             let y: [f32; 3] = [vault(raw, t, p, a, c.h[0]), vault(raw, t, p, b, c.h[1]), vault(raw, t, p, e, c.h[2])]
             let n = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
@@ -206,7 +211,7 @@ priv fn ground_corner(raw: Raw, t: Terrain, p: Poly, meets: u8, touch: Touch, at
         let i = p.slope.to_u64()
         let u = along(raw.slopes[i].top, raw.slopes[i].foot, at.x, at.y)
         if u < 0.06 && touch.zones & (1 << Z_CITY) != 0 { q.zone = Z_CITY }
-        if u > 0.94 && touch.zones & (1 << Z_LOW) != 0 { q.zone = Z_LOW }
+        if u > 0.94 && touch.zones & (1 << Z_LOW) != 0 { q.zone = Z_LOW } else if u > 0.94 && touch.zones & (1 << Z_CITY) != 0 { q.zone = Z_CITY }
     }
     if p.level == LV_STAIRS && p.zone == Z_CITY && meets & (1 << Z_LOW) != 0 {
         // Steps from a quay down to the river never reach the street.

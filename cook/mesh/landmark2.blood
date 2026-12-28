@@ -3,7 +3,7 @@
 namespace cook.mesh
 
 /// Regular prism of `n` sides with one opening a side, from `y0` to `y1`; `r` is the distance from the axis to a face.
-priv fn Build.prism(mut b: Build, o: Order, n: u64, r: f32, d: u64) {
+pub fn Build.prism(mut b: Build, o: Order, n: u64, r: f32, d: u64) {
     let keep = b.xf
     let w = 2.0 * r * (std.f32.PI / n.to_f32()).tan()
     for i in 0..n {
@@ -11,7 +11,7 @@ priv fn Build.prism(mut b: Build, o: Order, n: u64, r: f32, d: u64) {
         b.front(o, w, 1, d)
     }
     b.xf = keep
-    let out = (r + 0.12) / (std.f32.PI / n.to_f32()).cos()
+    let out = (r + (if o.post == 0 { 0.0 } else { 0.12 })) / (std.f32.PI / n.to_f32()).cos()
     let path: Vec<math.Vec3> = []
     for i in 0..n { let e = ring((i.to_f32() + 0.5) * std.f32.TAU / n.to_f32() - std.f32.HALF_PI).scale(out); path.push(v3(e.x, o.y1, e.z)) }
     b.sweep(o.trim, path, true, math.Vec3.Y, entablature(o.ent, o.out, d))
@@ -142,8 +142,8 @@ pub fn san_lorenzo(d: u64) -> Build {
         // The great oval in a beaded frame.
         let big: Vec<math.Vec2> = []
         for k in 0..seg * 2 { let (s, c) = (k.to_f32() * std.f32.TAU / (seg * 2).to_f32()).sin_cos(); big.push(v2(1.6 * c, 21.2 + 2.85 * s)) }
-        b.quad(m, v3(-w * 0.5, 15.0, 0.0), v3(w * 0.5, 15.0, 0.0), v3(w * 0.5, 28.4, 0.0), v3(-w * 0.5, 28.4, 0.0))
-        b.plate(M_GLASS, big, 0.04)
+        // Open: the church stands under it, and its panes are in `stage.blood`.
+        b.wall_oval(m, Rect { x0: -w * 0.5, x1: w * 0.5, y0: 15.0, y1: 28.4 }, 0.0, OVAL, seg * 2)
         if d < 3 {
             b.sweep(t, [p.extend(0.0) for p in big], true, math.Vec3.Z, [v2(0.55, 0.0), v2(0.55, 0.2), v2(0.42, 0.36), v2(0.26, 0.2), v2(0.12, 0.3), v2(0.0, 0.26), v2(0.0, 0.0)])
             for x in [-0.8f32, 0.0, 0.8] { let y = 2.85 * (1.0 - x * x / 2.56).sqrt(); b.cuboid(M_FRAME, v3(x - 0.05, 21.2 - y, 0.04), v3(x + 0.05, 21.2 + y, 0.12), F_BACK) }

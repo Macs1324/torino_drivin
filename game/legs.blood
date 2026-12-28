@@ -38,6 +38,12 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickIn
     l.key = false
     let none = contract.TickInput { buttons: contract.BTN_FEET | press }
     if !l.on { return none }
+    if q.stance == contract.IN_RIDE && q.errand is .None {
+        // A cycle goes straight from corner to corner.
+        while !l.goals.is_empty() && (l.goals[0].x - q.pos.x).hypot(l.goals[0].y - q.pos.z) < 3.0 { let _ = l.goals.try_remove(0) }
+        if l.goals.is_empty() { l.on = false; l.done = true; return none }
+        return contract.with_stride(contract.TickInput { buttons: contract.BTN_FEET | press | (if l.run { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: walk.heading_of(math.Vec3.new(l.goals[0].x - q.pos.x, 0.0, l.goals[0].y - q.pos.z)), push: 1.0 })
+    }
     if q.stance != contract.ON_FOOT || !(q.errand is .None) { return none }
     if l.at >= l.way.len() {
         if l.goals.is_empty() { l.on = false; l.done = true; return none }
@@ -156,6 +162,19 @@ fn Game.within_reach(mut g: Game, dt: f32) {
         }
     }
     g.v.reach = r
+}
+
+/// Facts about rides: `ride.kind` 1 tram, 2 taxi, 3 cycle, and the nearest cycle that waits.
+fn Game.ride_facts(g: Game, mut out: Vec<Fact>) {
+    let r = g.town.sim.life.rides
+    let p = g.town.sim.life.walker.pos
+    let best = Parked { at: math.Vec3.splat(1.0e6) }
+    for q in r.park { if flat_gap(q.at, p) < flat_gap(best.at, p) { best = q } }
+    for (n, x) in [
+        ("ride.kind", r.kind.to_f32()), ("ride.seat", r.seat.to_f32()), ("ride.stops", r.stops.to_f32()), ("ride.trams", r.trams.to_f32()), ("ride.far", r.far), ("ride.goal", r.goal.to_f32()), ("ride.speed", r.cycle.speed), ("ride.lean", r.cycle.lean)
+        ("ride.cycle_x", best.at.x), ("ride.cycle_z", best.at.z), ("ride.cycle_kind", best.kind.to_f32()), ("ride.cycled", r.cycled)
+    ] { out.push(Fact { name: n.clone(), value: real(x) }) }
+    for (n, b) in [("ride.stamped", r.stamped), ("ride.asked", r.asked), ("ride.moved", r.moved), ("ride.called", r.called), ("ride.under_way", r.under_way), ("ride.arrived", g.town.sim.traffic.fare.arrived)] { out.push(Fact { name: n.clone(), value: "$b" }) }
 }
 
 /// Facts about the person for `assert`, `wait` and `dump`.

@@ -1,0 +1,141 @@
+/// Two old gates to the city's story: the steep French roofs of the castle in Parco del Valentino, 1630, whose walls the survey
+/// gives, and Porta Palatina, the Roman gate of the first century, whole.
+namespace cook.mesh
+
+/// A steep hipped roof over a rectangle: it flares at the eaves and ends in a flat ridge with lead on it.
+priv fn Build.french(mut b: Build, x0: f32, x1: f32, z0: f32, z1: f32, y: f32, rise: f32, d: u64) {
+    let (w, l) = (x1 - x0, z1 - z0)
+    let near = w.min(l) * 0.5
+    let keep = b.xf
+    b.xf = keep.mul(move_to((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5))
+    let inset = (near - 0.5).min(rise * 0.62)
+    b.sweep(M_SLATE, around(w, l, y), true, math.Vec3.Y, [v2(0.5, 0.02), v2(0.05, 0.42), v2(-inset * 0.4, 0.42 + rise * 0.38), v2(-inset, rise)])
+    b.sweep(M_STONE, around(w, l, y), true, math.Vec3.Y, [v2(0.0, -0.3), v2(0.3, -0.22), v2(0.5, -0.06), v2(0.5, 0.02)])
+    let (hw, hl) = (w * 0.5 - inset, l * 0.5 - inset)
+    b.cuboid(M_ZINC, v3(-hw - 0.12, y + rise - 0.1, -hl - 0.12), v3(hw + 0.12, y + rise + 0.18, hl + 0.12), F_BOTTOM)
+    // Balls on spikes at the ends of the ridge.
+    if d < 3 {
+        let ends: Vec<math.Vec3> = if hw > hl { [v3(-hw, 0.0, 0.0), v3(hw, 0.0, 0.0)] } else { [v3(0.0, 0.0, -hl), v3(0.0, 0.0, hl)] }
+        let k2 = b.xf
+        for e in ends { b.xf = k2.mul(move_to(e.x, y + rise + 0.15, e.z)); b.lathe(M_ZINC, [v2(0.16, 0.0), v2(0.08, 0.25), v2(0.05, 0.5), v2(0.2, 0.68), v2(0.24, 0.85), v2(0.16, 1.02), v2(0.05, 1.12), v2(0.03, 2.1), v2(0.0, 2.25)], segments(10, d), false) }
+        b.xf = k2
+    }
+    // Dormers in stone along the four sides, and tall chimneys with slits.
+    for side in 0..4 {
+        let run = if side % 2 == 0 { w } else { l }
+        let deep = if side % 2 == 0 { l } else { w }
+        let n = ((run - 3.4) / 5.0).floor().max(0.0).to_u64() + (if run > 5.0 { 1 } else { 0 })
+        let k2 = turn_to(0.0, 0.0, 0.0, side.to_f32() * std.f32.HALF_PI)
+        for i in 0..n {
+            let x = -run * 0.5 + run * (i.to_f32() + 0.5) / n.to_f32()
+            b.add(roofing(if i % 2 == 0 { 0 } else { 1 }, d), k2.mul(move_to(x, y + 0.75, deep * 0.5 - 0.62)).mul(math.Transform.from_scale(v3(0.95, 1.1, 0.62))))
+        }
+    }
+    if rise > 6.0 { for e in [-1.0f32, 1.0] {
+        let (cx, cz) = if w > l { (e * w * 0.22, 0.0f32) } else { (0.0f32, e * l * 0.22) }
+        b.cuboid(M_BRICK, v3(cx - 0.95, y + rise * 0.4, cz - 0.5), v3(cx + 0.95, y + rise + 2.4, cz + 0.5), F_BOTTOM)
+        b.cuboid(M_STONE, v3(cx - 1.1, y + rise + 2.4, cz - 0.65), v3(cx + 1.1, y + rise + 2.65, cz + 0.65), 0)
+        if d < 2 { for j in 0..3 { b.cuboid(M_ROOF, v3(cx - 0.8 + 0.6 * j.to_f32(), y + rise + 2.65, cz - 0.25), v3(cx - 0.4 + 0.6 * j.to_f32(), y + rise + 3.3, cz + 0.25), F_BOTTOM) } }
+    } }
+    b.xf = keep
+}
+
+/// The roofs of the castle by volume of the survey: x to the north, z towards the court, the ground of the court at y = 0.
+/// `(x0, x1, z0, z1, eaves, rise)`.
+const CASTLE: [[f32; 6]; 8] = [[-18.75, 26.0, -12.0, 7.35, 12.7, 8.2], [26.0, 36.95, -11.5, 12.4, 25.5, 10.5], [-29.3, -18.75, -12.2, 12.05, 25.6, 10.5], [26.8, 37.0, 12.45, 57.7, 13.3, 4.2], [-29.1, -19.49, 12.05, 57.2, 13.8, 4.2], [26.3, 37.05, 57.7, 77.1, 19.5, 8.2], [-29.6, -19.0, 57.2, 77.0, 19.5, 8.2], [-2.55, 9.83, -16.1, -11.9, 12.7, 3.4]]
+const COURT_Y: f32 = -9.3
+
+pub fn valentino(d: u64) -> Build {
+    let b = Build {}
+    for q in CASTLE { b.french(q[0], q[1], q[2], q[3], q[4], q[5], d) }
+    // Over the portal the arms of the house between trophies, on a great gable.
+    b.xf = move_to(3.7, 12.9, 7.6)
+    b.extrude(M_STONE, [v2(-4.6, 0.0), v2(4.6, 0.0), v2(4.6, 1.2), v2(3.2, 1.6), v2(2.4, 3.2), v2(1.9, 4.6), v2(0.0, 5.4), v2(-1.9, 4.6), v2(-2.4, 3.2), v2(-3.2, 1.6), v2(-4.6, 1.2)], -1.0, 0.2)
+    b.xf = turn_to(3.7, 12.9, 6.6, std.f32.PI)
+    b.plate(M_STONE, [v2(-4.6, 0.0), v2(4.6, 0.0), v2(4.6, 1.2), v2(3.2, 1.6), v2(2.4, 3.2), v2(1.9, 4.6), v2(0.0, 5.4), v2(-1.9, 4.6), v2(-2.4, 3.2), v2(-3.2, 1.6), v2(-4.6, 1.2)], 0.0)
+    b.xf = move_to(3.7, 12.9, 7.6)
+    if d < 3 {
+        b.boss(M_WHITE_STONE, 9, 0.0, 2.6, 1.0, 1.35, 0.5)
+        for s in [-1.0f32, 1.0] { b.trophy(M_WHITE_STONE, s * 3.0, 0.4, 0.2, 1.5, 1.8, 7, std.num.max(d, 1)); b.statue(M_WHITE_STONE, s * 4.0, 1.2, -0.4, 2.1, if s > 0.0 { 1 } else { 3 }, d) }
+    }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// Whether a volume lies under one of those roofs.
+pub fn under_french(mid: math.Vec2, eaves: f32) -> bool {
+    let q = site(16).inverse().transform_point3(v3(mid.x, 0.0, mid.y))
+    if eaves - COURT_Y < 11.0 { return false }
+    for r in CASTLE { if q.x > r[0] && q.x < r[1] && q.z > r[2] - 5.0 && q.z < r[3] { return true } }
+    false
+}
+
+/// Porta Palatina: two towers of sixteen sides and between them a wall with four ways through and two rows of windows. x along
+/// the wall, z towards the city.
+pub fn palatina(d: u64) -> Build {
+    let b = Build {}
+    let m = M_OLD_BRICK
+    let far = std.num.min(d + 1, 3)
+    let seg = segments(16, d)
+    let (l, r, front, back): (f32, f32, f32, f32) = (-10.1, 8.7, -3.2, 0.25)
+    // Ways through: two for carts, two for people. Then two rows of windows between flat pilasters.
+    let ways: [[f32; 3]; 4] = [[-8.0, 0.8, 2.6], [-3.75, 1.65, 4.6], [2.35, 1.65, 4.6], [6.6, 0.8, 2.6]]
+    let edges: [f32; 5] = [l, -6.3, -0.7, 5.0, r]
+    for i in 0..4 {
+        let w = ways[i]
+        let c = arch(w[0], w[1], w[2], w[1], seg)
+        b.xf = move_to(0.0, 0.0, back)
+        b.around_arch(m, Rect { x0: edges[i], x1: edges[i + 1], y0: -1.5, y1: 7.6 }, 0.0, -1.5, c, back - front)
+        if d < 3 { b.follow(m, w[2], c, 0.0, band(0.55, 0.1)); b.follow(m, w[2], arch(w[0], w[1] + 0.55, w[2], w[1] + 0.55, seg), 0.0, band(0.12, 0.16)) }
+        // Iron gates in the middle of the wall.
+        if d < 3 {
+            let n = (w[1] / 0.16).to_u64()
+            for j in 0..=n { let x = w[0] - w[1] + 2.0 * w[1] * j.to_f32() / n.to_f32(); let t = (x - w[0]) / w[1]; let e = (1.0 - t * t).max(0.0).sqrt() * w[1]; b.cuboid(M_IRON, v3(x - 0.02, 0.0, -1.8), v3(x + 0.02, w[2] + e, -1.76), F_TOP | F_BOTTOM) }
+            for y in [0.3f32, w[2] * 0.5, w[2]] { b.cuboid(M_IRON, v3(w[0] - w[1], y - 0.03, -1.81), v3(w[0] + w[1], y + 0.03, -1.75), F_LEFT | F_RIGHT) }
+        }
+        b.xf = turn_to(0.0, 0.0, front, std.f32.PI)
+        b.around_arch(m, Rect { x0: -edges[i + 1], x1: -edges[i], y0: -1.5, y1: 7.6 }, 0.0, -1.5, arch(-w[0], w[1], w[2], w[1], seg), 0.0)
+        if d < 3 { b.follow(m, w[2], arch(-w[0], w[1], w[2], w[1], seg), 0.0, band(0.55, 0.1)) }
+    }
+    for side in 0..2 {
+        b.xf = if side == 0 { move_to((l + r) * 0.5, 0.0, back) } else { turn_to((l + r) * 0.5, 0.0, front, std.f32.PI) }
+        for k in 0..2 {
+            let y = 7.6 + 3.7 * k.to_f32()
+            b.front(Order { wall: m, trim: m, y0: y, y1: y + 3.7, open: 0.55, sill: 0.9, spring: 2.1, post: 1, r: 0.2, ent: 0.55, out: 0.2, glass: M_SHOP_BLACK, rows: 1 }, r - l, 9, far)
+            b.moulding(m, l - (l + r) * 0.5, r - (l + r) * 0.5, y + 3.7, 0.0, entablature(0.55, 0.3, d))
+        }
+        b.moulding(m, l - (l + r) * 0.5, r - (l + r) * 0.5, 7.6, 0.0, entablature(0.7, 0.35, d))
+    }
+    b.xf = math.Transform.IDENTITY
+    b.quad(m, v3(l, 15.0, back), v3(r, 15.0, back), v3(r, 15.0, front), v3(l, 15.0, front))
+    // Towers: rough courses of stone below, brick in five storeys, forked battlements of the middle ages.
+    for x in [-14.3f32, 13.0] {
+        b.xf = turn_to(x, 0.0, -3.0, std.f32.PI / 16.0)
+        let t = Order { wall: m, trim: m, y0: -1.5, y1: 2.0, open: 0.0, sill: 0.0, spring: 0.0, round: true, post: 0, ent: 0.3, out: 0.16, glass: M_SHOP_BLACK, rows: 1 }
+        b.prism(Order { wall: M_STONE, trim: M_STONE, ..t }, 16, 4.45, far)
+        let y: f32 = 2.0
+        for k in 0..6 {
+            let h: f32 = if k == 0 { 5.6 } else { 3.95 }
+            b.prism(Order { y0: y, y1: y + h, open: if k == 0 { 0.0 } else { 0.34 }, sill: 1.1, spring: 2.3, ent: 0.4, out: 0.2, ..t }, 16, 4.25, far)
+            y += h
+        }
+        let keep = b.xf
+        for k in 0..16 {
+            b.xf = keep.mul(turn_to(0.0, y, 0.0, k.to_f32() * std.f32.TAU / 16.0)).mul(move_to(0.0, 0.0, 4.25))
+            b.cuboid(m, v3(-0.86, 0.0, -0.42), v3(0.86, 0.9, 0.06), F_BOTTOM)
+            if k % 2 == 0 { b.cuboid(m, v3(-0.7, 0.9, -0.42), v3(0.7, 2.0, 0.06), F_BOTTOM) }
+        }
+        b.xf = keep.mul(move_to(0.0, y, 0.0))
+        b.lathe(M_OLD_ROOF, [v2(4.2, 0.1), v2(0.0, 1.2)], 16, true)
+    }
+    b.xf = math.Transform.IDENTITY
+    // Stumps of the inner court, and the two emperors in bronze before it.
+    for q in [(-10.0f32, 0.3f32, 6.8f32), (9.35, 0.3, 10.9)] { b.cuboid(m, v3(q.0 - 0.45, -1.5, q.1), v3(q.0 + 0.45, 1.5, q.2), F_BOTTOM) }
+    b.cuboid(m, v3(-19.7, -1.5, 1.4), v3(-11.0, 1.7, 3.2), F_BOTTOM)
+    b.cuboid(m, v3(10.0, -1.5, 1.4), v3(20.9, 1.7, 2.8), F_BOTTOM)
+    for x in [-13.4f32, 13.2] {
+        b.cuboid(M_WHITE_STONE, v3(x - 0.55, -0.5, 7.9), v3(x + 0.55, 1.5, 9.0), F_BOTTOM)
+        b.statue(M_BRONZE, x, 1.5, 8.45, 2.3, if x < 0.0 { 1 } else { 2 }, d)
+    }
+    b
+}

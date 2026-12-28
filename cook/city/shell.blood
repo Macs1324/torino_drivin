@@ -20,8 +20,8 @@ pub struct Shell { pub corners: Vec<Corner> = [], pub faces: Vec<Face> = [] }
 const NO_ID: u32 = 0xff_ffff
 
 pub fn tile_of(x: f32, z: f32) -> u32 {
-    let c = std.f32.clamp((x - world.MIN_X) / 128.0, 0.0, 24.0).to_u32()
-    let r = std.f32.clamp((z - world.MIN_Z) / 128.0, 0.0, 20.0).to_u32()
+    let c = std.f32.clamp((x - world.MIN_X) / 128.0, 0.0, (world.TILE_COLS - 1).to_f32()).to_u32()
+    let r = std.f32.clamp((z - world.MIN_Z) / 128.0, 0.0, (world.TILE_ROWS - 1).to_f32()).to_u32()
     r * world.TILE_COLS + c
 }
 
@@ -69,11 +69,11 @@ pub fn Shell.flat(mut s: Shell, q: [math.Vec2; 3], y: f32, up: bool, tag: u32, t
 pub const TREAD_H: f32 = 0.155
 
 /// Steps on a triangle that climbs: level treads, and a riser along every line of equal height. The slope itself stays below.
-pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], tag_: u32, tile: u32) {
+pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], tag_: u32, tile: u32) -> bool {
     let (lo, hi) = (min3(q[0].y, q[1].y, q[2].y), std.f32.max(std.f32.max(q[0].y, q[1].y), q[2].y))
     let n = q[1].sub(q[0]).cross(q[2].sub(q[0]))
     let flat = std.f32.hypot(n.x, n.z) / std.f32.max(std.f32.abs(n.y), 1.0e-6)
-    if hi - lo < 0.02 || flat < 0.03 || flat > 1.6 || hi - lo > 20.0 { return }
+    if hi - lo < 0.02 || flat < 0.03 || flat > 1.6 || hi - lo > 20.0 { return false }
     let (first, last) = (std.f32.floor(lo / TREAD_H).to_i32(), std.f32.ceil(hi / TREAD_H).to_i32())
     for k in first..last {
         let (y0, y1) = (k.to_f32() * TREAD_H, (k + 1).to_f32() * TREAD_H)
@@ -93,6 +93,7 @@ pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], tag_: u32, tile: u32) {
             s.wall(if turned { e } else { f }, if turned { f } else { e }, top - TREAD_H, top - TREAD_H, top, top, 0.0, top, tag(world.MAT_KERB, NO_ID), tile)
         }
     }
+    true
 }
 
 /// The part of a polygon above or below `y`.

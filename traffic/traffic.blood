@@ -46,9 +46,11 @@ pub fn step(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Cl
         advance(mut t, net, k)
         if t.cars.kind[k] != LANE_TRAM { t.turn_body(net, k) }
         if t.cars.mode[k] == MODE_FREE { continue }
+        if t.cars.line[k] != NO_LINE { t.cars.ajar[k] = std.f32.clamp(t.cars.ajar[k] + (if t.cars.mode[k] == MODE_DWELL && t.cars.timer[k] > DOORS_SHUT { DT } else { -DT }) / DOOR_TIME, 0.0, 1.0) }
         t.cars.pitch[k] += (-t.cars.a[k] * 0.008 - t.cars.pitch[k]) * 5.0 * DT
         t.cars.roll[k] += (std.f32.clamp(t.cars.v[k] * t.cars.v[k] * t.cars.bend[k] * 0.006, -0.05, 0.05) - t.cars.roll[k]) * 5.0 * DT
     }
+    step_cabins(mut t, net, f, clock)
     step_people(mut t, net, f, obstacles, clock, mut ev)
     stock(mut t, net, f, obstacles, clock)
     if clock.tick % 240 == 7 { return_trams(mut t, net, f) }
@@ -59,6 +61,7 @@ pub fn step(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Cl
 pub fn populate(mut t: Traffic, net: Net, f: Focus, trams_per_line: u32) { populate_at(mut t, net, f, trams_per_line, Clock {}) }
 
 pub fn populate_at(mut t: Traffic, net: Net, f: Focus, trams_per_line: u32, clock: Clock) {
+    t.load = std.f32.clamp(0.16 + 0.62 * clock.crowd, 0.0, 0.8)
     fill_lists(mut t, net, [])
     stock_trams(mut t, net, trams_per_line)
     fill_lists(mut t, net, [])
@@ -126,6 +129,7 @@ priv fn stock(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: 
         let d = flat(p, f.pos)
         let stuck = t.cars.still[i] > 45.0 && d > 40.0
         let surplus = t.live > want && d > 90.0
+        if t.fare.id == t.cars.id[i] { return }
         if d > RANGE || ((stuck || surplus) && !sees(f, p)) { drop_car(mut t, i) }
     }
     if t.live < come { try_spawn(mut t, net, f, false) }
@@ -177,6 +181,7 @@ priv fn set_row(mut t: Traffic, net: Net, i: u64, lane: u32, s: f32, v: f32, mod
     t.cars.slot[i] = NONE
     t.cars.stop[i] = NONE
     t.cars.lights[i] = 0
+    t.cars.ajar[i] = 0.0
     t.cars.pitch[i] = 0.0
     t.cars.roll[i] = 0.0
     t.cars.bend[i] = 0.0
@@ -322,9 +327,10 @@ priv fn stock_trams(mut t: Traffic, net: Net, per_line: u32) {
             for j in 0..line.count {
                 let lane = net.line_lanes[(line.at + (start + j) % line.count).to_u64()]
                 let l = net.lanes[lane.to_u64()]
-                let len = if line.bus { 12.0f32 } else { 28.0 }
+                let model = if line.bus { MODEL_BUS } else { MODEL_TRAM + (n.to_u16() + k.to_u16()) % TRAM_MODELS }
+                let len = body_of(model).len
                 if l.is_link() || l.len < len + 8.0 || !fits(t, net, lane, len + 2.0, len, 0.0) { continue }
-                set_service(mut t, net, row, n.to_u16(), lane, len + 2.0, if line.bus { MODEL_BUS } else { MODEL_TRAM + (n.to_u16() + k.to_u16()) % TRAM_MODELS })
+                set_service(mut t, net, row, n.to_u16(), lane, len + 2.0, model)
                 break
             }
             row += 1
@@ -338,6 +344,7 @@ priv fn set_service(mut t: Traffic, net: Net, row: u64, line: u16, lane: u32, s:
     t.cars.line[row] = line
     t.cars.permit[row] = true
     plan(mut t, net, row)
+    if !bus { fill_cabin(mut t, row) }
 }
 
 /// A tram or bus that left the map comes back at the start of its line, once there is room for it.
@@ -346,7 +353,7 @@ priv fn return_trams(mut t: Traffic, net: Net, f: Focus) {
         if t.cars.mode[i] != MODE_FREE || t.cars.line[i] == NO_LINE { continue }
         let n = t.cars.line[i]
         let line = net.lines[n.to_u64()]
-        let len = if line.bus { 12.0f32 } else { 28.0 }
+        let len = body_of(if line.bus { MODEL_BUS } else { t.cars.model[i] }).len
         // The first lane long enough; lines begin with a few short pieces.
         let lane = NONE
         for k in 0..std.num.min(line.count, 8) {
@@ -450,11 +457,10 @@ pub fn Traffic.point_at(t: Traffic, net: Net, i: u64, back: f32) -> Spot {
 pub fn Traffic.box_of(t: Traffic, net: Net, i: u64, part: u32) -> Spot {
     let b = body_of(t.cars.model[i])
     if t.cars.kind[i] == LANE_TRAM {
-        // Ends of 9.7 m, a middle of 7.2 m and bellows of 0.7 m: their middles are 9.15 m apart.
-        let mid = b.len * 0.5 + (part.to_f32() - 1.0) * 9.15
-        let front = t.point_at(net, i, mid - 2.6).pos
-        let rear = t.point_at(net, i, mid + 2.6).pos
-        return Spot { pos: front.lerp(rear, 0.5), dir: front.sub(rear).normalize_or_zero() }
+        let q = section(t.cars.model[i], part)
+        let front = t.point_at(net, i, q.fore).pos
+        let rear = t.point_at(net, i, q.aft).pos
+        return Spot { pos: front.lerp(rear, (q.mid - q.fore) / (q.aft - q.fore)), dir: front.sub(rear).normalize_or_zero() }
     }
     let front = t.point_at(net, i, b.overhang).pos
     let dir = t.heading(net, i, b, front)
@@ -561,16 +567,16 @@ pub fn Traffic.parked_views(t: Traffic, net: Net, p: math.Vec3, r: f32, mut out:
     } }
 }
 
-/// One view per tram section, front section first. `phase` is 1.0 while the doors are open.
+/// One view per tram section, front section first. `phase` is how far the doors are open.
 pub fn Traffic.tram_views(t: Traffic, net: Net, mut out: Vec<contract.ActorView>) {
     out.clear()
     for i in t.max_cars.to_u64()..t.cars.mode.len() {
         if t.cars.mode[i] == MODE_FREE { continue }
-        for part in 0..TRAM_SECTIONS {
+        for part in 0..sections_of(t.cars.model[i]) {
             let at = t.box_of(net, i, part)
             out.push(contract.ActorView {
                 id: t.cars.id[i] | (part << 12), model: t.cars.model[i], clip: part.to_u16()
-                phase: if t.cars.mode[i] == MODE_DWELL && t.cars.timer[i] > 2.5 { 1.0 } else { 0.0 }
+                phase: t.cars.ajar[i]
                 pose: contract.Pose { pos: at.pos, rot: facing(at.dir, 0.0, 0.0) }, vel: at.dir.scale(t.cars.v[i]), tint: t.cars.paint[i].to_u32()
             })
         }
@@ -656,10 +662,10 @@ pub fn Traffic.boxes(t: Traffic, net: Net, p: math.Vec3, r: f32, mut out: Vec<Ob
         let b = body_of(t.cars.model[i])
         if flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, p) > r + b.len { continue }
         let tram = t.cars.kind[i] == LANE_TRAM
-        for k in 0..(if tram { TRAM_SECTIONS } else { 1u32 }) {
+        for k in 0..(if tram { sections_of(t.cars.model[i]) } else { 1u32 }) {
             let q = t.box_of(net, i, k)
             if flat(q.pos, p) > r { continue }
-            out.push(Obstacle { pos: q.pos, dir: q.dir, vel: q.dir.scale(t.cars.v[i]), half_len: if tram { b.len / TRAM_SECTIONS.to_f32() * 0.5 } else { b.len * 0.5 }, half_width: b.width * 0.5 })
+            out.push(Obstacle { pos: q.pos, dir: q.dir, vel: q.dir.scale(t.cars.v[i]), half_len: if tram { section(t.cars.model[i], k).half } else { b.len * 0.5 }, half_width: b.width * 0.5 })
         }
     }
 }

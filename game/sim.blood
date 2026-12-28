@@ -137,7 +137,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
     q.life.walker.tint = s.save.tint
     q.story_start(s.save)
     q.places_start(s.save)
-    q.ride_start(s.save)
+    q.ride_start(w, net, s.save)
     if s.player && s.save.foot { q.set_down(w, s.save.fx, s.save.fz, s.save.fy, s.save.fheading * 0.017453292) }
     q.dark = q.is_dark()
     q.lamps = q.dark
@@ -568,7 +568,7 @@ fn Sim.meet(mut s: Sim, w: world.World, net: traffic.Net) {
         for c in s.cars { if flat_gap(c.position(), t.pose.pos) < 40.0 { near = true } }
         if !near { continue }
         let dir = t.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
-        s.movers.push(vehicle.Mover { id: t.id, pos: t.pose.pos.add(math.Vec3.new(0.0, 1.75, 0.0)), half: math.Vec3.new(4.6, 1.6, 1.2), heading: dir.x.atan2(-dir.z), vel: t.vel })
+        s.movers.push(vehicle.Mover { id: t.id, pos: t.pose.pos.add(math.Vec3.new(0.0, 1.75, 0.0)), half: math.Vec3.new(traffic.section(t.model, t.clip.to_u32()).half - 0.1, 1.6, 1.2), heading: dir.x.atan2(-dir.z), vel: t.vel })
     }
 }
 
@@ -596,7 +596,7 @@ fn Sim.has_room(s: Sim, k: u64, on: f32) -> bool {
     let (p, half) = (c.position().add(dir.scale(on)), math.Vec3.new(q.x, q.z, q.y))
     for i in 0..s.cars.len() { if i != k && (i > 0 || s.present) && s.close(s.cars[i], p, dir, half, 0.12) { return false } }
     if s.meets(s.raw, p, dir, q) || s.meets(s.parked, p, dir, q) || s.meets(s.others, p, dir, q) { return false }
-    for t in s.trams { if flat_gap(t.pose.pos, p) < 14.0 && boxes_meet(p, dir, q, t.pose.pos, t.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), math.Vec3.new(4.7, 1.6, 1.2), 0.4) { return false } }
+    for t in s.trams { if flat_gap(t.pose.pos, p) < 14.0 && boxes_meet(p, dir, q, t.pose.pos, t.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), math.Vec3.new(traffic.section(t.model, t.clip.to_u32()).half, 1.6, 1.2), 0.4) { return false } }
     true
 }
 
@@ -751,9 +751,9 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         let q = s.params[c.model.to_u64()]
         s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
     }
-    if s.present && (s.life.walker.stance == contract.ON_FOOT || s.life.walker.stance == contract.FALLEN) && s.life.walker.room == contract.OUTSIDE {
+    if s.present && (s.life.walker.stance == contract.ON_FOOT || s.life.walker.stance == contract.FALLEN || s.life.rides.kind == RIDE_CYCLE) && s.life.walker.room == contract.OUTSIDE {
         let q = s.life.walker
-        s.obstacles.push(traffic.Obstacle { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: 0.3, half_width: 0.3, walks: true })
+        s.obstacles.push(traffic.Obstacle { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: if s.life.rides.kind == RIDE_CYCLE { 0.85 } else { 0.3 }, half_width: 0.3, walks: s.life.rides.kind != RIDE_CYCLE })
     }
     s.life.story.block(s.life.walker.pos, mut s.obstacles)
     for v in s.others { s.obstacles.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
@@ -855,6 +855,8 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.weather = s.weather
     v.player = if s.present { s.player() } else { contract.VehicleView {} }
     v.walker = s.life.walker.view()
+    v.walker.aboard = v.walker.stance == contract.IN_RIDE && v.walker.room == ABOARD
+    v.walker.carried = s.life.rides.ahead
     v.walker.reach = s.life.reach
     if s.life.story.mind() is .Some(m) { v.walker.mind = m; v.walker.minded = true }
     v.walker.using = if s.life.there { s.life.using } else { contract.Spot {} }
@@ -890,9 +892,11 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.trams.clear()
     for t in s.trams { v.trams.push(t) }
     s.traffic.people_views(net, mut v.people)
+    s.traffic.rider_views(net, s.focus().eye, mut v.people)
     s.life.story.views(s.tick, mut v.people)
     s.life.places.views(s.person_pos(), s.tick, s.minute, mut v.people)
     s.traffic.head_colours(net, mut v.signals)
+    s.publish_rides(net, mut v)
     v.events.clear()
     for e in s.events { v.events.push(e) }
 }

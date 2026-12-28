@@ -33,6 +33,10 @@ pub struct Stroll {
     priv glide: f32 = 1.0
     priv turned: bool = false
     priv turn_to: f32 = 0.0
+    /// Inside a vehicle, its heading in the last picture, and what the last picture saw.
+    priv aboard: bool = false
+    priv carried: f32 = 0.0
+    priv shown: contract.Camera = contract.Camera {}
 }
 
 pub fn Stroll.new() -> Stroll { Stroll {} }
@@ -45,14 +49,15 @@ pub fn Stroll.leave(mut r: Stroll, c: contract.Camera) { r.from = c; r.glide = 0
 
 /// Between two rigs: `to` is where the camera ends.
 pub fn Stroll.settle(mut r: Stroll, to: contract.Camera, seconds: f32, dt: f32) -> contract.Camera {
-    if r.glide >= 1.0 { return to }
+    if r.glide >= 1.0 { r.shown = to; return to }
     r.glide = std.f32.min(r.glide + dt / seconds, 1.0)
     let t = smooth(0.0, 1.0, r.glide)
-    if r.from.pose.pos.distance(to.pose.pos) > 14.0 { r.glide = 1.0; return to }
+    if r.from.pose.pos.distance(to.pose.pos) > 14.0 { r.glide = 1.0; r.shown = to; return to }
     let c = to
     c.pose = contract.Pose { pos: r.from.pose.pos.lerp(to.pose.pos, t), rot: r.from.pose.rot.slerp(to.pose.rot, t).normalize_or_identity() }
     c.vfov = r.from.vfov + (to.vfov - r.from.vfov) * t
     c.cut = false
+    r.shown = c
     c
 }
 
@@ -75,28 +80,35 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         r.turned = false
         r.drop = 0.0
     }
+    // A tram turns whoever stands in it.
+    let carried = a.carried + angle_between(a.carried, b.carried) * alpha
+    if b.aboard && r.aboard { r.yaw += angle_between(r.carried, carried) }
+    r.carried = carried
+    if b.aboard != r.aboard { if !cut { let last = r.shown; r.leave(last) }; r.aboard = b.aboard; r.pitch = -0.10; r.drop = 0.0; r.rest = 10.0 }
+    let eyes = r.eyes || b.aboard
+    let cycles = b.stance == contract.IN_RIDE && !b.aboard
     let turned = look.x.abs() + look.y.abs() > 0.02 || look.mouse_x.abs() + look.mouse_y.abs() > 0.0005
     r.rest = if turned { 0.0 } else { std.f32.min(r.rest + dt, 60.0) }
     r.yaw += look.x * look.x.abs() * 3.4 * look.speed * dt + look.mouse_x
-    r.pitch = (r.pitch - look.y * look.y.abs() * 2.2 * look.speed * dt - look.mouse_y).clamp(-1.25, if r.eyes { 1.3 } else { 0.75 })
+    r.pitch = (r.pitch - look.y * look.y.abs() * 2.2 * look.speed * dt - look.mouse_y).clamp(-1.25, if eyes { 1.3 } else { 0.75 })
     let seated = b.stance == contract.IN_SEAT || b.stance == contract.AT_DOOR
-    let wait: f32 = if mouse { 3.0 } else { 1.1 }
-    if !r.eyes && r.rest > wait && speed > 0.7 {
+    let wait: f32 = if cycles { 0.7 } else if mouse { 3.0 } else { 1.1 }
+    if !eyes && r.rest > wait && speed > 0.7 {
         // Round behind the walker, but never against somebody who walks towards the lens.
         let off = angle_between(r.yaw, body)
         let pull = off.sin() * (if off.cos() < -0.5 { 0.25f32 } else { 1.0f32 })
-        r.yaw += pull * (if mouse { 0.55f32 } else { 1.05f32 }) * std.f32.min(speed / 1.6, 1.8) * smooth(wait, wait + 1.2, r.rest) * dt
+        r.yaw += pull * (if mouse && !cycles { 0.55f32 } else { 1.05f32 }) * std.f32.min(speed / 1.6, 1.8) * smooth(wait, wait + 1.2, r.rest) * dt
         r.pitch += (-0.15 - r.pitch) * decay(dt, 1.6)
     }
-    if b.stance == contract.IN_SEAT && !b.leaving && !b.minded && !r.eyes && r.rest > 0.8 {
+    if b.stance == contract.IN_SEAT && !b.leaving && !b.minded && !eyes && r.rest > 0.8 {
         // Whoever sits looks out, and so does the lens, from a little aside.
         r.yaw += angle_between(r.yaw, body - 0.35 * r.hand) * decay(dt, 0.9)
     }
-    if (b.doing == contract.DOING_FOUNTAIN || b.doing == contract.DOING_SCOPE || b.doing == contract.DOING_PICK) && !r.eyes && r.rest > 0.3 {
+    if (b.doing == contract.DOING_FOUNTAIN || b.doing == contract.DOING_SCOPE || b.doing == contract.DOING_PICK) && !eyes && r.rest > 0.3 {
         // From the side, or the back hides what is done.
         r.yaw += angle_between(r.yaw, body - 0.95 * r.hand) * decay(dt, 0.35)
     }
-    if b.minded && !r.eyes {
+    if b.minded && !eyes {
         // In a talk both faces should be seen: the lens goes a little to the side of the line between them.
         let to = b.mind.sub(pos)
         let want = to.x.atan2(-to.z) + 0.42
@@ -116,7 +128,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     r.fov += (want_fov - r.fov) * decay(dt, 0.3)
     let shutter = 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) })
 
-    if r.eyes {
+    if eyes {
         r.solid = 0.0
         let ahead = math.Vec3.new(r.yaw.sin(), 0.0, -r.yaw.cos())
         // The head of the body, less most of its swing.

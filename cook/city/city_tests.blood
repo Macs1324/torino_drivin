@@ -33,7 +33,7 @@ test "clipping keeps only what is inside" (_seed: u64, mut t: std.Tape) {
     for part in clip_line(line) {
         assert part.len() >= 2
         kept += line_length(part)
-        for q in part { assert q.x >= EDGE_X0 - 0.01 && q.x <= EDGE_X1 + 0.01 && q.y >= EDGE_Z0 - 0.01 && q.y <= EDGE_Z1 + 0.01 }
+        for q in part { assert world.in_city(q.x, q.y, -BEYOND - 0.01) }
     }
     assert kept <= line_length(line) + 0.1
 }
@@ -157,7 +157,7 @@ test "street names find their marble plate" {
 
 test "lanes without a way in or out are closed, one after the other" {
     let m = world.Map {}
-    let at: [f32; 5] = [-1600.0, 0.0, 50.0, 100.0, 1450.0]
+    let at: [f32; 5] = [-1644.0, 0.0, 50.0, 100.0, 1494.0]
     // 0 comes from the edge into 1; 1 leads to 2, which ends in nothing; 3 runs from 0 to the far edge.
     for q in [(0u64, 1u64), (1, 2), (2, 3), (1, 4)] {
         let (a, b) = q
@@ -208,7 +208,7 @@ test "a passage has no hole under its ceiling" {
 
 test "a slope of stairs gets level treads and upright risers" {
     let shell = Shell {}
-    shell.steps([at3(p2(0.0, 0.0), 0.0), at3(p2(0.0, 4.0), 0.0), at3(p2(4.0, 0.0), 1.5)], 0, 0)
+    let _ = shell.steps([at3(p2(0.0, 0.0), 0.0), at3(p2(0.0, 4.0), 0.0), at3(p2(4.0, 0.0), 1.5)], 0, 0)
     let (treads, risers) = (0.0f32, 0u32)
     for f in shell.faces {
         let (a, b, c) = (shell.corners[f.a.to_u64()], shell.corners[f.b.to_u64()], shell.corners[f.c.to_u64()])
@@ -218,7 +218,7 @@ test "a slope of stairs gets level treads and upright risers" {
     }
     assert std.f32.abs(treads - 8.0) < 0.01 && risers == 18
     let level = Shell {}
-    level.steps([at3(p2(0.0, 0.0), 1.0), at3(p2(0.0, 4.0), 1.0), at3(p2(4.0, 0.0), 1.0)], 0, 0)
+    let _ = level.steps([at3(p2(0.0, 0.0), 1.0), at3(p2(0.0, 4.0), 1.0), at3(p2(4.0, 0.0), 1.0)], 0, 0)
     assert level.faces.is_empty()
 }
 
@@ -226,4 +226,19 @@ test "no cover lies under a rail" {
     let m = world.Map { cols: 1, rows: 1, names: [""], tracks: [world.Track { first: 0, count: 2 }], track_points: [math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }, math.Vec4 { x: 100.0, y: 0.0, z: 0.0, w: 100.0 }] }
     let cells = rail_cells(m)
     for q in [(50.0f32, 0.72f32, true), (50.0, -0.72, true), (50.0, 1.1, true), (50.0, 0.0, false), (50.0, 2.0, false), (130.0, 0.7, false)] { assert near_rail(m, p2(q.0, q.1), cells) == q.2 }
+}
+
+test "the fence closes the city: every end meets one other end" {
+    let f = fence_lines()
+    let ends: Vec<math.Vec2> = []
+    let len: f32 = 0.0
+    for s in f { ends.push(s.0); ends.push(s.1); len += s.0.distance(s.1) }
+    for i in 0..ends.len() {
+        let meets: u32 = 0
+        for k in 0..ends.len() { if k != i && ends[k].distance(ends[i]) < 0.01 { meets += 1 } }
+        assert meets == 1
+    }
+    // The main box, and twice the depth of each of the two that stick out of it.
+    assert std.f32.abs(len - (2.0 * (3050.0 + 2500.0) + 2.0 * 300.0 + 2.0 * 750.0)) < 1.0
+    assert world.in_city(0.0, 2000.0, 0.0) && !world.in_city(900.0, 2000.0, 0.0) && world.in_city(900.0, 1850.0, -60.0)
 }

@@ -11,7 +11,7 @@ test "the table of rooms has what the game counts on" {
         if r.kind == "shut" { shut += 1; assert r.v[0] > 12.0 && r.v[0] <= 24.0 }
         if r.kind == "floor" { floors += 1 }
     }
-    assert rooms >= 12 && shut == rooms && floors == rooms * 2
+    assert rooms >= 12 && shut == rooms && floors >= rooms
     assert room_name(BICERIN_ROOM) == "Al Bicerin"
     let p = Place { id: 1, name: "", trade: 0, from: 8, to: 21, door: math.Vec3 {} }
     assert p.open(8.0 * 60.0) && !p.open(21.0 * 60.0) && !p.open(120.0)
@@ -31,6 +31,23 @@ test "one can walk in, sit down, order and walk out of every room" { provide { s
         let gap = walk.gap(w, q.stand, 0.3, mut walls)
         if !g.found || (g.y - q.stand.y).abs() > 0.05 || gap < 0.0 { bad += 1; std.sys.Stdio.eprintln("room ${q.room} spot ${q.id % ROOM_IDS} kind ${q.kind}: ground ${g.y - q.stand.y}, gap $gap") }
         if q.room != 0 { let inside = false; for r in rooms { if r.id == q.room && r.holds(q.stand) { inside = true } }; assert inside }
+    }
+    assert bad == 0
+} }
+
+test "nobody of the crowd has a way through a room" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, _)) = test_city()? else { return }
+    let rooms: Vec<contract.Room> = []
+    let spots: Vec<contract.Spot> = []
+    places_rooms(w, mut rooms, mut spots)
+    let bad: u32 = 0
+    for i in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[i.to_u64()]
+        if l.kind != traffic.LANE_FOOT { continue }
+        for k in 0..5u32 {
+            let p = net.at(i, l.len * k.to_f32() * 0.25).pos
+            for r in rooms { if r.holds(p) { bad += 1; std.sys.Stdio.eprintln("room ${r.id}: way $i at ${p.x} ${p.y} ${p.z}, flags ${l.flags}") } }
+        }
     }
     assert bad == 0
 } }

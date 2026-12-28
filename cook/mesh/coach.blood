@@ -1,0 +1,584 @@
+/// The inside of the trams, and the orange articulated tram of the fifties: two bodies on three bogies, 20.2 m.
+/// Like the modern one it drives towards -z; each body's origin is on the rail head.
+namespace cook.mesh
+
+// ---- the modern saloon ----------------------------------------------------------------------------
+
+const FLOOR: f32 = 0.36
+const CEILING: f32 = 2.42
+const INNER: f32 = 1.13
+
+/// Rows of seats, middles along z.
+pub const MIDDLE_ROWS: [f32; 4] = [-2.95, -0.55, 0.40, 2.85]
+pub const END_ROWS: [f32; 4] = [0.55, 1.35, 2.15, 4.45]
+
+/// A quad seen from both sides.
+fn Build.both(mut b: Build, mat: u16, p: math.Vec3, q: math.Vec3, r: math.Vec3, s: math.Vec3) {
+    b.quad(mat, p, q, r, s)
+    b.quad(mat, s, r, q, p)
+}
+
+/// Floor, panels, ceiling with its lamps, seats, rails and poles of a module between z0 and z1.
+fn Build.saloon(mut b: Build, z0: f32, z1: f32, doors: [f32], rows: [f32], d: u64) {
+    let w = INNER
+    b.quad(M_LINO, v3(-HALF, FLOOR, z1), v3(HALF, FLOOR, z1), v3(HALF, FLOOR, z0), v3(-HALF, FLOOR, z0))
+    b.quad(M_PANEL_IN, v3(-0.60, CEILING, z0), v3(0.60, CEILING, z0), v3(0.60, CEILING, z1), v3(-0.60, CEILING, z1))
+    for s in [-1.0f32, 1.0] {
+        // From the middle outwards: a strip of light, an air slot and a slanting panel down to the windows.
+        let ps: Vec<math.Vec2> = [v2(0.60, CEILING), v2(0.64, CEILING - 0.03), v2(0.80, CEILING - 0.045), v2(0.83, CEILING - 0.045), v2(w, 2.30)]
+        let mats: [u16; 4] = [M_PANEL_IN, M_TUBE_LIGHT, M_SHOP_BLACK, M_PANEL_IN]
+        for i in 0..4 {
+            let (p, q) = (ps[i], ps[i + 1])
+            if s > 0.0 { b.quad(mats[i], v3(p.x, p.y, z0), v3(q.x, q.y, z0), v3(q.x, q.y, z1), v3(p.x, p.y, z1)) } else { b.quad(mats[i], v3(-q.x, q.y, z0), v3(-p.x, p.y, z0), v3(-p.x, p.y, z1), v3(-q.x, q.y, z1)) }
+        }
+    }
+    let keep = b.xf
+    for s in [-1.0f32, 1.0] {
+        // Seen from inside, x runs along the vehicle.
+        b.xf = keep.mul(turn_to(s * w, 0.0, 0.0, -s * std.f32.HALF_PI))
+        let (lo, hi) = if s > 0.0 { (z0, z1) } else { (-z1, -z0) }
+        let at: Vec<f32> = [if s > 0.0 { z } else { -z } for z in doors]
+        let panes = tram_panes(lo, hi, at)
+        let low: Vec<Rect> = []
+        let high: Vec<Rect> = []
+        for x in at { let h = Rect { x0: x - 0.68, x1: x + 0.68, y0: FLOOR, y1: 2.36 }; low.push(h); high.push(h) }
+        for p in panes { high.push(p) }
+        b.wall(M_PANEL_IN, Rect { x0: lo, x1: hi, y0: FLOOR, y1: 0.93 }, 0.0, low)
+        b.wall(M_PANEL_IN, Rect { x0: lo, x1: hi, y0: 0.93, y1: 2.42 }, 0.0, high)
+        if d > 1 { continue }
+        for p in panes { b.recess(M_RUBBER, M_RUBBER, p, 0.0, 0.055, F_BACK) }
+        for x in at {
+            b.recess(M_STEEL, M_STEEL, Rect { x0: x - 0.68, x1: x + 0.68, y0: FLOOR, y1: 2.36 }, 0.0, 0.05, F_BACK | F_BOTTOM)
+            // The motor of the door in its box, a lamp that warns, the edge of the floor in yellow.
+            b.slab(M_PANEL_IN, v3(x - 0.68, 2.20, 0.0), v3(x + 0.68, 2.37, 0.10), 0.012)
+            b.cuboid(M_LIGHT_RED, v3(x - 0.04, 2.24, 0.10), v3(x + 0.04, 2.28, 0.112), F_BACK)
+            b.quad(M_YELLOW, v3(x - 0.68, FLOOR + 0.004, 0.09), v3(x + 0.68, FLOOR + 0.004, 0.09), v3(x + 0.68, FLOOR + 0.004, -0.05), v3(x - 0.68, FLOOR + 0.004, -0.05))
+        }
+        // A sill to lean on, and the heater behind its grille.
+        let mids: Vec<f32> = [lo]
+        let sorted: Vec<f32> = [x for x in at]
+        sorted.sort_by { a, c => if a < c { .Less } else if a > c { .Greater } else { .Equal } }
+        for x in sorted { mids.push(x - 0.70); mids.push(x + 0.70) }
+        mids.push(hi)
+        for i in 0..mids.len() / 2 {
+            let (a, c) = (mids[i * 2], mids[i * 2 + 1])
+            if c - a < 0.2 { continue }
+            b.slab(M_SHELL_GREY, v3(a, 0.915, 0.0), v3(c, 0.945, 0.03), 0.008)
+            b.slab(M_SHELL_GREY, v3(a, FLOOR, 0.0), v3(c, FLOOR + 0.16, 0.05), 0.01)
+            if d == 0 { for k in 0..((c - a) / 0.09).to_u64() { let x = a + 0.05 + k.to_f32() * 0.09; if x + 0.05 < c { b.cuboid(M_SHOP_BLACK, v3(x, FLOOR + 0.05, 0.05), v3(x + 0.05, FLOOR + 0.11, 0.052), F_BACK) } } }
+        }
+    }
+    b.xf = keep
+    if d > 1 { return }
+    for z in rows { for i in 0..3 { b.xf = keep.mul(move_to(TRAM_SEATS[i], FLOOR, z)); b.bus_seat(d) } }
+    b.xf = keep
+    // Rails under the ceiling with loops to hold on to.
+    for x in [-0.36f32, 0.52] {
+        b.tube(M_YELLOW, [v3(x, 2.20, z0 + 0.25), v3(x, 2.20, z1 - 0.25)], [0.017], 7)
+        let n = ((z1 - z0) / 1.3).round().max(2.0)
+        for k in 0..=n.to_u64() {
+            let z = z0 + 0.3 + (z1 - z0 - 0.6) * k.to_f32() / n
+            b.tube(M_YELLOW, [v3(x, 2.20, z), v3(x, CEILING, z)], [0.012], 5)
+            if d == 0 && k.to_f32() < n { for e in [0.35f32, 0.7] { b.strap(v3(x, 2.20, z + (z1 - z0 - 0.6) / n * e), M_YELLOW) } }
+        }
+    }
+    // Poles by the doors, with the button that asks for the stop; one in two carries the machine for the tickets.
+    for i in 0..doors.len() {
+        for (k, z) in [(0u64, doors[i] - 0.78), (1, doors[i] + 0.78)] {
+            for x in [-0.72f32, 0.72] {
+                b.tube(M_YELLOW, [v3(x, FLOOR, z), v3(x, CEILING - 0.02, z)], [0.019], 8)
+                b.lathe_at(M_YELLOW, v3(x, FLOOR, z), [v2(0.0, 0.0), v2(0.045, 0.0), v2(0.045, 0.012), v2(0.02, 0.03)], 10)
+                b.slab(M_RED, v3(x - 0.028, 1.46, z - 0.032), v3(x + 0.028, 1.56, z + 0.032), 0.01)
+                b.cuboid(M_YELLOW, v3(x - 0.012, 1.495, z - 0.036), v3(x + 0.012, 1.525, z + 0.036), 0)
+            }
+            if k == 0 { b.xf = keep.mul(turn_to(0.72, 1.12, z, -std.f32.HALF_PI)); b.stamper(false); b.xf = keep }
+        }
+    }
+    // The board of the next stop hangs from the ceiling: its words are set apart.
+    let z = (z0 + z1) * 0.5
+    b.slab(M_SHOP_BLACK, v3(-0.52, 2.17, z - 0.035), v3(0.52, 2.35, z + 0.035), 0.012)
+    for x in [-0.4f32, 0.4] { b.tube(M_STEEL, [v3(x, 2.34, z), v3(x, CEILING, z)], [0.012], 5) }
+}
+
+fn Build.lathe_at(mut b: Build, mat: u16, at: math.Vec3, q: [math.Vec2], seg: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_translation(at))
+    b.lathe(mat, q, seg, false)
+    b.xf = keep
+}
+
+/// A loop to hold on to, hanging at `p`.
+fn Build.strap(mut b: Build, p: math.Vec3, mat: u16) {
+    b.cuboid(if mat == M_YELLOW { M_RUBBER } else { M_LEATHER }, v3(p.x - 0.004, p.y - 0.13, p.z - 0.015), v3(p.x + 0.004, p.y + 0.022, p.z + 0.015), F_TOP)
+    let r: f32 = 0.058
+    let path: Vec<math.Vec3> = []
+    for i in 0..=18 { let (s, c) = (i.to_f32() / 18.0 * std.f32.TAU).sin_cos(); path.push(v3(p.x, p.y - 0.13 - r * 0.8 - r * c * 0.9, p.z + r * s)) }
+    b.tube(mat, path, [0.0085], 6)
+}
+
+/// The sitting side of the shell: `s` across, `t` from the front edge over the seat and up the back.
+priv fn pan(s: f32, t: f32) -> math.Vec3 {
+    let line: [(f32, f32); 8] = [(-0.25, 0.40), (-0.235, 0.435), (-0.05, 0.425), (0.12, 0.43), (0.19, 0.50), (0.235, 0.72), (0.27, 0.98), (0.275, 1.04)]
+    let k = (t * 7.0).clamp(0.0, 6.999)
+    let i = k.to_u64()
+    let (z, y) = (line[i].0 + (line[i + 1].0 - line[i].0) * (k - i.to_f32()), line[i].1 + (line[i + 1].1 - line[i].1) * (k - i.to_f32()))
+    // The edges curl towards the sitter: up beside the seat, forward beside the back.
+    let e = s * 2.0 - 1.0
+    let curl = 0.028 * e * e * e * e
+    let back = ((t - 0.36) / 0.28).clamp(0.0, 1.0)
+    v3((s - 0.5) * 0.43, y + curl * (1.0 - back), z - curl * back)
+}
+
+/// Seat, back and leg of a plastic shell with cloth pads. The floor is y = 0 and it looks towards -z.
+fn Build.bus_seat(mut b: Build, d: u64) {
+    let (nu, nv): (u64, u64) = if d == 0 { (6, 14) } else { (2, 7) }
+    b.sheet(M_MOQUETTE, nu, nv) { s, t => let p = pan(1.0 - s, 1.0 - t); v3(p.x * 0.94, p.y + 0.012, p.z - 0.012) }
+    b.sheet(M_SHELL_GREY, nu, nv) { s, t => pan(1.0 - s, 1.0 - t) }
+    b.sheet(M_SHELL_GREY, nu, nv) { s, t => let p = pan(s, 1.0 - t); v3(p.x, p.y - 0.02, p.z + 0.02) }
+    b.cuboid(M_SHELL_GREY, v3(-0.05, 0.0, -0.08), v3(0.05, 0.41, 0.06), F_TOP | F_BOTTOM)
+    if d == 0 { b.tube(M_YELLOW, [v3(-0.16, 1.02, 0.29), v3(-0.15, 1.085, 0.295), v3(-0.08, 1.10, 0.295), v3(0.08, 1.10, 0.295), v3(0.15, 1.085, 0.295), v3(0.16, 1.02, 0.29)], [0.012], 6) }
+}
+
+/// The machine that stamps tickets, its face towards +z with the slot at half height. The old ones are orange boxes of sheet metal.
+fn Build.stamper(mut b: Build, old: bool) {
+    let mat = if old { M_TRAM_ORANGE } else { M_YELLOW }
+    b.slab(mat, v3(-0.075, -0.14, 0.02), v3(0.075, 0.14, 0.13), 0.018)
+    b.slab(M_SHOP_BLACK, v3(-0.055, -0.035, 0.125), v3(0.055, 0.005, 0.142), 0.004)
+    b.cuboid(M_STEEL, v3(-0.045, -0.018, 0.142), v3(0.045, -0.012, 0.144), F_BACK)
+    if !old { b.slab(M_SHOP_BLACK, v3(-0.055, 0.03, 0.125), v3(0.055, 0.11, 0.135), 0.004); b.cuboid(M_LIGHT_GREEN, v3(-0.03, 0.055, 0.135), v3(0.03, 0.062, 0.1365), F_BACK) } else { b.text(M_WHITE, "TIMBRARE QUI", 0.0, 0.06, 0.131, 0.012, 0.002) }
+    b.cuboid(M_STEEL, v3(-0.03, -0.10, 0.0), v3(0.03, 0.10, 0.03), F_FRONT)
+}
+
+/// The driver's place of the modern tram: desk, seat and the wall with its door behind him. `front` is where the nose begins.
+fn Build.cab(mut b: Build, front: f32, d: u64) {
+    let back = front + 1.35
+    b.quad(M_LINO, v3(-1.1, FLOOR, back), v3(1.1, FLOOR, back), v3(1.1, FLOOR, front - 0.6), v3(-1.1, FLOOR, front - 0.6))
+    b.quad(M_SHOP_BLACK, v3(-1.1, CEILING, front - 0.3), v3(1.1, CEILING, front - 0.3), v3(1.1, CEILING, back), v3(-1.1, CEILING, back))
+    let q: Vec<math.Vec2> = [v2(-0.62, FLOOR), v2(-0.2, FLOOR), v2(-0.12, 0.98), v2(-0.30, 1.06), v2(-0.62, 1.02)]
+    let keep = b.xf
+    // Profile along z, extruded across.
+    b.xf = keep.mul(turn_to(0.0, 0.0, front, -std.f32.HALF_PI))
+    b.extrude(M_SHOP_BLACK, q, -0.98, 0.98)
+    b.xf = keep
+    for s in [-1.0f32, 1.0] { b.quad(M_SHELL_GREY, v3(s * INNER, FLOOR, if s > 0.0 { front + 0.7 } else { back }), v3(s * INNER, FLOOR, if s > 0.0 { back } else { front + 0.7 }), v3(s * INNER, 0.93, if s > 0.0 { back } else { front + 0.7 }), v3(s * INNER, 0.93, if s > 0.0 { front + 0.7 } else { back })) }
+    // Wall with a pane over the shoulder and a glazed door.
+    let r = Rect { x0: -INNER, x1: INNER, y0: FLOOR, y1: CEILING }
+    let holes: [Rect; 2] = [Rect { x0: -1.0, x1: 0.18, y0: 1.18, y1: 2.2 }, Rect { x0: 0.36, x1: 0.98, y0: 1.18, y1: 2.2 }]
+    b.wall(M_PANEL_IN, r, back + 0.02, holes)
+    b.xf = keep.mul(turn_to(0.0, 0.0, 0.0, std.f32.PI))
+    b.wall(M_SHOP_BLACK, r, -(back - 0.02), [Rect { x0: -h.x1, x1: -h.x0, y0: h.y0, y1: h.y1 } for h in holes])
+    b.xf = keep
+    for h in holes {
+        b.recess(M_RUBBER, M_RUBBER, h, back + 0.02, 0.04, F_BACK)
+        b.card(M_TRAM_GLASS, v3(h.x0, h.y0, back), v3(h.x1, h.y0, back), v3(h.x1, h.y1, back), v3(h.x0, h.y1, back), math.Vec3.Z)
+    }
+    if d > 1 { return }
+    b.tube(M_STEEL, [v3(0.40, 1.02, back + 0.05), v3(0.40, 1.14, back + 0.05)], [0.012], 6)
+    b.quad(M_SHOP_BLACK, v3(0.265, FLOOR, back + 0.023), v3(0.275, FLOOR, back + 0.023), v3(0.275, 2.35, back + 0.023), v3(0.265, 2.35, back + 0.023))
+    b.text(M_SHOP_BLACK, "NON PARLARE AL CONDUCENTE", -0.41, 1.08, back + 0.022, 0.032, 0.004)
+    b.xf = keep.mul(move_to(0.0, FLOOR + 0.06, front + 0.62))
+    b.bus_seat(d)
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-1.15), v3(0.0, 1.035, front - 0.22)))
+    for x in [-0.42f32, 0.0, 0.42] { b.slab(M_RUBBER, v3(x - 0.17, -0.07, 0.0), v3(x + 0.17, 0.08, 0.014), 0.004); b.cuboid(M_SCREEN, v3(x - 0.14, -0.05, 0.014), v3(x + 0.14, 0.06, 0.016), F_BACK) }
+    b.xf = keep
+    b.tube(M_STEEL, [v3(-0.62, 0.98, front - 0.2), v3(-0.62, 1.10, front - 0.17)], [0.012], 6)
+    b.lathe_at(M_RUBBER, v3(-0.62, 1.09, front - 0.17), [v2(0.0, 0.0), v2(0.024, 0.01), v2(0.028, 0.03), v2(0.0, 0.055)], 8)
+}
+
+// ---- the orange tram ------------------------------------------------------------------------------
+
+pub const OLD_FRONT: f32 = 10.0
+pub const OLD_REAR: f32 = 9.6
+pub const OLD_JOINT: f32 = 0.6
+/// Doors of the two bodies, middles along z, on the right; the seats, doubles on the left and singles on the right.
+pub const OLD_DOORS: [[f32; 2]; 2] = [[-3.35, 1.15], [-1.60, 3.05]]
+pub const OLD_LEFT: [[f32; 8]; 2] = [[-2.45, -1.62, -0.79, 0.04, 0.87, 1.70, 2.53, 3.36], [-3.42, -2.59, -1.76, -0.93, -0.10, 0.73, 1.56, 2.39]]
+pub const OLD_RIGHT: [[f32; 6]; 2] = [[-2.00, -1.17, -0.34, 2.55, 3.38, 99.0], [-3.30, -0.25, 0.58, 1.41, 99.0, 99.0]]
+pub const OLD_FLOOR: f32 = 0.86
+
+const OW: f32 = 1.15
+const OI: f32 = 1.09
+const BELT: f32 = 1.44
+const HEAD: f32 = 2.52
+const EAVE: f32 = 2.78
+const DEEP: f32 = 0.95
+
+/// Paint of a tram: body, band over the windows, line at the belt.
+@derive(Copy)
+struct Livery { low: u16, high: u16, line: u16, roof: u16 }
+
+fn livery(i: u64) -> Livery { if i == 0 { Livery { low: M_TRAM_ORANGE, high: M_TRAM_ORANGE, line: M_TRAM_CREAM, roof: M_TRAM_GREY } } else { Livery { low: M_TRAM_GREEN, high: M_TRAM_PALE, line: M_TRAM_PALE, roof: M_TRAM_GREY } } }
+
+/// The rounded end at height `y`, `t` from the left flank to the right one as the driver sees them, `inset` metres inwards.
+/// The straight sides begin at z = 0 and the tip is at -DEEP.
+fn bow(y: f32, t: f32, inset: f32) -> math.Vec3 {
+    let lean = if y > BELT { (y - BELT) * 0.13 } else { 0.0 }
+    let brow = if y > EAVE { let k = ((y - EAVE) / 0.36).min(1.0); 0.55 * k * k } else { 0.0 }
+    let (s, c) = ((t - 0.5) * std.f32.PI).sin_cos()
+    let side: f32 = if s < 0.0 { -1.0 } else { 1.0 }
+    v3(side * (OW - inset - brow * 0.4) * s.abs().pow(0.72), y, -(DEEP - inset - lean - brow) * c.max(0.0).pow(0.68))
+}
+
+/// Paint or glass of the rounded end, from outside or from inside.
+fn Build.bow_band(mut b: Build, mat: u16, y0: f32, y1: f32, t0: f32, t1: f32, nu: u64, nv: u64, inset: f32, inside: bool) {
+    b.sheet(mat, nu, nv) { s, t => bow(y0 + (y1 - y0) * t, if inside { t0 + (t1 - t0) * s } else { t1 + (t0 - t1) * s }, inset) }
+}
+
+/// The rounded end with its panes. `rear` has red lamps and no board.
+fn Build.old_end(mut b: Build, l: Livery, rear: bool, d: u64) {
+    let k: u64 = [3u64, 2, 1, 1][d]
+    let nu = 8 * k
+    b.bow_band(M_IRON, 0.32, 0.50, 0.0, 1.0, nu, 1, 0.03, false)
+    b.bow_band(l.low, 0.50, BELT - 0.05, 0.0, 1.0, nu, k, 0.0, false)
+    b.bow_band(l.line, BELT - 0.05, BELT, 0.0, 1.0, nu, 1, -0.006, false)
+    let panes: [(f32, f32); 3] = [(0.05, 0.27), (0.30, 0.70), (0.73, 0.95)]
+    let edge: f32 = 0.0
+    let (y0, y1): (f32, f32) = (BELT + 0.06, HEAD)
+    b.bow_band(l.high, BELT, y0, 0.0, 1.0, nu, 1, 0.0, false)
+    b.bow_band(M_VARNISH, OLD_FLOOR, y0, 0.0, 1.0, nu, k, 0.05, true)
+    b.bow_band(M_ENAMEL, y1, EAVE + 0.02, 0.0, 1.0, nu, k, 0.05, true)
+    for p in panes {
+        b.bow_band(l.high, y0, y1, edge, p.0, 2, k, 0.0, false)
+        b.bow_band(M_ENAMEL, y0, y1, edge, p.0, 2, k, 0.05, true)
+        b.bow_band(M_TRAM_GLASS, y0, y1, p.0, p.1, 3 * k, k, 0.022, false)
+        if d < 2 {
+            // Rubber round the pane, and the reveal inside.
+            let n = 4 * k
+            for e in 0..2 {
+                let y = if e == 0 { y0 } else { y1 }
+                for i in 0..n {
+                    let (a, c) = (p.0 + (p.1 - p.0) * i.to_f32() / n.to_f32(), p.0 + (p.1 - p.0) * (i + 1).to_f32() / n.to_f32())
+                    b.both(M_RUBBER, bow(y, a, 0.0), bow(y, c, 0.0), bow(y, c, 0.05), bow(y, a, 0.05))
+                }
+            }
+            for t in [p.0, p.1] { b.both(M_RUBBER, bow(y0, t, 0.0), bow(y1, t, 0.0), bow(y1, t, 0.05), bow(y0, t, 0.05)) }
+        }
+        edge = p.1
+    }
+    b.bow_band(l.high, y0, y1, edge, 1.0, 2, k, 0.0, false)
+    b.bow_band(M_ENAMEL, y0, y1, edge, 1.0, 2, k, 0.05, true)
+    b.bow_band(l.high, HEAD, EAVE, 0.0, 1.0, nu, k, 0.0, false)
+    b.bow_band(l.roof, EAVE, EAVE + 0.34, 0.0, 1.0, nu, 2 * k, 0.0, false)
+    // Roof cap, ceiling, floor and belly.
+    let n = nu
+    for i in 0..n {
+        let (a, c) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+        b.face(l.roof, [v3(0.0, 3.17, 0.0), bow(EAVE + 0.34, c, 0.0), bow(EAVE + 0.34, a, 0.0)])
+        b.face(M_ENAMEL, [v3(0.0, 2.98, 0.0), bow(EAVE + 0.02, a, 0.05), bow(EAVE + 0.02, c, 0.05)])
+        b.face(M_WOOD_FLOOR, [v3(0.0, OLD_FLOOR, 0.0), bow(OLD_FLOOR, c, 0.05), bow(OLD_FLOOR, a, 0.05)])
+        b.face(M_IRON, [v3(0.0, 0.34, 0.0), bow(0.34, a, 0.03), bow(0.34, c, 0.03)])
+    }
+    let keep = b.xf
+    if !rear {
+        for s in [-1.0f32, 1.0] {
+            let p = bow(0.98, 0.5 + s * 0.17, 0.0)
+            b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-s * 0.32).mul(math.Quat.from_rotation_x(-std.f32.HALF_PI)), v3(p.x, p.y, p.z + 0.03)))
+            b.lathe(M_CHROME, [v2(0.115, 0.0), v2(0.12, 0.05), v2(0.10, 0.065), v2(0.092, 0.05)], segments(20, d), false)
+            b.lathe(M_HEADLIGHT, [v2(0.095, 0.046), v2(0.06, 0.066), v2(0.0, 0.072)], segments(20, d), false)
+            b.xf = keep
+        }
+        // The board of the line over the pane, and the round number plate on the roof.
+        let p = bow(HEAD + 0.13, 0.5, 0.0)
+        b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(std.f32.PI).mul(math.Quat.from_rotation_x(-0.10)), v3(0.0, HEAD + 0.13, p.z + 0.01)))
+        b.slab(M_SHOP_BLACK, v3(-0.44, -0.09, -0.03), v3(0.44, 0.09, 0.03), 0.01)
+        b.cuboid(M_BLIND, v3(-0.42, -0.075, 0.03), v3(0.42, 0.075, 0.033), F_BACK)
+        if d < 2 { b.text(M_SHOP_BLACK, "15 COLLINA", 0.0, -0.045, 0.036, 0.10, 0.016) }
+        b.xf = keep
+        if d < 3 { b.tube(M_CHROME, [bow(1.56, 0.44, -0.02), bow(2.0, 0.49, -0.025), bow(2.3, 0.50, -0.02)], [0.008], 4) }
+    } else {
+        for s in [-1.0f32, 1.0] {
+            let p = bow(0.92, 0.5 + s * 0.30, 0.0)
+            b.xf = keep.mul(turn_to(p.x, p.y, p.z, std.f32.PI - s * 0.8))
+            b.slab(M_SHOP_BLACK, v3(-0.06, -0.13, -0.05), v3(0.06, 0.13, 0.015), 0.01)
+            b.cuboid(M_LIGHT_RED, v3(-0.045, -0.005, 0.0), v3(0.045, 0.115, 0.025), F_BACK)
+            b.cuboid(M_LIGHT_AMBER, v3(-0.045, -0.115, 0.0), v3(0.045, -0.015, 0.025), F_BACK)
+            b.xf = keep
+        }
+    }
+    // Bumper and coupling.
+    if d < 3 {
+        let path: Vec<math.Vec3> = []
+        for i in 0..=8 { path.push(bow(0.62, 0.22 + 0.56 * i.to_f32() / 8.0, -0.03)) }
+        b.tube(M_CHROME, path, [0.028], 6)
+        b.cuboid(M_IRON, v3(-0.09, 0.40, -DEEP - 0.12), v3(0.09, 0.54, -DEEP + 0.1), 0)
+    }
+}
+
+/// A slatted bench `w` wide with a frame of steel tube, floor at y = 0, looking towards -z.
+fn Build.slat_seat(mut b: Build, w: f32, d: u64) {
+    let line: Vec<(f32, f32, f32)> = [(-0.215, 0.425, 0.3), (-0.145, 0.440, 0.0), (-0.07, 0.436, 0.0), (0.005, 0.430, 0.0), (0.08, 0.430, 0.0), (0.18, 0.56, 1.36), (0.20, 0.655, 1.36), (0.222, 0.75, 1.34), (0.245, 0.845, 1.32)]
+    let keep = b.xf
+    for p in line {
+        b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-p.2), v3(0.0, p.1, p.0)))
+        if d == 0 { b.slab(M_VARNISH, v3(-w * 0.5, -0.009, -0.031), v3(w * 0.5, 0.009, 0.031), 0.004) } else { b.cuboid(M_VARNISH, v3(-w * 0.5, -0.009, -0.031), v3(w * 0.5, 0.009, 0.031), 0) }
+    }
+    b.xf = keep
+    let n: u64 = if d == 0 { 7 } else { 4 }
+    for s in [-1.0f32, 1.0] {
+        let x = s * (w * 0.5 - 0.035)
+        b.tube(M_CHROME, [v3(x, 0.0, -0.19), v3(x, 0.40, -0.21), v3(x, 0.415, -0.17), v3(x, 0.41, 0.09), v3(x, 0.45, 0.145), v3(x, 0.90, 0.262)], [0.013], n)
+        b.tube(M_CHROME, [v3(x, 0.0, 0.16), v3(x, 0.41, 0.07)], [0.013], n)
+    }
+    // The handle of polished steel along the top, higher at the aisle.
+    b.tube(M_CHROME, [v3(-w * 0.5 + 0.035, 0.90, 0.262), v3(-w * 0.5 + 0.05, 0.925, 0.268), v3(w * 0.5 - 0.05, 0.925, 0.268), v3(w * 0.5 - 0.035, 0.90, 0.262)], [0.013], n)
+}
+
+/// Walls, windows, floor, ceiling and seats of body `body` from z0 to z1.
+fn Build.old_body(mut b: Build, l: Livery, body: u64, z0: f32, z1: f32, d: u64) {
+    let keep = b.xf
+    let doors = OLD_DOORS[body]
+    for s in [1.0f32, -1.0] {
+        let (lo, hi) = if s > 0.0 { (-z1, -z0) } else { (z0, z1) }
+        let at: Vec<f32> = if s > 0.0 { [-z for z in doors] } else { [] }
+        let gaps: Vec<Rect> = [Rect { x0: x - 0.62, x1: x + 0.62, y0: 0.34, y1: HEAD } for x in at]
+        // Windows about a metre wide between the doors.
+        let stops: Vec<f32> = [lo]
+        let sorted: Vec<f32> = [x for x in at]
+        sorted.sort_by { a, c => if a < c { .Less } else if a > c { .Greater } else { .Equal } }
+        for x in sorted { stops.push(x - 0.62); stops.push(x + 0.62) }
+        stops.push(hi)
+        let panes: Vec<Rect> = []
+        for i in 0..stops.len() / 2 {
+            let (a, c) = (stops[i * 2] + 0.05, stops[i * 2 + 1] - 0.05)
+            if c - a < 0.35 { continue }
+            let n = ((c - a) / 1.04).round().max(1.0)
+            for j in 0..n.to_u64() { let w = (c - a) / n; panes.push(Rect { x0: a + w * j.to_f32() + 0.045, x1: a + w * (j + 1).to_f32() - 0.045, y0: BELT + 0.06, y1: HEAD - 0.02 }) }
+        }
+        let holes: Vec<Rect> = [g for g in gaps]
+        for p in panes { holes.push(p) }
+        b.xf = keep.mul(turn_to(s * OW, 0.0, 0.0, s * std.f32.HALF_PI))
+        b.wall(M_IRON, Rect { x0: lo, x1: hi, y0: 0.34, y1: 0.50 }, 0.0, gaps)
+        b.wall(l.low, Rect { x0: lo, x1: hi, y0: 0.50, y1: BELT - 0.05 }, 0.0, gaps)
+        b.wall(l.line, Rect { x0: lo, x1: hi, y0: BELT - 0.05, y1: BELT }, 0.0, gaps)
+        b.wall(l.high, Rect { x0: lo, x1: hi, y0: BELT, y1: EAVE }, 0.0, holes)
+        for p in panes {
+            // The upper third slides down behind a bar of bright metal.
+            b.card(M_TRAM_GLASS, v3(p.x0, p.y0, -0.03), v3(p.x1, p.y0, -0.03), v3(p.x1, p.y1, -0.03), v3(p.x0, p.y1, -0.03), math.Vec3.Z)
+            if d > 1 { continue }
+            b.recess(M_CHROME, M_RUBBER, p, 0.0, 0.03, F_BACK)
+            b.cuboid(M_CHROME, v3(p.x0, p.y1 - 0.34, -0.036), v3(p.x1, p.y1 - 0.315, -0.015), F_LEFT | F_RIGHT)
+        }
+        for g in gaps { b.recess(M_RUBBER, M_RUBBER, g, 0.0, 0.06, F_BACK | F_BOTTOM) }
+        // Inside: varnished wood to the sill, enamel above, frames of wood.
+        b.xf = keep.mul(turn_to(s * OI, 0.0, 0.0, -s * std.f32.HALF_PI))
+        let turned: Vec<Rect> = [Rect { x0: -h.x1, x1: -h.x0, y0: h.y0, y1: h.y1 } for h in holes]
+        let ways: Vec<Rect> = [Rect { x0: -h.x1, x1: -h.x0, y0: h.y0, y1: h.y1 } for h in gaps]
+        b.wall(M_VARNISH, Rect { x0: -hi, x1: -lo, y0: OLD_FLOOR, y1: BELT + 0.03 }, 0.0, ways)
+        b.wall(M_ENAMEL, Rect { x0: -hi, x1: -lo, y0: BELT + 0.03, y1: EAVE + 0.02 }, 0.0, turned)
+        if d > 1 { continue }
+        for k in gaps.len()..turned.len() {
+            let r = turned[k]
+            b.recess(M_VARNISH, M_VARNISH, r, 0.004, 0.034, F_BACK)
+            b.cuboid(M_VARNISH, v3(r.x0 - 0.035, r.y0 - 0.045, 0.0), v3(r.x1 + 0.035, r.y0, 0.018), F_BACK)
+            b.cuboid(M_VARNISH, v3(r.x0 - 0.035, r.y1, 0.0), v3(r.x1 + 0.035, r.y1 + 0.035, 0.014), F_BACK)
+            for x in [r.x0 - 0.035, r.x1] { b.cuboid(M_VARNISH, v3(x, r.y0, 0.0), v3(x + 0.035, r.y1, 0.014), F_BACK) }
+            b.cuboid(M_CHROME, v3(r.x0, r.y1 - 0.34, -0.024), v3(r.x1, r.y1 - 0.315, -0.004), F_LEFT | F_RIGHT)
+            if d == 0 && k % 2 == 0 { b.slab(M_WHITE, v3((r.x0 + r.x1) * 0.5 - 0.20, BELT - 0.115, 0.0), v3((r.x0 + r.x1) * 0.5 + 0.20, BELT - 0.05, 0.005), 0.002); b.text(M_RED, "VIETATO SPORGERSI", (r.x0 + r.x1) * 0.5, BELT - 0.096, 0.0056, 0.027, 0.0036) }
+        }
+    }
+    b.xf = keep
+    // Roof outside, curved ceiling inside.
+    let out: Vec<math.Vec2> = [v2(OW, EAVE), v2(OW - 0.03, EAVE + 0.10), v2(OW - 0.13, EAVE + 0.22), v2(OW - 0.36, EAVE + 0.32), v2(0.0, 3.17)]
+    let inn: Vec<math.Vec2> = [v2(OI, EAVE - 0.03), v2(OI - 0.10, EAVE + 0.07), v2(OI - 0.36, EAVE + 0.15), v2(0.0, 2.98)]
+    for i in 0..4 {
+        let (p, q) = (out[i], out[i + 1])
+        b.quad(l.roof, v3(p.x, p.y, z1), v3(p.x, p.y, z0), v3(q.x, q.y, z0), v3(q.x, q.y, z1))
+        b.quad(l.roof, v3(-p.x, p.y, z0), v3(-p.x, p.y, z1), v3(-q.x, q.y, z1), v3(-q.x, q.y, z0))
+        if i > 2 { continue }
+        let (u, w) = (inn[i], inn[i + 1])
+        b.quad(M_ENAMEL, v3(u.x, u.y, z0), v3(u.x, u.y, z1), v3(w.x, w.y, z1), v3(w.x, w.y, z0))
+        b.quad(M_ENAMEL, v3(-u.x, u.y, z1), v3(-u.x, u.y, z0), v3(-w.x, w.y, z0), v3(-w.x, w.y, z1))
+    }
+    b.quad(M_IRON, v3(-OW, 0.34, z0), v3(OW, 0.34, z0), v3(OW, 0.34, z1), v3(-OW, 0.34, z1))
+    // Floor, cut out over the steps at the doors.
+    let cut: f32 = 0.62
+    b.quad(M_WOOD_FLOOR, v3(-OI, OLD_FLOOR, z1), v3(cut, OLD_FLOOR, z1), v3(cut, OLD_FLOOR, z0), v3(-OI, OLD_FLOOR, z0))
+    let edge = z0
+    for i in 0..3 {
+        let to = if i < 2 { doors[i] - 0.62 } else { z1 }
+        b.quad(M_WOOD_FLOOR, v3(cut, OLD_FLOOR, to), v3(OI, OLD_FLOOR, to), v3(OI, OLD_FLOOR, edge), v3(cut, OLD_FLOOR, edge))
+        if i < 2 { edge = doors[i] + 0.62 }
+    }
+    for z in doors {
+        let (a, c) = (z - 0.62, z + 0.62)
+        for (x0, x1, y) in [(0.62f32, 0.88f32, 0.61f32), (0.88, OW, 0.36)] {
+            b.quad(M_WOOD_FLOOR, v3(x0, y, c), v3(x1, y, c), v3(x1, y, a), v3(x0, y, a))
+            b.quad(M_IRON, v3(x0, y, c), v3(x0, y, a), v3(x0, y + 0.25, a), v3(x0, y + 0.25, c))
+            if d < 2 { b.slab(M_CHROME, v3(x0 - 0.02, y + 0.235, a), v3(x0 + 0.012, y + 0.256, c), 0.004) }
+            b.quad(M_VARNISH, v3(x0, y, a), v3(x1, y, a), v3(x1, OLD_FLOOR, a), v3(x0, OLD_FLOOR, a))
+            b.quad(M_VARNISH, v3(x1, y, c), v3(x0, y, c), v3(x0, OLD_FLOOR, c), v3(x1, OLD_FLOOR, c))
+        }
+    }
+    if d > 1 { return }
+    for z in OLD_LEFT[body] { b.xf = keep.mul(move_to(-0.69, OLD_FLOOR, z)); b.slat_seat(0.78, d) }
+    for z in OLD_RIGHT[body] { if z < 90.0 { b.xf = keep.mul(move_to(0.88, OLD_FLOOR, z)); b.slat_seat(0.40, d) } }
+    b.xf = keep
+    // Rails of steel along the ceiling with leather loops, globes of milk glass between them.
+    for x in [-0.42f32, 0.50] {
+        b.tube(M_CHROME, [v3(x, 2.68, z0 + 0.2), v3(x, 2.68, z1 - 0.2)], [0.014], 7)
+        let n = ((z1 - z0) / 1.5).round()
+        for k in 0..=n.to_u64() {
+            let z = z0 + 0.25 + (z1 - z0 - 0.5) * k.to_f32() / n
+            b.tube(M_CHROME, [v3(x, 2.68, z), v3(x, 2.96, z)], [0.009], 5)
+            if d == 0 && k.to_f32() < n { for e in [0.3f32, 0.7] { b.strap(v3(x, 2.68, z + (z1 - z0 - 0.5) / n * e), M_LEATHER) } }
+        }
+    }
+    let lamps = ((z1 - z0) / 1.7).round()
+    for k in 0..lamps.to_u64() {
+        let z = z0 + (z1 - z0) * (k.to_f32() + 0.5) / lamps
+        b.lathe_at(M_BRASS, v3(0.0, 2.90, z), [v2(0.075, 0.0), v2(0.085, 0.03), v2(0.06, 0.085)], segments(14, d))
+        b.lathe_at(M_MILK_LIGHT, v3(0.0, 2.80, z), [v2(0.0, 0.0), v2(0.05, 0.010), v2(0.082, 0.045), v2(0.085, 0.075), v2(0.072, 0.11)], segments(16, d))
+    }
+    // Poles beside the steps, a bar across, and the machine for the tickets at the first of them.
+    for z in doors {
+        for e in [-0.70f32, 0.70] {
+            b.tube(M_CHROME, [v3(0.60, OLD_FLOOR, z + e), v3(0.60, 2.94, z + e)], [0.016], 8)
+            b.tube(M_CHROME, [v3(0.60, OLD_FLOOR + 0.85, z + e), v3(OI, OLD_FLOOR + 0.85, z + e)], [0.013], 6)
+            if e < 0.0 || z > 0.0 { b.cuboid(M_VARNISH, v3(0.62, OLD_FLOOR + 0.1, z + e - 0.012), v3(OI, OLD_FLOOR + 0.8, z + e + 0.012), 0) }
+        }
+        b.xf = keep.mul(turn_to(0.60, OLD_FLOOR + 1.02, z + 0.70, std.f32.HALF_PI * -1.0))
+        b.stamper(true)
+        b.xf = keep
+        b.slab(M_WHITE, v3(OI - 0.012, HEAD + 0.05, z - 0.18), v3(OI - 0.004, HEAD + 0.14, z + 0.18), 0.002)
+        b.xf = keep.mul(turn_to(OI - 0.0125, HEAD + 0.075, z, -std.f32.HALF_PI))
+        b.text(M_BLUE, "USCITA", 0.0, 0.0, 0.0008, 0.045, 0.007)
+        b.xf = keep
+    }
+}
+
+/// One wall across the body at `z` with the opening to the joint; `turn` for the one that is seen from the front.
+fn Build.old_portal(mut b: Build, z: f32, back: bool) {
+    let keep = b.xf
+    let gap: [Rect; 1] = [Rect { x0: -0.52, x1: 0.52, y0: OLD_FLOOR, y1: 2.66 }]
+    b.xf = if back { keep.mul(turn_to(0.0, 0.0, z, std.f32.PI)) } else { keep.mul(move_to(0.0, 0.0, z)) }
+    b.wall(M_VARNISH, Rect { x0: -OI, x1: OI, y0: OLD_FLOOR, y1: 2.86 }, 0.03, gap)
+    b.recess(M_VARNISH, M_VARNISH, gap[0], 0.03, 0.06, F_BACK | F_BOTTOM)
+    b.xf = b.xf.mul(turn_to(0.0, 0.0, 0.0, std.f32.PI))
+    b.wall(M_IRON, Rect { x0: -OW + 0.01, x1: OW - 0.01, y0: 0.36, y1: 3.0 }, 0.03, gap)
+    b.xf = keep
+}
+
+fn old_front(paint: u64, d: u64) -> Build {
+    let b = Build {}
+    let l = livery(paint)
+    let (z0, z1) = (-OLD_FRONT * 0.5 + DEEP, OLD_FRONT * 0.5)
+    b.old_body(l, 0, z0, z1, d)
+    b.old_portal(z1 - 0.03, true)
+    b.xf = move_to(0.0, 0.0, z0)
+    b.old_end(l, false, d)
+    b.xf = math.Transform {}
+    b.bogie(-2.0, 0.33, d)
+    b.cuboid(M_IRON, v3(-0.8, 0.22, 0.2), v3(0.8, 0.36, 3.6), F_TOP)
+    // The driver sits in the middle, behind a wall to the shoulder and a pane.
+    let z = -3.98
+    let q: Vec<math.Vec2> = [v2(-0.36, 0.0), v2(0.0, 0.0), v2(0.05, 0.78), v2(-0.02, 0.86), v2(-0.36, 0.86)]
+    b.xf = turn_to(-0.1, OLD_FLOOR, z - 0.45, -std.f32.HALF_PI)
+    b.extrude(M_TRAM_GREY, q, -0.55, 0.45)
+    b.xf = math.Transform {}
+    if d < 2 {
+        b.xf = move_to(-0.12, OLD_FLOOR, z + 0.12)
+        b.slat_seat(0.42, d)
+        b.xf = move_to(-0.40, OLD_FLOOR + 0.86, z - 0.62)
+        // The controller: a drum with its brass crank.
+        b.lathe(M_BRASS, [v2(0.0, 0.0), v2(0.11, 0.0), v2(0.11, 0.05), v2(0.02, 0.07), v2(0.02, 0.10), v2(0.0, 0.10)], 16, false)
+        b.tube(M_BRASS, [v3(-0.01, 0.09, 0.0), v3(0.15, 0.10, 0.05)], [0.013], 7)
+        b.tube(M_VARNISH, [v3(0.15, 0.09, 0.05), v3(0.15, 0.19, 0.05)], [0.017], 8)
+        b.xf = math.Transform {}
+        for x in [0.02f32, 0.20] {
+            b.xf = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.9), v3(x, OLD_FLOOR + 0.90, z - 0.68))
+            b.lathe(M_CHROME, [v2(0.07, 0.0), v2(0.07, 0.03), v2(0.06, 0.034)], 14, false)
+            b.lathe(M_WHITE, [v2(0.06, 0.028), v2(0.0, 0.028)], 14, false)
+            b.xf = math.Transform {}
+        }
+        b.cuboid(M_VARNISH, v3(-OI, OLD_FLOOR, z + 0.46), v3(0.28, OLD_FLOOR + 1.02, z + 0.49), F_BOTTOM)
+        b.tube(M_CHROME, [v3(0.28, OLD_FLOOR, z + 0.475), v3(0.28, 2.93, z + 0.475)], [0.016], 8)
+        b.tube(M_CHROME, [v3(-OI, 2.42, z + 0.475), v3(0.28, 2.42, z + 0.475)], [0.011], 6)
+        b.slab(M_WHITE, v3(-0.70, OLD_FLOOR + 0.86, z + 0.49), v3(-0.06, OLD_FLOOR + 0.95, z + 0.496), 0.002)
+        b.text(M_BLUE, "NON PARLATE AL MANOVRATORE", -0.38, OLD_FLOOR + 0.89, z + 0.4968, 0.028, 0.004)
+        // Arm of the pantograph's foot and the box of the resistors.
+        for x in [-0.45f32, 0.45] { b.cuboid(M_IRON, v3(x - 0.05, 3.10, 1.5), v3(x + 0.05, 3.26, 3.4), 0) }
+        b.slab_up(M_TRAM_GREY, v3(-0.7, 3.05, -2.2), v3(0.7, 3.34, -0.2), 0.05)
+    }
+    let sides: u64 = if d == 0 { 7 } else { 4 }
+    // A pantograph with two arms, as they were.
+    for s in [-1.0f32, 1.0] {
+        for e in [-1.0f32, 1.0] {
+            let c = 2.45
+            b.tube(M_STEEL, [v3(s * 0.45, 3.28, c + e * 0.55), v3(s * 0.40, 4.30, c + e * 1.15)], [0.022], sides)
+            b.tube(M_STEEL, [v3(s * 0.40, 4.30, c + e * 1.15), v3(s * 0.34, 5.38, c + e * 0.10)], [0.016], sides)
+        }
+    }
+    for z in [2.35f32, 2.55] { b.tube(M_STEEL, [v3(-0.82, 5.24, z), v3(-0.66, 5.40, z), v3(-0.4, 5.46, z), v3(0.4, 5.46, z), v3(0.66, 5.40, z), v3(0.82, 5.24, z)], [0.017], 4) }
+    b
+}
+
+fn old_rear(paint: u64, d: u64) -> Build {
+    let b = Build {}
+    let l = livery(paint)
+    let (z0, z1) = (-OLD_REAR * 0.5, OLD_REAR * 0.5 - DEEP)
+    b.old_body(l, 1, z0, z1, d)
+    b.old_portal(z0 + 0.03, false)
+    b.xf = turn_to(0.0, 0.0, z1, std.f32.PI)
+    b.old_end(l, true, d)
+    // The bench round the back.
+    if d < 2 { b.xf = turn_to(0.0, OLD_FLOOR, z1 + 0.42, 0.0); b.slat_seat(1.3, d) }
+    b.xf = math.Transform {}
+    b.bogie(2.0, 0.33, d)
+    b.cuboid(M_IRON, v3(-0.8, 0.22, -3.4), v3(0.8, 0.36, 0.2), F_TOP)
+    if d < 2 { b.slab_up(M_TRAM_GREY, v3(-0.7, 3.05, -1.4), v3(0.7, 3.30, 0.8), 0.05) }
+    b
+}
+
+/// The bellows over the middle bogie, with the turning floor.
+fn old_joint(d: u64) -> Build {
+    let b = Build {}
+    let q: Vec<math.Vec2> = [v2(-1.08, 0.40), v2(1.08, 0.40), v2(1.08, 2.80), v2(0.80, 3.02), v2(-0.80, 3.02), v2(-1.08, 2.80)]
+    b.bellows(q, OLD_JOINT + 0.06, 8, d)
+    b.gangway(0.56, OLD_FLOOR, 2.70, OLD_JOINT + 0.10, M_ENAMEL)
+    if d < 2 { b.lathe_at(M_WOOD_FLOOR, v3(0.0, OLD_FLOOR - 0.02, 0.0), [v2(0.0, 0.026), v2(0.52, 0.026), v2(0.53, 0.0)], 24) }
+    b.bogie(0.0, 0.33, d)
+    b
+}
+
+/// Folds of rubber round the outline `q`, seen from outside.
+fn Build.bellows(mut b: Build, q: [math.Vec2], long: f32, folds: u64, d: u64) {
+    let n: u64 = if d == 0 { folds } else if d == 1 { folds / 2 } else { 1 }
+    let w = long / n.to_f32()
+    for i in 0..n {
+        let z = -long * 0.5 + w * (i.to_f32() + 0.5)
+        for s in 0..2 {
+            let (z0, z1, k0, k1): (f32, f32, f32, f32) = if s == 0 { (z - w * 0.5, z, 0.97, 1.0) } else { (z, z + w * 0.5, 1.0, 0.97) }
+            for j in 0..q.len() {
+                let (p, e) = (q[j], q[(j + 1) % q.len()])
+                b.quad(M_RUBBER, v3(p.x * k0, p.y, z0), v3(e.x * k0, e.y, z0), v3(e.x * k1, e.y, z1), v3(p.x * k1, p.y, z1))
+            }
+        }
+    }
+}
+
+/// What a joint shows to somebody who walks through: walls, ceiling and floor of a short passage.
+fn Build.gangway(mut b: Build, half: f32, y0: f32, y1: f32, long: f32, mat: u16) {
+    let h = long * 0.5
+    b.quad(M_LINO, v3(-half, y0 - 0.004, h), v3(half, y0 - 0.004, h), v3(half, y0 - 0.004, -h), v3(-half, y0 - 0.004, -h))
+    b.quad(mat, v3(-half, y1, -h), v3(half, y1, -h), v3(half, y1, h), v3(-half, y1, h))
+    b.quad(mat, v3(-half, y0, h), v3(-half, y0, -h), v3(-half, y1, -h), v3(-half, y1, h))
+    b.quad(mat, v3(half, y0, -h), v3(half, y0, h), v3(half, y1, h), v3(half, y1, -h))
+}
+
+/// A leaf of the folding doors, 0.31 m wide: hinged at x = 0, reaching to +x, its outer face towards +z.
+fn old_leaf(paint: u64, d: u64) -> Build {
+    let b = Build {}
+    let l = livery(paint)
+    let (x0, x1): (f32, f32) = (0.004, 0.306)
+    let panes: [Rect; 2] = [Rect { x0: x0 + 0.045, x1: x1 - 0.045, y0: 0.62, y1: 1.30 }, Rect { x0: x0 + 0.045, x1: x1 - 0.045, y0: 1.42, y1: 2.42 }]
+    b.wall(l.low, Rect { x0, x1, y0: 0.37, y1: HEAD - 0.01 }, 0.0, panes)
+    for p in panes { b.card(M_TRAM_GLASS, v3(p.x0, p.y0, -0.012), v3(p.x1, p.y0, -0.012), v3(p.x1, p.y1, -0.012), v3(p.x0, p.y1, -0.012), math.Vec3.Z) }
+    if d > 1 { return b }
+    b.xf = turn_to(0.0, 0.0, -0.028, std.f32.PI)
+    b.wall(M_ENAMEL, Rect { x0: -x1, x1: -x0, y0: 0.37, y1: HEAD - 0.01 }, 0.0, [Rect { x0: -p.x1, x1: -p.x0, y0: p.y0, y1: p.y1 } for p in panes])
+    b.xf = math.Transform {}
+    for p in panes { b.recess(M_CHROME, M_CHROME, p, 0.0, 0.028, F_BACK) }
+    b.cuboid(M_RUBBER, v3(x0, 0.37, -0.028), v3(x1, HEAD - 0.01, 0.0), F_FRONT | F_BACK)
+    b.tube(M_CHROME, [v3(x1 - 0.03, 1.36, -0.05), v3(x1 - 0.03, 1.75, -0.05)], [0.009], 5)
+    b
+}

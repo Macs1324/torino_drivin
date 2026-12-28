@@ -162,6 +162,11 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
     if total[6] > 65535 { fail core.Failed { what: "${total[6]} materials do not fit 16 bits" } }
     r.triangles = total[1]
     let base: [u32; 7] = [0; 7]
+    // Skin weights of people and animals run on from file to file.
+    let bound: u64 = 0
+    for o in files { bound += count_of(o, 69, 8)? }
+    if bound != 0 { r.weights_at = core.make_buffer(BUF_WEIGHTS, bound * 8, 0, "skin weights")? }
+    let bound_at: u64 = 0
     let sets = TextureSets.new()
     sets.open(stone)?
     sets.open(textures)?
@@ -212,23 +217,22 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
         while r.weight_shift.len() < r.meshes.len() { r.weight_shift.push(0) }
         // People: skin weights and where each body's begin.
         if count_of(o, 69, 8)? != 0 {
-            if r.weights_at != 0 { fail core.Failed { what: "only one file may bring people" } }
             let w = section_of(o, 69, 8)?
-            r.weights_at = core.make_buffer(BUF_WEIGHTS, w.len(), 0, "skin weights")?
             let done: u64 = 0
             while done < w.len() {
                 let n = std.num.min(w.len() - done, 1048576u64)
                 l.reserve(mut g, mut f, n)?
                 l.staging.push_bytes(w.view_of()[done..done + n])
-                l.to_buffer(BUF_WEIGHTS, done, n)
+                l.to_buffer(BUF_WEIGHTS, bound_at * 8 + done, n)
                 done += n
             }
             let p = section_of(o, 66, 32)?
             for i in 0..p.len() / 32 {
                 let mesh = (contract.pak.u32_at(p, i * 32) + base[3]).to_u64()
                 if mesh >= r.weight_shift.len() { fail core.Failed { what: "a person without a mesh" } }
-                r.weight_shift[mesh] = ((contract.pak.u32_at(p, i * 32 + 4).to_u64() + 8589934592 - contract.pak.u32_at(p, i * 32 + 8).to_u64() - base[0].to_u64()) & 0xffff_ffff).to_u32()
+                r.weight_shift[mesh] = ((bound_at + contract.pak.u32_at(p, i * 32 + 4).to_u64() + 8589934592 - contract.pak.u32_at(p, i * 32 + 8).to_u64() - base[0].to_u64()) & 0xffff_ffff).to_u32()
             }
+            bound_at += w.len() / 8
         }
         for i in 0..7u64 { base[i] += count_of(o, PARTS[i].0, PARTS[i].1)?.to_u32() }
     }

@@ -15,12 +15,14 @@ const PATROL_SIGHT: f32 = 60.0
 const STANDS: f32 = 3.0
 /// The search does not begin to run out before somebody has looked where the player was last seen, for so many seconds.
 const COMING: f32 = 60.0
+/// Seconds after which another car is called to a player who stands and whom nobody has reached.
+const HELP_AFTER: f32 = 20.0
 
 @derive(Eq, Copy, Show)
 pub enum Role { Patrol, Chaser, Flanker, Blocker }
 
 /// `foot` is how far its officer has run towards a player who stands, metres; `held` how long a chase has stood in a jam, seconds; `near` how close
-/// it has come to a player who stands, and `idle` how long ago that was.
+/// it has come to a player who stands, by the way it drives, and `idle` how long ago that was.
 pub struct Unit { pub d: Driver = Driver {}, pub role: Role = .Patrol, pub sees: bool = false, priv think: u32 = 0, priv call: u8 = 0, priv turn: bool = false, priv foot: f32 = 0.0, priv held: f32 = 0.0, priv near: f32 = 1.0e9, priv idle: f32 = 0.0 }
 
 pub struct Police {
@@ -156,7 +158,9 @@ fn Police.wedged(k: Police, i: u64) -> bool {
 
 /// Move every unit one tick. `count` cars take part; `player_v` is only used for the fair speed cap.
 pub fn Police.drive(mut k: Police, w: world.World, p: Pursuit, count: u8, player: math.Vec3, player_v: f32, tick: u32) {
-    if !p.wanted() { for i in 0..UNITS { k.units[i].call = 0 } } else if tick % 12 == 0 { k.call(player, count) }
+    // Nobody has got through to somebody who stands: one car more every so often.
+    let more = if p.wanted() && k.known_vel.length() < STANDS { (std.f32.min(k.age, 200.0) / HELP_AFTER).to_u8() } else { 0 }
+    if !p.wanted() { for i in 0..UNITS { k.units[i].call = 0 } } else if tick % 12 == 0 { k.call(player, std.num.min(count + more, UNITS.to_u8())) }
     for i in 0..k.units.len() {
         // Whoever sees the player joins in, called or not.
         let want = if p.wanted() { k.units[i].call > 0 || k.units[i].sees } else { i < count.to_u64() }
@@ -168,8 +172,9 @@ pub fn Police.drive(mut k: Police, w: world.World, p: Pursuit, count: u8, player
         // Hemmed in while the player is wanted elsewhere: another car takes the call.
         k.units[i].held = if p.wanted() && k.units[i].d.v < 0.4 { k.units[i].held + TICK } else { std.f32.max(k.units[i].held - 0.5 * TICK, 0.0) }
         // Neither does a car help that creeps along in a queue and comes no closer to somebody who stands.
-        if !p.wanted() || k.known_vel.length() >= STANDS || far < k.units[i].near - 8.0 {
-            k.units[i].near = far
+        let ahead = if k.units[i].d.way.is_empty() { far } else { std.f32.max(k.units[i].d.left(w), far) }
+        if !p.wanted() || k.known_vel.length() >= STANDS || ahead < k.units[i].near - 8.0 {
+            k.units[i].near = ahead
             k.units[i].idle = 0.0
         } else { k.units[i].idle += TICK }
         let gone = far > (if p.wanted() { 420.0f32 } else { 380.0 })

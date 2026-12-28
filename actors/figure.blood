@@ -27,6 +27,12 @@ pub struct Bearing {
     pub feet: [Tread; 2] = [Tread {}; 2]
     /// How much the legs follow the ground, 0 to 1.
     pub plant: f32 = 0.0
+    /// The hips stay at a place, by a share: whoever rides a cycle.
+    pub hips: math.Vec3 = math.Vec3 {}
+    pub hips_held: f32 = 0.0
+    /// Hands round a bar: the middle of each grip, by a share.
+    pub grips: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    pub grips_held: f32 = 0.0
 }
 
 const THIGH: [u64; 2] = [25, 48]
@@ -97,7 +103,7 @@ pub fn Clips.bear(c: Clips, b: Bearing, s: Skeleton, mut out: [math.Transform; 5
     for j in 0..JOINTS {
         let q = s.joints[j]
         if q.parent < 0 {
-            world[j] = math.Transform.from_rotation_translation(local[j], hips.scale(1.0 / sum).add(math.Vec3.new(0.0, low, 0.0)))
+            world[j] = math.Transform.from_rotation_translation(local[j], hips.scale(1.0 / sum).add(math.Vec3.new(0.0, low, 0.0)).lerp(b.hips, b.hips_held))
             continue
         }
         world[j] = world[q.parent.to_u64()].mul(math.Transform.from_rotation_translation(local[j], q.offset))
@@ -105,6 +111,7 @@ pub fn Clips.bear(c: Clips, b: Bearing, s: Skeleton, mut out: [math.Transform; 5
         if (j == 4 || j == 5) && (b.look != 0.0 || b.nod != 0.0) { world[j] = turned(world[j], math.Quat.from_rotation_y(-b.look * 0.5).mul(math.Quat.from_rotation_x(b.nod * 0.5)), world[j].translation) }
     }
     if b.plant > 0.0 { for f in 0..2u64 { stand(mut world, THIGH[f], b.feet[f], b.feet[f].rise * b.plant - low, b.plant) } }
+    if b.grips_held > 0.0 { for a in 0..2u64 { grasp(mut world, s, a, b.grips[a], b.grips_held) } }
     let big = math.Transform.from_scale(math.Vec3.splat(b.size))
     for j in 0..JOINTS {
         if b.size != 1.0 { world[j] = big.mul(world[j]) }
@@ -143,6 +150,51 @@ priv fn stand(mut world: [math.Transform; 52], t: u64, f: Tread, up: f32, plant:
     let tilt = math.Quat.IDENTITY.nlerp(math.Quat.from_rotation_arc(math.Vec3.Y, f.normal), near)
     world[t + 2] = turned(world[t + 2], tilt, end)
     world[t + 3] = world[t + 2].mul(toe)
+}
+
+/// The turn that brings direction `x` to `u` and `y`, as far as it is square to `x`, to `v`.
+priv fn aligned(x: math.Vec3, y: math.Vec3, u: math.Vec3, v: math.Vec3) -> math.Quat {
+    let first = math.Quat.from_rotation_arc(x.normalize_or_zero(), u)
+    let y1 = first.mul_vec3(y)
+    y1 = y1.sub(u.scale(y1.dot(u))).normalize_or_zero()
+    let v1 = v.sub(u.scale(v.dot(u))).normalize_or_zero()
+    math.Quat.from_axis_angle(u, y1.cross(v1).dot(u).atan2(y1.dot(v1))).mul(first)
+}
+
+/// Bends an arm so that the hand holds a bar at `bar`: knuckles ahead, thumb inwards, elbow down and out.
+priv fn grasp(mut world: [math.Transform; 52], s: Skeleton, a: u64, bar: math.Vec3, share: f32) {
+    let h = HAND[a]
+    let (shoulder, elbow, wrist) = (world[h - 2].translation, world[h - 1].translation, world[h].translation)
+    let in_ = if a == 0 { 1.0f32 } else { -1.0 }
+    let ahead = math.Vec3.new(in_ * 0.12, -0.22, -1.0).normalize_or_zero()
+    let goal = wrist.lerp(bar.sub(ahead.scale(0.085)).add(math.Vec3.new(0.0, 0.022, 0.0)), share)
+    let (up, fore) = (elbow.sub(shoulder).length(), wrist.sub(elbow).length())
+    let line = goal.sub(shoulder)
+    let far = std.num.min(std.num.max(line.length(), 0.12), up + fore - 0.004)
+    let u = line.normalize_or_zero()
+    let pole = math.Vec3.new(-in_ * 0.55, -1.0, 0.25)
+    pole = pole.sub(u.scale(pole.dot(u))).normalize_or_zero()
+    let x = (up * up - fore * fore + far * far) / (2.0 * far)
+    let mid = shoulder.add(u.scale(x)).add(pole.scale(std.num.max(up * up - x * x, 0.0).sqrt()))
+    let end = shoulder.add(u.scale(far))
+    let old = world[h]
+    world[h - 2] = turned(world[h - 2], math.Quat.from_rotation_arc(elbow.sub(shoulder).normalize_or_zero(), mid.sub(shoulder).normalize_or_zero()), shoulder)
+    world[h - 1] = turned(world[h - 1], math.Quat.from_rotation_arc(wrist.sub(elbow).normalize_or_zero(), end.sub(mid).normalize_or_zero()), mid)
+    // Where the middle finger and the thumb leave the hand says how it is held now.
+    let (first, thumb, long) = (h + 1, h + 1, h + 1)
+    let most: f32 = 0.0
+    let least: f32 = 1.0e9
+    for j in first..ARM[a] + ARM_JOINTS { if s.joints[j].parent == h.to_i32() {
+        let l = s.joints[j].offset.length()
+        if l > most { most = l; long = j }
+        if l < least { least = l; thumb = j }
+    } }
+    let full = aligned(old.transform_vector3(s.joints[long].offset), old.transform_vector3(s.joints[thumb].offset), ahead, math.Vec3.new(in_, -0.15, 0.0))
+    let turn = math.Quat.IDENTITY.slerp(full, share)
+    let new = turned(old, turn, end)
+    let back = old.inverse()
+    for j in first..ARM[a] + ARM_JOINTS { world[j] = new.mul(back.mul(world[j])) }
+    world[h] = new
 }
 
 /// Adds the player's body, whose matrices are made already. `v.id` must be one that no walker of the crowd has.

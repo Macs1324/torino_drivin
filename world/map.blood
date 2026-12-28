@@ -7,15 +7,27 @@ pub const MAGIC: [u8; 4] = b"TOWR"
 pub const VERSION: u32 = 1
 pub const NONE: u32 = 0xffff_ffff
 
-/// The city covers cells `0..COLS` by `0..ROWS`, 8 m wide, from this corner.
-pub const MIN_X: f32 = -1664.0
-pub const MIN_Z: f32 = -768.0
+/// The parts of the city a player can reach, as x and z from and to: the centre, Porta Palazzo with Borgo Dora, the Valentino.
+/// tools/geo/outline.py reads these two constants.
+pub const AREAS: [[f32; 4]; 3] = [[-1600.0, -700.0, 1450.0, 1800.0], [-420.0, -1000.0, 480.0, 0.0], [-430.0, 0.0, 450.0, 2550.0]]
+/// Streets and houses go on this far behind the fence, only to be seen.
+pub const RING: f32 = 120.0
+
+/// The map covers cells `0..COLS` by `0..ROWS`, 8 m wide, from this corner: the areas and the ring around them.
+pub const MIN_X: f32 = -1728.0
+pub const MIN_Z: f32 = -1152.0
 pub const CELL: f32 = 8.0
-pub const COLS: u32 = 400
-pub const ROWS: u32 = 336
+pub const COLS: u32 = 416
+pub const ROWS: u32 = 480
 /// Render tiles are 16 by 16 cells, 128 m.
-pub const TILE_COLS: u32 = 25
-pub const TILE_ROWS: u32 = 21
+pub const TILE_COLS: u32 = 26
+pub const TILE_ROWS: u32 = 30
+
+/// Whether a place is at least `inset` metres inside the reachable city; a negative `inset` takes in some of what lies beyond.
+pub fn in_city(x: f32, z: f32, inset: f32) -> bool {
+    for a in AREAS { if x > a[0] + inset && z > a[1] + inset && x < a[2] - inset && z < a[3] - inset { return true } }
+    false
+}
 
 /// `Tri.roof` where nothing is overhead.
 pub const SKY: f32 = 1.0e9
@@ -290,6 +302,8 @@ pub const LANE_MAIN: u16 = 32
 pub const LANE_ROUNDABOUT: u16 = 64
 /// Something solid stands across it. Set at loading.
 pub const LANE_WALLED: u16 = 128
+/// Runs behind the fence: for traffic that comes and goes, not for routes. Set on loading.
+pub const LANE_OUT: u16 = 256
 
 /// A driving lane. Its centreline is `count` points from `first` in `lane_points`, `w` being the distance along it.
 @derive(Copy)

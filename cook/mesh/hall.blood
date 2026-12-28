@@ -2,13 +2,29 @@
 /// two storeys of windows, a balcony, iron and glass and a patterned floor stand in their place.
 namespace cook.mesh
 
-/// Volumes of torino.world: Galleria Subalpina, Galleria San Federico, and the two parts of Galleria Umberto I.
-pub const HALLS: [(u32, str); 4] = [(11426, "subalpina"), (2124, "federico"), (459, "umberto"), (714, "umberto_south")]
+/// Middles of volumes of torino.world: Galleria Subalpina, Galleria San Federico, and the two parts of Galleria Umberto I. Their numbers
+/// change whenever the map does.
+pub const HALLS: [(f32, f32, str); 4] = [(101.8, 195.4, "subalpina"), (-189.2, 239.8, "federico"), (-137.0, -438.1, "umberto"), (-135.6, -407.8, "umberto_south")]
+
+/// The numbers of the volumes in `HALLS`, in its order.
+pub fn Town.halls(w: Town) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for h in HALLS {
+        let (best, near) = (0u32, FAR_OUT)
+        for i in 0..w.bodies.len() {
+            let d = w.bodies[i].mid.distance(v2(h.0, h.1))
+            if d < near { near = d; best = i.to_u32() }
+        }
+        assert near < 1.0
+        out.push(best)
+    }
+    out
+}
 
 const FAR_OUT: f32 = 1.0e9
 
 /// The shell without the ceilings and roofs of the galleries.
-pub fn ShellFile.open_halls(s: ShellFile) -> ShellFile {
+pub fn ShellFile.open_halls(s: ShellFile, halls: [u32]) -> ShellFile {
     let (head, tri) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
     for i in 0..s.tiles() {
         let from = contract.pak.u32_at(s.head, i * 32 + 20).to_u64()
@@ -17,7 +33,7 @@ pub fn ShellFile.open_halls(s: ShellFile) -> ShellFile {
             let tag = contract.pak.u32_at(s.triangles, k * 16 + 12)
             let (mat, of) = (tag >> 24, tag & 0xff_ffff)
             let gone = false
-            if mat >= 37 && mat <= 40 { for h in HALLS { if h.0 == of { gone = true } } }
+            if mat >= 37 && mat <= 40 { for h in halls { if h == of { gone = true } } }
             if !gone { tri.push_bytes(s.triangles[k * 16..k * 16 + 16]) }
         }
         for k in 0..5u64 { head.push_u32_le(contract.pak.u32_at(s.head, i * 32 + k * 4)) }

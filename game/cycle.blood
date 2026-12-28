@@ -1,0 +1,283 @@
+/// Bicycles and kick scooters: where they stand, and one tick of riding. A cycle turns because it leans: the rider's wish becomes a
+/// lean, the lean becomes a bend. At walking pace the handlebar does it alone, and it wobbles.
+namespace game
+
+pub const BIKE: u8 = 0
+pub const KICK: u8 = 1
+
+/// A cycle that nobody rides. `lean` is how far it hangs on its stand, or 1.3 where it fell.
+@derive(Copy)
+pub struct Parked { pub kind: u8 = 0, pub at: math.Vec3 = math.Vec3 {}, pub heading: f32 = 0.0, pub lean: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Cycle {
+    pub kind: u8 = 0
+    /// The ground between the wheels.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub heading: f32 = 0.0
+    pub speed: f32 = 0.0
+    /// To the right positive.
+    pub lean: f32 = 0.0
+    pub steer: f32 = 0.0
+    /// Radians: the pedals, and the wheels.
+    pub crank: f32 = 0.0
+    pub roll: f32 = 0.0
+    /// How far a foot is on the ground, 0 to 1.
+    pub rest: f32 = 1.0
+    /// Up and down on the forks after a kerb, metres.
+    pub hop: f32 = 0.0
+    pub pitch: f32 = 0.0
+    priv lean_v: f32 = 0.0
+    priv hop_v: f32 = 0.0
+    priv shake: f32 = 0.0
+    priv rang: f32 = 0.0
+}
+
+const GRAVITY: f32 = 9.81
+/// Between the hubs, by kind.
+pub const WHEELBASE: [f32; 2] = [1.06, 0.86]
+pub const WHEEL: [f32; 2] = [0.34, 0.11]
+/// Metres a second that a rider reaches by himself, and in a hurry.
+const PACE: [f32; 2] = [5.3, 5.55]
+const HURRY: [f32; 2] = [7.8, 6.95]
+/// The steepest lean of a sane rider.
+const LEAN_MOST: f32 = 0.52
+/// Ids of the ridden cycle among vehicles.
+pub const CYCLE_ID: u32 = 0x7100_0000
+
+/// Stands of the city: beside racks that are far enough apart, six in a row, every third a kick scooter.
+fn stands(w: world.World, mut signs: Vec<StopBoard>) -> Vec<Parked> {
+    let out: Vec<Parked> = Vec.with_capacity(256)
+    let taken: Vec<math.Vec3> = []
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    for p in w.map.street_props {
+        if p.kind != world.PROP_BIKES || out.len() >= 150 { continue }
+        let at = math.Vec3.new(p.x, p.y, p.z)
+        let near = false
+        for q in taken { if flat_gap(q, at) < 170.0 { near = true } }
+        if near { continue }
+        for turn in [0.0f32, 1.5707964] {
+            let side = math.Vec3.new((p.yaw + turn).cos(), 0.0, -(p.yaw + turn).sin())
+            let row: Vec<Parked> = []
+            for k in 0..6u32 {
+                let q = at.add(side.scale(1.7 + k.to_f32() * 0.72))
+                let g = world.ground(w, q.x, q.z, p.y + 0.3)
+                if !g.found || g.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || (g.y - p.y).abs() > 0.12 { break }
+                q.y = g.y
+                if walk.gap(w, q, 0.7, mut walls) < 0.62 { break }
+                row.push(Parked { kind: if k % 3 == 2 { KICK } else { BIKE }, at: q, heading: -(p.yaw + turn), lean: -0.11 })
+            }
+            if row.len() < 4 { continue }
+            taken.push(at)
+            // The sign stands at the end of the row, behind the wheels.
+            let end = row[row.len() - 1].at.add(side.scale(0.62))
+            if walk.gap(w, end, 0.4, mut walls) > 0.2 { signs.push(StopBoard { at: end, yaw: p.yaw + turn + 1.5707964 }) }
+            for q in row { out.push(q) }
+            break
+        }
+    }
+    out
+}
+
+/// Free cycles within reach.
+fn Sim.cycle_spots(mut s: Sim, net: traffic.Net) {
+    let p = s.life.walker.pos
+    for k in 0..s.life.rides.park.len() {
+        let q = s.life.rides.park[k]
+        if (q.at.x - p.x).abs() > 2.0 || (q.at.z - p.z).abs() > 2.0 || (q.at.y - p.y).abs() > 1.0 { continue }
+        s.life.spots.moving.push(contract.Spot { id: 0x4100_0000 + k.to_u32(), kind: contract.USE_BIKE, verb: 3040, name: if q.kind == KICK { 3042 } else { 3041 }, reach: 1.5, at: q.at.add(math.Vec3.new(0.0, 0.9, 0.0)), arg: k.to_u32() })
+    }
+}
+
+fn Sim.cycle_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
+    let k = q.arg.to_u64()
+    if q.id < 0x4100_0000 || k >= s.life.rides.park.len() || s.life.walker.stance != contract.ON_FOOT { return }
+    let c = s.life.rides.park[k]
+    let last = s.life.rides.park.len() - 1
+    s.life.rides.park[k] = s.life.rides.park[last]
+    s.life.rides.park.truncate(last)
+    s.life.rides.kind = RIDE_CYCLE
+    s.life.rides.id = CYCLE_ID + c.kind.to_u32()
+    s.life.rides.cycle = Cycle { kind: c.kind, x: c.at.x, y: c.at.y, z: c.at.z, heading: c.heading, lean: -0.08, rest: 1.0 }
+    s.life.walker.stance = contract.IN_RIDE
+    s.life.walker.vehicle = s.life.rides.id
+    s.life.walker.since = 0.0
+    s.life.walker.heading = c.heading
+}
+
+/// Off the cycle, which stands where it was left; the person stands on its left.
+fn Sim.leave_cycle(mut s: Sim, w: world.World) {
+    let c = s.life.rides.cycle
+    s.life.rides.park.push(Parked { kind: c.kind, at: math.Vec3.new(c.x, c.y, c.z), heading: c.heading, lean: -0.11 })
+    s.life.rides.kind = RIDE_NONE
+    s.life.rides.eaten = s.tick
+    let on = walk.ahead(c.heading)
+    s.set_down(w, c.x + on.z * 0.55, c.z - on.x * 0.55, c.y + 0.3, c.heading)
+}
+
+/// Thrown off: the cycle lies there, the person gets up again.
+fn Sim.fall_off(mut s: Sim, vel: math.Vec3, by: u32) {
+    let c = s.life.rides.cycle
+    let at = math.Vec3.new(c.x, c.y, c.z)
+    s.life.rides.park.push(Parked { kind: c.kind, at, heading: c.heading, lean: if c.lean < 0.0 { -1.32 } else { 1.32 } })
+    s.life.rides.kind = RIDE_NONE
+    s.events.push(contract.SimEvent { kind: contract.EVT_FALL, id: 1, other: by, tick: s.tick, pos: at, power: vel.length() })
+    s.life.walker.pos = at
+    s.life.walker.knock(vel, by)
+}
+
+/// What the rider wants in this tick.
+@derive(Copy)
+pub struct Wish { pub heading: f32 = 0.0, pub push: f32 = 0.0, pub hurry: bool = false }
+
+/// The bend, 1/m, that a rider asks for when he wants to go `off` radians to the right.
+fn bend_for(off: f32, speed: f32, wet: f32) -> f32 {
+    let most = std.f32.min(0.55, GRAVITY * (LEAN_MOST * (1.0 - 0.35 * wet)).tan() / std.f32.max(speed * speed, 0.5))
+    (off * 0.9).clamp(-1.0, 1.0) * most
+}
+
+/// Balance and pedals for one tick on ground that climbs by `grade`. Where it goes is for the caller.
+pub fn Cycle.balance(mut c: Cycle, q: Wish, grade: f32, wet: f32, dt: f32) {
+    let k = c.kind.to_u64()
+    let off = if q.push > 0.08 { walk.turn_to(c.heading, q.heading) } else { 0.0 }
+    // Backwards means brakes; whoever stands turns round instead.
+    let brakes = q.push > 0.3 && off.abs() > 2.2 && c.speed > 0.4
+    if brakes { off = 0.0 }
+    // Legs, motor, air and hills.
+    let top = (if q.hurry { HURRY[k] } else { PACE[k] }) * q.push.clamp(0.0, 1.0) * (1.0 - 0.45 * (off.abs() / 1.6).clamp(0.0, 1.0))
+    let a: f32 = if brakes { -3.6 * (1.0 - 0.3 * wet) } else if q.push > 0.08 {
+        if c.speed < top { (if c.kind == KICK { 1.25f32 } else { 1.55 }) * (1.15 - c.speed / std.f32.max(top, 0.1)).clamp(0.0, 1.0) + 0.1 } else { -0.5 }
+    } else { -(if c.kind == KICK { 0.9f32 } else { 0.32 }) - 0.006 * c.speed * c.speed }
+    c.speed = std.f32.max(c.speed + (a - GRAVITY * grade * (if a > 0.0 { 0.35 } else { 0.9 })) * dt, 0.0)
+    if q.push < 0.08 && c.speed < 0.25 { c.speed = 0.0 }
+    // From the wish to a lean, and from the lean to the bend.
+    let want = bend_for(off, c.speed, wet)
+    let fast = ((c.speed - 1.2) / 1.8).clamp(0.0, 1.0)
+    c.shake += dt * (5.0 + c.speed * 2.0)
+    let unsure = (1.0 - c.speed / 1.8).clamp(0.0, 1.0) * (1.0 - c.rest)
+    let goal = (c.speed * c.speed * want / GRAVITY).atan() * fast + c.shake.sin() * 0.05 * unsure - 0.10 * c.rest
+    c.lean_v += ((goal - c.lean) * 34.0 - c.lean_v * 10.5) * dt
+    c.lean += c.lean_v * dt
+    let by_lean = GRAVITY * c.lean.tan() / std.f32.max(c.speed * c.speed, 1.0)
+    let bend = want * (1.0 - fast) + by_lean * fast
+    c.heading = (c.heading + bend * c.speed * dt).rem_euclid(std.f32.TAU)
+    // The bar turns a little the other way first, as it must.
+    let bar = (bend * WHEELBASE[k]).atan() - c.lean_v * 0.05 * fast + c.shake.sin() * 0.09 * unsure + 0.25 * c.rest
+    c.steer += (bar.clamp(-0.7, 0.7) - c.steer) * std.f32.min(14.0 * dt, 1.0)
+    let rests = c.speed < 0.5 && q.push < 0.08
+    c.rest = (c.rest + (if rests { dt } else { -dt }) / 0.35).clamp(0.0, 1.0)
+    // Pedals turn while the legs work; on the scooter the left foot kicks at first.
+    if c.kind == BIKE { if a > 0.0 { c.crank = (c.crank + c.speed / WHEEL[0] * 0.42 * dt).rem_euclid(std.f32.TAU) } else { let level = walk.turn_to(c.crank, 1.5707964); c.crank += level.clamp(-1.6 * dt, 1.6 * dt) } } else { c.crank = if q.push > 0.08 && c.speed < 2.2 { c.crank + dt * 5.0 } else { 0.0 } }
+    c.roll = (c.roll + c.speed / WHEEL[k] * dt).rem_euclid(std.f32.TAU)
+    c.hop_v += (-c.hop * 420.0 - c.hop_v * 22.0) * dt
+    c.hop += c.hop_v * dt
+}
+
+/// How far to the right of a line a point lies.
+fn beside_line(q: traffic.Spot, p: math.Vec3) -> f32 { (p.z - q.pos.z) * q.dir.x - (p.x - q.pos.x) * q.dir.z }
+
+/// How near a wheel at (x, z) is to being caught by a rail: the angle to it, if a groove lies between the two places.
+fn groove(net: traffic.Net, mut hits: Vec<traffic.Hit>, from: math.Vec3, to: math.Vec3, heading: f32) -> Option<f32> {
+    net.near(to, 1.0, traffic.LANE_TRAM, mut hits)
+    for h in hits {
+        let q = net.at(h.lane, h.s)
+        let (a, b) = (beside_line(q, from), beside_line(q, to))
+        for rail in [-0.7225f32, 0.7225] { if (a - rail) * (b - rail) <= 0.0 && a != b {
+            let angle = walk.turn_to(walk.heading_of(q.dir), heading).abs()
+            return .Some(std.f32.min(angle, std.f32.PI - angle))
+        } }
+    }
+    .None
+}
+
+fn Sim.cycle_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, key: bool) {
+    let c = s.life.rides.cycle
+    let go = contract.stride_of(i)
+    if key {
+        if c.speed < 1.6 { s.leave_cycle(w); return }
+        s.ride_event(EVT_BIKE_BELL, CYCLE_ID, math.Vec3.new(c.x, c.y, c.z), 1.0)
+    }
+    let on = walk.ahead(c.heading)
+    let before = world.ground(w, c.x + on.x * 0.6, c.z + on.z * 0.6, c.y + 0.1)
+    let grade = if before.found { ((before.y - c.y) / 0.6).clamp(-0.2, 0.2) } else { 0.0 }
+    let kerb = grade > 0.13
+    c.balance(Wish { heading: go.heading, push: go.push, hurry: i.buttons & contract.BTN_RUN != 0 }, if kerb { 0.0 } else { grade }, s.weather.wet, walk.DT)
+    let dir = walk.ahead(c.heading)
+    let from = math.Vec3.new(c.x, c.y, c.z)
+    let to = from.add(dir.scale(c.speed * walk.DT))
+    let vel = dir.scale(c.speed)
+    let g = world.ground(w, to.x, to.z, c.y)
+    let nose = world.ground(w, to.x + dir.x * 0.5, to.z + dir.z * 0.5, c.y)
+    let walls: Vec<world.Wall> = std.mem.take(mut s.life.rides.walls)
+    let stop = !g.found || g.flags & world.TRI_WATER != 0 || g.y - c.y > 0.22 || c.y - g.y > 0.45 || !nose.found || nose.flags & world.TRI_WATER != 0
+    let room = walk.gap(w, math.Vec3.new(to.x + dir.x * 0.3, c.y, to.z + dir.z * 0.3), 0.3, mut walls)
+    s.life.rides.walls = walls
+    if room < -0.02 {
+        // Along the wall if it is brushed, off the saddle if it is met.
+        if walk.gap(w, math.Vec3.new(from.x + dir.x * 0.3, c.y, from.z + dir.z * 0.3), 0.3, mut s.life.rides.walls) >= room - 0.0005 { stop = true }
+    }
+    if stop {
+        if c.speed > 3.4 { s.life.rides.cycle = c; s.fall_off(vel.scale(0.5), 0); return }
+        c.speed = 0.0
+        to = from
+    } else {
+        if g.y - c.y > 0.035 { c.hop_v += std.f32.min(c.speed, 4.0) * 0.16; c.speed *= 0.86; s.events.push(contract.SimEvent { kind: contract.EVT_KERB, id: PLAYER_ID, tick: s.tick, pos: to, power: 0.35 }) }
+        c.y = if g.y > c.y { c.y + std.f32.min(g.y - c.y, 1.4 * walk.DT + (g.y - c.y) * 0.25) } else { c.y + std.f32.max(g.y - c.y, -2.2 * walk.DT) }
+    }
+    // A thin wheel and a tram rail: whoever crosses it slantwise goes down.
+    if c.speed > 2.0 && !stop {
+        if groove(net, mut s.life.rides.hits, from.add(dir.scale(0.5)), to.add(dir.scale(0.5)), c.heading) is .Some(angle) {
+            let least = (if c.kind == KICK { 0.42f32 } else { 0.27 }) * (1.0 + 0.5 * s.weather.wet)
+            s.events.push(contract.SimEvent { kind: contract.EVT_RAIL, id: PLAYER_ID, tick: s.tick, pos: to, power: 0.2 })
+            if angle < least * 0.55 { s.life.rides.cycle = c; s.fall_off(vel.scale(0.6), 0); return }
+            if angle < least { c.lean_v += if c.lean >= 0.0 { 2.4 } else { -2.4 }; c.speed *= 0.8 }
+        }
+    }
+    for q in s.life.around.solids {
+        let d = to.sub(q.pos)
+        let (f, r) = (d.x * q.dir.x + d.z * q.dir.z, -d.x * q.dir.z + d.z * q.dir.x)
+        let (of, or) = (q.half_len + 0.55 - f.abs(), q.half_width + 0.32 - r.abs())
+        if of <= 0.0 || or <= 0.0 || d.y.abs() > 2.6 { continue }
+        let out = if or < of { math.Vec3.new(-q.dir.z, 0.0, q.dir.x).scale(std.f32.copysign(1.0, r)) } else { q.dir.scale(std.f32.copysign(1.0, f)) }
+        let hit = -(vel.sub(q.vel)).dot(out)
+        if hit > 2.6 { s.life.rides.cycle = c; s.fall_off(if q.vel.length() > c.speed { q.vel } else { vel.scale(0.5) }, q.id); return }
+        to = to.add(out.scale(std.f32.min(of, or)))
+        c.speed *= 0.9
+    }
+    for q in s.life.around.people {
+        let d = q.pos.sub(to)
+        if d.x.hypot(d.z) < 0.62 && d.x * dir.x + d.z * dir.z > 0.0 { c.speed = std.f32.min(c.speed, 0.6) }
+    }
+    c.x = to.x
+    c.z = to.z
+    let slope = ((nose.y - c.y) / 0.5).clamp(-0.35, 0.35)
+    c.pitch += ((if nose.found { slope } else { 0.0 }) - c.pitch) * 0.12
+    s.life.rides.cycled += c.speed * walk.DT
+    s.life.rides.cycle = c
+    s.life.walker.pos = math.Vec3.new(c.x, c.y, c.z)
+    s.life.walker.shown = c.y
+    s.life.walker.heading = c.heading
+    s.life.walker.vel = dir.scale(c.speed)
+    s.life.walker.gone += c.speed * walk.DT
+    s.life.walker.seat = 0.0
+    s.life.walker.room = contract.OUTSIDE
+}
+
+test "a cycle leans into its turn and stands up again" {
+    for kind in [BIKE, KICK] {
+        let c = Cycle { kind }
+        for _ in 0..1200u32 { c.balance(Wish { heading: 0.0, push: 1.0 }, 0.0, 0.0, walk.DT) }
+        assert c.speed > 4.8 && c.speed < 6.0 && c.lean.abs() < 0.02 && walk.turn_to(0.0, c.heading).abs() < 0.05
+        let most: f32 = 0.0
+        for _ in 0..480u32 { c.balance(Wish { heading: 1.5707964, push: 1.0 }, 0.0, 0.0, walk.DT); most = std.f32.max(most, c.lean); assert c.lean.abs() < 0.62 }
+        assert most > 0.15 && walk.turn_to(1.5707964, c.heading).abs() < 0.12
+        for _ in 0..240u32 { c.balance(Wish { heading: 1.5707964, push: 1.0 }, 0.0, 0.0, walk.DT) }
+        assert c.lean.abs() < 0.05
+        // Backwards means brakes: slow within a few metres, and only then round.
+        let way: f32 = 0.0
+        for _ in 0..360u32 { if c.speed < 0.6 { break }; c.balance(Wish { heading: 4.7123890, push: 1.0 }, 0.0, 0.0, walk.DT); way += c.speed * walk.DT }
+        assert c.speed < 0.6 && way < 6.5
+    }
+}

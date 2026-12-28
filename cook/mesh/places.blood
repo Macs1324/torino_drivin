@@ -32,12 +32,12 @@ pub struct Layout {
     pub blocks: Vec<Block> = []
 }
 
-priv fn Layout.put(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw) }) }
+pub fn Layout.put(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw) }) }
 
 priv fn Layout.tinted(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32, tint: u32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw), tint }) }
 
 /// A table for two or more: chairs at the given angles. What stands on it follows `h`.
-priv fn Layout.table(mut l: Layout, x: f32, z: f32, chairs: [f32], h: u32) {
+pub fn Layout.table(mut l: Layout, x: f32, z: f32, chairs: [f32], h: u32) {
     l.put("table", x, 0.0, z, h.to_f32() * 0.01)
     l.blocks.push(Block { x0: x - 0.27, z0: z - 0.27, x1: x + 0.27, z1: z + 0.27, high: 0.75 })
     for i in 0..chairs.len() {
@@ -368,7 +368,7 @@ pub fn room_table(r: Room, s: Site, l: Layout) -> str {
 }
 
 /// Meshes from `extras.geo` that rooms use under a name of their own.
-const BORROWED: [(str, str); 2] = [("espresso", "prop/espresso"), ("pastry", "prop/pastry")]
+const BORROWED: [(str, str); 3] = [("espresso", "prop/espresso"), ("pastry", "prop/pastry"), ("lemon", "prop/lemon")]
 
 priv fn packed(f: (u64) -> Build) -> Packed needs { Meshopt } {
     let levels: Vec<Model> = []
@@ -410,9 +410,24 @@ pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.St
         table.push(room_table(r, s, y))
         std.sys.Stdio.write_out("${r.id}: ${two(s.w)} x ${two(r.deep)} m, ${two(s.ceiling(r))} m high, ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
     }
+    for s in stages() {
+        let church = s.trade == TRADE_CHURCH
+        let y = if church { nave_things(s) } else { flat_things(s) }
+        let walls = l.geo.add("room/${s.id}/shell", packed({ d => if church { nave(d) } else { flat(s, d) } }), 0)
+        let glass = l.geo.add("set/${s.id}/glass", packed({ d => if church { nave_glass(d, false) } else { flat_glass(s, false) } }), 0)
+        let frames = l.geo.add("set/${s.id}/frames", packed({ d => if church { nave_glass(d, true) } else { flat_glass(s, true) } }), 0)
+        p.put(walls, s.at, tint(226, 206, 170), 0, INST_MODULE)
+        p.put(glass, s.at, 0xffff_ffff, 0, INST_MODULE | 1)
+        p.put(frames, s.at, 0xffff_ffff, 0, 0)
+        for i in y.items { p.put(l.mesh(i.set), s.at.mul(i.at), i.tint, 0, LOOSE) }
+        for g in y.lamps { let c = s.at.transform_point3(g.at); p.lights.push(GeoLight { pos: [c.x, c.y, c.z], lumens: g.lumens, dir: INDOORS, kelvin: g.kelvin }) }
+        table.push(stage_table(s, y))
+        std.sys.Stdio.write_out("${s.id}: ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
+    }
     let shell = ShellFile.read(std.sys.Fs.read("$dir/shell.bin")?)?
-    for q in HALLS {
-        let h = hall_of(w, shell, q.0, q.1)
+    let halls = w.halls()
+    for i in 0..HALLS.len() {
+        let h = hall_of(w, shell, halls[i], HALLS[i].2)
         let at = move_to(h.mid.x, 0.0, h.mid.y)
         let walls = l.geo.add("room/hall/${h.name}", packed({ d => hall_walls(h, d) }), 0)
         let iron = l.geo.add("set/hall/${h.name}/iron", packed({ d => hall_roof(h, d, false) }), 0)

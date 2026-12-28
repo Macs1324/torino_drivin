@@ -13,7 +13,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 GEO = ROOT + "/data/raw/geo/"
 OUT = sys.argv[1] if len(sys.argv) > 1 else ROOT + "/data/cooked/work/city2d.bin"
 E0, N0, Q = 396500.0, 4991700.0, 128
-BOX = shapely.box(-1600, -700, 1450, 1800)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from outline import outline  # noqa: E402
+BOX = outline()[1]  # the city a player can reach and the streets seen beyond it
 OSM_SHIFT = (-0.513, 0.261)  # geodata.md 2.4
 T0 = time.time()
 
@@ -40,7 +42,7 @@ LANDMARKS = [("mole", (631, 254), 30), ("palazzo_madama", (53, 26), 42), ("palaz
              ("san_carlo", (-268, 456), 22), ("santa_cristina", (-241, 469), 20), ("porta_nuova", (-548, 1032), 110), ("san_lorenzo", (-26, -103), 14),
              ("cappella_sindone", (60, -222), 14), ("torre_littoria", (-99, 71), 14), ("duomo", (30, -240), 30)]
 
-db = sqlite3.connect(f"file:{GEO}core.gpkg?mode=ro", uri=True)
+db = sqlite3.connect(f"file:{GEO}core_wide.gpkg?mode=ro", uri=True)
 
 
 def layer(name, *cols):
@@ -202,6 +204,9 @@ gone[i[kinds == "dehor stabile"]] = True
 low = i[(kinds == "basso fabbricato generico") & np.array([num(vol_a[q][1]) <= 0 for q in i])]
 porch = vol_g[[r[0] == "soffitto di portico" for r in vol_a]]
 gone[low[np.unique(shapely.STRtree(porch).query(vol_g[low], predicate="dwithin", distance=4.0)[0])]] = True
+# So does a newsstand that leans on the arches: it would cut one of them in two.
+stand = i[kinds == "chiosco"]
+gone[stand[np.unique(shapely.STRtree(porch).query(vol_g[stand], predicate="dwithin", distance=0.3)[0])]] = True
 log("left out", int(gone.sum()), "terraces and low boxes at porticoes,", round(float(shapely.area(vol_g[gone]).sum())), "m2")
 vol_g, vol_a = vol_g[~gone], [r for r, k in zip(vol_a, gone) if not k]
 lines = np.concatenate([shapely.boundary(src_g), shapely.boundary(vol_g), shapely.boundary(bridge_g), [BOX.boundary]])
@@ -232,6 +237,16 @@ for a, b in zip(i[order], j[order]):
         top[a] = b
 log(len(faces), "faces; open without a polygon:", int((f_open & (top < 0) & (under < 0)).sum()), "area",
     round(shapely.area(faces[f_open & (top < 0) & (under < 0)]).sum()), "m2")
+
+# A small hole in the pavement, where a kiosk or a low box was left out, is paved like what lies round it.
+bare = np.flatnonzero(f_open & (f_vol < 0) & (top < 0) & (under < 0) & (shapely.area(faces) < 60))
+i, j = shapely.STRtree(faces).query(faces[bare], predicate="touches")
+edge = shapely.length(shapely.intersection(shapely.boundary(faces[bare[i]]), shapely.boundary(faces[j]))) * (top[j] >= 0) * (f_vol[j] < 0) * (f_bridge[j] < 0)
+best = np.lexsort((edge, i))
+last = best[np.append(np.diff(i[best]) > 0, True)]
+paved = last[(edge[last] > 0.2) & (np.bincount(i, edge, len(bare))[i[last]] > 0.45 * shapely.length(faces[bare[i[last]]]))]
+top[bare[i[paved]]] = top[j[paved]]
+log("paved", len(paved), "small holes")
 
 VOID = (MAT["court"], FLUSH, OTHER)
 low = set(int(b) for p in LOW_AT for b in [_ for _ in shapely.STRtree(src_g).query(shapely.Point(p), predicate="intersects")])
@@ -567,9 +582,9 @@ for n, (q, r) in enumerate(zip(road_g, road_a)):
     q = q.simplify(0.05)
     xy = np.array(q.coords)
     lanes = int(r[0][0]) if r[0] and r[0][0].isdigit() else 0
-    d = {"senso unico": 1, "doppio senso di marcia": 2, "divieto di accesso": 0}[r[1]]
+    d = {"senso unico": 1, "doppio senso di marcia": 2, "divieto di accesso": 0}.get(r[1], 2)
     w = 1 if r[2] and "minore" in r[2] else 2 if r[2] and "compresa" in r[2] else 3
-    roads[n] = (len(rpts), len(xy), name_of(r[5]), lanes, d, w, CLS[r[3]], ACCESS[r[4]], KIND[r[6]] | (128 if r[7] == "in galleria" else 0))
+    roads[n] = (len(rpts), len(xy), name_of(r[5]), lanes, d, w, CLS.get(r[3], 2), ACCESS.get(r[4], 0), KIND.get(r[6], 0) | (128 if r[7] == "in galleria" else 0))
     rpts.extend(xy.tolist())
 
 # ---- bridges, slopes, junction areas, monuments ----
@@ -583,6 +598,7 @@ for n, (q, r) in enumerate(zip(bridge_g, bridge_a)):
 slopes = np.array([[*t, *b] for _, t, b in SLOPES], "<f4")
 g, a = layer("010101_AREA_DI_CIRCOLAZIONE_VEICOLARE", "ZONA")
 junction = g[[r[0] in ("incrocio", "rotatoria") for r in a]]
+junction = shapely.make_valid(junction[shapely.intersects(junction, BOX)])
 junction = shapely.get_parts(shapely.union_all(junction.tolist()).buffer(0.05))
 junction = junction[shapely.covers(BOX, junction)]
 jc, jr = shapely.get_coordinates(shapely.centroid(junction)), np.sqrt(shapely.area(junction) / math.pi)
@@ -593,11 +609,13 @@ for q in junction:
     jring.append((len(jpts), len(xy)))
     jpts.extend(xy.tolist())
 g, a = layer("020202_MANUFATTO_MONUMENTALE_E_DI_ARREDO_URBANO", "TIPO", "NOME")
+k = shapely.covers(BOX, shapely.centroid(g))
+g, a = g[k], [r for r, q in zip(a, k) if q]
 mons = np.zeros(len(g), dtype=[("p", "<f4", 2), ("r", "<f4"), ("kind", "<u2"), ("name", "<u2")])
 for n, (q, r) in enumerate(zip(g, a)):
     mons[n] = ((q.centroid.x, q.centroid.y), math.sqrt(q.area / math.pi), 1 if r[0] == "fontana" else 0, name_of(r[1]))
 g, _ = layer("020104_ELEMENTO_DI_COPERTURA")
-g = g[shapely.covers(BOX, g) & (shapely.area(g) > 2)]
+g = shapely.make_valid(g[shapely.covers(BOX, g) & (shapely.area(g) > 2)])
 t = shapely.get_parts(shapely.constrained_delaunay_triangles(g), return_index=True)
 canopy = np.zeros(len(t[0]), dtype=[("p", "<f4", (3, 2)), ("id", "<u4")])
 canopy["p"], canopy["id"] = shapely.get_coordinates(t[0]).reshape(-1, 4, 2)[:, :3], t[1]
@@ -609,7 +627,7 @@ rows = [r for r in csv.DictReader(open(GEO + "alberate.csv", encoding="latin-1")
 xy = np.array([[float(v) for v in r["WKT_GEOM"][7:-1].split()] for r in rows])
 e, n = pyproj.Transformer.from_crs(3003, 32632, always_xy=True).transform(xy[:, 0], xy[:, 1])
 x, z = np.array(e) - E0, N0 - np.array(n)
-k = np.flatnonzero((x > -1599) & (x < 1449) & (z > -699) & (z < 1799))
+k = np.flatnonzero(shapely.contains_xy(BOX, x, z))
 trees = np.zeros(len(k), dtype=[("x", "<f4"), ("z", "<f4"), ("height", "<f4"), ("crown", "<f4"), ("stem", "<f4"), ("species", "<u4")])
 for o, t in enumerate(k):
     r = rows[t]
@@ -622,7 +640,7 @@ trees = np.delete(trees, np.unique(i))
 log(len(trees), "trees;", len(np.unique(i)), "inside a building removed")
 
 # ---- OpenStreetMap: kept in its own sections, never mixed into the city file ----
-osm = json.load(open(GEO + "osm.json"))["elements"]
+osm = json.load(open(GEO + "osm_wide.json"))["elements"]
 to_utm = pyproj.Transformer.from_crs(4326, 32632, always_xy=True)
 
 

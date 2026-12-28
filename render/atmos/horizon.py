@@ -12,13 +12,17 @@ k / SPOKES of a turn from grid north, clockwise.
 """
 import pathlib, struct, subprocess, sys, tempfile
 import numpy as np
+import shapely
 
 SPOKES, RINGS = 2048, 192
 NEAR, FAR = 620.0, 125000.0
 EAST, NORTH, UP = 396500.0, 4991700.0, 238.0
-# What the city's own mesh covers, metres: x, then z (south).
-CITY = (-1640, 1510, -740, 1890)
-# What `tools/geo/hill.py` covers with finer ground, a little less than all of it.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools/geo"))
+from outline import outline  # noqa: E402
+
+# What `tools/geo/hill.py` covers with finer ground beyond the city's own mesh, a little less than all of it: the hills, x then z, and
+# a belt around the city.
+BELT = 420
 HILL = (1060, 7180, -1980, 5580)
 MASK = (1 << 64) - 1
 
@@ -95,7 +99,7 @@ def main(dem, out):
         l = np.sqrt(ex * ex + ez * ez + 4 * step * step)
         nx[i], nz[i] = -ex / l, -ez / l
         x, z = r[i] * np.sin(a), -r[i] * np.cos(a)
-        inside = (x > CITY[0]) & (x < CITY[1]) & (z > CITY[2]) & (z < CITY[3])
+        inside = shapely.contains_xy(outline()[1].buffer(BELT), x, z)
         # The elevation model holds roofs; the city's ground lies lower. Under the city it must not show at all.
         hill = (x > HILL[0]) & (x < HILL[1]) & (z > HILL[2]) & (z < HILL[3])
         height[i] -= np.where(inside | hill, 90, np.clip(1 - (r[i] - 3000) / 2000, 0, 1) * 6)

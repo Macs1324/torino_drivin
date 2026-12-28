@@ -35,7 +35,8 @@ pub struct Scenery {
     priv turn: u32 = 1
     priv clips: actors.Clips = actors.Clips {}
     priv gaits: Vec<Gait>
-    priv tram_ends: [u32; 3] = [0xffff_ffff; 3]
+    priv coaches: Coaches = Coaches {}
+    stands: Stands = Stands {}
     /// Vehicles and trams as they were drawn last.
     priv drawn: Vec<contract.VehicleView>
     priv drawing: Vec<contract.VehicleView>
@@ -60,7 +61,8 @@ pub fn Scenery.new() -> Scenery {
 /// `actors_file` are the bytes of actors.geo, `anim` those of anim.pak.
 pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo) fails { contract.pak.Bad, std.Malformed } {
     c.cast = Cast.read(actors_file, g)?
-    c.tram_ends = [g.mesh("tram/end") ?? NONE, g.mesh("tram/middle") ?? NONE, g.mesh("tram/joint") ?? NONE]
+    c.coaches = Coaches.of(g)
+    c.stands = Stands.of(g)
     if anim.is_empty() { return }
     c.persons = actors.read_people(actors_file)?
     for p in c.persons { c.person_mesh.push(g.mesh("person_${p.name}") ?? NONE) }
@@ -158,6 +160,8 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
     }
     std.mem.swap(mut c.drawn, mut c.drawing)
     c.trams(was, now, alpha, aim, mut r)
+    c.signs(now, mut r)
+    c.cycles(was, now, alpha, mut r)
     c.turn += 1
     c.people(was, now, alpha, mut r)
     c.trails.put(mut r)
@@ -205,53 +209,6 @@ fn find_car(list: Vec<contract.VehicleView>, id: u32) -> Option<contract.Vehicle
     if id == 0 || id == NONE { return .None }
     for v in list { if v.id == id { return .Some(v) } }
     .None
-}
-
-fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, aim: Option<math.Vec3>, mut r: contract.RenderScene) {
-    c.railing.clear()
-    let flags = if render.dusk(now.time.sun_dir.y, now.weather) > 0.1 { actors.FLAG_HEAD | actors.FLAG_TAIL | actors.FLAG_CABIN } else { 0 }
-    let half = math.Transform.from_rotation_y(3.1415927)
-    for k in 0..now.trams.len() {
-        let q = now.trams[k]
-        for o in was.trams { if o.id == q.id && o.pose.pos.distance(q.pose.pos) < 5.0 { q.pose = blend(o.pose, q.pose, alpha); break } }
-        let p = q
-        for o in c.rails { if !c.fresh && o.id == q.id && o.pose.pos.distance(q.pose.pos) < 8.0 { p = o; break } }
-        c.railing.push(q)
-        let last = q.clip == 2
-        let (a, b) = (place(q.pose), place(p.pose))
-        let mesh = c.tram_ends[if q.clip == 1 { 1 } else { 0 }]
-        let fade = veil(r.cam.pose.pos, aim, q.pose, math.Vec3.new(1.2, 1.65, 4.85), 0.0)
-        if mesh != NONE { r.instances.push(contract.DynInstance { mesh, seed: q.id, flags, fade, now: if last { a.mul(half) } else { a }, prev: if last { b.mul(half) } else { b } }) }
-        if q.pose.pos.distance(r.cam.pose.pos) < 110.0 && fade > 0.5 { c.riders(q, contract.DynInstance { mesh, seed: q.id, flags, now: a, prev: b }, mut r) }
-        // A bellows between this section and the one ahead.
-        if q.clip > 0 && k > 0 && c.tram_ends[2] != NONE {
-            let o = c.railing[k - 1]
-            // The middle section is shorter than the ends: 3.6 m and half a bellows against 4.85 m.
-            let mid = contract.Pose { pos: q.pose.pos.lerp(o.pose.pos, if q.clip == 1 { 0.432 } else { 0.568 }), rot: q.pose.rot.slerp(o.pose.rot, 0.5) }
-            let t = place(mid)
-            r.instances.push(contract.DynInstance { mesh: c.tram_ends[2], seed: q.id, flags, fade, now: t, prev: math.Transform.from_translation(p.pose.pos.sub(q.pose.pos)).mul(t) })
-        }
-        if q.clip == 0 && flags != 0 {
-            let ahead = q.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.01, -1.0)).normalize_or_zero()
-            r.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.9, -5.0))), dir: ahead, lumens: 1800.0, kelvin: 4000.0, range: 45.0, cone: 0.7 })
-        }
-    }
-    std.mem.swap(mut c.rails, mut c.railing)
-}
-
-/// The driver and the passengers of one section of a tram; the rows are those of cook/mesh/tram.blood. More ride in the rush hours.
-fn Scenery.riders(c: Scenery, q: contract.ActorView, car: contract.DynInstance, mut r: contract.RenderScene) {
-    let turn: f32 = if q.clip == 2 { -1.0 } else { 1.0 }
-    if q.clip == 0 && c.cast.sitters[0] != NONE { r.instances.push(seated(c.cast.sitters[(q.id % 4).to_u64()], math.Vec3.new(0.0, 0.96, -3.0), 0.0, q.id, car)) }
-    let rows: [f32; 4] = if q.clip == 1 { [-2.95, -0.55, 0.40, 2.85] } else { [0.55, 1.35, 2.15, 4.45] }
-    for i in 0..18u32 {
-        let h = (q.id.wrapping_mul(977) + i * 131 + q.clip.to_u32() * 37).wrapping_mul(0x9e37_79b1) >> 9
-        if h % 8 < 3 { continue }
-        let stands = i >= 12
-        let at = if stands { math.Vec3.new([-0.12f32, 0.30, 0.12][(i % 3).to_u64()], 1.30, (if q.clip == 1 { -2.0 } else { -1.1 }) + (i - 12).to_f32() * 0.78) } else { math.Vec3.new([-0.94f32, -0.51, 0.90][(i % 3).to_u64()], 0.87, rows[(i / 3).to_u64()]) }
-        let mesh = c.cast.sitters[(if stands { 12 + (h >> 5) % 3 } else { 7 + (h >> 5) % 5 }).to_u64()]
-        if mesh != NONE { r.instances.push(seated(mesh, math.Vec3.new(at.x * turn, at.y, at.z * turn), 0.0, h, car)) }
-    }
 }
 
 /// What somebody does, as `traffic` says it, and what the body needs for it.
@@ -336,7 +293,9 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let far = to.length()
         // Whoever walks into the lens fades out before it cuts him open, within a tenth of a second: nobody stands there as a ghost.
         let near = math.Vec3.new(to.x, std.f32.max(std.f32.max(to.y, -1.8 - to.y), 0.0), to.z).length()
-        let fade = c.reach.fade(far) * ((near - 1.5) * 8.0).clamp(0.0, 1.0)
+        // In a tram people are close, and stay.
+        let least: f32 = if (q.id & 0xffff) >= traffic.RIDERS_FROM { 0.42 } else { 1.5 }
+        let fade = c.reach.fade(far) * ((near - least) * 8.0).clamp(0.0, 1.0)
         // Nothing of somebody well behind the camera is seen, not even a shadow.
         if fade <= 0.0 || (far > 25.0 && to.dot(ahead) < -0.15 * far) { continue }
         let s = Seen { far, fade, now: j.to_u32() }
@@ -371,6 +330,8 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         if doing == DO_WALK || doing == DO_RUN || doing == DO_IDLE { doing = if speed < 0.2 { DO_IDLE } else if speed > 2.4 { DO_RUN } else { DO_WALK } }
         if doing == DO_PHONE && dice % 3 != 0 { doing = DO_TEXT }
         let things = if (who == 12 || who == 16) && !wet { Thing {} } else { c.things(sex, dice, doing, wet) }
+        // A hand on the rail: the arm that would hold an umbrella.
+        if q.clip & traffic.CLIP_HOLD != 0 && dice % 4 != 0 { things = Thing { arms: c.acts.pick(sex, DO_UMBRELLA, 0), which: 2 } }
         if wet && doing != DO_WALK && doing != DO_RUN && doing != DO_SIT && doing != DO_TABLE { doing = DO_UMBRELLA }
         let seat = (q.id & 0xffff).to_u64() % c.gaits.len()
         let g = c.gaits[seat]

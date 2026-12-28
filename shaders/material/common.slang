@@ -77,6 +77,14 @@ float3 rings(FrameData* f, float2 p, float texel) {
     }
     return float3(slope.x, 0, slope.y) * 0.35 * saturate(1.5 - texel / 0.012);
 }
+// How the paving has settled, 0 to 1, in hollows of one to three metres. The noise is turned and bent, or its lattice would draw
+// puddles with straight edges along every street that runs with the map.
+float settled_ground(float2 p) {
+    p = float2(p.x * 0.83 - p.y * 0.56, p.x * 0.56 + p.y * 0.83);
+    p += 0.9 * (float2(blobs(p * 0.71 + 5), blobs(p * 0.67 + 47)) - 0.5);
+    float2 q = float2(p.x * 0.78 + p.y * 0.62, p.y * 0.78 - p.x * 0.62);
+    return blobs(p * 0.31 + 3) * 0.45 + blobs(q * 0.83 + 19) * 0.33 + blobs(p * 2.3 + 71) * 0.15 + blobs(q * 7.1) * 0.07;
+}
 // Water darkens what soaks it up, smooths what it covers, fills the joints first and then the low places.
 void rain_on(FrameData* f, GpuMaterial m, inout Surface r, float3 n, float3 at, float texel) {
     float up = saturate(n.y * 1.6 - 0.3), open = open_to_rain(f, at + n * 0.15);
@@ -93,11 +101,15 @@ void rain_on(FrameData* f, GpuMaterial m, inout Surface r, float3 n, float3 at, 
     r.rough = lerp(r.rough, min(r.rough, film), wet * up);
     float far = length(at.xz - f.eye.xz);
     if (!ground && m.puddle == 0) { r.normal = normalize(lerp(r.normal, n, 0.5 * wet)); return; }
-    float close = saturate(1 - far / 120), slow = blobs(at.xz * 0.23 + 3) * 0.55 + blobs(at.xz * 0.61 + 19) * 0.3 + blobs(at.xz * 2.7) * 0.15;
+    float close = saturate(1 - far / 120), slow = settled_ground(at.xz);
     // Heights in millimetres: how the paving has settled, its joints, the grain of the stone, the gutter.
-    float h = (slow - 0.42) * 26 - r.low * close + (dark - 0.18) * 7 * close - gutter(f, at) * 9 + (1 - n.y) * 900;
+    float h = (slow - 0.38) * 34 - r.low * close + (dark - 0.18) * 7 * close - gutter(f, at) * 9 + (1 - n.y) * 900;
     float level = lerp(-10, -0.5, saturate(f.puddle)), deep = level - h;
-    float pool = smoothstep(-0.6, 1.8, deep) * open * saturate(f.puddle * 5) * smoothstep(0.985, 0.998, n.y);
+    // Beyond the edge the stone is soaked first and shines later: a dark band a few centimetres wide.
+    float rim = smoothstep(-3.5, 0, deep) * open * saturate(f.puddle * 5);
+    r.base *= 1 - 0.28 * rim * saturate(m.porosity * 1.5);
+    r.rough = lerp(r.rough, min(r.rough, 0.16), rim * 0.7);
+    float pool = smoothstep(-0.8, 2.6, deep) * open * saturate(f.puddle * 5) * smoothstep(0.985, 0.998, n.y);
     r.rough = lerp(r.rough, 0.03, pool);
     float3 flat = normalize(n + (pool > 0.05 ? rings(f, at.xz, texel) : 0));
     r.normal = normalize(lerp(lerp(r.normal, n, 0.25 * wet), flat, pool));

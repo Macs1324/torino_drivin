@@ -31,10 +31,33 @@ pub const MODEL_BERLINA: u16 = 8
 pub const MODEL_TAXI: u16 = 9
 pub const MODEL_BUS: u16 = 10
 pub const CAR_MODELS: u16 = 11
-/// Three sections: a modern low-floor car, the orange 1960s car and the 1930s car.
+/// A modern low-floor tram in three sections, and the articulated one of the fifties in two: orange, and in its first green.
 pub const MODEL_TRAM: u16 = 16
+pub const MODEL_TRAM_ORANGE: u16 = 17
+pub const MODEL_TRAM_GREEN: u16 = 18
 pub const TRAM_MODELS: u16 = 3
 pub const TRAM_SECTIONS: u32 = 3
+
+/// A stiff part of a tram: metres from the front of the whole to its middle and to the two points that keep to the rails.
+@derive(Copy)
+pub struct Section { pub mid: f32, pub fore: f32, pub aft: f32, pub half: f32 }
+
+pub fn sections_of(model: u16) -> u32 { if model == MODEL_TRAM_ORANGE || model == MODEL_TRAM_GREEN { 2 } else { TRAM_SECTIONS } }
+
+pub fn section(model: u16, part: u32) -> Section {
+    if sections_of(model) == 2 {
+        // Three bogies, the middle one under the joint (cook/mesh/coach.blood).
+        return if part == 0 { Section { mid: 5.0, fore: 3.0, aft: 10.3, half: 5.0 } } else { Section { mid: 15.4, fore: 10.3, aft: 17.4, half: 4.8 } }
+    }
+    // Ends of 9.7 m, a middle of 7.2 m and bellows of 0.7 m: their middles are 9.15 m apart (cook/mesh/tram.blood).
+    let mid = 4.85 + part.to_f32() * 9.15
+    Section { mid, fore: mid - 2.6, aft: mid + 2.6, half: if part == 1 { 3.6 } else { 4.85 } }
+}
+
+/// The doors of a tram or bus, on its right: how far each middle lies behind the front.
+pub fn doors_of(model: u16) -> [f32; 6] {
+    if model == MODEL_BUS { [1.3, 6.2, 9.4, 9.4, 9.4, 9.4] } else if sections_of(model) == 2 { [1.65, 6.15, 13.8, 18.45, 18.45, 18.45] } else { [4.25, 8.15, 12.3, 15.7, 19.85, 23.75] }
+}
 
 /// The vehicle of `data/cooked/cars.tsv` to draw for a model: 0 to 10 are traffic, 32 is the police and
 /// 64 to 67 are the four cars the player can own.
@@ -64,6 +87,7 @@ pub fn body_of(model: u16) -> Body {
         MODEL_SALOON => Body { len: 4.32, width: 1.66, wheelbase: 2.48, overhang: 0.83, headway: 1.4, accel: 1.4, brake: 2.0, hard: 8.0, track: 1.41, radius: 0.277 }
         MODEL_BERLINA => Body { len: 4.75, width: 1.68, wheelbase: 2.53, overhang: 1.00, headway: 1.4, accel: 1.4, brake: 2.0, hard: 8.0, track: 1.40, radius: 0.279 }
         MODEL_BUS => Body { len: 12.0, width: 2.50, wheelbase: 5.56, overhang: 2.79, headway: 1.6, accel: 1.0, brake: 1.6, hard: 5.5, track: 2.0, radius: 0.532 }
+        MODEL_TRAM_ORANGE | MODEL_TRAM_GREEN => Body { len: 20.2, width: 2.3, wheelbase: 14.4, overhang: 3.0, headway: 2.2, accel: 0.95, brake: 1.0, hard: 2.8 }
         _ => Body { len: 28.0, width: 2.4, wheelbase: 24.0, overhang: 2.0, headway: 2.2, accel: 1.0, brake: 1.1, hard: 2.8 }
     }
 }
@@ -89,7 +113,7 @@ pub struct Temper {
 priv fn random_temper(mut r: std.rand.Rng, model: u16) -> Temper {
     // The sum of two makes extremes rare.
     let x = r.unit_f32() + r.unit_f32() - 1.0
-    let calm = model == MODEL_BUS || model == MODEL_TRAM
+    let calm = model == MODEL_BUS || model >= MODEL_TRAM
     Temper {
         zeal: if calm { 0.92 } else { 0.98 + 0.13 * x }, space: 1.0 - 0.28 * x + 0.1 * r.unit_f32(), pep: 1.0 + 0.22 * x
         react: 0.15 + 0.7 * r.unit_f32() * r.unit_f32() + 0.1 * (1.0 - x), keep: if model == MODEL_BUS { 0.2 } else if calm { 0.0 } else { 0.16 * (r.unit_f32() + r.unit_f32() - 1.0) }

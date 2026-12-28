@@ -34,6 +34,8 @@ pub enum Deed {
     Near(u8)
     Walk { goals: Vec<math.Vec2>, run: bool }
     Use
+    /// `CMD_RIDE` with its two numbers.
+    Ride(i32, i32)
     Dress { model: u32, tint: u32 }
     Quit
 }
@@ -83,6 +85,8 @@ pub struct Command {
     pub world: WorldEdit = WorldEdit {}
     /// Heights in the camera count from the ground.
     pub over_ground: bool = false
+    /// The camera rides in a tram, counted from 0, and `pos` and `at` are in the frame of its section `part`.
+    pub tram: Option<(u32, u32)> = .None
     /// Metres a second the camera glides, for motion tests.
     pub glide: math.Vec3 = math.Vec3 {}
     pub deed: Deed = .Quit
@@ -183,6 +187,7 @@ pub fn command(line: str) -> Command needs { std.sys.Fs } fails { Bad } {
             else {
                 c.deed = .Camera(.Some(camera(v)?))
                 c.over_ground = flag(v, "over_ground")
+                if count(v, "tram") is .Some(k) { c.tram = .Some((k, count(v, "part") ?? 0)) }
                 c.glide = point(v, "glide") ?? math.Vec3.ZERO
             }
         }
@@ -268,6 +273,7 @@ pub fn command(line: str) -> Command needs { std.sys.Fs } fails { Bad } {
             c.deed = .Walk { goals: move goals, run: flag(v, "run") }
         }
         "use" => c.deed = .Use
+        "ride" => c.deed = .Ride((count(v, "a") ?? 1).to_i32(), (count(v, "b") ?? 0).to_i32())
         "dress" => c.deed = .Dress { model: count(v, "model") ?? 41, tint: count(v, "tint") ?? 7 }
         "ui" => c.deed = .Ui(flag(v, "on"))
         "window" => c.deed = .Resize { width: count(v, "width") ?? 1280, height: count(v, "height") ?? 720 }

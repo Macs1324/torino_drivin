@@ -10,6 +10,8 @@ const SHOP_SWEETS: u8 = 3
 const SHOP_BARBER: u8 = 4
 const SHOP_BAR: u8 = 5
 const SHOP_MARKET: u8 = 6
+const PLACE_CHURCH: u8 = 7
+const PLACE_HOME: u8 = 8
 
 /// Ids within those of PLACES: the room times this, plus what is counted below.
 const ROOM_IDS: u32 = 0x1000
@@ -70,7 +72,7 @@ fn places_build(mut m: world.Map) {
         let v = r.v
         if r.kind == "floor" {
             let p = [math.Vec3.new(v[k * 2], v[8], v[k * 2 + 1]) for k in 0..4u64]
-            m.add_floor(p, world.Tri { mat: world.MAT_SLAB, surface: contract.SURF_ASPHALT, roof: v[9] })
+            m.add_floor(p, world.Tri { mat: world.MAT_SLAB, surface: contract.SURF_ASPHALT, roof: v[9], flags: world.TRI_PRIVATE | world.TRI_COVERED })
         } else if r.kind == "wall" {
             m.add_wall(world.Wall { ax: v[0], az: v[1], bx: v[2], bz: v[3], y0: v[4] - 0.1, y1: v[5], kind: world.WALL_BUILDING })
         }
@@ -101,6 +103,17 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 spots.push(contract.Spot { id: own + ID_OUTER, stand: out, face: heading_of(v[4] + std.f32.PI), arg: own + ID_INNER, ..door })
                 spots.push(contract.Spot { id: own + ID_INNER, verb: 2, room: id, stand: before(v, -1.35, 0.0), face: heading_of(v[4]), arg: own + ID_OUTER, ..door })
             }
+            "away" => {
+                // The door is not in the room's front: outside it stands elsewhere, and going through it is a short fade.
+                let k = spots.len()
+                let foot = math.Vec3.new(v[0], v[1], v[2])
+                let g = world.ground(w, foot.x, foot.z, foot.y + 0.6)
+                if g.found { foot.y = g.y }
+                let (out, inn) = (heading_of(v[3]), heading_of(v[7]))
+                let q = math.Vec3.new(v[4], v[5], v[6])
+                spots[k - 2] = contract.Spot { stand: foot.add(walk.ahead(out).scale(0.9)), at: foot.add(math.Vec3.new(0.0, 1.25, 0.0)), face: out + std.f32.PI, arg2: 1, ..spots[k - 2] }
+                spots[k - 1] = contract.Spot { stand: q, at: q.add(walk.ahead(inn).scale(0.4)).add(math.Vec3.new(0.0, 1.25, 0.0)), face: inn, arg2: 1, ..spots[k - 1] }
+            }
             "seat" => {
                 count += 1
                 if regular(id, count, trade) { continue }
@@ -118,13 +131,13 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 let drinks = trade == SHOP_CAFE || trade == SHOP_BAR
                 spots.push(contract.Spot { id: own + ID_COUNTER + count, kind: if drinks { contract.USE_ORDER } else { contract.USE_SHOP }, name: ware(id, trade), room: id, at, reach: 1.5, stand: p, face: h, poised: true, arg: price(id, trade) })
             }
-            "stand" => if trade == SHOP_BOOKS || trade == SHOP_ANTIQUES {
+            "stand" => if trade == SHOP_BOOKS || trade == SHOP_ANTIQUES || trade == PLACE_HOME {
                 count += 1
                 let p = math.Vec3.new(v[0], v[1], v[2])
                 let h = heading_of(v[3])
                 let at = p.add(walk.ahead(h).scale(0.5))
                 at.y += 1.4
-                spots.push(contract.Spot { id: own + ID_COUNTER + count, kind: contract.USE_READ, name: if trade == SHOP_BOOKS { 2091 } else { 2092 }, room: id, at, reach: 1.4, stand: p, face: h, poised: true })
+                spots.push(contract.Spot { id: own + ID_COUNTER + count, kind: contract.USE_READ, name: if trade != SHOP_ANTIQUES { 2091 } else { 2092 }, room: id, at, reach: 1.4, stand: p, face: h, poised: true })
             }
             _ => ()
         }
@@ -133,7 +146,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
 
 /// Whether a guest has seat `n` of a room: the same ones every day, about two of five.
 fn regular(room: u16, n: u32, trade: u8) -> bool {
-    let share: u32 = if trade == SHOP_BARBER { 34 } else if trade == SHOP_BOOKS || trade == SHOP_ANTIQUES { 0 } else { 40 }
+    let share: u32 = if trade == SHOP_BARBER { 34 } else if trade == SHOP_BOOKS || trade == SHOP_ANTIQUES || trade == PLACE_HOME { 0 } else if trade == PLACE_CHURCH { 25 } else { 40 }
     mix(room.to_u32() * 977 + n) % 100 < share
 }
 

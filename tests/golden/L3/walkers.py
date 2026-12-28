@@ -12,7 +12,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-LIMIT = 300  # 819 before the filter knew what moves and whose shadow moves, 216 after, both with --flags 256
+LIMIT = 300  # 819 before the filter knew what moves and whose shadow moves, 285 after, both with --flags 256
 TRAIL = 200  # 45 to 80; 4176 when the sky counted as at rest under a moving eye
 
 

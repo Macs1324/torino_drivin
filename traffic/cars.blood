@@ -10,6 +10,9 @@ pub const MODE_FREE: u8 = 0
 pub const MODE_DRIVE: u8 = 1
 /// Halted at a tram stop.
 pub const MODE_DWELL: u8 = 2
+/// The doors begin to close this many seconds before a tram or bus leaves, and take so many to do it.
+pub const DOORS_SHUT: f32 = 3.0
+const DOOR_TIME: f32 = 1.5
 pub const MODE_PARK_IN: u8 = 3
 pub const MODE_PARK_OUT: u8 = 4
 /// A van at the kerb while somebody carries a parcel in.
@@ -75,6 +78,8 @@ pub struct Cars {
     /// The last answer to `ask`: 0 yes, 1 red, 2 way taken, 3 no room beyond, 4 tram block, 5 people crossing.
     pub why: Vec<u8> = []
     pub timer: Vec<f32> = []
+    /// How far the doors of a tram or bus are open, 0 to 1.
+    pub ajar: Vec<f32> = []
     pub slot: Vec<u32> = []
     pub stop: Vec<u32> = []
     /// Row of `Net.lines` for trams and buses, otherwise `NO_LINE`.
@@ -98,7 +103,7 @@ priv fn Cars.with_rows(n: u64) -> Cars {
         temper: Vec.filled(n, Temper {}), permit: Vec.filled(n, false), react: Vec.filled(n, 0.0), hush: Vec.filled(n, 0.0), wish: Vec.filled(n, NONE), shown: Vec.filled(n, 0.0)
         route: Vec.filled(w, NONE), trail: Vec.filled(w, NONE), held: Vec.filled(n, 0)
         lat0: Vec.filled(n, 0.0), lat1: Vec.filled(n, 0.0), turn_at: Vec.filled(n, 0.0), turn_len: Vec.filled(n, 1.0), odo: Vec.filled(n, 0.0)
-        leaving: Vec.filled(n, NONE), wait: Vec.filled(n, 0.0), still: Vec.filled(n, 0.0), since: Vec.filled(n, 0.0), why: Vec.filled(n, 0), timer: Vec.filled(n, 0.0)
+        leaving: Vec.filled(n, NONE), wait: Vec.filled(n, 0.0), still: Vec.filled(n, 0.0), since: Vec.filled(n, 0.0), why: Vec.filled(n, 0), timer: Vec.filled(n, 0.0), ajar: Vec.filled(n, 0.0)
         slot: Vec.filled(n, NONE), stop: Vec.filled(n, NONE), line: Vec.filled(n, NO_LINE), line_at: Vec.filled(n, 0)
         lights: Vec.filled(n, 0), pitch: Vec.filled(n, 0.0), roll: Vec.filled(n, 0.0), bend: Vec.filled(n, 0.0), nose: Vec.filled(n, math.Vec3 {})
     }
@@ -165,6 +170,17 @@ pub struct Traffic {
     pub colours: Vec<u8> = []
     pub blocks: Vec<Block> = []
     pub people: People = People {}
+    /// Who rides in the trams, `CABIN` places each, by row; `kept` is the player's place among them.
+    pub riders: Vec<Rider> = []
+    pub kept: u64 = 0xffff_ffff
+    /// The crossing that the player on foot is on or waits at, and for how long he has waited.
+    guest: u32 = NONE
+    guest_wait: f32 = 0.0
+    /// The taxi that the player called or sits in.
+    pub fare: Fare = Fare {}
+    /// Share of the places that are taken, by the hour, and the last stop that each tram called at.
+    priv load: f32 = 0.4
+    priv called: Vec<u32> = []
     /// 1 taken, 2 kept free for a neighbour's manoeuvre, one per `Net.slots`.
     pub slots: Vec<u8> = []
     pub slot_look: Vec<u32> = []
@@ -208,6 +224,8 @@ pub fn Traffic.new(net: Net, seed: u64, max_cars: u32, trams: u32, people: u32) 
     let t = Traffic {
         cars: Cars.with_rows(rows)
         people: people_rows(people.to_u64(), net)
+        riders: Vec.filled(trams.to_u64() * CABIN, Rider {})
+        called: Vec.filled(trams.to_u64(), NONE)
         rng: std.rand.seeded(seed)
         head: Vec.filled(net.lanes.len(), NONE)
         used: Vec.with_capacity(net.lanes.len())
@@ -296,7 +314,13 @@ priv fn fill_lists(mut t: Traffic, net: Net, obstacles: [Obstacle]) {
             put(mut t, old, who, front * k, front * k - t.cars.len[i], v)
         }
     }
-    for k in 0..obstacles.len() { put_obstacle(mut t, net, obstacles[k], OBSTACLE + k.to_u32()) }
+    for k in 0..obstacles.len() {
+        let o = obstacles[k]
+        put_obstacle(mut t, net, o, OBSTACLE + k.to_u32())
+        // Drivers see where somebody on foot will be in a moment.
+        if o.walks && o.vel.x * o.vel.x + o.vel.z * o.vel.z > 0.2 { o.pos = o.pos.add(o.vel.scale(0.9)); put_obstacle(mut t, net, o, OBSTACLE + k.to_u32()) }
+    }
+    guest_crosses(mut t, net, obstacles)
 }
 
 /// An obstacle stands on every lane whose vehicles it would touch.
@@ -319,6 +343,36 @@ priv fn put_obstacle(mut t: Traffic, net: Net, o: Obstacle, who: u32) {
 // ---- looking ahead ------------------------------------------------------------------------------
 
 priv fn closer(best: Lead, gap: f32, e: Entry) -> Lead { if gap < best.gap { Lead { gap, v: e.v, who: e.who } } else { best } }
+
+/// Cars stop for the player on foot as for everybody: when he is on a crossing, or stands before one without lights and looks across.
+priv fn guest_crosses(mut t: Traffic, net: Net, obstacles: [Obstacle]) {
+    if t.guest != NONE { t.people.on[t.guest.to_u64()] -= 1; t.guest = NONE }
+    for o in obstacles {
+        if !o.walks { continue }
+        let hits = std.mem.take(mut t.hits)
+        net.near(o.pos, 2.4, LANE_FOOT, mut hits)
+        let least: f32 = 1.0e9
+        let waits = false
+        for h in hits {
+            let l = net.lanes[h.lane.to_u64()]
+            if h.dist >= least || net.crossing[h.lane.to_u64()] == NONE { continue }
+            let inside = h.s > 0.5 && h.s < l.len - 0.5
+            if inside && h.dist > 1.8 { continue }
+            if !inside {
+                let d = net.at(h.lane, h.s).dir
+                let to = (o.dir.x * d.x + o.dir.z * d.z) * (if h.s < l.len * 0.5 { 1.0f32 } else { -1.0 })
+                if l.group != NONE || to < 0.35 || t.guest_wait > 8.0 { continue }
+            }
+            least = h.dist
+            waits = !inside
+            t.guest = net.crossing[h.lane.to_u64()]
+        }
+        t.hits = hits
+        t.guest_wait = if waits { t.guest_wait + DT } else if t.guest == NONE { std.f32.max(t.guest_wait - 4.0 * DT, 0.0) } else { 0.0 }
+        if t.guest != NONE { t.people.on[t.guest.to_u64()] += 1 }
+        return
+    }
+}
 
 /// The nearest vehicle in front of position `s` on `lane`, also on lanes that run along with it.
 /// `off` is the distance from the asking front to the start of `lane`.
@@ -887,6 +941,22 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
             if v * v <= 2.0 * 5.0 * std.f32.max(d, 0.1) { halt = std.f32.min(halt, d + MIN_GAP - 0.5) }
         }
         if !c.is_link() && c.crossed { halt = std.f32.min(halt, std.f32.min(rails_ahead(t, net, me, at, off, v), rails_kept(t, net, i, at, off, v, lead))) }
+        if t.cars.mode[i] == MODE_DRIVE && at == t.fare.lane && t.fare.id == t.cars.id[i] {
+            let d = off + t.fare.s
+            if d > -1.0 && !t.fare.arrived {
+                acc = std.f32.min(acc, glide(b, v, d))
+                if d < 0.6 && v < 0.2 {
+                    t.cars.mode[i] = MODE_DWELL
+                    t.cars.timer[i] = 45.0
+                    t.cars.v[i] = 0.0
+                    t.cars.a[i] = 0.0
+                    t.fare.arrived = true
+                    return
+                }
+                if d > 0.0 { halt = std.f32.min(halt, d + MIN_GAP) }
+                break
+            }
+        }
         if t.cars.mode[i] == MODE_DRIVE && service {
             for q in c.stop_at..c.stop_at + c.stop_n {
                 let d = off + net.stops[q.to_u64()].s
@@ -1005,7 +1075,7 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
     t.cars.bend[i] = (front.z * back.x - front.x * back.z) / std.f32.min(b.wheelbase, 8.0)
     set_lights(mut t, net, i)
     if t.cars.wish[i] != NONE { t.cars.shown[i] += 0.1 }
-    if !service && t.cars.mode[i] == MODE_DRIVE && !t.turning(i) && !l.is_link() && t.cars.held[i] == 0 {
+    if !service && t.cars.mode[i] == MODE_DRIVE && !t.turning(i) && !l.is_link() && t.cars.held[i] == 0 && t.fare.id != t.cars.id[i] {
         if (clock.tick / DECIDE + me) % 5 == 0 { choose_lane(mut t, net, i, b, v, v0, lead, halt) }
         t.cars.timer[i] -= 0.1
         if t.cars.timer[i] < 0.0 && !t.turning(i) { seek_slot(mut t, net, i, b) }
@@ -1099,7 +1169,7 @@ priv fn scrapes(t: Traffic, net: Net, i: u64, b: Body, v: f32, obstacles: [Obsta
     for o in obstacles {
         if flat(o.pos, here) > ahead + o.half_len + b.len { continue }
         let q = t.box_of(net, i, 0)
-        let len = if b.len > 20.0 { b.len / TRAM_SECTIONS.to_f32() } else { b.len }
+        let len = if b.len > 20.0 { section(t.cars.model[i], 0).half * 2.0 } else { b.len }
         let now = cut(q, len * 0.5, b.width * 0.5, o, 0.0)
         for k in 1..4u32 {
             let d = cut(q, len * 0.5, b.width * 0.5, o, ahead * k.to_f32() / 3.0)
@@ -1331,6 +1401,7 @@ priv fn other_way(mut t: Traffic, net: Net, i: u64) {
 priv fn pick_next(mut t: Traffic, net: Net, i: u64, at: u32) -> u32 {
     let l = net.lanes[at.to_u64()]
     if l.next_n == 0 { return NONE }
+    if t.led(net, i, at) != NONE { return t.led(net, i, at) }
     if t.cars.line[i].to_u64() < net.lines.len() {
         let line = net.lines[t.cars.line[i].to_u64()]
         for k in 0..line.count {

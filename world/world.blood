@@ -3,8 +3,8 @@
 namespace world
 
 const LANE_CELL: f32 = 32.0
-const LANE_COLS: u32 = 100
-const LANE_ROWS: u32 = 84
+const LANE_COLS: u32 = COLS / 4
+const LANE_ROWS: u32 = ROWS / 4
 
 /// Part `at` of lane `lane`: the piece from point `at` to `at + 1`.
 @derive(Copy)
@@ -50,6 +50,11 @@ pub fn World.load(bytes: [u8], osm_bytes: [u8]) -> World fails { contract.pak.Ba
     if m.walls.len() > before { m.index_walls() }
     let w = World.of(move m)
     for i in 0..w.map.lanes.len() { if w.walled(i) { w.map.lanes[i].flags = w.map.lanes[i].flags | LANE_WALLED } }
+    for i in 0..w.map.lanes.len() {
+        let l = w.map.lanes[i]
+        let (p, q) = (w.map.lane_points[l.first.to_u64()], w.map.lane_points[(l.first + l.count - 1).to_u64()])
+        if !in_city(p.x, p.z, 0.0) || !in_city(q.x, q.z, 0.0) { w.map.lanes[i].flags = l.flags | LANE_OUT }
+    }
     w
 }
 
@@ -65,8 +70,8 @@ fn World.walled(w: World, i: u64) -> bool {
 }
 
 priv fn lane_cell(x: f32, z: f32) -> u32 {
-    let c = std.f32.clamp((x - MIN_X) / LANE_CELL, 0.0, 99.0).to_u32()
-    let r = std.f32.clamp((z - MIN_Z) / LANE_CELL, 0.0, 83.0).to_u32()
+    let c = std.f32.clamp((x - MIN_X) / LANE_CELL, 0.0, (LANE_COLS - 1).to_f32()).to_u32()
+    let r = std.f32.clamp((z - MIN_Z) / LANE_CELL, 0.0, (LANE_ROWS - 1).to_f32()).to_u32()
     r * LANE_COLS + c
 }
 

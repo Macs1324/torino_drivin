@@ -1,0 +1,115 @@
+/// Trams in the picture: their bodies, the doors that slide or fold, the joints, lamps and drivers.
+namespace game
+
+/// Meshes of `rides.geo`. Without that file the plain trams of the city stand in.
+struct Coaches {
+    /// Front, middle and rear of the modern one, then front and rear of the orange and of the green one.
+    bodies: [u32; 7] = [0xffff_ffff; 7]
+    joints: [u32; 2] = [0xffff_ffff; 2]
+    /// The two halves of a sliding door; a folding leaf in orange and in green.
+    leaves: [u32; 4] = [0xffff_ffff; 4]
+    /// The rear is the front turned round, as in the city's own model.
+    plain: bool = false
+}
+
+fn Coaches.of(g: render.Geo) -> Coaches {
+    let c = Coaches {}
+    let names: [str; 7] = ["front", "middle", "rear", "orange_front", "orange_rear", "green_front", "green_rear"]
+    for i in 0..7 { c.bodies[i] = g.mesh("ride/${names[i]}") ?? NONE }
+    let leaves: [str; 4] = ["leaf", "leaf_fore", "orange_leaf", "green_leaf"]
+    for i in 0..4 { c.leaves[i] = g.mesh("ride/${leaves[i]}") ?? NONE }
+    c.joints = [g.mesh("ride/joint") ?? NONE, g.mesh("ride/old_joint") ?? NONE]
+    c.plain = c.bodies[0] == NONE
+    if c.plain {
+        let end = g.mesh("tram/end") ?? NONE
+        c.bodies = [end, g.mesh("tram/middle") ?? NONE, end, end, end, end, end]
+        c.joints = [g.mesh("tram/joint") ?? NONE; 2]
+    }
+    c
+}
+
+/// Paint of an old tram: 0 orange, 1 green.
+fn paint_of(model: u16) -> u64 { if model == traffic.MODEL_TRAM_GREEN { 1 } else { 0 } }
+
+/// How wide a leaf of the folding doors is, and half a doorway of the sliding ones.
+const FOLD: f32 = 0.31
+const SLIDE: f32 = 0.3375
+
+/// A leaf hinged at `x`, `back` metres inside the doorway, turned inwards by `turn`.
+fn fold(side: math.Transform, x: f32, back: f32, turn: f32) -> math.Transform { side.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(turn), math.Vec3.new(x, 0.0, -0.03 - back))) }
+
+/// The leaves of door `door` in the frame of its section, opened by `ajar`. Doors are on the right.
+fn leaves(model: u16, door: u64, ajar: f32) -> [(u64, math.Transform); 4] {
+    let (_, z) = traffic.door_in(model, door)
+    let side = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(1.5707964), math.Vec3.new(if traffic.is_old(model) { 1.15 } else { 1.2 }, 0.0, z))
+    // They start and end gently.
+    let k = ajar * ajar * (3.0 - 2.0 * ajar)
+    if traffic.is_old(model) {
+        let a = k * 1.45
+        let (s, c) = a.sin_cos()
+        let row = 2 + paint_of(model)
+        let left = -2.0 * FOLD
+        let mid = 2.0 * FOLD - 2.0 * FOLD * c
+        return [(row, fold(side, left, 0.0, a)), (row, fold(side, left + FOLD * c, FOLD * s, -a)), (row, fold(side, mid, 0.0, a)), (row, fold(side, mid + FOLD * c, FOLD * s, -a))]
+    }
+    // Out of the frame first, then along the wall.
+    let out = -0.02 + 0.075 * (k * 5.0).clamp(0.0, 1.0)
+    let on = 0.64 * ((k - 0.12) / 0.88).clamp(0.0, 1.0)
+    let none = math.Transform {}
+    [(1, side.mul(math.Transform.from_translation(math.Vec3.new(SLIDE + on, 0.0, out)))), (0, side.mul(math.Transform.from_translation(math.Vec3.new(-SLIDE - on, 0.0, out)))), (9, none), (9, none)]
+}
+
+fn Scenery.trams(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, aim: Option<math.Vec3>, mut r: contract.RenderScene) {
+    c.railing.clear()
+    let flags = if render.dusk(now.time.sun_dir.y, now.weather) > 0.1 { actors.FLAG_HEAD | actors.FLAG_TAIL | actors.FLAG_CABIN } else { 0 }
+    let half = math.Transform.from_rotation_y(3.1415927)
+    for k in 0..now.trams.len() {
+        let q = now.trams[k]
+        for o in was.trams { if o.id == q.id && o.pose.pos.distance(q.pose.pos) < 5.0 {
+            let ajar = o.phase + (q.phase - o.phase) * alpha
+            q.pose = blend(o.pose, q.pose, alpha)
+            q.phase = ajar
+            break
+        } }
+        let p = q
+        for o in c.rails { if !c.fresh && o.id == q.id && o.pose.pos.distance(q.pose.pos) < 8.0 { p = o; break } }
+        c.railing.push(q)
+        let part = q.clip.to_u32()
+        let old = traffic.is_old(q.model)
+        let size = traffic.section(q.model, part)
+        let (a, b) = (place(q.pose), place(p.pose))
+        let mesh = c.coaches.bodies[if old { 3 + 2 * paint_of(q.model) + part.to_u64() } else { part.to_u64() }]
+        if mesh == NONE { continue }
+        let far = q.pose.pos.distance(r.cam.pose.pos)
+        let fade = veil(r.cam.pose.pos, aim, q.pose, math.Vec3.new(1.2, 1.65, size.half), 0.0)
+        // Whoever is inside sees it all.
+        let eye = q.pose.rot.conjugate().mul_vec3(r.cam.pose.pos.sub(q.pose.pos))
+        if eye.x.abs() < 1.3 && eye.y > 0.3 && eye.y < 3.1 && eye.z.abs() < size.half + 0.5 && aim.is_none() { fade = 1.0 }
+        let turned = c.coaches.plain && q.clip == 2
+        let body = contract.DynInstance { mesh, seed: q.id, flags, fade, now: if turned { a.mul(half) } else { a }, prev: if turned { b.mul(half) } else { b } }
+        r.instances.push(body)
+        if !c.coaches.plain && far < 160.0 {
+            for d in 0..traffic.door_count(q.model) {
+                if traffic.door_in(q.model, d).0 != part { continue }
+                let (new, last) = (leaves(q.model, d, q.phase), leaves(q.model, d, p.phase))
+                for j in 0..4 { if new[j].0 < 4 { r.instances.push(contract.DynInstance { mesh: c.coaches.leaves[new[j].0], now: a.mul(new[j].1), prev: b.mul(last[j].1), ..body }) } }
+            }
+        }
+        if part == 0 && far < 110.0 && fade > 0.5 && c.cast.sitters[0] != NONE { r.instances.push(seated(c.cast.sitters[(q.id % 4).to_u64()], if old { math.Vec3.new(-0.12, 1.42, -3.83) } else { math.Vec3.new(0.0, 0.96, -2.86) }, 0.0, q.id, body)) }
+        let hinge = c.coaches.joints[if old { 1u64 } else { 0u64 }]
+        // The joint with the section ahead: halfway between the two ends, and turned halfway.
+        if part > 0 && k > 0 && hinge != NONE {
+            let o = c.railing[k - 1]
+            let before = traffic.section(q.model, part - 1).half
+            let back = math.Vec3.new(0.0, 0.0, 1.0)
+            let mid = contract.Pose { pos: o.pose.pos.add(o.pose.rot.mul_vec3(back.scale(before))).lerp(q.pose.pos.sub(q.pose.rot.mul_vec3(back.scale(size.half))), 0.5), rot: q.pose.rot.slerp(o.pose.rot, 0.5) }
+            let t = place(mid)
+            r.instances.push(contract.DynInstance { mesh: hinge, seed: q.id, flags, fade, now: t, prev: math.Transform.from_translation(p.pose.pos.sub(q.pose.pos)).mul(t) })
+        }
+        if part == 0 && flags != 0 {
+            let ahead = q.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.01, -1.0)).normalize_or_zero()
+            r.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.9, -5.2))), dir: ahead, lumens: 1800.0, kelvin: 4000.0, range: 45.0, cone: 0.7 })
+        }
+    }
+    std.mem.swap(mut c.rails, mut c.railing)
+}

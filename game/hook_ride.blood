@@ -1,32 +1,73 @@
 /// Where RIDE joins the life on foot. This file belongs to RIDE; the calls come from life.blood and words.blood. docs/ONFOOT.md explains them.
+/// What is done is in rides.blood and cycle.blood.
 namespace game
-
-/// What RIDE has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
-pub struct Rides {}
 
 /// Once, while a game starts: rooms, and spots that stay where they are.
 fn ride_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<contract.Spot>) {}
 
 /// Once, when a game starts from `save`. `Sim.ride_save` puts back what has to stay.
-fn Sim.ride_start(mut s: Sim, save: rules.Save) {}
+fn Sim.ride_start(mut s: Sim, w: world.World, net: traffic.Net, save: rules.Save) { s.life.rides = rides_start(w, net, save) }
 
 /// `save` is about to be written.
-fn Sim.ride_save(s: Sim, mut save: rules.Save) {}
+fn Sim.ride_save(s: Sim, mut save: rules.Save) { s.life.rides.keep(mut save) }
 
 /// Every tick, before the person moves. `key` is true in the tick in which the key went down.
-fn Sim.ride_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, key: bool) {}
+fn Sim.ride_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, key: bool) { s.rides_step(w, net, i, key) }
 
 /// Every tick in which the hands are free: push spots that move into `s.life.spots.moving`.
-fn Sim.ride_spots(mut s: Sim, net: traffic.Net) {}
+fn Sim.ride_spots(mut s: Sim, net: traffic.Net) { s.rides_spots(net) }
 
 /// The person used `q`, one of the spots with ids from 0x4000_0000, and stands or sits where it wanted.
 /// To keep the person there, call `s.life.walker.begin(contract.DOING_*)`; `s.finish()` ends it.
-fn Sim.ride_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {}
+fn Sim.ride_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) { s.rides_used(w, net, q) }
 
-/// `contract.CMD_RIDE`: what a menu of RIDE asked for.
-fn Sim.ride_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {}
+/// `contract.CMD_RIDE`: what a menu of RIDE asked for. `a` 1 calls a taxi, 2 sends it to goal `b`, 3 leaves out the ride.
+/// For scripts: 4 puts the person into the `b`-th tram wherever it is, 5 on the nearest cycle.
+fn Sim.ride_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {
+    match i.a {
+        1 => { let _ = s.call_taxi(net) }
+        2 => if s.life.rides.kind == RIDE_TAXI && !s.life.rides.under_way { s.life.rides.goal = std.num.clamp(i.b, 0, 6).to_u32(); s.set_off(net) }
+        3 => s.life.rides.skip = 1.1
+        4 => {
+            let n: i32 = 0
+            for k in s.traffic.max_cars.to_u64()..s.traffic.cars.mode.len() {
+                if s.traffic.cars.mode[k] == traffic.MODE_FREE { continue }
+                if n == i.b { s.life.walker.pos = s.traffic.point_at(net, k, traffic.doors_of(s.traffic.cars.model[k])[0]).pos; s.board_tram(net, 0.0); break }
+                n += 1
+            }
+        }
+        5 => {
+            let best: u64 = 0
+            for k in 0..s.life.rides.park.len() { if flat_gap(s.life.rides.park[k].at, s.life.walker.pos) < flat_gap(s.life.rides.park[best].at, s.life.walker.pos) { best = k } }
+            s.cycle_used(w, net, contract.Spot { id: 0x4100_0000 + best.to_u32(), arg: best.to_u32() })
+        }
+        _ => ()
+    }
+}
 
-fn Rides.hash(x: Rides, h: u64) -> u64 { h }
+fn Rides.hash(x: Rides, h: u64) -> u64 { x.sum(h) }
 
 /// Words with numbers from 3000 to 3999, Italian and English.
-fn ride_word(id: u16) -> (str, str) { ("", "") }
+fn ride_word(id: u16) -> (str, str) {
+    if id >= 3100 && id < 3200 { return ("Tram ${id - 3100}", "Tram ${id - 3100}") }
+    match id {
+        3000 => ("Timbra il biglietto", "Stamp the ticket")
+        3001 => ("Siediti", "Take a seat")
+        3002 => ("Prenota la fermata", "Ring for the stop")
+        3010 => ("Vai a", "Go to")
+        3011 => ("Salta il viaggio fino a", "Skip the ride to")
+        3012 => ("Taxi", "Taxi")
+        3013 => ("Chiama un taxi", "Hail a taxi")
+        3020 => ("Mole Antonelliana", "Mole Antonelliana")
+        3021 => ("Piazza Castello", "Piazza Castello")
+        3022 => ("Piazza San Carlo", "Piazza San Carlo")
+        3023 => ("Porta Nuova", "Porta Nuova")
+        3024 => ("Gran Madre", "Gran Madre")
+        3025 => ("Piazza Vittorio Veneto", "Piazza Vittorio Veneto")
+        3026 => ("la tua auto", "your car")
+        3040 => ("Prendi", "Take")
+        3041 => ("Bicicletta", "Bicycle")
+        3042 => ("Monopattino", "Kick scooter")
+        _ => ("", "")
+    }
+}

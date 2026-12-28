@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# run.sh OUT_DIR [--hero] [game args]: times the program BIN at the bridge by day and with a low sun, and in the views 04, 15, 17 and 18, with --hero the whole hero
+# run.sh OUT_DIR [--hero | --ultra] [game args]: times the program BIN at the bridge by day and with a low sun, and in the views 04, 15, 17 and 18, with --hero the whole hero
 # route too, and prints average, p50, p95, p99 and the slowest frame of every pass. Fails when a scene has p99 over 14 ms, a frame over
 # 16 ms without the share of other programs, or a list of the culling that is over full. From the shared folder: BIN=build/torino bash tests/run/speed/run.sh captures/speed
+# --ultra: six views at 3440 x 1440 and at 3840 x 2160 with the preset Ultra instead; every frame has to fit 60 Hz, so p99 and maximum are 16.6 ms.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -14,6 +15,13 @@ rm -f "$out"/*/*.frames.jsonl
 mkdir -p "$out"
 python3 -I "$here/others.py" "$out/others.txt" "$(basename "$BIN")" & others=$!
 trap 'kill $others 2>/dev/null || true' EXIT
+if [ "${1:-}" = --ultra ]; then
+  shift
+  for res in 3440x1440 3840x2160; do RES=$res SECS=150 bash build/gpu.sh "$here/ultra.jsonl" "$out/$res" --preset ultra "$@" | tail -1; done
+  kill $others; code=0
+  for res in 3440x1440 3840x2160; do echo "$res"; bash build/shared.sh python3 -I "$here/report.py" --gate 16.6 16.6 --passes --others "$out/others.txt" "$out/$res"/*.frames.jsonl || code=1; done
+  exit $code
+fi
 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/bridge" --autopilot tests/routes/bridge.json "$@" | tail -1
 SECS=150 bash build/gpu.sh "$here/views.jsonl" "$out/views" "$@" | tail -1
 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/dusk" --autopilot tests/routes/bridge_dusk.json "$@" | tail -1

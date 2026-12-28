@@ -418,7 +418,8 @@ Notes:
 - A1 needs only depth (normals from depth, irradiance kept as spherical harmonics), which is why it can overlap resolve and direct light.
 - Fog and direct light both read the light grid, so the grid is built at the end of G0. Its cost sits in the direct light row.
 - `--no-async` puts A0 before G0 and A1 after G1 on one queue. The image must match within the noise tolerance.
-- Dynamic scale: target 13.5 ms, drop at once, raise 2 % after 30 good frames.
+- Dynamic scale: target 12.4 ms, drop at once. The floor is the setting (75 %), but a very large screen may go down to 2.3 million pixels (`least_share`); a setting of 100 % holds the size. A new size starts near the floor and grows.
+- Gather, mirror and AO share no images they write, so they run side by side without barriers and are timed together as `gi`.
 
 CPU per frame: input 0.1, simulation 2.0, view and scene 1.0, UI 0.3, stream 0.7, copy 0.4, C replay 0.5 = **5.0 ms**; gate p99 8 ms. Main thread plus fork-join bursts, at most 10 parallel regions. No separate render thread.
 
@@ -555,7 +556,7 @@ Reply: `{"id":3,"ok":true,"frame":812,"tick":1624,"file":"out/pause.png"}` or `{
 
 Gate thresholds live in `tests/gates.json`. A pass more than 20 % over its row fails.
 
-The fixed speed scenes are the bridge stretch and the views 04, 15, 17 and 18: `BIN=build/torino bash tests/run/speed/run.sh OUT [--hero]` prints a table per scene and pass and fails at a p99 over 14 ms, a frame over 16 ms, or a full culling list. `overflow` counts the lists over full; `meshlets` lists those drawn for the camera, the five cascades and the part of a far cascade in the making; the program's last line names the fullest list.
+The fixed speed scenes are the bridge stretch and the views 04, 15, 17 and 18: `BIN=build/torino bash tests/run/speed/run.sh OUT [--hero | --ultra]` prints a table per scene and pass and fails at a p99 over 14 ms, a frame over 16 ms, or a full culling list. `overflow` counts the lists over full; `meshlets` lists those drawn for the camera, the five cascades and the part of a far cascade in the making; the program's last line names the fullest list.
 
 After a jump the last picture stays for twelve frames: five draw the clouds and shadows, one the light of the sky, four the probes, two the finished picture. `Renderer.holding` says so.
 

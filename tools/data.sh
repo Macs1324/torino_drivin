@@ -21,21 +21,21 @@ all() { local bad=0 p; for p in $(jobs -p); do wait "$p" || bad=1; done; ((bad =
 tool() { step "build_$1" "$2 contract world native gpuabi package.lock" "BLOOD_DB=$db/tool-$1 blood build $3 --release -o build/$1"; }
 
 bash tools/gen/check.sh || exit 1
-[[ -e data/raw/geo/core.gpkg ]] || bash tools/fetch-geo.sh > $log/fetch_geo.log 2>&1 & 
+[[ -e data/raw/geo/core_wide.gpkg ]] || bash tools/fetch-geo.sh > $log/fetch_geo.log 2>&1 & 
 bash tools/fetch-assets.sh > $log/fetch_assets.log 2>&1 & 
 tool cook-city cook/city cook.city.main &
 tool cook-mesh cook/mesh cook.mesh.main &
 tool cook-asset "cook actors" cook.asset.main &
 step shaders "shaders tools/shaders_pack.py gpuabi" "bash tools/shaders.sh 8" &
 step front "front/tools/pack.py front/data" "python3 -I front/tools/pack.py" &
-step dem "render/atmos/horizon.py" 'mkdir -p data/raw/geo/dem; for n in 44 45 46; do for e in 05 06 07 08 09; do echo "$n $e"; done; done | xargs -P5 -L1 bash -c '"'"'f=data/raw/geo/dem/N$0E0$1.tif; k=Copernicus_DSM_COG_30_N$0_00_E0$1_00_DEM; [ -s $f ] || { curl -fsSL --retry 3 -A curl -o $f.part https://copernicus-dem-90m.s3.amazonaws.com/$k/$k.tif && mv $f.part $f; }'"'"'; python3 render/atmos/horizon.py data/raw/geo/dem' &
+step dem "render/atmos/horizon.py tools/geo/outline.py world/map.blood" 'mkdir -p data/raw/geo/dem; for n in 44 45 46; do for e in 05 06 07 08 09; do echo "$n $e"; done; done | xargs -P5 -L1 bash -c '"'"'f=data/raw/geo/dem/N$0E0$1.tif; k=Copernicus_DSM_COG_30_N$0_00_E0$1_00_DEM; [ -s $f ] || { curl -fsSL --retry 3 -A curl -o $f.part https://copernicus-dem-90m.s3.amazonaws.com/$k/$k.tif && mv $f.part $f; }'"'"'; python3 render/atmos/horizon.py data/raw/geo/dem' &
 all
 
 T=tools/tex/texlib.py
-( step city2d "tools/geo/cook2d.py data/raw/geo/core.gpkg data/raw/geo/osm.json data/raw/geo/alberate.csv data/raw/geo/dtm5.tif" "python3 -I tools/geo/cook2d.py" &&
+( step city2d "tools/geo/cook2d.py tools/geo/outline.py world/map.blood data/raw/geo/core_wide.gpkg data/raw/geo/osm_wide.json data/raw/geo/alberate.csv data/raw/geo/dtm5.tif" "python3 -I tools/geo/cook2d.py" &&
   step city "build/cook-city data/cooked/work/city2d.bin" "build/cook-city" &&
-  step hill "tools/geo/hill.py data/cooked/shell.bin data/raw/geo/dtm10_hill.tif" "python3 -I tools/geo/hill.py" ) &
-step map "front/tools/map.py data/raw/geo/core.gpkg" "python3 -I front/tools/map.py" &
+  step hill "tools/geo/hill.py tools/geo/outline.py data/cooked/shell.bin data/raw/geo/dtm10_wide.tif" "python3 -I tools/geo/hill.py" ) &
+step map "front/tools/map.py data/raw/geo/core_wide.gpkg" "python3 -I front/tools/map.py" &
 ( step tex_scans "tools/tex/bake.py tools/tex/recipes.py $T" "python3 tools/tex/bake.py" &&
   step tex_street "tools/tex/street.py $T" "python3 tools/tex/street.py" ) &
 ( step tex_drawn "tools/tex/draw.py $T" "python3 tools/tex/draw.py"; step tex_derived "tools/tex/derive.py $T" "python3 tools/tex/derive.py" ) &
@@ -58,6 +58,7 @@ step geo_city "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world da
   step actors "build/cook-asset data/cooked/tex data/cooked/work/people build/people build/moves cook/asset" "build/cook-asset actors anim" ) &
 step geo_places "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh places data/cooked game/rooms.blood" &
 step places_tex "build/cook-asset build/places/tex" "build/cook-asset places" &
+step rides "build/cook-mesh data/cooked/extras.geo" "build/cook-mesh rides data/cooked" &
 step geo_land "build/cook-mesh build/land/hill.bin data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh land data/cooked" &
 step land_tex "build/cook-asset build/land/tex" "build/cook-asset land" &
 step mat_tex "build/cook-asset build/mat/tex" "build/cook-asset mat" &

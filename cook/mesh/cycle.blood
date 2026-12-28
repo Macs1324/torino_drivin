@@ -1,0 +1,248 @@
+/// The hired bicycle and kick scooter, whole for the stand and in parts for the ride. They head towards -z; the origin is on the
+/// ground between the hubs. The numbers are also those of game/rider.blood, which puts hands and feet on them.
+namespace cook.mesh
+
+pub const CYCLE_PARTS: u64 = 11
+
+/// The two ends of the bicycle's steering axis, and where its cranks turn.
+priv fn head(k: f32) -> math.Vec3 { v3(0.0, 0.72 + 0.21 * k, -0.375 + 0.075 * k) }
+priv fn bottom() -> math.Vec3 { v3(0.0, 0.28, 0.06) }
+
+pub fn cycle_name(i: u64) -> str { (["ride/bike", "ride/bike_frame", "ride/bike_fork", "ride/bike_wheel", "ride/bike_crank", "ride/bike_pedal", "ride/kick", "ride/kick_frame", "ride/kick_fork", "ride/kick_wheel", "ride/stand"][i]).clone() }
+
+pub fn cycle_part(i: u64, d: u64) -> Build {
+    match i {
+        0 => {
+            let b = bike_frame(d, true)
+            b.add(bike_fork(d), math.Transform.from_translation(head(0.0)))
+            b.add(wheel(0.34, d), move_to(0.0, 0.34, -0.55))
+            b.add(wheel(0.34, d), move_to(0.0, 0.34, 0.51))
+            b.add(crank(d), math.Transform.from_translation(bottom()))
+            if d < 3 { b.add(pedal(), move_to(0.115, 0.28, 0.06 - 0.17)); b.add(pedal(), move_to(-0.115, 0.28, 0.06 + 0.17)) }
+            b
+        }
+        1 => bike_frame(d, false)
+        2 => bike_fork(d)
+        3 => wheel(0.34, d)
+        4 => crank(d)
+        5 => pedal()
+        6 => {
+            let b = kick_frame(d, true)
+            b.add(kick_fork(d), move_to(0.0, 0.17, -0.40))
+            b.add(kick_wheel(d), move_to(0.0, 0.11, -0.46))
+            b.add(kick_wheel(d), move_to(0.0, 0.11, 0.40))
+            b
+        }
+        7 => kick_frame(d, false)
+        8 => kick_fork(d)
+        9 => kick_wheel(d)
+        _ => stand_sign(d)
+    }
+}
+
+/// Half the width of the saddle from its nose to its end.
+priv fn saddle(t: f32) -> f32 { if t < 0.45 { 0.021 + 0.018 * t } else { 0.029 + 0.066 * ((t - 0.45) / 0.35).clamp(0.0, 1.0) } }
+
+/// A point of the scooter's mast.
+priv fn mast(y: f32) -> math.Vec3 { v3(0.0, y, y * 0.1935) }
+
+/// How round a bar is, by distance.
+priv fn sides(d: u64) -> u64 { if d == 0 { 10 } else if d == 1 { 6 } else { 4 } }
+
+/// A strip bent round a hub at `c` in the middle plane, from angle `a0` to `a1`; 0 points back, a quarter turn up.
+priv fn Build.guard(mut b: Build, mat: u16, c: math.Vec3, r: f32, half: f32, a0: f32, a1: f32, d: u64) {
+    let n: u64 = if d == 0 { 16 } else if d == 1 { 8 } else { 5 }
+    let at: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..=n {
+        let a = a0 + (a1 - a0) * i.to_f32() / n.to_f32()
+        let q = (c.y + r * a.sin(), c.z + r * a.cos(), a)
+        if i > 0 {
+            // A low roof of two slopes, seen from both sides.
+            let o = 0.985 * r
+            let rim: (f32, f32) = (c.y + o * at.2.sin(), c.z + o * at.2.cos())
+            let next: (f32, f32) = (c.y + o * a.sin(), c.z + o * a.cos())
+            for s in [-1.0f32, 1.0] { b.both(mat, v3(0.0, at.0, at.1), v3(s * half, rim.0, rim.1), v3(s * half, next.0, next.1), v3(0.0, q.0, q.1)) }
+        }
+        at = q
+    }
+}
+
+priv fn rim_hoop(r: f32, n: u64) -> Vec<math.Vec3> { [v3(0.0, r * (i.to_f32() / n.to_f32() * std.f32.TAU).sin(), r * (i.to_f32() / n.to_f32() * std.f32.TAU).cos()) for i in 0..n + 1] }
+
+priv fn wheel(r: f32, d: u64) -> Build {
+    let b = Build {}
+    let n: u64 = if d == 0 { 40 } else if d == 1 { 22 } else { 12 }
+    b.tube(M_RUBBER, rim_hoop(r - 0.019, n), [0.019], if d == 0 { 8 } else { 4 })
+    if d < 2 { b.tube(M_CHROME, rim_hoop(r - 0.043, n), [0.010], if d == 0 { 6 } else { 4 }) }
+    b.tube(M_STEEL, [v3(-0.045, 0.0, 0.0), v3(0.045, 0.0, 0.0)], [0.020], sides(d))
+    if d < 2 { for i in 0..20u32 {
+        let a = i.to_f32() / 20.0 * std.f32.TAU
+        let (s, c) = a.sin_cos()
+        let (s2, c2) = (a + (if i % 4 < 2 { 0.5f32 } else { -0.5 })).sin_cos()
+        b.tube(M_CHROME, [v3(if i % 2 == 0 { 0.036 } else { -0.036 }, 0.018 * s2, 0.018 * c2), v3(0.0, (r - 0.045) * s, (r - 0.045) * c)], [0.0016], 3)
+    } }
+    b
+}
+
+priv fn bike_frame(d: u64, stands: bool) -> Build {
+    let b = Build {}
+    let n = sides(d)
+    let q = bottom()
+    b.tube(M_YELLOW, [head(-0.1), head(1.1)], [0.024], n)
+    // Low in the middle, so that anybody can step through.
+    b.tube(M_YELLOW, [head(0.15), v3(0.0, 0.50, -0.24), v3(0.0, 0.36, -0.12), v3(0.0, 0.295, 0.0), q], [0.024], n)
+    b.tube(M_YELLOW, [head(0.75), v3(0.0, 0.62, -0.22), v3(0.0, 0.47, -0.09), v3(0.0, 0.415, 0.03), v3(0.0, 0.42, 0.11)], [0.016], n)
+    b.tube(M_YELLOW, [q, v3(0.0, 0.68, 0.20)], [0.020], n)
+    b.tube(M_CHROME, [v3(0.0, 0.67, 0.1965), v3(0.0, 0.90, 0.277)], [0.013], n)
+    for s in [-1.0f32, 1.0] {
+        b.tube(M_YELLOW, [q.add(v3(s * 0.02, 0.0, 0.02)), v3(s * 0.052, 0.30, 0.22), v3(s * 0.060, 0.34, 0.51)], [0.011], n)
+        b.tube(M_YELLOW, [v3(s * 0.018, 0.62, 0.185), v3(s * 0.052, 0.52, 0.30), v3(s * 0.060, 0.34, 0.51)], [0.009], n)
+    }
+    b.tube(M_STEEL, [v3(-0.045, 0.28, 0.06), v3(0.045, 0.28, 0.06)], [0.028], n)
+    b.guard(M_YELLOW, v3(0.0, 0.34, 0.51), 0.372, 0.031, 0.0, 2.95, d)
+    // Case of the chain on the right.
+    b.slab(M_SHOP_BLACK, v3(0.052, 0.262, 0.0), v3(0.066, 0.378, 0.54), 0.004)
+    // Saddle: broad behind, a nose before it.
+    let y: f32 = 0.905
+    let m: u64 = if d == 0 { 9 } else { 4 }
+    for i in 0..m {
+        let (t, u) = (i.to_f32() / m.to_f32(), (i + 1).to_f32() / m.to_f32())
+        let (z0, z1) = (0.10 + 0.27 * t, 0.10 + 0.27 * u)
+        let (w0, w1) = (saddle(t), saddle(u))
+        let (h0, h1) = (y + 0.024 + 0.014 * t, y + 0.024 + 0.014 * u)
+        b.quad(M_SHOP_BLACK, v3(-w0, h0, z0), v3(-w1, h1, z1), v3(w1, h1, z1), v3(w0, h0, z0))
+        for s in [-1.0f32, 1.0] { b.both(M_SHOP_BLACK, v3(s * w0, h0, z0), v3(s * w1, h1, z1), v3(s * w1 * (0.7 + 0.22 * u), y - 0.012 - 0.006 * u, z1), v3(s * w0 * (0.7 + 0.22 * t), y - 0.012 - 0.006 * t, z0)) }
+        if i == 0 { b.both(M_SHOP_BLACK, v3(-w0, h0, z0), v3(w0, h0, z0), v3(w0 * 0.7, y - 0.012, z0), v3(-w0 * 0.7, y - 0.012, z0)) }
+        if i + 1 == m { b.both(M_SHOP_BLACK, v3(-w1, h1, z1), v3(w1, h1, z1), v3(w1 * 0.92, y - 0.018, z1), v3(-w1 * 0.92, y - 0.018, z1)) }
+    }
+    if d < 2 {
+        // Rack over the rear wheel, lamp and number under it.
+        for s in [-1.0f32, 1.0] {
+            b.tube(M_IRON, [v3(s * 0.02, 0.745, 0.22), v3(s * 0.055, 0.745, 0.32), v3(s * 0.055, 0.745, 0.68)], [0.006], 5)
+            b.tube(M_IRON, [v3(s * 0.055, 0.745, 0.58), v3(s * 0.066, 0.34, 0.515)], [0.004], 4)
+        }
+        for z in [0.38f32, 0.53, 0.67] { b.tube(M_IRON, [v3(-0.055, 0.745, z), v3(0.055, 0.745, z)], [0.005], 4) }
+        b.slab(M_RED, v3(-0.035, 0.685, 0.683), v3(0.035, 0.725, 0.70), 0.004)
+        b.slab(M_SHOP_BLACK, v3(-0.03, 0.44, 0.19), v3(0.03, 0.56, 0.245), 0.006)
+    }
+    if stands { b.tube(M_STEEL, [v3(-0.045, 0.30, 0.13), v3(-0.16, 0.012, 0.21)], [0.008], 6) }
+    b
+}
+
+/// Fork, bar, basket and front guard; the origin is the lower end of the steering tube.
+priv fn bike_fork(d: u64) -> Build {
+    let b = Build {}
+    let n = sides(d)
+    b.xf = math.Transform.from_translation(head(0.0).neg())
+    b.tube(M_STEEL, [head(-0.25), head(-0.1)], [0.026], n)
+    for s in [-1.0f32, 1.0] { b.tube(M_YELLOW, [head(-0.12).add(v3(s * 0.02, 0.0, 0.0)), head(-0.22).add(v3(s * 0.052, 0.0, 0.0)), v3(s * 0.055, 0.46, -0.478), v3(s * 0.055, 0.34, -0.55)], [0.013, 0.013, 0.012, 0.009], n) }
+    b.guard(M_YELLOW, v3(0.0, 0.34, -0.55), 0.372, 0.031, 0.75, 3.5, d)
+    b.tube(M_CHROME, [head(1.1), v3(0.0, 1.03, -0.268), v3(0.0, 1.065, -0.285)], [0.014], n)
+    b.tube(M_CHROME, [v3(-0.285, 1.075, -0.035), v3(-0.285, 1.085, -0.13), v3(-0.245, 1.09, -0.225), v3(-0.15, 1.08, -0.275), v3(0.0, 1.065, -0.285), v3(0.15, 1.08, -0.275), v3(0.245, 1.09, -0.225), v3(0.285, 1.085, -0.13), v3(0.285, 1.075, -0.035)], [0.0115], n)
+    for s in [-1.0f32, 1.0] {
+        b.tube(M_RUBBER, [v3(s * 0.285, 1.074, -0.022), v3(s * 0.285, 1.0845, -0.135)], [0.0165], n)
+        if d < 2 { b.tube(M_CHROME, [v3(s * 0.272, 1.075, -0.175), v3(s * 0.30, 1.060, -0.12), v3(s * 0.31, 1.055, -0.045)], [0.005], 4) }
+    }
+    if d < 2 {
+        b.lathe_at(M_CHROME, v3(-0.19, 1.098, -0.262), [v2(0.0, 0.022), v2(0.016, 0.018), v2(0.024, 0.006), v2(0.024, 0.0)], 10)
+        b.slab(M_SHOP_BLACK, v3(-0.034, 0.735, -0.475), v3(0.034, 0.785, -0.435), 0.008)
+        b.slab(M_TUBE_LIGHT, v3(-0.026, 0.742, -0.481), v3(0.026, 0.778, -0.474), 0.002)
+    }
+    // Basket of wire before the bar.
+    let (y0, y1, z0, z1): (f32, f32, f32, f32) = (0.83, 1.02, -0.70, -0.44)
+    let (w0, w1): (f32, f32) = (0.145, 0.175)
+    let wire: f32 = if d == 0 { 0.0028 } else { 0.004 }
+    if d < 2 {
+        b.tube(M_IRON, [v3(-w1, y1, z0 - 0.015), v3(w1, y1, z0 - 0.015), v3(w1, y1, z1 + 0.01), v3(-w1, y1, z1 + 0.01), v3(-w1, y1, z0 - 0.015)], [0.006], 5)
+        let step: u32 = if d == 0 { 8 } else { 4 }
+        for i in 0..=step {
+            let t = i.to_f32() / step.to_f32() * 2.0 - 1.0
+            b.tube(M_IRON, [v3(w1 * t, y1, z0 - 0.015), v3(w0 * t, y0, z0), v3(w0 * t, y0, z1), v3(w1 * t, y1, z1 + 0.01)], [wire], 3)
+            let z = z0 + (z1 - z0) * (t * 0.5 + 0.5)
+            b.tube(M_IRON, [v3(-w1, y1, z), v3(-w0, y0, z), v3(w0, y0, z), v3(w1, y1, z)], [wire], 3)
+        }
+        b.slab(M_WHITE, v3(-0.10, 0.88, z0 - 0.024), v3(0.10, 0.96, z0 - 0.016), 0.003)
+        b.tube(M_IRON, [v3(0.0, y0, z1), v3(0.0, 0.80, -0.36)], [0.008], 5)
+        let was = b.xf
+        b.xf = was.mul(turn_to(0.0, 0.92, z0 - 0.0245, std.f32.PI))
+        b.text(M_BLUE, "BICI", 0.0, 0.0, 0.0008, 0.05, 0.009)
+        b.xf = was
+    } else { b.slab(M_IRON, v3(-w1, y0, z0), v3(w1, y1, z1), 0.01) }
+    b
+}
+
+/// Chain ring and arms round their own axis; at rest the right one points ahead.
+priv fn crank(d: u64) -> Build {
+    let b = Build {}
+    if d < 2 { b.xf = move_to(0.048, 0.0, 0.0); b.tube(M_STEEL, rim_hoop(0.074, 20), [0.004], 4); b.xf = move_to(0.0, 0.0, 0.0) }
+    b.tube(M_CHROME, [v3(0.044, 0.0, 0.0), v3(0.078, 0.0, 0.0), v3(0.082, 0.0, -0.17)], [0.011, 0.011, 0.008], sides(d))
+    b.tube(M_CHROME, [v3(-0.044, 0.0, 0.0), v3(-0.078, 0.0, 0.0), v3(-0.082, 0.0, 0.17)], [0.011, 0.011, 0.008], sides(d))
+    b
+}
+
+priv fn pedal() -> Build {
+    let b = Build {}
+    b.slab(M_RUBBER, v3(-0.044, -0.012, -0.036), v3(0.044, 0.012, 0.036), 0.004)
+    b
+}
+
+priv fn kick_wheel(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_RUBBER, rim_hoop(0.087, if d == 0 { 26 } else { 12 }), [0.023], if d == 0 { 8 } else { 5 })
+    b.tube(M_SHELL_GREY, [v3(-0.022, 0.0, 0.0), v3(0.022, 0.0, 0.0)], [0.066], if d == 0 { 20 } else { 10 })
+    b.tube(M_STEEL, [v3(-0.034, 0.0, 0.0), v3(0.034, 0.0, 0.0)], [0.016], sides(d))
+    b
+}
+
+priv fn kick_frame(d: u64, stands: bool) -> Build {
+    let b = Build {}
+    b.slab(M_TRAM_PALE, v3(-0.085, 0.105, -0.27), v3(0.085, 0.160, 0.30), 0.014)
+    if d < 2 { b.slab(M_RUBBER, v3(-0.074, 0.158, -0.255), v3(0.074, 0.166, 0.285), 0.002) }
+    // Neck up to the steering tube, arms back to the hub.
+    b.tube(M_TRAM_PALE, [v3(0.0, 0.133, -0.25), v3(0.0, 0.175, -0.345), v3(0.0, 0.235, -0.388)], [0.040, 0.034, 0.030], sides(d))
+    for s in [-1.0f32, 1.0] { b.slab(M_TRAM_PALE, v3(s * 0.052 - 0.010, 0.095, 0.28), v3(s * 0.052 + 0.010, 0.140, 0.425), 0.003) }
+    b.guard(M_SHOP_BLACK, v3(0.0, 0.11, 0.40), 0.134, 0.036, 0.1, 2.1, d)
+    if d < 2 { b.slab(M_RED, v3(-0.022, 0.185, 0.518), v3(0.022, 0.215, 0.528), 0.002) }
+    if stands { b.tube(M_STEEL, [v3(-0.07, 0.11, 0.05), v3(-0.16, 0.010, 0.09)], [0.007], 5) }
+    b
+}
+
+/// Mast and bar; the origin is the lower end of the steering tube at (0, 0.17, -0.40).
+priv fn kick_fork(d: u64) -> Build {
+    let b = Build {}
+    let n = sides(d)
+    b.tube(M_SHOP_BLACK, [mast(-0.03), mast(0.16)], [0.034], n)
+    b.tube(M_WHITE, [mast(0.12), mast(0.90)], [0.026], n)
+    for s in [-1.0f32, 1.0] { b.tube(M_SHOP_BLACK, [mast(0.0).add(v3(s * 0.02, 0.0, 0.0)), v3(s * 0.044, 0.0, -0.035), v3(s * 0.044, -0.06, -0.06)], [0.012], n) }
+    b.guard(M_SHOP_BLACK, v3(0.0, -0.06, -0.06), 0.128, 0.034, 0.6, 2.7, d)
+    let top = mast(0.92)
+    b.tube(M_SHOP_BLACK, [top.add(v3(-0.25, 0.012, 0.03)), top.add(v3(-0.10, 0.004, 0.0)), top, top.add(v3(0.10, 0.004, 0.0)), top.add(v3(0.25, 0.012, 0.03))], [0.014], n)
+    for s in [-1.0f32, 1.0] {
+        b.tube(M_RUBBER, [top.add(v3(s * 0.135, 0.006, 0.007)), top.add(v3(s * 0.255, 0.0123, 0.031))], [0.0185], n)
+        if d < 2 { b.tube(M_STEEL, [top.add(v3(s * 0.12, 0.0, -0.02)), top.add(v3(s * 0.21, -0.012, -0.022))], [0.005], 4) }
+    }
+    if d < 2 {
+        b.slab(M_SHOP_BLACK, top.add(v3(-0.045, -0.012, -0.03)), top.add(v3(0.045, 0.026, 0.045)), 0.008)
+        b.slab(M_SCREEN, top.add(v3(-0.032, 0.024, -0.018)), top.add(v3(0.032, 0.0275, 0.034)), 0.001)
+        b.slab(M_TUBE_LIGHT, top.add(v3(-0.024, -0.085, -0.048)), top.add(v3(0.024, -0.05, -0.040)), 0.002)
+        b.slab(M_SHOP_BLACK, top.add(v3(-0.03, -0.092, -0.041)), top.add(v3(0.03, -0.043, 0.0)), 0.004)
+    }
+    b
+}
+
+/// The sign of a stand of hired cycles.
+priv fn stand_sign(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_IRON, [v3(0.0, 0.0, 0.0), v3(0.0, 2.35, 0.0)], [0.03], sides(d))
+    b.slab(M_BLUE, v3(-0.30, 1.75, -0.045), v3(0.30, 2.35, 0.045), 0.012)
+    if d < 2 { for s in [0.0f32, std.f32.PI] {
+        b.xf = turn_to(0.0, 0.0, 0.0, s)
+        b.text(M_WHITE, "BICI", 0.0, 1.88, 0.0455, 0.13, 0.022)
+        // A bicycle in lines.
+        for x in [-0.12f32, 0.12] { b.tube(M_WHITE, [v3(x + 0.075 * (k.to_f32() * 0.3927).cos(), 2.12 + 0.075 * (k.to_f32() * 0.3927).sin(), 0.047) for k in 0..17u32], [0.006], 4) }
+        b.tube(M_WHITE, [v3(-0.12, 2.12, 0.047), v3(-0.045, 2.23, 0.047), v3(0.075, 2.23, 0.047), v3(0.0, 2.12, 0.047), v3(-0.12, 2.12, 0.047)], [0.006], 4)
+        b.tube(M_WHITE, [v3(0.12, 2.12, 0.047), v3(0.066, 2.265, 0.047), v3(0.10, 2.275, 0.047)], [0.006], 4)
+        b.tube(M_WHITE, [v3(0.0, 2.12, 0.047), v3(-0.055, 2.255, 0.047)], [0.006], 4)
+    } }
+    b
+}

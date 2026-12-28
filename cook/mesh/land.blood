@@ -224,18 +224,18 @@ priv fn known() -> Vec<Known> {
     ]
 }
 
-priv fn Placer.monuments(mut p: Placer, l: Library, w: Town) {
+priv fn Placer.monuments(mut p: Placer, l: Library, w: Town, w0: world.World) {
     let all = known()
     for t in w.things {
         let h = dice((t.at.x * 8.0).to_i32().to_u32(), (t.at.z * 8.0).to_i32().to_u32(), 1)
-        if t.kind == 1 && flush(t.at) { p.put(l.mesh("jets"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); p.flood_ring(move_to(t.at.x, t.at.y - 0.25, t.at.z), 3, 1.55, 1.2, 570.0, 0.80, 4600.0); continue }
+        if t.kind == 1 && flush(t.at) { p.put(l.mesh("jets"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); p.flood_ring(w0, move_to(t.at.x, t.at.y - 0.25, t.at.z), 3, 1.55, 1.2, 570.0, 0.80, 4600.0); continue }
         if t.kind != 0 { continue }
         let k: Option<Known> = .None
         for q in all { if v2(q.x - t.at.x, q.z - t.at.z).length() < 1.0 { k = .Some(q) } }
         // Second outlines of the same monument.
         if k is .None && (v2(98.8 - t.at.x, 55.2 - t.at.z).length() < 1.0 || v2(401.5 - t.at.x, 1438.1 - t.at.z).length() < 0.1 || v2(414.3 - t.at.x, -126.8 - t.at.z).length() < 0.1) { continue }
-        if v2(-607.3 - t.at.x, -431.4 - t.at.z).length() < 1.0 { p.put(l.mesh("obelisk"), turn_to(t.at.x, t.at.y, t.at.z, 0.48), 0xffff_ffff, h, 0); p.flood_ring(move_to(t.at.x, t.at.y, t.at.z), 4, 5.5, 13.0, 4800.0, 0.48, 3200.0); continue }
-        if v2(-1153.2 - t.at.x, -595.7 - t.at.z).length() < 1.5 { p.put(l.mesh("frejus"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); p.flood_ring(move_to(t.at.x, t.at.y, t.at.z), 6, 11.0, 8.0, 5400.0, 0.72, 3600.0); continue }
+        if v2(-607.3 - t.at.x, -431.4 - t.at.z).length() < 1.0 { p.put(l.mesh("obelisk"), turn_to(t.at.x, t.at.y, t.at.z, 0.48), 0xffff_ffff, h, 0); p.flood_ring(w0, move_to(t.at.x, t.at.y, t.at.z), 4, 5.5, 13.0, 4800.0, 0.48, 3200.0); continue }
+        if v2(-1153.2 - t.at.x, -595.7 - t.at.z).length() < 1.5 { p.put(l.mesh("frejus"), move_to(t.at.x, t.at.y, t.at.z), 0xffff_ffff, h, 0); p.flood_ring(w0, move_to(t.at.x, t.at.y, t.at.z), 6, 11.0, 8.0, 5400.0, 0.72, 3600.0); continue }
         let one = match k { .Some(q) => q, .None => Known { x: t.at.x, z: t.at.z, statue: if h % 3 == 0 { BEARER } else { STATESMAN }, scale: (t.size / 2.1).clamp(0.75, 1.3), look: 62.0 + 90.0 * (h >> 4 & 3).to_f32() } }
         let at = turn_to(t.at.x, t.at.y, t.at.z, one.look * std.f32.PI / 180.0)
         if k is .None && t.size < 1.0 {
@@ -251,16 +251,16 @@ priv fn Placer.monuments(mut p: Placer, l: Library, w: Town) {
             let k2 = if one.statue == RIDER { 1.0f32 } else { s * 0.82 }
             p.put(l.mesh("plinth/rider"), at.mul(math.Transform.from_scale(v3(k2, k2, k2))), 0xffff_ffff, h, 0)
             p.put(l.mesh(STATUES[one.statue.to_u64()]), at.mul(move_to(0.0, 4.12 * k2, 0.0)).mul(size), 0xffff_ffff, h, 0)
-            p.flood_ring(at, 4, 6.0, 5.2 * k2, 1700.0, 0.58, 3100.0)
+            p.flood_ring(w0, at, 4, 6.0, 5.2 * k2, 1700.0, 0.58, 3100.0)
         } else if s > 2.0 {
             p.put(l.mesh("plinth/tall"), at, 0xffff_ffff, h, 0)
             p.put(l.mesh(STATUES[one.statue.to_u64()]), at.mul(move_to(0.0, 20.05, 0.0)).mul(size), 0xffff_ffff, h, 0)
-            p.flood_ring(at, 4, 9.0, 11.0, 5400.0, 0.64, 2900.0)
-            p.flood_ring(at, 8, 9.0, 23.0, 7800.0, 0.32, 3400.0)
+            p.flood_ring(w0, at, 4, 9.0, 11.0, 5400.0, 0.64, 2900.0)
+            p.flood_ring(w0, at, 8, 9.0, 23.0, 7800.0, 0.32, 3400.0)
         } else {
             p.put(l.mesh("plinth/figure"), at.mul(size), 0xffff_ffff, h, 0)
             p.put(l.mesh(STATUES[one.statue.to_u64()]), at.mul(move_to(0.0, 3.42 * s, 0.0)).mul(size), 0xffff_ffff, h, 0)
-            p.flood_ring(at, 3, 3.4 * s, 4.0 * s, 1350.0, 0.58, 3000.0)
+            p.flood_ring(w0, at, 3, 3.4 * s, 4.0 * s, 1350.0, 0.58, 3000.0)
         }
     }
 }
@@ -293,7 +293,9 @@ pub fn land(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt,
     for n in STATUES { if l.borrow(extras, n) is .None { dbg(n.clone()); assert false } }
     let pale: [f32; 4] = [0.52, 0.49, 0.43, 0.75]
     for n in ["statue/faith", "statue/religion", "statue/bearer", "statue/statesman", "prop/vase"] { l.recast(extras, n, "stone/${n.split("/")[1]}", pale) }
-    let w = Town.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let (map, osm) = (std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)
+    let w = Town.read(map, osm)?
+    let w0 = world.World.load(map, osm)?
     let p = Placer {}
     for i in 0..LANDMARKS { p.put(l.mesh(landmark_name(i)), site(i), landmark_tint(i), i.to_u32(), INST_HALL) }
     for f in figures() {
@@ -301,10 +303,10 @@ pub fn land(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt,
         p.put(l.mesh(name), site(i).mul(turn_to(q[0], q[1], q[2], std.f32.PI + q[4])).mul(math.Transform.from_scale(v3(q[3], q[3], q[3]))), 0xffff_ffff, i.to_u32(), 0)
     }
     p.trees(l, w)
-    p.monuments(l, w)
+    p.monuments(l, w, w0)
     p.hill(mut l, std.sys.Fs.read("build/land/hill.bin")?)?
-    p.floodlights([landmark(i, 1) for i in 0..LANDMARKS], w)
-    p.palace_lights(w)
+    p.floodlights([landmark(i, 1) for i in 0..LANDMARKS], w0)
+    p.palace_lights(w, w0)
     p.fixtures(l.mesh("projector"))
     let Library { geo, .. } = move l
     geo.lights = p.lights.clone()

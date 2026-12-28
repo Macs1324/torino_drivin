@@ -1,0 +1,160 @@
+/// Cycles and lit words in the picture.
+namespace game
+
+struct Stands {
+    letters: [u32; 128] = [0xffff_ffff; 128]
+    board: u32 = 0xffff_ffff
+    sign: u32 = 0xffff_ffff
+    /// Whole, frame, fork, wheel of the bicycle and of the scooter; crank and pedal.
+    whole: [u32; 2] = [0xffff_ffff; 2]
+    frame: [u32; 2] = [0xffff_ffff; 2]
+    fork: [u32; 2] = [0xffff_ffff; 2]
+    wheel: [u32; 2] = [0xffff_ffff; 2]
+    crank: u32 = 0xffff_ffff
+    pedal: u32 = 0xffff_ffff
+    /// The ridden one of the last picture.
+    last: contract.CycleView = contract.CycleView {}
+    /// The ridden one of this picture, between two ticks.
+    pub now: contract.CycleView = contract.CycleView {}
+    /// Boards on stops and signs of stands: which mesh, and where.
+    fixed: Vec<(u32, math.Transform)> = []
+}
+
+/// Where the parts of a cycle sit, as `cook/mesh/cycle.blood` builds them: hubs, the foot of the steering tube and its axis.
+const FRONT: [[f32; 2]; 2] = [[0.34, -0.55], [0.11, -0.46]]
+const REAR: [[f32; 2]; 2] = [[0.34, 0.51], [0.11, 0.40]]
+const HEAD: [[f32; 2]; 2] = [[0.72, -0.375], [0.17, -0.40]]
+const RAKE: [f32; 2] = [0.3430, 0.1911]
+const CRANK: [f32; 2] = [0.28, 0.06]
+const CRANK_ARM: f32 = 0.17
+
+fn Stands.of(g: render.Geo) -> Stands {
+    let s = Stands {}
+    let all = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.-<>:+"
+    for i in 0..all.len() { s.letters[all.byte(i).to_u64()] = g.mesh("ride/letter/${all.byte(i)}") ?? NONE }
+    s.board = g.mesh("ride/board") ?? NONE
+    s.sign = g.mesh("ride/stand") ?? NONE
+    let kinds: [str; 2] = ["bike", "kick"]
+    for k in 0..2 {
+        s.whole[k] = g.mesh("ride/${kinds[k]}") ?? NONE
+        s.frame[k] = g.mesh("ride/${kinds[k]}_frame") ?? NONE
+        s.fork[k] = g.mesh("ride/${kinds[k]}_fork") ?? NONE
+        s.wheel[k] = g.mesh("ride/${kinds[k]}_wheel") ?? NONE
+    }
+    s.crank = g.mesh("ride/bike_crank") ?? NONE
+    s.pedal = g.mesh("ride/bike_pedal") ?? NONE
+    s
+}
+
+/// How much of a capital's height each letter takes with the gap after it.
+fn letter_step(c: u8) -> f32 { if c == ' ' { 0.42 } else if c == 'I' || c == '\'' || c == '.' || c == ':' { 0.42 } else if c == 'M' || c == 'W' { 0.86 } else { 0.78 } }
+
+/// The bar's turn round its slanted axis, in the frame of the cycle.
+fn bar_turn(k: u64, steer: f32) -> math.Transform {
+    let axis = math.Vec3.new(0.0, RAKE[k].cos(), RAKE[k].sin())
+    math.Transform.from_rotation_translation(math.Quat.from_axis_angle(axis, -steer), math.Vec3.new(0.0, HEAD[k][0], HEAD[k][1]))
+}
+
+/// The parts of a ridden cycle, with the mesh of each; those without a mesh are not used.
+fn Stands.parts(s: Stands, q: contract.CycleView) -> [(u32, math.Transform); 8] {
+    let k = q.kind.to_u64()
+    let root = place(q.pose)
+    let bar = bar_turn(k, q.steer)
+    let out: [(u32, math.Transform); 8] = [(NONE, math.Transform {}); 8]
+    out[0] = (s.frame[k], root)
+    out[1] = (s.fork[k], root.mul(bar))
+    let hub = math.Vec3.new(0.0, FRONT[k][0] - HEAD[k][0], FRONT[k][1] - HEAD[k][1])
+    out[2] = (s.wheel[k], root.mul(bar).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-q.roll), hub)))
+    out[3] = (s.wheel[k], root.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-q.roll), math.Vec3.new(0.0, REAR[k][0], REAR[k][1]))))
+    if q.kind == BIKE {
+        out[4] = (s.crank, root.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-q.crank), math.Vec3.new(0.0, CRANK[0], CRANK[1]))))
+        for side in 0..2u64 { out[5 + side] = (s.pedal, root.mul(math.Transform.from_translation(pedal_at(q.crank, side)))) }
+    }
+    out
+}
+
+/// The middle of the pedal of the left (0) or right (1) foot.
+fn pedal_at(crank: f32, side: u64) -> math.Vec3 {
+    let a = if side == 1 { crank } else { crank + 3.1415927 }
+    math.Vec3.new(if side == 1 { 0.115 } else { -0.115 }, CRANK[0] - CRANK_ARM * a.sin(), CRANK[1] - CRANK_ARM * a.cos())
+}
+
+fn blend_cycle(a: contract.CycleView, b: contract.CycleView, t: f32) -> contract.CycleView {
+    contract.CycleView { pose: blend(a.pose, b.pose, t), steer: a.steer + (b.steer - a.steer) * t, crank: a.crank + walk.turn_to(a.crank, b.crank) * t, roll: a.roll + walk.turn_to(a.roll, b.roll) * t, rest: a.rest + (b.rest - a.rest) * t, ..b }
+}
+
+/// The ridden cycle between the two ticks. The rider's body needs it before the picture is put together.
+fn Scenery.cycle_now(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32) {
+    c.stands.now = contract.CycleView {}
+    for q in now.cycles { if q.ridden {
+        c.stands.now = q
+        for o in was.cycles { if o.ridden && o.id == q.id && o.pose.pos.distance(q.pose.pos) < 3.0 { c.stands.now = blend_cycle(o, q, alpha); break } }
+    } }
+}
+
+fn Scenery.cycles(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, mut r: contract.RenderScene) {
+    let eye = r.cam.pose.pos
+    for q0 in now.cycles {
+        let q = q0
+        if !q.ridden {
+            let mesh = c.stands.whole[q.kind.to_u64()]
+            if mesh == NONE { continue }
+            let t = place(q.pose)
+            r.instances.push(contract.DynInstance { mesh, seed: q.id, fade: actors.fade_at(q.pose.pos.distance(eye), 105.0, 125.0), now: t, prev: t })
+            continue
+        }
+        if c.stands.now.id != q.id { continue }
+        q = c.stands.now
+        let last = if !c.fresh && c.stands.last.id == q.id && c.stands.last.pose.pos.distance(q.pose.pos) < 5.0 { c.stands.last } else { q }
+        let (a, b) = (c.stands.parts(q), c.stands.parts(last))
+        for k in 0..8 { if a[k].0 != NONE { r.instances.push(contract.DynInstance { mesh: a[k].0, seed: q.id, now: a[k].1, prev: b[k].1 }) } }
+        if render.dusk(now.time.sun_dir.y, now.weather) > 0.1 {
+            let at = q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.76, -0.52)))
+            r.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: at, dir: q.pose.rot.mul_vec3(math.Vec3.new(q.steer * 0.8, -0.12, -1.0)).normalize_or_zero(), lumens: 260.0, kelvin: 5000.0, range: 22.0, cone: 0.42 })
+        }
+    }
+    c.stands.last = c.stands.now
+}
+
+/// Hangs up what never moves.
+fn Scenery.put_up(mut c: Scenery, q: Rides) {
+    c.stands.fixed.clear()
+    for b in q.boards { c.stands.fixed.push((c.stands.board, math.Transform.from_rotation_translation(math.Quat.from_rotation_y(b.yaw), b.at))) }
+    for b in q.stand_signs { c.stands.fixed.push((c.stands.sign, math.Transform.from_rotation_translation(math.Quat.from_rotation_y(b.yaw), b.at))) }
+}
+
+/// Boards on the poles, and all words that are lit.
+fn Scenery.signs(mut c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
+    let eye = r.cam.pose.pos
+    for k in 0..c.stands.fixed.len() {
+        let (mesh, t) = c.stands.fixed[k]
+        let far = t.translation.distance(eye)
+        if mesh != NONE && far < 140.0 { r.instances.push(contract.DynInstance { mesh, fade: actors.fade_at(far, 115.0, 138.0), now: t, prev: t }) }
+    }
+    for s in now.signs {
+        // A board in a tram goes with its section in this picture and in the last one.
+        let base = math.Transform {}
+        let old = math.Transform {}
+        if s.carrier != 0 {
+            let found = false
+            for q in c.rails { if q.id == s.carrier { base = place(q.pose); found = true; break } }
+            if !found { continue }
+            old = base
+            for q in c.railing { if q.id == s.carrier && !c.fresh { old = place(q.pose); break } }
+        }
+        let n = s.n.to_u64()
+        let wide: f32 = 0.0
+        for i in 0..n { wide += letter_step(s.letters[i]) * s.height }
+        let x = if s.side > 0 { 0.0 } else if s.side < 0 { -wide } else { -wide * 0.5 }
+        let at = place(s.pose)
+        for i in 0..n {
+            let step = letter_step(s.letters[i]) * s.height
+            let mesh = c.stands.letters[(s.letters[i] & 127).to_u64()]
+            if mesh != NONE {
+                let own = at.mul(math.Transform.from_scale_rotation_translation(math.Vec3.splat(s.height), math.Quat.IDENTITY, math.Vec3.new(x + step * 0.5, 0.0, 0.0)))
+                r.instances.push(contract.DynInstance { mesh, now: base.mul(own), prev: old.mul(own) })
+            }
+            x += step
+        }
+    }
+}

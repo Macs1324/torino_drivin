@@ -139,8 +139,28 @@ pub fn lamp_at(w: world.World, rails: Taken, from: math.Vec2, e: math.Vec2, kind
     m.add_post(p.x, g.y, p.y, if kind == world.PROP_LAMP_IMPERO { 0.2 } else { 0.1 }, 4.0, world.POST_PROP | id)
 }
 
+/// The sides of `world.AREAS` that no other area covers.
+pub fn fence_lines() -> Vec<(math.Vec2, math.Vec2)> {
+    let out: Vec<(math.Vec2, math.Vec2)> = []
+    for a in world.AREAS {
+        for s in [(a[0], a[1], a[2], a[1]), (a[2], a[1], a[2], a[3]), (a[2], a[3], a[0], a[3]), (a[0], a[3], a[0], a[1])] {
+            let (p, q) = (math.Vec2 { x: s.0, y: s.1 }, math.Vec2 { x: s.2, y: s.3 })
+            // Cut where another area begins or ends, and keep the pieces that are outside of all.
+            let cuts: Vec<f32> = [0.0, 1.0]
+            let d = q.sub(p)
+            for b in world.AREAS { for t in if d.x != 0.0 { [(b[0] - p.x) / d.x, (b[2] - p.x) / d.x] } else { [(b[1] - p.y) / d.y, (b[3] - p.y) / d.y] } { if t > 0.0 && t < 1.0 { cuts.push(t) } } }
+            cuts.sort_by { x, y => if x < y { .Less } else { .Greater } }
+            for i in 1..cuts.len() {
+                if cuts[i] - cuts[i - 1] < 1.0e-5 { continue }
+                let m = p.lerp(q, (cuts[i] + cuts[i - 1]) * 0.5)
+                if !world.in_city(m.x, m.y, 0.0) { out.push((p.lerp(q, cuts[i - 1]), p.lerp(q, cuts[i]))) }
+            }
+        }
+    }
+    out
+}
+
 /// The city ends in an invisible wall.
 pub fn fence(mut m: world.Map) {
-    let c: [f32; 10] = [-1600.0, -700.0, 1450.0, -700.0, 1450.0, 1800.0, -1600.0, 1800.0, -1600.0, -700.0]
-    for k in 0..4u64 { m.add_wall(world.Wall { ax: c[k * 2], az: c[k * 2 + 1], bx: c[k * 2 + 2], bz: c[k * 2 + 3], y0: -60.0, y1: 400.0, kind: world.WALL_BOUNDS }) }
+    for f in fence_lines() { m.add_wall(world.Wall { ax: f.0.x, az: f.0.y, bx: f.1.x, bz: f.1.y, y0: -60.0, y1: 400.0, kind: world.WALL_BOUNDS }) }
 }

@@ -1,0 +1,461 @@
+/// The inside of trams: who sits and stands in them, how they get in and out, where one can walk, and when the next one comes.
+///
+/// Places are given in a section's own frame: x to its right, z backwards from its middle, y up from the rail.
+namespace traffic
+
+/// Places that each tram keeps in `Traffic.riders`, and the rows from which riders show among the people.
+pub const CABIN: u64 = 64
+pub const RIDERS_FROM: u32 = 2048
+/// Standing with a hand on the rail.
+pub const CLIP_HOLD: u16 = 0x200
+/// Beyond this from the viewer nobody is seen in a tram.
+const CABIN_FAR: f32 = 110.0
+const STEP: f32 = 1.05
+
+const RIDES: u8 = 0
+const COMES: u8 = 1
+const GOES: u8 = 2
+
+/// Somebody in a tram, by place; `look` 0 is an empty place. `stays` counts the stops that are left, `way` the metres
+/// walked between door and place.
+@derive(Copy)
+pub struct Rider { pub look: u32 = 0, pub stays: u8 = 0, pub does: u8 = 0, pub door: u8 = 0, pub way: f32 = 0.0 }
+
+/// `yaw` turns about y, 0 looks ahead.
+@derive(Copy)
+pub struct Place { pub part: u32 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0, pub yaw: f32 = 0.0, pub stands: bool = false }
+
+const HALF_TURN: f32 = 3.1415927
+/// Coats need room before the back of the seat.
+const SEAT_FORE: f32 = 0.075
+/// Rows of seats and spots to stand, as `cook/mesh/coach.blood` builds them.
+const NEW_ENDS: [f32; 4] = [0.55, 1.35, 2.15, 4.45]
+const NEW_MIDDLE: [f32; 4] = [-2.95, -0.55, 0.40, 2.85]
+const NEW_ACROSS: [f32; 3] = [-0.94, -0.51, 0.90]
+const OLD_DOUBLES: [[f32; 8]; 2] = [[-2.45, -1.62, -0.79, 0.04, 0.87, 1.70, 2.53, 3.36], [-3.42, -2.59, -1.76, -0.93, -0.10, 0.73, 1.56, 2.39]]
+const OLD_SINGLES: [f32; 9] = [-2.00, -1.17, -0.34, 2.55, 3.38, -3.30, -0.25, 0.58, 1.41]
+
+pub fn is_old(model: u16) -> bool { sections_of(model) == 2 }
+pub fn floor_of(model: u16) -> f32 { if is_old(model) { 0.86 } else { 0.36 } }
+
+/// How many places a tram has. Those that stand come last.
+pub fn places_of(model: u16) -> u64 { if is_old(model) { 48 } else { 48 } }
+
+pub fn place_in(model: u16, k: u64) -> Place {
+    if is_old(model) {
+        let y: f32 = 0.86
+        if k < 32 { return Place { part: (k / 16).to_u32(), x: if k % 2 == 0 { -0.88 } else { -0.50 }, y, z: OLD_DOUBLES[k / 16][k % 16 / 2] } }
+        if k < 41 { return Place { part: if k < 37 { 0 } else { 1 }, x: 0.88, y, z: OLD_SINGLES[k - 32] } }
+        // The bench across the back.
+        if k < 44 { return Place { part: 1, x: -0.42 + 0.42 * (k - 41).to_f32(), y, z: 4.24 } }
+        return [Place { part: 0, x: 0.72, y, z: 4.35, yaw: 1.2, stands: true }, Place { part: 0, x: -0.70, y, z: 4.30, yaw: -1.3, stands: true }, Place { part: 1, x: -0.70, y, z: -4.25, yaw: -1.7, stands: true }, Place { part: 1, x: 0.70, y, z: -4.20, yaw: 1.6, stands: true }][(k - 44) % 4]
+    }
+    let y: f32 = 0.36
+    if k < 36 {
+        let part = (k / 12).to_u32()
+        let (row, x) = (k % 12 / 3, NEW_ACROSS[k % 3])
+        return if part == 1 { Place { part, x, y, z: NEW_MIDDLE[row] } } else if part == 0 { Place { part, x, y, z: NEW_ENDS[row] } } else { Place { part, x: -x, y, z: -NEW_ENDS[row], yaw: HALF_TURN } }
+    }
+    let i = k - 36
+    let part = (i / 4 % 3).to_u32()
+    // By the doors that stay shut, each at a pole.
+    let at: [f32; 4] = if part == 0 { [-1.08, -0.12, 2.82, 3.72] } else if part == 1 { [-2.15, -1.22, 1.22, 2.15] } else { [1.08, 0.12, -2.82, -3.72] }
+    Place { part, x: if i % 2 == 0 { -0.86 } else { -0.80 }, y, z: at[i % 4], yaw: [-1.4f32, -1.9, -1.1, -1.6][i % 4], stands: true }
+}
+
+/// The section a door belongs to, and its middle along that section.
+pub fn door_in(model: u16, door: u64) -> (u32, f32) {
+    let back = doors_of(model)[door]
+    let part = std.num.min((door / 2).to_u32(), sections_of(model) - 1)
+    (part, back - section(model, part).mid)
+}
+
+pub fn door_count(model: u16) -> u64 { if model == MODEL_BUS { 3 } else if is_old(model) { 4 } else { 6 } }
+
+/// The way from the kerb to a place: on the platform, on the step, in the aisle, along it, and at the place.
+priv fn way_in(model: u16, door: u64, p: Place) -> [math.Vec3; 5] {
+    let (_, z) = door_in(model, door)
+    let w = body_of(model).width * 0.5
+    let floor = floor_of(model)
+    [math.Vec3 { x: w + 0.95, y: 0.12, z }, math.Vec3 { x: w - 0.20, y: 0.36, z }, math.Vec3 { x: 0.20, y: floor, z }, math.Vec3 { x: 0.20, y: floor, z: p.z }, math.Vec3 { x: p.x, y: p.y, z: p.z }]
+}
+
+priv fn length_of(ps: [math.Vec3; 5]) -> f32 {
+    let d: f32 = 0.0
+    for i in 0..4 { d += ps[i].distance(ps[i + 1]) }
+    d
+}
+
+/// The point `at` metres along a way, and the way it leads there.
+priv fn along(ps: [math.Vec3; 5], at: f32) -> (math.Vec3, math.Vec3) {
+    let left = std.f32.max(at, 0.0)
+    for i in 0..4 {
+        let d = ps[i].distance(ps[i + 1])
+        if d > 0.001 && left <= d { return (ps[i].lerp(ps[i + 1], left / d), ps[i + 1].sub(ps[i]).scale(1.0 / d)) }
+        left -= d
+    }
+    (ps[4], ps[4].sub(ps[3]).normalize_or_zero())
+}
+
+priv fn Traffic.cabin_at(t: Traffic, i: u64) -> u64 { (i - t.max_cars.to_u64()) * CABIN }
+
+/// Seats that nobody takes, one in each section: the player should find one.
+priv fn left_free(k: u64) -> bool { k < 36 && k % 12 == 1 }
+
+/// A tram that comes from elsewhere has people in it.
+priv fn fill_cabin(mut t: Traffic, i: u64) {
+    let (base, model) = (t.cabin_at(i), t.cars.model[i])
+    if base + CABIN > t.riders.len() { return }
+    for k in 0..CABIN {
+        let there = k < places_of(model) && t.rng.unit_f32() < t.load * (if k < 36 { 1.0f32 } else { 0.6 }) && !left_free(k)
+        t.riders[base + k] = if there && base + k != t.kept { Rider { look: 1 + t.rng.next().to_u32() % 0x7fff_fffe, stays: (1 + t.rng.below(7)).to_u8() } } else { Rider {} }
+        if k > 0 && there { t.unlike_rider(base, model, k) }
+    }
+}
+
+/// Whether somebody within three metres of place `k` of the tram whose places begin at `base` looks like `look`.
+priv fn Traffic.has_double(t: Traffic, base: u64, model: u16, k: u64, look: u32) -> bool {
+    let q = place_in(model, k)
+    for b in 0..places_of(model) {
+        if b == k || t.riders[base + b].look == 0 || person_model(t.riders[base + b].look) != person_model(look) { continue }
+        let o = place_in(model, b)
+        if o.part == q.part && (o.x - q.x).abs() + (o.z - q.z).abs() < 3.4 { return true }
+    }
+    false
+}
+
+/// Nobody sits near his double.
+priv fn Traffic.unlike_rider(mut t: Traffic, base: u64, model: u16, k: u64) {
+    for _ in 0..24u32 {
+        if !t.has_double(base, model, k, t.riders[base + k].look) { return }
+        t.riders[base + k].look = 1 + (t.riders[base + k].look.wrapping_mul(1103515245).wrapping_add(12345) >> 1) % 0x7fff_fffe
+    }
+}
+
+/// The doors open: whoever wants this stop gets ready.
+priv fn call_stop(mut t: Traffic, net: Net, i: u64, f: Focus) {
+    let base = t.cabin_at(i)
+    if base + CABIN > t.riders.len() { return }
+    if flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, f.pos) > CABIN_FAR + 60.0 { fill_cabin(mut t, i); return }
+    for k in base..base + CABIN {
+        if t.riders[k].look == 0 || t.riders[k].does != RIDES { continue }
+        if t.riders[k].stays > 0 { t.riders[k].stays -= 1 }
+    }
+}
+
+/// One tick of everybody who walks in a tram.
+priv fn step_cabins(mut t: Traffic, net: Net, f: Focus, clock: Clock) {
+    t.load = std.f32.clamp(0.16 + 0.62 * clock.crowd + 0.12 * clock.rain, 0.0, 0.8)
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        let (base, model) = (t.cabin_at(i), t.cars.model[i])
+        if base + CABIN > t.riders.len() { return }
+        if t.cars.mode[i] == MODE_DWELL && t.cars.ajar[i] == 0.0 && t.called[i - t.max_cars.to_u64()] != t.cars.stop[i] {
+            t.called[i - t.max_cars.to_u64()] = t.cars.stop[i]
+            call_stop(mut t, net, i, f)
+        }
+        // One after the other at each door.
+        let next = clock.tick % 84 == 0 && t.cars.ajar[i] >= 1.0
+        let begun: [bool; 6] = [false; 6]
+        for k in 0..places_of(model) {
+            let r = t.riders[base + k]
+            if r.look == 0 { continue }
+            if r.does == RIDES {
+                if !next || r.stays > 0 { continue }
+                let door = nearest_door(model, k)
+                let far = length_of(way_in(model, door, place_in(model, k)))
+                if begun[door] || t.cars.timer[i] < DOORS_SHUT + far / STEP { continue }
+                begun[door] = true
+                t.riders[base + k] = Rider { does: GOES, door: door.to_u8(), way: far, ..r }
+                continue
+            }
+            let step = STEP * DT
+            if r.does == COMES {
+                t.riders[base + k].way += step
+                if r.way + step >= length_of(way_in(model, r.door.to_u64(), place_in(model, k))) { t.riders[base + k].does = RIDES }
+            } else {
+                t.riders[base + k].way -= step
+                if r.way - step <= 0.0 {
+                    t.riders[base + k] = Rider {}
+                    let (part, _) = door_in(model, r.door.to_u64())
+                    let q = t.box_of(net, i, part)
+                    let p = way_in(model, r.door.to_u64(), place_in(model, k))[0]
+                    walk_off(mut t, net, math.Vec3 { x: q.pos.x - q.dir.z * p.x - q.dir.x * p.z, y: q.pos.y, z: q.pos.z + q.dir.x * p.x - q.dir.z * p.z }, r.look, math.Vec3 { x: -q.dir.z, y: 0.0, z: q.dir.x })
+                }
+            }
+        }
+    }
+}
+
+pub fn nearest_door(model: u16, k: u64) -> u64 {
+    let p = place_in(model, k)
+    let best: u64 = 0
+    let least: f32 = 1.0e9
+    for d in 0..door_count(model) {
+        let (part, z) = door_in(model, d)
+        if part == p.part && (z - p.z).abs() < least { least = (z - p.z).abs(); best = d }
+    }
+    best
+}
+
+/// Whoever got off goes on along the pavement.
+priv fn walk_off(mut t: Traffic, net: Net, p: math.Vec3, look: u32, out: math.Vec3) {
+    let i = t.free_person()
+    if i == t.people.state.len() { return }
+    let hits = std.mem.take(mut t.hits)
+    let hit = net.nearest(p.add(out.scale(1.5)), 9.0, LANE_FOOT, mut hits)
+    t.hits = hits
+    let .Some(h) = hit else { return }
+    new_person(mut t, i)
+    t.people.look[i] = look
+    let l = net.lanes[h.lane.to_u64()]
+    let dir: f32 = if t.rng.below(2) == 0 { 1.0 } else { -1.0 }
+    t.people.lane[i] = h.lane
+    t.people.s[i] = std.f32.clamp(h.s, 0.3, std.f32.max(l.len - 0.3, 0.3))
+    t.people.dir[i] = dir
+    t.people.side[i] = 0.2 * l.width
+    t.people.lean[i] = t.people.side[i]
+    t.people.v[i] = 1.0
+    t.people.state[i] = WALK_ON
+    t.people.clip[i] = CLIP_WALK
+    turn_to(mut t, i, out)
+    let q = t.person_at(net, i).pos
+    t.people.ox[i] = p.x - q.x
+    t.people.oz[i] = p.z - q.z
+    t.note_place(net, i)
+}
+
+/// Somebody from the platform steps in at `p`: he takes a free place near that door.
+priv fn step_in(mut t: Traffic, net: Net, stop: u32, look: u32, p: math.Vec3) {
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] != MODE_DWELL || t.cars.stop[i] != stop { continue }
+        let (base, model) = (t.cabin_at(i), t.cars.model[i])
+        if base + CABIN > t.riders.len() { return }
+        let door: u64 = 0
+        let least: f32 = 1.0e9
+        for d in 0..door_count(model) { let gap = flat(t.point_at(net, i, doors_of(model)[d]).pos, p); if gap < least { least = gap; door = d } }
+        let (part, z) = door_in(model, door)
+        let best = NONE.to_u64()
+        let score: f32 = 1.0e9
+        for k in 0..places_of(model) {
+            let q = place_in(model, k)
+            if q.part != part || t.riders[base + k].look != 0 || base + k == t.kept || left_free(k) { continue }
+            let s = (q.z - z).abs() + (if q.stands { 3.0 } else { 0.0 }) + (if t.has_double(base, model, k, look) { 6.0f32 } else { 0.0 }) + (k * 7 % 5).to_f32() * 0.5
+            if s < score { score = s; best = k }
+        }
+        if best == NONE.to_u64() { return }
+        let way = way_in(model, door, place_in(model, best))
+        t.riders[base + best] = Rider { look: std.num.max(look, 1), stays: (1 + t.rng.below(7)).to_u8(), does: COMES, door: door.to_u8(), way: way[0].distance(way[1]) - 0.05 }
+        return
+    }
+}
+
+/// Adds everybody in the trams around `eye` to a list of people.
+pub fn Traffic.rider_views(t: Traffic, net: Net, eye: math.Vec3, mut out: Vec<contract.ActorView>) {
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE { continue }
+        let (base, model) = (t.cabin_at(i), t.cars.model[i])
+        if base + CABIN > t.riders.len() || flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, eye) > CABIN_FAR { continue }
+        let boxes: [Spot; 3] = [Spot { pos: math.Vec3 {}, dir: math.Vec3 {} }; 3]
+        for k in 0..sections_of(model) { boxes[k.to_u64()] = t.box_of(net, i, k) }
+        for k in 0..places_of(model) {
+            let r = t.riders[base + k]
+            if r.look == 0 { continue }
+            let p = place_in(model, k)
+            let q = boxes[p.part.to_u64()]
+            let turn = facing(q.dir, 0.0, 0.0)
+            let (at, yaw, clip, v) = if r.does == RIDES { (math.Vec3 { x: p.x, y: p.y, z: p.z - (if p.stands { 0.0 } else { SEAT_FORE * std.f32.cos(p.yaw) }) }, p.yaw, if p.stands { CLIP_IDLE | CLIP_HOLD } else { CLIP_SIT }, 0.0f32) } else {
+                let (at, d) = along(way_in(model, r.door.to_u64(), p), r.way)
+                let to = if r.does == GOES { d.scale(-1.0) } else { d }
+                (at, std.f32.atan2(-to.x, -to.z), CLIP_WALK, STEP)
+            }
+            let rot = turn.mul(math.Quat.from_rotation_y(yaw))
+            out.push(contract.ActorView {
+                id: (RIDERS_FROM + (base + k).to_u32()) | (r.look & 0x7fff) << 16, model: person_model(r.look), clip, phase: (r.look % 97).to_f32() / 97.0
+                pose: contract.Pose { pos: q.pos.add(turn.mul_vec3(at)), rot }, vel: rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -v }), tint: r.look >> 8
+            })
+        }
+    }
+}
+
+// ---- for whoever rides or waits -----------------------------------------------------------------
+
+/// A door of a tram: which tram by `id`, the middle of the doorway on the ground, and how far it is open.
+@derive(Copy)
+pub struct Doorway { pub id: u32 = 0, pub door: u32 = 0, pub model: u16 = 0, pub line: u16 = 0, pub pos: math.Vec3 = math.Vec3 {}, pub out: math.Vec3 = math.Vec3 {}, pub ajar: f32 = 0.0, pub gap: f32 = 1.0e9 }
+
+/// The door nearest to `p` within `r` metres.
+pub fn Traffic.doorway(t: Traffic, net: Net, p: math.Vec3, r: f32) -> Option<Doorway> {
+    let best = Doorway { gap: r }
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE || flat(net.at(t.cars.lane[i], t.cars.s[i]).pos, p) > r + 32.0 { continue }
+        let model = t.cars.model[i]
+        for d in 0..door_count(model) {
+            let (part, z) = door_in(model, d)
+            let q = t.box_of(net, i, part)
+            let w = body_of(model).width * 0.5
+            let out = math.Vec3 { x: -q.dir.z, y: 0.0, z: q.dir.x }
+            let pos = math.Vec3 { x: q.pos.x + out.x * w - q.dir.x * z, y: q.pos.y, z: q.pos.z + out.z * w - q.dir.z * z }
+            let gap = flat(pos, p)
+            if gap < best.gap { best = Doorway { id: t.cars.id[i], door: d.to_u32(), model, line: t.cars.paint[i], pos, out, ajar: t.cars.ajar[i], gap } }
+        }
+    }
+    if best.id != 0 || best.model != 0 { .Some(best) } else { .None }
+}
+
+/// The row of tram `id`, if it still runs.
+pub fn Traffic.tram_row(t: Traffic, id: u32) -> Option<u64> {
+    let i = (id & 0xffff).to_u64()
+    if i < t.max_cars.to_u64() || i >= t.cars.mode.len() || t.cars.mode[i] == MODE_FREE || t.cars.id[i] != id { return .None }
+    .Some(i)
+}
+
+/// Where section `part` of tram `id` is, and how fast it goes.
+pub fn Traffic.section_pose(t: Traffic, net: Net, id: u32, part: u32) -> Option<(contract.Pose, math.Vec3)> {
+    let .Some(i) = t.tram_row(id) else { return .None }
+    let q = t.box_of(net, i, std.num.min(part, sections_of(t.cars.model[i]) - 1))
+    .Some((contract.Pose { pos: q.pos, rot: facing(q.dir, 0.0, 0.0) }, q.dir.scale(t.cars.v[i])))
+}
+
+/// Keeps the doors of a standing tram open for `seconds` more: somebody is on the step.
+pub fn Traffic.hold_doors(mut t: Traffic, id: u32, seconds: f32) {
+    let .Some(i) = t.tram_row(id) else { return }
+    if t.cars.mode[i] == MODE_DWELL && t.cars.timer[i] > DOORS_SHUT { t.cars.timer[i] = std.f32.max(t.cars.timer[i], DOORS_SHUT + seconds) }
+}
+
+/// Keeps place `k` of tram `id` for the player, who takes it if it is free. One at a time.
+pub fn Traffic.take_place(mut t: Traffic, id: u32, k: u64) -> bool {
+    let .Some(i) = t.tram_row(id) else { return false }
+    let at = t.cabin_at(i) + k
+    if k >= places_of(t.cars.model[i]) || at >= t.riders.len() || t.riders[at].look != 0 { return false }
+    t.kept = at
+    true
+}
+
+pub fn Traffic.give_place(mut t: Traffic) { t.kept = NOWHERE }
+
+const NOWHERE: u64 = 0xffff_ffff
+
+/// The free seat nearest to a point of a section, within `r` metres.
+pub fn Traffic.free_seat(t: Traffic, id: u32, part: u32, x: f32, z: f32, r: f32) -> Option<u64> {
+    let .Some(i) = t.tram_row(id) else { return .None }
+    let (base, model) = (t.cabin_at(i), t.cars.model[i])
+    let best: Option<u64> = .None
+    let least = r
+    for k in 0..places_of(model) {
+        let p = place_in(model, k)
+        if p.part != part || p.stands || base + k >= t.riders.len() || t.riders[base + k].look != 0 { continue }
+        let d = ((p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)).sqrt()
+        if d < least { least = d; best = .Some(k) }
+    }
+    best
+}
+
+/// Somebody who stands in a tram: a section and a point on its floor.
+@derive(Copy)
+pub struct Footing { pub part: u32 = 0, pub x: f32 = 0.2, pub y: f32 = 0.36, pub z: f32 = 0.0, pub in_door: bool = false }
+
+/// Where a step to (x, z) of section `part` ends: seats and walls hold, doorways let through only while they are open, and
+/// the joints lead on into the next section.
+pub fn walk_in(model: u16, from: Footing, x: f32, z: f32, ajar: f32) -> Footing {
+    let (part, zz) = (from.part, z)
+    let n = sections_of(model)
+    let here = section(model, part)
+    // Into the next section through the joint.
+    if zz > here.half + 0.30 && part + 1 < n {
+        let o = section(model, part + 1)
+        part += 1
+        zz += here.mid - o.mid
+    } else if zz < -here.half - 0.30 && part > 0 {
+        let o = section(model, part - 1)
+        part -= 1
+        zz += here.mid - o.mid
+    }
+    let old = is_old(model)
+    let s = section(model, part)
+    let (front, back): (f32, f32) = if old { (if part == 0 { -3.75 } else { -9.0 }, if part == 1 { 3.65 } else { 9.0 }) } else { (if part == 0 { -1.85 } else { -9.0 }, if part == n - 1 { 1.85 } else { 9.0 }) }
+    zz = std.f32.clamp(zz, front, back)
+    // How far to each side one can go here: the aisle, or as far as the wall by a door.
+    let (left, right): (f32, f32) = if old { (-0.08, 0.42) } else if part == n - 1 { (-0.42, 0.08) } else { (-0.08, 0.42) }
+    let door = false
+    if zz.abs() > s.half - 0.2 && !(part == 0 && zz < 0.0) && !(part == n - 1 && zz > 0.0) {
+        left = -0.22
+        right = 0.22
+    } else {
+        for d in 0..door_count(model) {
+            let (p, at) = door_in(model, d)
+            if p != part || (zz - at).abs() > 0.42 { continue }
+            door = true
+            right = if ajar > 0.8 { body_of(model).width * 0.5 + 0.9 } else if old { 0.46 } else { 0.88 }
+            if !old { left = -0.80 }
+        }
+    }
+    let xx = std.f32.clamp(x, left, right)
+    // Walking out of a doorway sideways would lead through the wall: the wall holds first.
+    if from.x > right + 0.05 && from.part == part && !door { zz = from.z; xx = from.x }
+    let floor = floor_of(model)
+    let y = if !door || xx < 0.5 { floor } else if old { std.f32.max(floor - ((xx - 0.5) / 0.65).clamp(0.0, 1.0) * 0.5, 0.36) } else { floor }
+    if xx > body_of(model).width * 0.5 { y = 0.12 }
+    Footing { part, x: xx, y, z: zz, in_door: door && xx > 0.55 }
+}
+
+/// A tram on its way to a stop: line, seconds, and whether it is one of the old ones.
+@derive(Copy)
+pub struct Arrival { pub line: u16 = 0, pub seconds: f32 = 1.0e9, pub model: u16 = 0, pub id: u32 = 0 }
+
+/// Metres a second between stops, and seconds at each, as the trams of this town do on the average.
+const CRUISE: f32 = 5.2
+const HALT: f32 = 22.0
+
+/// The next trams at `stop`, soonest first; places without one keep line 0.
+pub fn Traffic.arrivals(t: Traffic, net: Net, stop: u32) -> [Arrival; 4] {
+    let out: [Arrival; 4] = [Arrival {}; 4]
+    if stop.to_u64() >= net.stops.len() { return out }
+    let goal = net.stops[stop.to_u64()]
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE || t.cars.line[i] == NO_LINE { continue }
+        let line = net.lines[t.cars.line[i].to_u64()]
+        // From the lane it is on along the line, to the stop.
+        let at = NONE
+        for k in 0..line.count { if net.line_lanes[(line.at + k).to_u64()] == t.cars.lane[i] { at = k; break } }
+        if at == NONE { continue }
+        let d = -t.cars.s[i]
+        let halts: f32 = 0.0
+        let found = false
+        for k in 0..line.count {
+            if line.open && at + k >= line.count { break }
+            let lane = net.line_lanes[(line.at + (at + k) % line.count).to_u64()]
+            let l = net.lanes[lane.to_u64()]
+            if lane == goal.lane && d + goal.s > -1.0 { d += goal.s; found = true; break }
+            for q in l.stop_at..l.stop_at + l.stop_n { if d + net.stops[q.to_u64()].s > 0.5 { halts += 1.0 } }
+            d += l.len
+        }
+        if !found { continue }
+        let here = t.cars.mode[i] == MODE_DWELL
+        let seconds = if here && t.cars.stop[i] == stop { 0.0 } else { std.f32.max(d, 0.0) / CRUISE + halts * HALT + (if here { t.cars.timer[i] } else { 0.0 }) }
+        let a = Arrival { line: t.cars.paint[i], seconds, model: t.cars.model[i], id: t.cars.id[i] }
+        for k in 0..4 { if a.seconds < out[k].seconds { std.mem.swap(mut out[k], mut a) } }
+    }
+    out
+}
+
+/// The stop that tram `id` stands at or comes to next, and the metres to it.
+pub fn Traffic.next_stop(t: Traffic, net: Net, id: u32) -> Option<(u32, f32)> {
+    let .Some(i) = t.tram_row(id) else { return .None }
+    if t.cars.mode[i] == MODE_DWELL { return .Some((t.cars.stop[i], 0.0)) }
+    let line = net.lines[t.cars.line[i].to_u64()]
+    let at = NONE
+    for k in 0..line.count { if net.line_lanes[(line.at + k).to_u64()] == t.cars.lane[i] { at = k; break } }
+    if at == NONE { return .None }
+    let d = -t.cars.s[i]
+    for k in 0..line.count {
+        if line.open && at + k >= line.count { break }
+        let l = net.lanes[net.line_lanes[(line.at + (at + k) % line.count).to_u64()].to_u64()]
+        for q in l.stop_at..l.stop_at + l.stop_n { if d + net.stops[q.to_u64()].s > -0.5 && q != t.cars.stop[i] { return .Some((q, d + net.stops[q.to_u64()].s)) } }
+        d += l.len
+    }
+    .None
+}
+
+/// How far the doors of tram `id` are open.
+pub fn Traffic.ajar(t: Traffic, id: u32) -> f32 { if t.tram_row(id) is .Some(i) { t.cars.ajar[i] } else { 0.0 } }

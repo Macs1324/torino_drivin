@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hill.py [OUT]: the Torino hill beyond the edge of the city's own mesh, for `cook-mesh land`.
+"""hill.py [OUT]: the Torino hill and a belt of plain blocks beyond the edge of the city's own mesh, for `cook-mesh land`.
 
 Sources: DTM 10 m of Regione Piemonte (ICE 2009-2011, the coverage of docs/research/geodata.md at another size) and the
 topographic database of the Comune di Torino, both open data. Writes `build/land/hill.bin`, a TOWR-style container
@@ -16,12 +16,16 @@ from PIL import Image, ImageDraw
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools/geo"))
 from container import container
+from outline import outline
 
 EAST, NORTH, UP = 396500.0, 4991700.0, 238.0
 RAW = f"{ROOT}/data/raw/geo"
 # The window in world metres, x then z, and what the city's own mesh covers.
-X0, X1, Z0, Z1 = 1000, 7240, -2040, 5640
-CITY = (-1640, 1510, -740, 1890)
+X0, X1, Z0, Z1 = -2240, 7240, -2040, 5640
+MESH = outline()[1]
+CITY = tuple(int(v) for v in (MESH.bounds[0] - 40, MESH.bounds[2] + 40, MESH.bounds[1] - 40, MESH.bounds[3] + 40))
+# West of here the land is flat: only a belt this wide around the city's mesh.
+HILLS, BELT = 1000, 450
 CELL, TILE = 10, 32
 NX, NZ = (X1 - X0) // CELL, (Z1 - Z0) // CELL
 GRASS, WOOD, WATER, TOWN = range(4)
@@ -36,7 +40,7 @@ LAYERS = {"wood": "060101_BOSCO", "green": "060401_AREA_VERDE", "field": "060106
 
 def layers(tmp):
     whole = zipfile.ZipFile(f"{RAW}/DB_Topografico_GPKG_EPSG32632.zip").extract("DB_Topografico_EPSG32632.gpkg", tmp)
-    box = [str(v) for v in (EAST + CITY[0], NORTH - Z1, EAST + X1, NORTH - Z0)]
+    box = [str(v) for v in (EAST + X0, NORTH - Z1, EAST + X1, NORTH - Z0)]
     out = {}
     for k, name in LAYERS.items():
         f = f"{tmp}/{k}.gpkg"
@@ -240,8 +244,8 @@ def lawns(r):
         free = free & ~np.kron(ok, np.ones((q, q), bool)) if free.shape == tuple(np.array(ok.shape) * q) else free & ~np.pad(np.kron(ok, np.ones((q, q), bool)), ((0, h - ok.shape[0] * q), (0, w - ok.shape[1] * q)))
     turf = len(out)
     # The slopes under the Cappuccini and behind the Gran Madre are wooded.
-    for x in np.arange(860, CITY[1] - 6, 6.6):
-        for z in np.arange(700, CITY[3] - 6, 6.6):
+    for x in np.arange(300, CITY[1] - 6, 6.6):
+        for z in np.arange(700 if x > 860 else 1850, CITY[3] - 6, 6.6):
             px, pz = x + r.uniform(-2.4, 2.4), z + r.uniform(-2.4, 2.4)
             i = ids[int((pz - z0) * s), int((px - x0) * s)]
             if T[i, 0] not in (3, 6, 7, 8): continue
@@ -268,10 +272,10 @@ def lawns(r):
 
 def main(out):
     r = np.random.default_rng(11)
-    dtm = np.asarray(Image.open(f"{RAW}/dtm10_hill.tif")).astype(np.float32)
-    # Pixel (0, 0) has its middle at E 397505, N 4994395. Heights at the grid's corners.
+    dtm = np.asarray(Image.open(f"{RAW}/dtm10_wide.tif")).astype(np.float32)
+    # Pixel (0, 0) has its middle at E 393705, N 4994395. Heights at the grid's corners.
     def ground(x, z):
-        c, w = (np.asarray(x) + EAST - 397505) / 10, (4994395 - (NORTH - np.asarray(z))) / 10
+        c, w = (np.asarray(x) + EAST - 393705) / 10, (4994395 - (NORTH - np.asarray(z))) / 10
         c, w = np.clip(c, 0, dtm.shape[1] - 1.001), np.clip(w, 0, dtm.shape[0] - 1.001)
         i, j = w.astype(int), c.astype(int); a, b = w - i, c - j
         return (dtm[i, j] * (1 - b) + dtm[i, j + 1] * b) * (1 - a) + (dtm[i + 1, j] * (1 - b) + dtm[i + 1, j + 1] * b) * a - UP
@@ -293,7 +297,8 @@ def main(out):
     solid = np.asarray(Image.fromarray(raster(L["house"], 4).astype(np.uint8) * 255).resize((NX, NZ), Image.BOX)) > 40
     wood = wood | (outside & (sl > .1) & (blobs(24, 3) + .35 * blobs(7, 4) < .85))
     kind = np.where(water, WATER, np.where(wood, WOOD, GRASS))
-    in_city = (CX > CITY[0]) & (CX < CITY[1] - 5) & (CZ > CITY[2] + 5) & (CZ < CITY[3] - 5)
+    in_city = shapely.contains_xy(MESH.buffer(-6), CX, CZ)
+    belt = shapely.contains_xy(MESH.buffer(BELT), CX, CZ)
     h[:-1, :-1][water] -= .2
     # Coarse and finely stepped ground, woods as a rough canopy where single crowns are too small to see.
     away = np.hypot(CX - 1100, CZ - 900)
@@ -306,6 +311,7 @@ def main(out):
     lump = r.random((NZ + 1, NX + 1)) * 6.5 + 9.5 + 3 * np.pad(blobs(9, 8), ((0, 1), (0, 1)), "edge")
     top = h + np.where(corner, lump, 0)
     seen = seen_from_city(h[:-1, :-1], h[:-1, :-1])
+    seen = belt | (seen & (CX > HILLS))
     print(f"seen {seen.mean():.2f}, wood {wood.mean():.2f}", flush=True)
 
     ny = np.gradient(top)
@@ -344,7 +350,7 @@ def main(out):
             if share > .6:
                 k = r.uniform(.85, 1.25)
                 things.append((px, float(ground(px, pz)) - .4, pz, 0, k, k * r.uniform(.8, 1.15), k, sx, sz, GROVE, r.integers(1 << 20), 0))
-            elif not water[q] and not solid[q] and not (field[q] and sl[q] < .1) and r.random() < (.9 if sl[q] > .1 or share > 0 else .5):
+            elif not water[q] and not solid[q] and not (field[q] and sl[q] < .1) and (CX[q] > HILLS or green[q]) and r.random() < (.9 if sl[q] > .1 or share > 0 else .5):
                 k = r.uniform(.75, 1.3)
                 things.append((px, float(ground(px, pz)) - .3, pz, r.uniform(0, 6.28), k, k * r.uniform(.7, 1.1), k, 0, 0, LONE, r.integers(1 << 20), 0))
     trees = len(things)
@@ -356,10 +362,9 @@ def main(out):
             things.append((px, float(ground(px, pz)) - .3, pz, r.uniform(0, 6.28), 1.1, r.uniform(.8, 1.1), 1.1, 0, 0, LONE, r.integers(1 << 20), 0))
     # Woods inside the city's mesh, on the slopes behind the Gran Madre and under the Cappuccini: single trees.
     inner = 0
-    for x in np.arange(X0 - 400, CITY[1], 8.5):
+    for x in np.arange(HILLS, CITY[1], 8.5):
         for z in np.arange(CITY[2], CITY[3], 8.5):
             px, pz = x + r.uniform(-2.6, 2.6), z + r.uniform(-2.6, 2.6)
-            if px < X0: continue
             q = cell(px, pz)
             if q is None or not in_city[q] or not wood[q]: continue
             things.append((px, float(ground(px, pz)) - .2, pz, 0, r.uniform(.75, 1.15), r.uniform(.7, 1.05), 1, 0, 0, TREE, r.integers(1 << 20), 0)); inner += 1

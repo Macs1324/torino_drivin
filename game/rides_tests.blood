@@ -1,0 +1,178 @@
+/// The rides without a picture: a person takes a tram, a taxi and a cycle by the same inputs as a player.
+namespace game
+
+/// Lets `n` ticks pass; the person pushes towards `heading` as hard as `push`.
+fn pass_by(mut s: Sim, w: world.World, net: traffic.Net, n: u32, heading: f32, push: f32) {
+    for _ in 0..n { s.step(w, net, contract.with_stride(contract.TickInput { buttons: contract.BTN_FEET }, contract.Stride { heading, push }), { => 0u64 }) }
+}
+
+fn put_down(mut s: Sim, w: world.World, net: traffic.Net, p: math.Vec3) {
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_FOOT, a: (p.x * 1000.0).to_i32(), b: (p.z * 1000.0).to_i32(), d: ((p.y + 0.3) * 1000.0).to_i32(), buttons: contract.BTN_FEET }, { => 0u64 })
+}
+
+test "in at a stop, a stamp, a seat, and out at another stop" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 40, people: 60, trams: 8 })
+    pass_by(mut s, w, net, 600, 0.0, 0.0)
+    // Beside the first tram that opens its doors.
+    let in_tram = false
+    for _ in 0..24000u32 {
+        pass_by(mut s, w, net, 1, 0.0, 0.0)
+        for i in s.traffic.max_cars.to_u64()..s.traffic.cars.mode.len() {
+            if s.traffic.cars.mode[i] != traffic.MODE_DWELL || s.traffic.cars.ajar[i] < 1.0 || s.traffic.cars.timer[i] < 8.0 { continue }
+            let q = s.traffic.point_at(net, i, traffic.doors_of(s.traffic.cars.model[i])[0])
+            let at = q.pos.add(math.Vec3.new(-q.dir.z, 0.0, q.dir.x).scale(2.4))
+            put_down(mut s, w, net, at)
+            pass_by(mut s, w, net, 30, walk.heading_of(q.pos.sub(at)), 0.0)
+            if s.life.reach.kind == contract.USE_BOARD { in_tram = true; break }
+        }
+        if in_tram { break }
+    }
+    std.sys.Stdio.eprintln("at ${s.life.walker.pos.x} ${s.life.walker.pos.z}, reach ${s.life.reach.kind} name ${s.life.reach.name}")
+    assert in_tram
+    let from = s.life.walker.pos
+    use_it(mut s, w, net, 480)
+    std.sys.Stdio.eprintln("kind ${s.life.rides.kind} at ${s.life.rides.at.x} ${s.life.rides.at.y} ${s.life.rides.at.z}, stance ${s.life.walker.stance}, reach ${s.life.reach.id & 0xff}")
+    assert s.life.rides.kind == RIDE_TRAM && s.life.rides.at.x < 0.6 && s.life.rides.trams == 1
+    let riding = s.life.rides.id
+    assert s.traffic.section_pose(net, riding, 0).is_some()
+    // The stamp is within reach of the door, a seat too.
+    let (stamped, sat) = (false, false)
+    for _ in 0..90u32 {
+        if s.life.reach.id == R_STAMP { stamped = true }
+        if s.life.reach.id == R_SEAT { sat = true; use_it(mut s, w, net, 60); break }
+        if s.life.reach.id != 0 { use_it(mut s, w, net, 30) } else {
+            let r = s.life.rides.at
+            let .Some(seat) = s.traffic.free_seat(riding, r.part, r.x, r.z, 40.0) else { break }
+            let .Some((pose, _)) = s.traffic.section_pose(net, riding, r.part) else { break }
+            let q = traffic.place_in(s.life.rides.model, seat)
+            pass_by(mut s, w, net, 12, walk.heading_of(pose.rot.mul_vec3(math.Vec3.new((if (q.z - r.z).abs() > 0.4 { 0.15f32 } else { q.x }) - r.x, 0.0, q.z - r.z))), 1.0)
+        }
+    }
+    std.sys.Stdio.eprintln("stamped ${s.life.rides.stamped}, seat ${s.life.rides.seat}")
+    assert stamped && s.life.rides.stamped && sat && s.life.rides.seat > 0
+    // Until it stands at another stop.
+    let stops = s.life.rides.stops
+    let was = s.life.walker.pos
+    let jump: f32 = 0.0
+    for _ in 0..30000u32 {
+        pass_by(mut s, w, net, 1, 0.0, 0.0)
+        jump = std.f32.max(jump, was.distance(s.life.walker.pos))
+        was = s.life.walker.pos
+        assert s.life.rides.kind == RIDE_TRAM
+        if s.life.rides.stops > stops && s.traffic.ajar(riding) >= 1.0 && flat_gap(was, from) > 80.0 { break }
+    }
+    std.sys.Stdio.eprintln("${flat_gap(was, from)} m further, longest step $jump m, stops ${s.life.rides.stops}")
+    assert flat_gap(was, from) > 80.0 && jump < 0.2
+    use_it(mut s, w, net, 100)
+    assert s.life.rides.seat == 0
+    // To the nearest door and out.
+    let out = false
+    for _ in 0..40u32 {
+        if s.life.walker.stance == contract.ON_FOOT { out = true; break }
+        if s.life.reach.id == R_OFF { use_it(mut s, w, net, 30); continue }
+        let r = s.life.rides.at
+        let model = s.life.rides.model
+        let best: f32 = 1.0e9
+        let to: f32 = 0.0
+        for d in 0..traffic.door_count(model) { let (part, z) = traffic.door_in(model, d); if part == r.part && (z - r.z).abs() < best.abs() { best = z - r.z; to = z } }
+        let .Some((pose, _)) = s.traffic.section_pose(net, riding, r.part) else { break }
+        let dir = pose.rot.mul_vec3(if (to - r.z).abs() > 0.25 { math.Vec3.new(0.0, 0.0, std.f32.copysign(1.0, to - r.z)) } else { math.Vec3.new(1.0, 0.0, 0.0) })
+        pass_by(mut s, w, net, 24, walk.heading_of(dir), 1.0)
+    }
+    std.sys.Stdio.eprintln("stance ${s.life.walker.stance}, at ${s.life.walker.pos.x} ${s.life.walker.pos.y} ${s.life.walker.pos.z}")
+    assert out && s.life.rides.kind == RIDE_NONE && s.life.walker.room == contract.OUTSIDE
+} }
+
+test "a taxi comes, asks where to, and gets there both ways" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for skips in [false, true] {
+        let s = Sim.new(w, net, shapes, Start { cars: 120, people: 40, trams: 2 })
+        pass_by(mut s, w, net, 240, 0.0, 0.0)
+        let .Some(at) = walk.clear_place(w, math.Vec3.new(-250.0, 0.0, 300.0), 40.0) else { assert false; return }
+        put_down(mut s, w, net, at)
+        pass_by(mut s, w, net, 1200, 0.0, 0.0)
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 1, buttons: contract.BTN_FEET }, { => 0u64 })
+        std.sys.Stdio.eprintln("called ${s.life.rides.called}, ${s.life.rides.far} m away")
+        assert s.life.rides.called
+        let t: u32 = 0
+        while t < 36000 && !s.traffic.fare.arrived { pass_by(mut s, w, net, 1, 0.0, 0.0); t += 1; assert s.life.rides.called }
+        let .Some(q) = s.taxi_pose(net) else { assert false; return }
+        std.sys.Stdio.eprintln("it came after ${t / 120} s, ${flat_gap(q.pos, s.life.walker.pos)} m from the person")
+        assert s.traffic.fare.arrived && flat_gap(q.pos, s.life.walker.pos) < 45.0
+        put_down(mut s, w, net, q.pos.add(q.rot.mul_vec3(math.Vec3.new(1.75, 0.0, 0.7))))
+        pass_by(mut s, w, net, 20, walk.heading_of(q.rot.mul_vec3(math.Vec3.new(-1.0, 0.0, 0.0))), 0.0)
+        assert s.life.reach.id == R_TAXI
+        use_it(mut s, w, net, 20)
+        assert s.life.rides.kind == RIDE_TAXI
+        let money = s.rules.save.money
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 2, b: 3, buttons: contract.BTN_FEET }, { => 0u64 })
+        assert s.life.rides.under_way
+        let far = s.traffic.fare_left(net)
+        pass_by(mut s, w, net, 240, 0.0, 0.0)
+        if skips { assert s.life.reach.id == R_SKIP; use_it(mut s, w, net, 1) }
+        t = 0
+        while t < 60000 && s.life.rides.kind == RIDE_TAXI { pass_by(mut s, w, net, 1, 0.0, 0.0); t += 1 }
+        let gap = flat_gap(s.life.walker.pos, math.Vec3.new(GOALS[3][0], 0.0, GOALS[3][1]))
+        std.sys.Stdio.eprintln("${far} m in ${t / 120} s, $gap m from Porta Nuova, ${money - s.rules.save.money} euros")
+        assert s.life.rides.kind == RIDE_NONE && gap < 125.0 && s.life.walker.stance == contract.ON_FOOT
+        assert !skips || t < 400
+    }
+} }
+
+test "a cycle from the stand, half a kilometre, and left at the kerb" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 40, people: 60, trams: 2 })
+    pass_by(mut s, w, net, 120, 0.0, 0.0)
+    std.sys.Stdio.eprintln("${s.life.rides.park.len()} cycles at the stands")
+    assert s.life.rides.park.len() > 60
+    let rode: u32 = 0
+    for n in 0..12u64 {
+        let k = n * 5 + 1
+        let c = s.life.rides.park[k]
+        put_down(mut s, w, net, c.at.sub(walk.ahead(c.heading).scale(1.35)))
+        pass_by(mut s, w, net, 24, c.heading, 0.3)
+        if s.life.reach.kind != contract.USE_BIKE { std.sys.Stdio.eprintln("stand $k: reach ${s.life.reach.kind}, ${flat_gap(s.life.walker.pos, c.at)} m away, ${s.life.walker.pos.y - c.at.y} up, moving ${s.life.spots.moving.len()} heading ${c.heading} ${s.life.walker.heading} room ${s.life.walker.room}"); continue }
+        use_it(mut s, w, net, 60)
+        assert s.life.rides.kind == RIDE_CYCLE
+        let before = s.life.rides.cycled
+        let falls: u32 = 0
+        for _ in 0..60u32 {
+            // Along the nearest lane, as somebody who looks where he goes.
+            let p = s.life.walker.pos
+            let to = if world.lane_near(w, p, walk.ahead(s.life.walker.heading)) is .Some(q) { q.pos.add(q.dir.scale(7.0)).add(math.Vec3.new(-q.dir.z, 0.0, q.dir.x).scale(1.1)) } else { p.add(walk.ahead(c.heading)) }
+            pass_by(mut s, w, net, 60, walk.heading_of(to.sub(p)), 0.8)
+            if s.life.rides.kind != RIDE_CYCLE { falls = 1; for e in s.events { std.sys.Stdio.eprintln("event ${e.kind} other ${e.other}") }; break }
+        }
+        std.sys.Stdio.eprintln("stand $k kind ${c.kind}: ${s.life.rides.cycled - before} m, fell $falls")
+        if falls == 0 { let back = s.life.walker.heading + 3.14159; pass_by(mut s, w, net, 420, back, 1.0); use_it(mut s, w, net, 60); assert s.life.rides.kind == RIDE_NONE && s.life.walker.stance == contract.ON_FOOT } else { pass_by(mut s, w, net, 900, 0.0, 0.0); assert s.life.walker.stance == contract.ON_FOOT }
+        if s.life.rides.cycled - before > 30.0 { rode += 1 }
+    }
+    assert rode > 4
+} }
+
+test "whoever crosses at a zebra is let over, and nobody drives into him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 140, people: 40, trams: 4 })
+    let (crossed, waited, fell, tries): (u32, f32, u32, u32) = (0, 0.0, 0, 0)
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    for k in 0..net.crossings.len() {
+        let f = net.crossings[k].foot
+        let l = net.lanes[f.to_u64()]
+        // Streets without lights in the middle of the town, with traffic.
+        if l.group != NO_LANE || net.crossings[k].count == 0 || l.len < 5.0 || l.len > 16.0 || tries >= 30 { continue }
+        let (a, b) = (net.at(f, 0.0).pos, net.at(f, l.len).pos)
+        if a.x.hypot(a.z) > 700.0 || k % 3 != 0 || !walk.fits(w, a, mut walls) || !walk.fits(w, b, mut walls) { continue }
+        tries += 1
+        put_down(mut s, w, net, a)
+        let heading = walk.heading_of(b.sub(a))
+        // Look over first, so that drivers know; then go at an easy pace, eyes on the other side.
+        pass_by(mut s, w, net, 360, heading, 0.12)
+        let t: u32 = 0
+        while t < 3000 && flat_gap(s.life.walker.pos, b) > 0.7 && s.life.walker.stance == contract.ON_FOOT { pass_by(mut s, w, net, 1, walk.heading_of(b.sub(s.life.walker.pos)), 1.0); t += 1 }
+        if s.life.walker.stance == contract.FALLEN { fell += 1; std.sys.Stdio.eprintln("knocked over at ${s.life.walker.pos.x} ${s.life.walker.pos.z}, crossing $k") } else if t < 3000 { crossed += 1 }
+        waited += t.to_f32() / 120.0
+    }
+    std.sys.Stdio.eprintln("$tries crossings, $crossed crossed, $fell knocked over, ${waited / std.f32.max(tries.to_f32(), 1.0)} s each")
+    assert tries >= 15 && fell == 0 && crossed + 3 >= tries
+} }
