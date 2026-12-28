@@ -19,8 +19,9 @@ const COMING: f32 = 60.0
 @derive(Eq, Copy, Show)
 pub enum Role { Patrol, Chaser, Flanker, Blocker }
 
-/// `foot` is how far its officer has run towards a player who stands, metres; `held` how long a chase has stood in a jam, seconds.
-pub struct Unit { pub d: Driver = Driver {}, pub role: Role = .Patrol, pub sees: bool = false, priv think: u32 = 0, priv call: u8 = 0, priv turn: bool = false, priv foot: f32 = 0.0, priv held: f32 = 0.0 }
+/// `foot` is how far its officer has run towards a player who stands, metres; `held` how long a chase has stood in a jam, seconds; `near` how close
+/// it has come to a player who stands, and `idle` how long ago that was.
+pub struct Unit { pub d: Driver = Driver {}, pub role: Role = .Patrol, pub sees: bool = false, priv think: u32 = 0, priv call: u8 = 0, priv turn: bool = false, priv foot: f32 = 0.0, priv held: f32 = 0.0, priv near: f32 = 1.0e9, priv idle: f32 = 0.0 }
 
 pub struct Police {
     pub units: Vec<Unit>
@@ -166,13 +167,20 @@ pub fn Police.drive(mut k: Police, w: world.World, p: Pursuit, count: u8, player
         }
         // Hemmed in while the player is wanted elsewhere: another car takes the call.
         k.units[i].held = if p.wanted() && k.units[i].d.v < 0.4 { k.units[i].held + TICK } else { std.f32.max(k.units[i].held - 0.5 * TICK, 0.0) }
+        // Neither does a car help that creeps along in a queue and comes no closer to somebody who stands.
+        if !p.wanted() || k.known_vel.length() >= STANDS || far < k.units[i].near - 8.0 {
+            k.units[i].near = far
+            k.units[i].idle = 0.0
+        } else { k.units[i].idle += TICK }
         let gone = far > (if p.wanted() { 420.0f32 } else { 380.0 })
         // Traffic is only known near the player: whoever comes back into it standing in a parked car begins elsewhere.
         let wedged = far > 60.0 && (tick + i.to_u32() * 3) % 12 == 0 && k.wedged(i)
-        if (gone || wedged || (!want && far > 90.0) || k.units[i].d.stuck > 6.0 || k.units[i].held > 12.0) && !k.units[i].sees && !in_sight(w, k.units[i].d.pos, player) {
+        if (gone || wedged || (!want && far > 90.0) || k.units[i].d.stuck > 6.0 || k.units[i].held > 12.0 || k.units[i].idle > 15.0) && !k.units[i].sees && !in_sight(w, k.units[i].d.pos, player) {
             k.units[i].d.on = false
             k.units[i].call = 0
             k.units[i].held = 0.0
+            k.units[i].near = 1.0e9
+            k.units[i].idle = 0.0
             continue
         }
         k.units[i].role = role_of(if k.units[i].call > 0 { k.units[i].call.to_u64() - 1 } else { i }, p, want)
