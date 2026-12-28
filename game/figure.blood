@@ -52,6 +52,7 @@ pub struct Figure {
     pub grip: [math.Transform; 2] = [math.Transform {}; 2]
     pub view: contract.ActorView = contract.ActorView {}
     pub shown: bool = false
+    lamp: bool = false
     /// The head in the world, for a view through the person's eyes.
     pub head: math.Vec3 = math.Vec3 {}
 }
@@ -236,6 +237,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     c.clips.bear(b, p.skeleton, mut f.bones, mut f.grip)
     f.head = pose.rot.mul_vec3(f.bones[5].transform_point3(p.skeleton.joints[5].inverse_bind.inverse().translation)).add(pose.pos)
     f.view = contract.ActorView { id: FIGURE_ID, model: now.model, pose, vel: v, tint: now.tint }
+    f.lamp = now.lamp && now.stance == contract.ON_FOOT
     f.shown = true
     c.figure = f
 }
@@ -290,9 +292,9 @@ fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
     if !c.figure.shown || fade <= 0.0 { return }
     let _ = c.crowd.add_bones(c.figure.bones, c.figure.view, c.person_mesh[c.figure.view.model.to_u64()], fade, mut r)
     let f = c.figure
-    if f.dry > 0.4 && c.goods[0] != NONE {
-        c.crowd.grip = f.grip
-        for k in 0..2u64 { c.crowd.grip[k] = math.Transform.from_rotation_translation(f.view.pose.rot, f.view.pose.pos).mul(f.grip[k]) }
-        c.hand_over(Thing { mesh: c.goods[0], which: 2, colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r)
-    }
+    let at = math.Transform.from_rotation_translation(f.view.pose.rot, f.view.pose.pos)
+    c.crowd.grip = [at.mul(f.grip[0]), at.mul(f.grip[1])]
+    if f.dry > 0.4 && c.goods[0] != NONE { c.hand_over(Thing { mesh: c.goods[0], which: 2, colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r) }
+    else if f.lamp && c.goods[3] != NONE { c.hand_over(Thing { mesh: c.goods[3], hand: 0 }, f.view, fade, mut r) }
+    if f.lamp { r.lights.push(lantern_light(c.crowd.grip[0], f.view.pose, 1.0)) }
 }

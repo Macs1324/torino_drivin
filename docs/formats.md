@@ -100,7 +100,7 @@ A lane inside the map that no open lane feeds, or that feeds none, is closed by 
 
 | Step | Command | Time |
 |---|---|---|
-| Hill, woods, villas, places of the river front | `python3 -I tools/geo/hill.py` writes `build/land/hill.bin` (needs `data/raw/geo/dtm10_hill.tif`, the topographic database and `data/cooked/shell.bin`) | 25 s |
+| Hill, woods, villas, places of the river front | `python3 -I tools/geo/hill.py` writes `build/land/hill.bin` (needs `data/raw/geo/dtm10_wide.tif`, the topographic database and `data/cooked/shell.bin`) | 25 s |
 | Leaves and masonry | `python3 -I tools/tex/foliage.py`, `tools/tex/masonry.py` write `build/land/tex` | minutes |
 | Textures | `build/cook-asset land` writes `land.pak` | 20 s |
 | Meshes | `build/cook-mesh land data/cooked` writes `land.geo` | 3 s |

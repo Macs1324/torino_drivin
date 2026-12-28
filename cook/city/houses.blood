@@ -205,6 +205,20 @@ priv fn straight(run: Vec<Side>, start: u64, from: u64, to: u64) -> bool {
     true
 }
 
+/// The lowest ground on the way from `a` to `b`, looked at every 2 m at most.
+fn lowest_between(a: math.Vec2, b: math.Vec2, ground: math.Vec2 -> f32) -> f32 {
+    let n = std.f32.max(std.f32.ceil(a.distance(b) / 2.0), 1.0).to_u64()
+    let y = ground(a)
+    for i in 1..=n { y = std.f32.min(y, ground(a.lerp(b, i.to_f32() / n.to_f32()))) }
+    y
+}
+
+test "a wall reaches down into a dip between its corners" {
+    let (a, b) = (math.Vec2 { x: 0.0, y: 0.0 }, math.Vec2 { x: 20.0, y: 0.0 })
+    let dip = lowest_between(a, b) { p => if std.f32.abs(p.x - 10.0) < 3.0 { -0.8 } else { 1.0 } }
+    assert dip == -0.8 && lowest_between(a, a) { p => 2.0 } == 2.0
+}
+
 priv fn make_facade(raw: Raw, t: Terrain, streets: Streets, v: u32, s: Side, mut m: world.Map, mut shell: Shell) {
     let vol = m.volumes[v.to_u64()]
     let d = s.b.sub(s.a)
@@ -214,6 +228,8 @@ priv fn make_facade(raw: Raw, t: Terrain, streets: Streets, v: u32, s: Side, mut
     let out = math.Vec2 { x: d.y / len, y: -d.x / len }
     let ya = foot(raw, t, s, s.a)
     let yb = foot(raw, t, s, s.b)
+    // The ground may dip between the corners.
+    let lowest = lowest_between(s.a, s.b) { p => foot(raw, t, s, p) }
     let street: u16 = 0
     let kit = vol.kit
     if s.kind != world.FACE_PARTY && s.kind != world.FACE_BACK {
@@ -227,7 +243,7 @@ priv fn make_facade(raw: Raw, t: Terrain, streets: Streets, v: u32, s: Side, mut
         if s.kind == world.FACE_COURT && kit != world.KIT_MODERN && kit != world.KIT_MONUMENT { kit = world.KIT_PLAIN }
     }
     let face = world.Facade {
-        ax: s.a.x, az: s.a.y, bx: s.b.x, bz: s.b.y, ya, yb, low: std.f32.min(ya, yb) - 0.3, high: vol.eaves, soffit: vol.soffit, volume: v, other: s.other
+        ax: s.a.x, az: s.a.y, bx: s.b.x, bz: s.b.y, ya, yb, low: lowest - 0.3, high: vol.eaves, soffit: vol.soffit, volume: v, other: s.other
         seed: mix(vol.seed, m.facades.len().to_u32()), kind: s.kind, kit, floors: vol.floors, epoch: vol.epoch, street
         bays: std.f32.round(len / (if s.kind == world.FACE_ARCADE { kit_of(kit).pitch } else { bay_of(kit) })).to_u16()
     }

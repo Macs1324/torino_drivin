@@ -28,7 +28,7 @@ const UNSEEN: f32 = 55.0
 
 /// Somebody of the stories as he stands in the city.
 @derive(Copy)
-struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false }
+struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false }
 
 /// What STORY has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
 pub struct Story {
@@ -219,7 +219,7 @@ priv fn Sim.cast(mut s: Sim, w: world.World) {
                 let q = s.life.story.book.spots[p.spot.to_u64()]
                 // Only the ones close enough to matter are looked for on the ground.
                 if (q.x - me.x).hypot(q.z - me.z) < 160.0 { if s.standing(w, p.spot) is .Some(at) { if thing || fresh || !seen_by(look, at) {
-                    f = Folk { on: true, spot: p.spot, pos: at, heading: if p.turn != 0.0 { p.turn } else { open_side(w, at) }, clip: p.clip, thing }
+                    f = Folk { on: true, spot: p.spot, pos: at, heading: if p.turn != 0.0 { p.turn } else { open_side(w, at) }, clip: p.clip, thing, lamp: p.lamp }
                 } } }
             }
             s.life.story.folk[k] = f
@@ -313,7 +313,7 @@ fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.T
             if s.life.story.tale.post(s.life.story.book, i.b.to_u32(), n) is .Some(p) { if s.standing(w, p.spot) is .Some(at) {
                 let h = if p.turn != 0.0 { p.turn } else { open_side(w, at) }
                 let from = s.person_pos()
-                s.life.story.folk[i.b.to_u64()] = Folk { on: true, spot: p.spot, pos: at, heading: h, clip: p.clip, thing: s.life.story.book.people[i.b.to_u64()].look == rules.THING }
+                s.life.story.folk[i.b.to_u64()] = Folk { on: true, spot: p.spot, pos: at, heading: h, clip: p.clip, lamp: p.lamp, thing: s.life.story.book.people[i.b.to_u64()].look == rules.THING }
                 let to = at.add(walk.ahead(h).scale(1.5))
                 s.set_down(w, to.x, to.z, at.y + 0.3, h + std.f32.PI)
                 s.settle_in(net, from)
@@ -338,14 +338,17 @@ fn Story.won(mut x: Story, mission: u8) {
     if mission == rules.TAXI { x.tale.fare() } else { x.tale.won(mission) }
 }
 
+/// The player takes a lantern up the Monte.
+fn Story.carries_lamp(x: Story) -> bool { let k = x.tale.of(x.book, "q.monte"); k >= 3 && k <= 6 }
+
 /// The people of the stories among those of the streets.
-fn Story.views(x: Story, tick: u32, mut out: Vec<contract.ActorView>) {
+fn Story.views(x: Story, tick: u32, dark: bool, mut out: Vec<contract.ActorView>) {
     for k in 0..x.folk.len() {
         let f = x.folk[k]
         if !f.on || f.thing { continue }
         let on = x.tale.talk.on && x.tale.talk.person == k.to_u32()
         let clip = if on { if x.tale.talk.who == k.to_u32() { traffic.CLIP_TALK } else { traffic.CLIP_LISTEN } } else { f.clip }
-        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip, phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: 0x3b17u32 + k.to_u32() * 0x2f5 })
+        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip: clip | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: 0x3b17u32 + k.to_u32() * 0x2f5 })
     }
 }
 

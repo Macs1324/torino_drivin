@@ -26,6 +26,8 @@ pub struct Front {
     pub seed: u32 = 0
     /// Kit of the arcade, or `NO_ARCADE`.
     pub arcade: u64 = 0xffff
+    /// How far the ground falls below `at` anywhere along the front.
+    pub deep: f32 = 0.0
     /// Bays of the arcade, 0 to fit them.
     pub bays: u64 = 0
     /// Height of the arcade's ceiling, 0 for the kit's own.
@@ -197,7 +199,7 @@ pub fn Placer.low_house(mut p: Placer, l: Library, f: Front) {
     let below = foot_tint(f, tint)
     let base = if top > 5.2 { 4.4 } else { top }
     p.back(l, f, 0.05)
-    p.foot(l, f.at, f.length, f.fall)
+    p.foot(l, f.at, f.length, f.fall, f.deep)
     let n = (f.length / g.pitch).round().max(1.0)
     if f.length < 2.2 || base < 3.9 { p.put(l.mesh("${g.name}/blank${g.storeys.len()}"), f.at.mul(scaled(f.length * 0.5, 0.0, 0.0, f.length / g.pitch, base / g.ground_height())), below, 0, INST_MODULE) }
     else { let _ = p.ground_floor(l, f, g, 0.0, n.to_u64(), f.length, base, below) }
@@ -206,8 +208,9 @@ pub fn Placer.low_house(mut p: Placer, l: Library, f: Front) {
 }
 
 /// The foundation of a wall whose pavement falls by `fall` at its two ends; level ones need none.
-pub fn Placer.foot(mut p: Placer, l: Library, at: math.Transform, length: f32, fall: [f32; 2]) {
-    if fall[0].min(fall[1]) < -0.02 { p.put(l.mesh("foot"), at.mul(scaled(0.0, 0.0, 0.0, length, 1.0)), 0xffff_ffff, 0, INST_MODULE) }
+pub fn Placer.foot(mut p: Placer, l: Library, at: math.Transform, length: f32, fall: [f32; 2], deep: f32) {
+    let d = deep.max(-fall[0].min(fall[1]))
+    if d > 0.02 { p.put(l.mesh("foot"), at.mul(scaled(0.0, 0.0, 0.0, length, ((d + 0.3) / 1.5).max(1.0))), 0xffff_ffff, 0, INST_MODULE) }
 }
 
 /// A strip just behind the end of a front. At an inner corner it reaches into the next house, for the two fronts there only touch.
@@ -241,7 +244,7 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     let crown = l.mesh(if blank { "$name/crown" } else { "$name/cornice" })
     let g = l.kits[if f.shops == NO_ARCADE { f.kit } else { f.shops }]
     let below = foot_tint(f, tint)
-    if !arcaded && f.hang <= 0.0 { p.foot(l, f.at, f.length, f.fall) }
+    if !arcaded && f.hang <= 0.0 { p.foot(l, f.at, f.length, f.fall, f.deep) }
     let low = if arcaded || f.hang > 0.0 { base - 0.3 } else { 0.05 }
     if blank {
         p.back(l, f, low)

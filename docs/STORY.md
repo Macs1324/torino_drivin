@@ -32,7 +32,7 @@ The tone is warm and dry. No crime, no chosen one. The secret of the city is tha
 - **People** have places and hours. They are where the city would have them: at the market in the morning, under the arcades at six.
 - **The journal** is the notebook. Pages fill in; nothing is counted on screen except what a person would count.
 - **Marks on the map** appear when somebody tells you of a place.
-- **Money**: a coffee is 1.40, a bicerin 7. Jobs pay. You cannot starve; you can be poor.
+- **Money**: a coffee is 1, a bicerin 7. Jobs pay. You cannot starve; you can be poor.
 - **Time**: days last 48 minutes. The bed, a bench or a long coffee pass the hours.
 
 ## How it is made
@@ -41,7 +41,7 @@ The tone is warm and dry. No crime, no chosen one. The secret of the city is tha
 
 ```text
 @spot fiorio 190 175 r 8                                 a place: x z, and how near counts
-@person adelina | Adelina | Adelina                      then its lines: look N, at SPOT 7:30-20:00 [if ...] [turn DEG] [clip N]
+@person adelina | Adelina | Adelina                      then its lines: look N, at SPOT 7:30-20:00 [if ...] [turn DEG] [clip N] [lamp lit]
 @page bicerin | Il bicerin | The bicerin                 then: sketch NAME, and lines beginning with >
 @quest toro 4 | Il toro verde | The green bull           then its steps
 - Trova Beppe | Find Beppe                               one step: what the journal says
@@ -60,3 +60,28 @@ adelina: Buongiorno. | Good morning.
 Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `say`.
 
 **Tests**: `blood test rules/tale_tests.blood` checks that every name exists, that every text has both languages, and plays every quest to its end with a reader who picks answers by chance.
+
+`blood test game/story_tests.blood` does the same with a real city: every place has ground, everybody can be reached and talked to with the key at every one of his places, the first chapter is walked, a driving job begins at the wheel.
+
+`look none` makes a thing instead of a person (`look stairs` goes up, `look bell` rings). `lamp lit` puts a lantern in the hand after dark; the player gets one for the way up the Monte.
+
+## Where the code is
+
+| File | What |
+|---|---|
+| `rules/book.blood`, `rules/tale.blood` | reads the text; the machine |
+| `game/hook_story.blood` | the machine inside the simulation: who stands where, talking, money, parts of the car. Orders come as `CMD_STORY` |
+| `game/tell.blood` | words for the screens, notes, the goal, the camera of a talk |
+| `front/notebook.blood` | the screens Talk, Journal and Shop, marks on the map; drawings come from `front/tools/sketches.py` |
+
+## Scripts
+
+`{"do":"story","quest":"toro","step":2}` puts a story at a step, `{"do":"story","meet":"beppe"}` puts the player before somebody. Facts: `story.quest`, `story.step`, `story.talk`, `story.answers`, `story.talking`, `story.counter`, `story.torets`, `story.parcels`, `story.sights`.
+
+`tests/run/story/first_hour.jsonl` plays from the title to the first morning with the keys. `people.jsonl` shows people, a counter, notebook and map over the day; `screens.jsonl` the same in English with a pad; `late.jsonl` the last chapters.
+
+## Open
+
+- The belvedere before the church on the Monte is closed in by trees. The last night is therefore in the clearing at 911, 1256, where the Mole shows.
+- The cat Cavour is told and spoken to, but not seen: he needs the sitting cat of `data/raw/gen/glb/cat.glb` as a mesh of actors.geo. The knocker, the lamps, the bench and the works are named and can be used, but have no mesh of their own.
+- No spoken lines.
