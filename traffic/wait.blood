@@ -1,0 +1,106 @@
+/// Trams for whoever waits: none is ever far from a stop where somebody stands, and a wait or a ride can be left out.
+namespace traffic
+
+/// The number of the tram line that stops here most; 0 when none does.
+pub fn main_line(net: Net, stop: u32) -> u16 {
+    let best: u16 = 0
+    let share: u32 = 0
+    for line in net.lines {
+        if line.bus || line.share <= share { continue }
+        for k in 0..line.count { if net.line_lanes[(line.at + k).to_u64()] == net.stops[stop.to_u64()].lane { best = line.number; share = line.share; break } }
+    }
+    best
+}
+
+/// Seconds until the next tram of line `number` stands at `stop`; a great deal when none is on its way.
+pub fn Traffic.due(t: Traffic, net: Net, stop: u32, number: u16) -> f32 {
+    for a in t.arrivals(net, stop) { if a.line == number && a.seconds < 1.0e8 { return a.seconds } }
+    1.0e9
+}
+
+/// Bring a tram of line `number` to a place between `near` and `far` metres before `stop`, where `hidden` says that nobody
+/// sees it, from another place out of sight: the one that would be there last, or the `soonest`. Whether it could be done.
+pub fn Traffic.bring_tram(mut t: Traffic, net: Net, stop: u32, number: u16, near: f32, far: f32, soonest: bool, hidden: |math.Vec3| -> bool) -> bool {
+    let row = NONE
+    let best: f32 = -1.0e30
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE || t.cars.line[i] == NO_LINE { continue }
+        let line = net.lines[t.cars.line[i].to_u64()]
+        if line.number != number || line_place(net, line, net.stops[stop.to_u64()].lane) == NONE { continue }
+        if !hidden(t.point_at(net, i, 0.0).pos) || !hidden(t.point_at(net, i, t.cars.len[i]).pos) { continue }
+        let secs = t.seconds_to(net, i, stop)
+        let worth = if soonest { -secs } else { secs }
+        if worth > best { best = worth; row = i.to_u32() }
+    }
+    if row == NONE { return false }
+    t.set_before(net, row.to_u64(), stop, near, far, hidden)
+}
+
+/// Trams of other lines than `number` that would be at `stop` first have come and gone: they start again at the head of their lines.
+pub fn Traffic.clear_before(mut t: Traffic, net: Net, stop: u32, number: u16) {
+    for i in t.max_cars.to_u64()..t.cars.mode.len() {
+        if t.cars.mode[i] == MODE_FREE || t.cars.line[i] == NO_LINE || net.lines[t.cars.line[i].to_u64()].number == number { continue }
+        if t.seconds_to(net, i, stop) < 60.0 { drop_car(mut t, i) }
+    }
+}
+
+/// The tram `id` is almost at its next stop at once, with everybody aboard. Whether there was room.
+pub fn Traffic.hop_tram(mut t: Traffic, net: Net, id: u32) -> Option<f32> {
+    let .Some(i) = t.tram_row(id) else { return .None }
+    if t.cars.mode[i] == MODE_DWELL { return .None }
+    let .Some((stop, far)) = t.next_stop(net, id) else { return .None }
+    if far < 60.0 { return .None }
+    let gone = t.cars.stop[i]
+    if !t.set_before(net, i, stop, 28.0, far - 10.0, { _ => true }) { return .None }
+    t.cars.stop[i] = gone
+    .Some(far)
+}
+
+priv fn line_place(net: Net, line: Line, lane: u32) -> u32 {
+    for k in 0..line.count { if net.line_lanes[(line.at + k).to_u64()] == lane { return k } }
+    NONE
+}
+
+/// Seconds that vehicle `i` of a line still needs to `stop`; a great deal when it does not come by.
+priv fn Traffic.seconds_to(t: Traffic, net: Net, i: u64, stop: u32) -> f32 {
+    let line = net.lines[t.cars.line[i].to_u64()]
+    let at = line_place(net, line, t.cars.lane[i])
+    let goal = line_place(net, line, net.stops[stop.to_u64()].lane)
+    if at == NONE || goal == NONE || goal < at { return 1.0e9 }
+    let d = net.stops[stop.to_u64()].s - t.cars.s[i]
+    for k in at..goal { d += net.lanes[net.line_lanes[(line.at + k).to_u64()].to_u64()].len }
+    if d < 0.0 { 1.0e9 } else { d / CRUISE }
+}
+
+/// Set tram `i` down on its line, rolling, at the first free place from `near` metres before `stop` back to `far`.
+priv fn Traffic.set_before(mut t: Traffic, net: Net, i: u64, stop: u32, near: f32, far: f32, hidden: |math.Vec3| -> bool) -> bool {
+    let n = t.cars.line[i]
+    let line = net.lines[n.to_u64()]
+    let len = t.cars.len[i]
+    let at = line_place(net, line, net.stops[stop.to_u64()].lane)
+    if at == NONE { return false }
+    let v: f32 = 5.0
+    // Metres from the start of the lane to the stop.
+    let start = net.stops[stop.to_u64()].s
+    for back in 0..at + 1 {
+        let lane = net.line_lanes[(line.at + at - back).to_u64()]
+        let l = net.lanes[lane.to_u64()]
+        if back > 0 { start += l.len }
+        if start - l.len > far { return false }
+        let s = std.f32.min(l.len - 1.0, start - near)
+        while !l.is_link() && s > len + 1.0 && start - s <= far {
+            if fits_as(t, net, i.to_u32(), lane, s, len, v) && hidden(net.at(lane, s).pos) && hidden(net.at(lane, s - len).pos) {
+                let (id, model) = (t.cars.id[i], t.cars.model[i])
+                drop_car(mut t, i)
+                set_row(mut t, net, i, lane, s, v, model, line.number)
+                t.cars.id[i] = id
+                t.cars.line[i] = n
+                t.cars.permit[i] = true
+                plan(mut t, net, i)
+                return true
+            }
+            s -= 6.0
+        }
+    }
+    false
+}

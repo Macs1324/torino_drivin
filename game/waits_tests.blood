@@ -1,0 +1,118 @@
+/// Waiting, leaving out, getting out, and a cycle that meets a wall: with the keys of a player.
+namespace game
+
+fn at_pole(mut s: Sim, w: world.World, net: traffic.Net, x: f32, z: f32) -> u32 {
+    let best = StopBoard {}
+    let least: f32 = 1.0e9
+    for b in s.life.rides.boards { let d = flat_gap(b.at, math.Vec3.new(x, 0.0, z)); if d < least { least = d; best = b } }
+    put_down(mut s, w, net, best.at.add(math.Vec3.new(1.2, 0.0, 0.8)))
+    best.stop
+}
+
+test "whoever stands at a stop has a tram within the minute, and the key leaves the wait out" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for (x, z) in [(14.0f32, 86.0f32), (-21.0, 63.0), (376.0, 331.0)] {
+        for key in [false, true] {
+            let s = Sim.new(w, net, shapes, Start { cars: 160, people: 60, trams: 12, save: rules.Save { minute: 600.0 } })
+            let stop = at_pole(mut s, w, net, x, z)
+            pass_by(mut s, w, net, 120 * 8, 0.0, 0.0)
+            assert s.life.rides.waits == stop && s.life.rides.line == 13
+            let due = s.life.rides.due
+            let from = s.minute
+            if key { std.sys.Stdio.eprintln("reach ${s.life.reach.id & 0xff} kind ${s.life.reach.kind}"); use_it(mut s, w, net, 90); std.sys.Stdio.eprintln("due ${s.life.rides.due}") }
+            let t: u32 = 0
+            let there = false
+            while t < 120 * 120 && !there {
+                pass_by(mut s, w, net, 1, 0.0, 0.0)
+                t += 1
+                for i in s.traffic.max_cars.to_u64()..s.traffic.cars.mode.len() { if s.traffic.cars.mode[i] == traffic.MODE_DWELL && s.traffic.cars.stop[i] == stop && s.traffic.cars.paint[i] == 13 { there = true } }
+            }
+            std.sys.Stdio.eprintln("stop $stop key $key: due after $due s, there after ${t / 120 + 8} s, clock on by ${s.minute - from} minutes")
+            assert there && t < 120 * (if key { 40 } else { 75 })
+        }
+    }
+} }
+
+test "a ride to the next stop can be left out" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 120, people: 60, trams: 12, save: rules.Save { minute: 600.0 } })
+    pass_by(mut s, w, net, 240, 0.0, 0.0)
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 4, b: 2, buttons: contract.BTN_FEET }, { => 0u64 })
+    assert s.life.rides.kind == RIDE_TRAM
+    let hops: u32 = 0
+    for n in 0..200u32 {
+        if n % 10 == 0 { std.sys.Stdio.eprintln("reach ${s.life.reach.id & 0xff} next ${s.traffic.next_stop(net, s.life.rides.id)}") }
+        pass_by(mut s, w, net, 120, 0.0, 0.0)
+        assert s.life.rides.kind == RIDE_TRAM
+        if s.life.reach.id == R_STAMP || s.life.reach.id == R_ASK { use_it(mut s, w, net, 1) }
+        if s.life.reach.id == R_HOP && hops < 2 {
+            let (id, stops) = (s.life.rides.id, s.life.rides.stops)
+            use_it(mut s, w, net, 1)
+            let t: u32 = 0
+            while s.life.rides.stops == stops && t < 120 * 40 { pass_by(mut s, w, net, 1, 0.0, 0.0); t += 1 }
+            std.sys.Stdio.eprintln("the next stop after ${t / 120} s")
+            assert s.life.rides.id == id && t < 120 * 25
+            hops += 1
+        }
+        if hops == 2 { break }
+    }
+    assert hops == 2
+} }
+
+test "past midnight in a taxi it is the next day, and one gets out where it stands" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 120, people: 40, trams: 2, save: rules.Save { minute: 1435.0 } })
+    let day = s.day
+    let .Some(at) = walk.clear_place(w, math.Vec3.new(-250.0, 0.0, 300.0), 40.0) else { assert false; return }
+    put_down(mut s, w, net, at)
+    pass_by(mut s, w, net, 600, 0.0, 0.0)
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 1, buttons: contract.BTN_FEET }, { => 0u64 })
+    assert s.life.rides.called
+    pass_by(mut s, w, net, 10, 0.0, 0.0)
+    // The key brings it at once.
+    assert s.life.reach.id == R_NEAR
+    use_it(mut s, w, net, 200)
+    assert s.traffic.fare.arrived
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 7, buttons: contract.BTN_FEET }, { => 0u64 })
+    assert s.life.rides.kind == RIDE_TAXI
+    let money = s.rules.save.money
+    pass_by(mut s, w, net, 90, s.life.rides.ahead + 3.1415927, 1.0)
+    assert s.life.rides.kind == RIDE_NONE && s.life.walker.stance == contract.ON_FOOT && s.rules.save.money == money
+    // In again and across the town.
+    pass_by(mut s, w, net, 60, 0.0, 0.0)
+    if s.life.rides.called || s.call_taxi(net) { for _ in 0..12000u32 { if s.traffic.fare.arrived { break }; pass_by(mut s, w, net, 1, 0.0, 0.0) } }
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 7, buttons: contract.BTN_FEET }, { => 0u64 })
+    s.minute = 1439.5
+    let today = s.day
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 2, b: 3, buttons: contract.BTN_FEET }, { => 0u64 })
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 3, buttons: contract.BTN_FEET }, { => 0u64 })
+    pass_by(mut s, w, net, 180, 0.0, 0.0)
+    std.sys.Stdio.eprintln("day $day, $today, ${s.day} at ${s.minute}")
+    assert s.minute < 60.0 && s.day == today + 1
+} }
+
+test "a cycle gets away from a wall" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for turn in 0..4u32 {
+        let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+        put_down(mut s, w, net, math.Vec3.new(-136.33, 0.0, 204.41))
+        let h = turn.to_f32() * 1.5707964
+        s.life.rides.park.push(Parked { kind: BIKE, at: s.life.walker.pos, heading: h, lean: 0.0 })
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 5, buttons: contract.BTN_FEET }, { => 0u64 })
+        assert s.life.rides.kind == RIDE_CYCLE
+        // Against whatever is there, then back, round, and off.
+        for _ in 0..1200u32 { if s.life.rides.kind != RIDE_CYCLE { break }; pass_by(mut s, w, net, 1, h, 0.4); if s.life.rides.cycle.speed < 0.05 && s.tick > 400 { break } }
+        if s.life.rides.kind != RIDE_CYCLE { continue }
+        let at = s.life.walker.pos
+        for _ in 0..240u32 { pass_by(mut s, w, net, 1, s.life.rides.cycle.heading + 3.1415927, 1.0) }
+        let back = flat_gap(at, s.life.walker.pos)
+        for _ in 0..180u32 { pass_by(mut s, w, net, 1, s.life.rides.cycle.heading + 1.5707964, 1.0) }
+        let round = walk.turn_to(h, s.life.rides.cycle.heading).abs()
+        std.sys.Stdio.eprintln("from wall at ${at.x} ${at.z}: $back m back, $round round")
+        assert back > 0.7 && round > 0.8
+        // The key while it rolls slowly: it brakes, and the rider is off.
+        for _ in 0..240u32 { pass_by(mut s, w, net, 1, h + 3.1415927, 0.45) }
+        use_it(mut s, w, net, 180)
+        assert s.life.rides.kind == RIDE_NONE
+    }
+} }

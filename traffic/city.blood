@@ -7,11 +7,20 @@ namespace traffic
 @derive(Copy)
 struct Via { x: f32, z: f32, dx: f32, dz: f32 }
 
-// Line 13 from the west end to the Gran Madre and back, line 15 from the west end to Corso Casale.
-const EAST_13: [Via; 2] = [Via { x: -1594.0, z: 365.5, dx: 1.0, dz: 0.5 }, Via { x: 911.7, z: 836.8, dx: 0.73, dz: 0.68 }]
-const WEST_13: [Via; 2] = [Via { x: 911.7, z: 836.8, dx: -0.73, dz: -0.68 }, Via { x: -1594.0, z: 351.7, dx: -1.0, dz: -0.5 }]
-const EAST_15: [Via; 3] = [Via { x: -1594.0, z: 602.8, dx: 1.0, dz: 0.0 }, Via { x: 407.2, z: 361.0, dx: 0.73, dz: 0.69 }, Via { x: 1444.0, z: 232.8, dx: 1.0, dz: 0.0 }]
-const WEST_15: [Via; 3] = [Via { x: 1440.0, z: -7.3, dx: 0.0, dz: 1.0 }, Via { x: 407.2, z: 361.0, dx: -0.73, dz: -0.69 }, Via { x: -1594.0, z: 576.2, dx: -1.0, dz: 0.0 }]
+/// A tram line: its number, how many shares of the trams it has, and streets it passes in order, each with its direction there.
+struct TramLine { number: u16, share: u32 = 1, via: Vec<Via> }
+
+/// 13 from the west by Via Cernaia, Piazza Castello and Via Po, round the Gran Madre and back; 16 by Corso Vittorio, Corso Cairoli and
+/// Piazza Vittorio; 15 from the west by Piazza Castello to Corso Casale.
+priv fn tram_lines() -> Vec<TramLine> {
+    [
+        TramLine { number: 13, share: 2, via: [Via { x: -1594.0, z: 365.5, dx: 1.0, dz: 0.5 }, Via { x: 407.2, z: 361.0, dx: 0.73, dz: 0.69 }, Via { x: 911.7, z: 836.8, dx: 0.73, dz: 0.68 }, Via { x: 1016.0, z: 929.0, dx: -0.73, dz: -0.68 }, Via { x: 407.2, z: 361.0, dx: -0.73, dz: -0.69 }, Via { x: -1594.0, z: 351.7, dx: -1.0, dz: -0.5 }] }
+        TramLine { number: 15, via: [Via { x: -1594.0, z: 602.8, dx: 1.0, dz: 0.0 }, Via { x: 407.2, z: 361.0, dx: 0.73, dz: 0.69 }, Via { x: 1444.0, z: 232.8, dx: 1.0, dz: 0.0 }] }
+        TramLine { number: 15, via: [Via { x: 1440.0, z: -7.3, dx: 0.0, dz: 1.0 }, Via { x: 407.2, z: 361.0, dx: -0.73, dz: -0.69 }, Via { x: -1594.0, z: 576.2, dx: -1.0, dz: 0.0 }] }
+        TramLine { number: 16, via: [Via { x: -1594.0, z: 365.5, dx: 1.0, dz: 0.5 }, Via { x: 663.0, z: 984.0, dx: 0.5, dz: -0.8 }, Via { x: 1444.0, z: 232.8, dx: 1.0, dz: 0.0 }] }
+        TramLine { number: 16, via: [Via { x: 1440.0, z: -7.3, dx: 0.0, dz: 1.0 }, Via { x: 663.0, z: 984.0, dx: -0.5, dz: 0.8 }, Via { x: -1594.0, z: 351.7, dx: -1.0, dz: -0.5 }] }
+    ]
+}
 
 /// Cars and trams within this distance of each other's centreline touch.
 const RAIL_REACH: f32 = 2.6
@@ -319,6 +328,9 @@ priv fn trams_with_roads(mut net: Net) {
     }
 }
 
+/// Piazza Castello belongs to trams, buses, taxis and people on foot: with through traffic its few lanes fill up and no tram gets by.
+priv fn on_castello(p: math.Vec3) -> bool { p.x > -72.0 && p.x < 60.0 && p.z > 25.0 && p.z < 125.0 }
+
 /// Which lanes general traffic may use, and the lane before each link.
 priv fn closed_lanes(w: world.World) -> Ways {
     let m = w.map
@@ -340,7 +352,7 @@ priv fn closed_lanes(w: world.World) -> Ways {
             if a.dot(world.lane_at(w, m.nexts[l.next.to_u64()], 0.0).dir) < 0.3 { ok = false }
         }
         permit.push(ok)
-        open.push(ok && l.flags & world.LANE_ZTL == 0)
+        open.push(ok && l.flags & world.LANE_ZTL == 0 && !on_castello(world.lane_at(w, i.to_u32(), l.len * 0.5).pos))
     }
     let inner: Vec<bool> = []
     let home: Vec<u32> = []
@@ -489,9 +501,8 @@ priv fn trams(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: Vec<u32
     let hits: Vec<Hit> = []
     let lanes: Vec<u32> = []
     let ways: Vec<u32> = []
-    for n in 0..4u32 {
-        let via: Vec<Via> = []
-        if n == 0 { for v in EAST_13 { via.push(v) } } else if n == 1 { for v in WEST_13 { via.push(v) } } else if n == 2 { for v in EAST_15 { via.push(v) } } else { for v in WEST_15 { via.push(v) } }
+    for line in tram_lines() {
+        let via = line.via
         ways.clear()
         let whole = true
         for k in 0..via.len() {
@@ -515,8 +526,10 @@ priv fn trams(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: Vec<u32
         }
         let last = lanes[lanes.len() - 1].to_u64()
         b.net.lanes[last].flags = b.net.lanes[last].flags | LANE_END
-        b.line(if n < 2 { 13 } else { 15 }, lanes)
-        b.net.lines[b.net.lines.len() - 1].open = true
+        b.line(line.number, lanes)
+        let n = b.net.lines.len() - 1
+        b.net.lines[n].open = true
+        b.net.lines[n].share = line.share
     }
     spread(mut b)
 }

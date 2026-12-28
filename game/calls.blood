@@ -1,0 +1,47 @@
+/// What a passenger hears and reads on the way: the stops called in the tram, and the minutes until one comes.
+namespace game
+
+/// Metres before a stop at which it is called.
+const CALL_AT: f32 = 190.0
+
+/// The announcement for a stop in the street `name` at `p`, if there is one.
+priv fn call_of(name: str, p: math.Vec3) -> Option<u32> {
+    if name == "PIAZZA CASTELLO" { return .Some(3) }
+    if name == "VIA PO" { return .Some(4) }
+    if name.contains("VITTORIO VENETO") { return .Some(5) }
+    if name.contains("GRAN MADRE") { return .Some(6) }
+    // The two stops before the station.
+    if name.contains("VITTORIO EMANUELE") && (p.x + 140.0).hypot(p.z - 1120.0) < 220.0 { return .Some(1) }
+    .None
+}
+
+/// Calls the next stop to whoever rides, once for each.
+fn Game.call_stops(mut g: Game) {
+    let r = g.town.sim.life.rides
+    if r.kind != RIDE_TRAM { g.tell.called = 0xffff_ffff; return }
+    let .Some((stop, far)) = g.town.sim.traffic.next_stop(g.town.net, r.id) else { return }
+    if stop == g.tell.called || far > CALL_AT || far < 12.0 { return }
+    g.tell.called = stop
+    let q = g.town.net.stops[stop.to_u64()]
+    if call_of(r.stop_names[stop.to_u64()], g.town.net.at(q.lane, q.s).pos) is .Some(k) { g.talk.say(tram_line(k)) }
+}
+
+/// The minutes until the tram comes for which the person waits at a stop; 255 elsewhere.
+fn Game.tram_minutes(g: Game) -> u8 {
+    let r = g.town.sim.life.rides
+    if r.waits == 0xffff_ffff || r.due > 6000.0 { 255 } else { (r.due / 60.0).round().to_u8() }
+}
+
+fn tram_words(line: u16, minutes: u8, en: bool) -> str {
+    match (en, minutes) {
+        (false, 0) => "Il tram $line sta arrivando"
+        (false, _) => "Il tram $line arriva tra $minutes min"
+        (true, 0) => "Tram $line is coming in"
+        (true, _) => "Tram $line in $minutes min"
+    }
+}
+
+test "stops that have a voice are called" {
+    assert call_of("VIA PO", math.Vec3.ZERO) == .Some(4) && call_of("P. GRAN MADRE DI DIO", math.Vec3.ZERO) == .Some(6) && call_of("VIA CERNAIA", math.Vec3.ZERO).is_none()
+    assert tram_words(13, 2, false) == "Il tram 13 arriva tra 2 min"
+}

@@ -22,6 +22,9 @@ struct Tell {
     wait: f32 = 0.0
     /// The camera of a talk: 1 over the right shoulder, -1 over the left, 0 outside a talk. It stays until the talk is over.
     side: f32 = 0.0
+    /// The stop that was called last, and the minutes in the goal.
+    called: u32 = 0xffff_ffff
+    minutes: u8 = 255
 }
 
 fn Game.english(g: Game) -> bool { g.f.ui.set.get(front.SET_LANG) == 1 }
@@ -287,7 +290,12 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
     let step: u32 = 0xffff_ffff
     if x.tale.track is .Some(q) { if x.tale.step_of(b, q) is .Some(s) {
         step = q * 256 + x.tale.fact(b.quests[q.to_u64()].fact).to_u32()
-        if step != g.tell.step { g.v.tale.goal = b.text(s.text, en).to_owned() }
+        let minutes = g.tram_minutes()
+        if step != g.tell.step || minutes != g.tell.minutes {
+            let line = b.text(s.text, en)
+            g.v.tale.goal = if minutes == 255 { line.to_owned() } else { tram_words(g.town.sim.life.rides.line, minutes, en) }
+            g.tell.minutes = minutes
+        }
         if x.tale.target(b, q, g.town.sim.moment()) is .Some(p) { to = p }
     } }
     let moved = (to.x - g.tell.goal.x).hypot(to.y - g.tell.goal.y) > 20.0

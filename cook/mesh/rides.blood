@@ -1,7 +1,7 @@
 /// What `rides.geo` holds: the trams one can ride in, with doors of their own, and their materials.
 namespace cook.mesh
 
-pub const RIDE_PARTS: u64 = 14 + 43 + 4 + CYCLE_PARTS
+pub const RIDE_PARTS: u64 = 14 + 43 + 4 + CYCLE_PARTS + 2
 
 pub const M_RIDE: u16 = 260
 pub const M_TRAM_ORANGE: u16 = 260
@@ -68,6 +68,7 @@ pub fn ride_materials() -> Vec<MatDef> {
 pub const LETTERS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.-<>:+"
 
 pub fn ride_name(i: u64) -> str {
+    if i >= 61 + CYCLE_PARTS { return (["ride/pole", "ride/pole_16"][i - 61 - CYCLE_PARTS]).clone() }
     if i >= 61 { return cycle_name(i - 61) }
     if i >= 57 { return (["ride/wing", "ride/stool", "ride/case", "ride/lead"][i - 57]).clone() }
     if i >= 14 { return "ride/letter/${LETTERS.byte(i - 14)}" }
@@ -75,6 +76,11 @@ pub fn ride_name(i: u64) -> str {
 }
 
 pub fn ride_part(i: u64, d: u64) -> Build {
+    if i >= 61 + CYCLE_PARTS {
+        let b = if i == 61 + CYCLE_PARTS { stop_pole(d, "13", "15") } else { stop_pole(d, "16", "") }
+        b.add(board(d), math.Transform {})
+        return b
+    }
     if i >= 61 { return cycle_part(i - 61, d) }
     if i >= 57 { return if i == 57 { wing() } else if i == 58 { folding_stool(d) } else if i == 59 { music_case(d) } else { let b = Build {}; b.tube(M_LEATHER, [v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)], [0.0055], 5); b } }
     if i >= 14 { return letter(LETTERS.byte(i - 14)) }
@@ -115,6 +121,16 @@ priv fn board(d: u64) -> Build {
     if d < 2 { for s in [0.0f32, std.f32.PI] {
         b.xf = turn_to(0.0, 0.0, 0.0, s)
         b.text(M_YELLOW, "PROSSIMI TRAM", 0.0, 2.385, 0.0628, 0.036, 0.006)
+        // The timetable on the white sheet of the pole.
+        b.quad(M_BLUE, v3(-0.155, 1.83, 0.0608), v3(0.155, 1.83, 0.0608), v3(0.155, 1.93, 0.0608), v3(-0.155, 1.93, 0.0608))
+        b.text(M_WHITE, "ORARIO", 0.0, 1.88, 0.0616, 0.05, 0.009)
+        if d == 0 { for h in 5..24u32 {
+            let y = 1.80 - (h - 5).to_f32() * 0.031
+            b.text(M_SHOP_BLACK, "$h", -0.125, y, 0.0612, 0.018, 0.0032)
+            // Seldom at the ends of the day, every ten minutes in between.
+            let few = h < 7 || h > 20
+            for k in 0..(if few { 3u32 } else { 6 }) { let m = (h * 7 % 10 + k * (if few { 20 } else { 10 })) % 60; b.text(M_SHOP_BLACK, if m < 10 { "0$m" } else { "$m" }, -0.08 + k.to_f32() * 0.042, y, 0.0612, 0.016, 0.0026) }
+        } }
     } }
     b
 }

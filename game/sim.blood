@@ -29,7 +29,7 @@ pub const BTN_STILL: u32 = 0x4000_0000
 pub struct Start {
     pub seed: u64 = 1
     pub cars: u32 = 160
-    pub trams: u32 = 8
+    pub trams: u32 = 12
     pub people: u32 = 160
     /// Trams on each line at the start.
     pub per_line: u32 = 2
@@ -723,6 +723,15 @@ fn Sim.switches(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     }
 }
 
+/// The clock goes on by `minutes`, and past midnight the day with it.
+fn Sim.pass_minutes(mut s: Sim, minutes: f64) {
+    s.minute += minutes
+    while s.minute >= 1440.0 {
+        s.minute -= 1440.0
+        s.day = if s.day >= 365 { 1 } else { s.day + 1 }
+    }
+}
+
 /// One tick. `clock` gives nanoseconds and only measures.
 pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, clock: || -> u64) {
     s.events.clear()
@@ -737,11 +746,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     let t0 = clock()
 
     // 2. Clock and weather.
-    s.minute += MINUTES_A_TICK
-    if s.minute >= 1440.0 {
-        s.minute -= 1440.0
-        s.day = if s.day >= 365 { 1 } else { s.day + 1 }
-    }
+    s.pass_minutes(MINUTES_A_TICK)
     if s.sky_left > 0 { s.sky_left -= 1 } else {
         let r = s.rng.below(100)
         let early = s.minute > 300.0 && s.minute < 560.0

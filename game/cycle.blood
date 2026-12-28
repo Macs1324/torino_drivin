@@ -33,6 +33,9 @@ pub struct Cycle {
     priv hop_v: f32 = 0.0
     priv shake: f32 = 0.0
     priv rang: f32 = 0.0
+    /// Seconds in which the rider still wants to get off, and seconds at a standstill.
+    priv leave: f32 = 0.0
+    priv stood: f32 = 0.0
 }
 
 const GRAVITY: f32 = 9.81
@@ -58,27 +61,64 @@ fn stands(w: world.World, mut signs: Vec<StopBoard>) -> Vec<Parked> {
         let near = false
         for q in taken { if flat_gap(q, at) < 170.0 { near = true } }
         if near { continue }
-        for turn in [0.0f32, 1.5707964] {
+        // Whoever gets on wants the street before him and room for the eye behind him.
+        let best: f32 = 0.0
+        let turn: f32 = -1.0
+        for t in [0.0f32, 1.5707964, 3.1415927, 4.712389] {
+            let v = open_view(w, at, p.yaw + t, mut walls)
+            if v > best && racks(w, at, p.yaw + t, mut walls).len() >= 4 { best = v; turn = t }
+        }
+        if turn >= 0.0 {
             let side = math.Vec3.new((p.yaw + turn).cos(), 0.0, -(p.yaw + turn).sin())
-            let row: Vec<Parked> = []
-            for k in 0..6u32 {
-                let q = at.add(side.scale(1.7 + k.to_f32() * 0.72))
-                let g = world.ground(w, q.x, q.z, p.y + 0.3)
-                if !g.found || g.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || (g.y - p.y).abs() > 0.12 { break }
-                q.y = g.y
-                if walk.gap(w, q, 0.7, mut walls) < 0.62 { break }
-                row.push(Parked { kind: if k % 3 == 2 { KICK } else { BIKE }, at: q, heading: -(p.yaw + turn), lean: -0.11 })
-            }
-            if row.len() < 4 { continue }
+            let row = racks(w, at, p.yaw + turn, mut walls)
             taken.push(at)
             // The sign stands at the end of the row, behind the wheels.
             let end = row[row.len() - 1].at.add(side.scale(0.62))
             if walk.gap(w, end, 0.4, mut walls) > 0.2 { signs.push(StopBoard { at: end, yaw: p.yaw + turn + 1.5707964 }) }
             for q in row { out.push(q) }
-            break
         }
     }
     out
+}
+
+/// The cycles of a stand at `at`, as many as find room beside each other.
+priv fn racks(w: world.World, at: math.Vec3, yaw: f32, mut walls: Vec<world.Wall>) -> Vec<Parked> {
+    let side = math.Vec3.new(yaw.cos(), 0.0, -yaw.sin())
+    let row: Vec<Parked> = []
+    for k in 0..6u32 {
+        let q = at.add(side.scale(1.7 + k.to_f32() * 0.72))
+        let g = world.ground(w, q.x, q.z, at.y + 0.3)
+        if !g.found || g.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || (g.y - at.y).abs() > 0.12 { break }
+        q.y = g.y
+        if walk.gap(w, q, 0.7, mut walls) < 0.62 { break }
+        row.push(Parked { kind: if k % 3 == 2 { KICK } else { BIKE }, at: q, heading: -yaw, lean: -0.11 })
+    }
+    row
+}
+
+/// Metres up to 30 that a cycle can roll from below `eye` towards `on`.
+priv fn clear_run(w: world.World, eye: math.Vec3, on: math.Vec3, mut walls: Vec<world.Wall>) -> f32 {
+    let y = eye.y - 1.0
+    let far: f32 = 0.6
+    while far < 30.0 {
+        let p = eye.add(on.scale(far))
+        let g = world.ground(w, p.x, p.z, y + 0.3)
+        if !g.found || g.flags & world.TRI_WATER != 0 || (g.y - y).abs() > 0.2 || walk.gap(w, math.Vec3.new(p.x, g.y, p.z), 0.45, mut walls) < 0.4 { break }
+        y = g.y
+        far += 0.6
+    }
+    far
+}
+
+/// How open it is before and behind a row of cycles that starts at `at`: metres up to 30 ahead, and twice those up to 5 behind.
+priv fn open_view(w: world.World, at: math.Vec3, yaw: f32, mut walls: Vec<world.Wall>) -> f32 {
+    let on = math.Vec3.new(-yaw.sin(), 0.0, -yaw.cos())
+    let sum: f32 = 0.0
+    for k in 0..3u32 {
+        let eye = at.add(math.Vec3.new(yaw.cos(), 0.0, -yaw.sin()).scale(1.7 + k.to_f32() * 1.4)).add(math.Vec3.new(0.0, 1.0, 0.0))
+        sum += clear_run(w, eye, on, mut walls) + 10.0 * (world.ray(w, eye, eye.sub(on.scale(5.0))) ?? 1.0)
+    }
+    sum / 3.0
 }
 
 /// Free cycles within reach.
@@ -195,15 +235,27 @@ fn groove(net: traffic.Net, mut hits: Vec<traffic.Hit>, from: math.Vec3, to: mat
 fn Sim.cycle_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, key: bool) {
     let c = s.life.rides.cycle
     let go = contract.stride_of(i)
-    if key {
+    // Who wants to get off while it still rolls brakes first.
+    c.leave = std.f32.max(c.leave - walk.DT, 0.0)
+    if key && c.speed < 3.4 { c.leave = 1.5 }
+    if c.leave > 0.0 {
         if c.speed < 1.6 { s.leave_cycle(w); return }
+        c.speed -= 2.6 * walk.DT
+    } else if key {
         s.ride_event(contract.EVT_BIKE_BELL, CYCLE_ID, math.Vec3.new(c.x, c.y, c.z), 1.0)
     }
     let on = walk.ahead(c.heading)
     let before = world.ground(w, c.x + on.x * 0.6, c.z + on.z * 0.6, c.y + 0.1)
     let grade = if before.found { ((before.y - c.y) / 0.6).clamp(-0.2, 0.2) } else { 0.0 }
     let kerb = grade > 0.13
-    c.balance(Wish { heading: go.heading, push: go.push, hurry: i.buttons & contract.BTN_RUN != 0 }, if kerb { 0.0 } else { grade }, s.weather.wet, walk.DT)
+    // At a standstill the feet push it: backwards, or round on the spot. So a wall before the wheel is no trap.
+    let off = if go.push > 0.3 { walk.turn_to(c.heading, go.heading) } else { 0.0 }
+    let feet = c.speed < 0.4 && off.abs() > 0.5
+    c.stood = if c.speed < 0.4 { c.stood + walk.DT } else { 0.0 }
+    let backs = feet && off.abs() > 2.2 && c.stood > 0.3
+    if feet && off.abs() <= 2.2 { c.heading = (c.heading + std.f32.copysign(1.5 * walk.DT, off)).rem_euclid(std.f32.TAU) }
+    c.balance(Wish { heading: go.heading, push: if feet { 0.0 } else { go.push }, hurry: i.buttons & contract.BTN_RUN != 0 }, if kerb { 0.0 } else { grade }, s.weather.wet, walk.DT)
+    if backs { s.push_back(w, mut c); return }
     let dir = walk.ahead(c.heading)
     let from = math.Vec3.new(c.x, c.y, c.z)
     let to = from.add(dir.scale(c.speed * walk.DT))
@@ -263,6 +315,31 @@ fn Sim.cycle_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
     s.life.walker.gone += c.speed * walk.DT
     s.life.walker.seat = 0.0
     s.life.walker.room = contract.OUTSIDE
+}
+
+/// A step backwards beside the cycle, if there is room for it.
+fn Sim.push_back(mut s: Sim, w: world.World, mut c: Cycle) {
+    let back = walk.ahead(c.heading).scale(-0.9)
+    let to = math.Vec3.new(c.x + back.x * walk.DT, c.y, c.z + back.z * walk.DT)
+    let tail = to.add(back.scale(0.4))
+    let g = world.ground(w, tail.x, tail.z, c.y + 0.1)
+    let free = g.found && g.flags & world.TRI_WATER == 0 && (g.y - c.y).abs() < 0.25 && walk.gap(w, tail, 0.3, mut s.life.rides.walls) > -0.02
+    for q in s.life.around.solids {
+        let d = tail.sub(q.pos)
+        if (d.x * q.dir.x + d.z * q.dir.z).abs() < q.half_len + 0.3 && (d.z * q.dir.x - d.x * q.dir.z).abs() < q.half_width + 0.3 && d.y.abs() < 2.6 { free = false }
+    }
+    if free {
+        let own = world.ground(w, to.x, to.z, c.y + 0.1)
+        c.x = to.x
+        c.z = to.z
+        if own.found { c.y += (own.y - c.y).clamp(-2.2 * walk.DT, 1.4 * walk.DT) }
+        c.roll = (c.roll - 0.9 / WHEEL[c.kind.to_u64()] * walk.DT).rem_euclid(std.f32.TAU)
+    }
+    s.life.rides.cycle = c
+    s.life.walker.pos = math.Vec3.new(c.x, c.y, c.z)
+    s.life.walker.shown = c.y
+    s.life.walker.heading = c.heading
+    s.life.walker.vel = if free { back } else { math.Vec3.ZERO }
 }
 
 test "a cycle leans into its turn and stands up again" {

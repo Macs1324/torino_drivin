@@ -1,9 +1,9 @@
 /// Words that change: when the next trams come, and which stop is next. The tick says what stands where; stands.blood shows it.
 namespace game
 
-/// The board on a stop's pole.
+/// The board on a stop's pole. `pole` is the line on a pole that the map does not have, 0 where it has one.
 @derive(Copy)
-struct StopBoard { at: math.Vec3 = math.Vec3 {}, yaw: f32 = 0.0, stop: u32 = 0 }
+struct StopBoard { at: math.Vec3 = math.Vec3 {}, yaw: f32 = 0.0, stop: u32 = 0, pole: u32 = 0 }
 
 const BOARD_FAR: f32 = 45.0
 
@@ -22,6 +22,28 @@ fn stop_boards(w: world.World, net: traffic.Net) -> Vec<StopBoard> {
             if d < least { least = d; best.stop = k.to_u32() }
         }
         if best.stop != 0xffff_ffff { out.push(best) }
+    }
+    // Stops that the map leaves without a pole get one on the side of the doors.
+    let walls: Vec<world.Wall> = []
+    for k in 0..net.stops.len() {
+        let s = net.stops[k]
+        if net.lanes[s.lane.to_u64()].kind != traffic.LANE_TRAM || traffic.main_line(net, k.to_u32()) == 0 { continue }
+        let has = false
+        for b in out { if b.stop == k.to_u32() { has = true } }
+        if has { continue }
+        let x: f32 = 2.1
+        while x < 9.0 {
+            let q = net.at(s.lane, std.f32.max(s.s - 6.0, 0.0))
+            let side = math.Vec3.new(-q.dir.z, 0.0, q.dir.x)
+            let p = q.pos.add(side.scale(x))
+            let g = world.ground(w, p.x, p.z, p.y + 0.5)
+            if g.found && g.flags & (world.TRI_VEHICLE | world.TRI_WATER) == 0 && walk.gap(w, p, 0.7, mut walls) > 0.45 {
+                // The sheet looks along the platform, where people come from.
+                out.push(StopBoard { at: math.Vec3.new(p.x, g.y, p.z), yaw: std.f32.atan2(q.dir.x, q.dir.z), stop: k.to_u32(), pole: traffic.main_line(net, k.to_u32()).to_u32() })
+                break
+            }
+            x += 0.25
+        }
     }
     out
 }
@@ -44,7 +66,7 @@ fn plain_letters(s: str, most: u64) -> str {
 }
 
 /// The end of a line, as its board says it.
-fn line_end(line: u16) -> str { if line == 15 { "COLLINA" } else if line == 13 { "CAMPANELLA" } else { "CENTRO" } }
+fn line_end(line: u16) -> str { if line == 15 { "COLLINA" } else if line == 13 { "CAMPANELLA" } else if line == 16 { "CIRCOLARE" } else { "CENTRO" } }
 
 /// Makes the signs around the eye anew, twice a second.
 fn Sim.make_signs(mut s: Sim, w_street: [str], net: traffic.Net) {

@@ -98,7 +98,8 @@ pub fn move_to(mut t: Traffic, net: Net, f: Focus, clock: Clock) {
 pub fn Traffic.live_cars(t: Traffic) -> u32 { t.live }
 
 /// Whether the viewer could see something the size of a car at `p`, buildings ignored.
-priv fn sees(f: Focus, p: math.Vec3) -> bool {
+/// Whether `p` is in the picture, whatever stands before it.
+pub fn sees(f: Focus, p: math.Vec3) -> bool {
     let dx = p.x - f.eye.x
     let dz = p.z - f.eye.z
     let d = (dx * dx + dz * dz).sqrt()
@@ -310,8 +311,8 @@ const BUSES_PER_LINE: u32 = 3
 priv fn rows_of(t: Traffic, net: Net, n: u64, per_line: u32) -> (u64, u64) {
     let tram = t.max_cars.to_u64()
     let bus = (t.max_cars - t.buses).to_u64()
-    for k in 0..n { if net.lines[k].bus { bus += BUSES_PER_LINE.to_u64() } else { tram += per_line.to_u64() } }
-    if net.lines[n].bus { (bus, std.num.min(bus + BUSES_PER_LINE.to_u64(), t.max_cars.to_u64())) } else { (tram, std.num.min(tram + per_line.to_u64(), t.cars.mode.len())) }
+    for k in 0..n { if net.lines[k].bus { bus += BUSES_PER_LINE.to_u64() } else { tram += (per_line * net.lines[k].share).to_u64() } }
+    if net.lines[n].bus { (bus, std.num.min(bus + BUSES_PER_LINE.to_u64(), t.max_cars.to_u64())) } else { (tram, std.num.min(tram + (per_line * net.lines[n].share).to_u64(), t.cars.mode.len())) }
 }
 
 /// Each line starts with its own trams or buses, evenly spread.
@@ -319,11 +320,12 @@ priv fn stock_trams(mut t: Traffic, net: Net, per_line: u32) {
     for n in 0..net.lines.len() {
         let line = net.lines[n]
         let (row, end) = rows_of(t, net, n, per_line)
-        let all = if line.bus { BUSES_PER_LINE } else { per_line }
+        let all = if line.bus { BUSES_PER_LINE } else { per_line * line.share }
         for k in 0..all {
             if row >= end { break }
             t.cars.line[row] = n.to_u16()
-            let start = k * line.count / all
+            // By distance, for lanes are of all lengths.
+            let start = lane_after(net, line, k.to_f32() / all.to_f32())
             for j in 0..line.count {
                 let lane = net.line_lanes[(line.at + (start + j) % line.count).to_u64()]
                 let l = net.lanes[lane.to_u64()]
@@ -336,6 +338,18 @@ priv fn stock_trams(mut t: Traffic, net: Net, per_line: u32) {
             row += 1
         }
     }
+}
+
+/// The lane of a line, counted along it, where a share `part` of its length is behind.
+priv fn lane_after(net: Net, line: Line, part: f32) -> u32 {
+    let len: f32 = 0.0
+    for k in 0..line.count { len += net.lanes[net.line_lanes[(line.at + k).to_u64()].to_u64()].len }
+    let left = len * part
+    for k in 0..line.count {
+        left -= net.lanes[net.line_lanes[(line.at + k).to_u64()].to_u64()].len
+        if left < 0.0 { return k }
+    }
+    0
 }
 
 priv fn set_service(mut t: Traffic, net: Net, row: u64, line: u16, lane: u32, s: f32, model: u16) {

@@ -100,8 +100,8 @@ priv fn Sim.carry_news(mut s: Sim, w: world.World, net: traffic.Net) {
         match n {
             .Clock { minute, next } => {
                 let to = if minute >= 1500 { s.minute.to_i32() + minute.to_i32() - 2000 } else { minute.to_i32() }
-                if next || to >= 1440 || to.to_f64() < s.minute { s.day = if s.day >= 365 { 1 } else { s.day + 1 } }
-                s.minute = (to % 1440).to_f64()
+                let ahead = (to % 1440).to_f64() - s.minute
+                s.pass_minutes(if next || to >= 1440 || ahead < 0.0 { ahead + 1440.0 } else { ahead })
                 if next && s.sky != rules.SKY_CLEAR { s.sky = rules.SKY_CLEAR; s.weather = sky_of(s.sky) }
                 // The streets as they are at that hour.
                 if s.density > 0.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }

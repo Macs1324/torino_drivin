@@ -5,6 +5,8 @@ struct Stands {
     letters: [u32; 128] = [0xffff_ffff; 128]
     board: u32 = 0xffff_ffff
     sign: u32 = 0xffff_ffff
+    /// A stop's pole with its board, for lines 13 and 15 and for 16.
+    pole: [u32; 2] = [0xffff_ffff; 2]
     /// Whole, frame, fork, wheel of the bicycle and of the scooter; crank and pedal.
     whole: [u32; 2] = [0xffff_ffff; 2]
     frame: [u32; 2] = [0xffff_ffff; 2]
@@ -34,6 +36,7 @@ fn Stands.of(g: render.Geo) -> Stands {
     for i in 0..all.len() { s.letters[all.byte(i).to_u64()] = g.mesh("ride/letter/${all.byte(i)}") ?? NONE }
     s.board = g.mesh("ride/board") ?? NONE
     s.sign = g.mesh("ride/stand") ?? NONE
+    s.pole = [g.mesh("ride/pole") ?? NONE, g.mesh("ride/pole_16") ?? NONE]
     let kinds: [str; 2] = ["bike", "kick"]
     for k in 0..2 {
         s.whole[k] = g.mesh("ride/${kinds[k]}") ?? NONE
@@ -121,7 +124,7 @@ fn Scenery.put_up(mut c: Scenery, q: Rides) {
     c.stands.fixed.clear()
     c.wild.buskers = []
     for b in q.buskers { c.wild.buskers.push(b) }
-    for b in q.boards { c.stands.fixed.push((c.stands.board, math.Transform.from_rotation_translation(math.Quat.from_rotation_y(b.yaw), b.at))) }
+    for b in q.boards { let which: u64 = if b.pole == 16 { 1 } else { 0 }; c.stands.fixed.push((if b.pole == 0 { c.stands.board } else { c.stands.pole[which] }, math.Transform.from_rotation_translation(math.Quat.from_rotation_y(b.yaw), b.at))) }
     for b in q.stand_signs { c.stands.fixed.push((c.stands.sign, math.Transform.from_rotation_translation(math.Quat.from_rotation_y(b.yaw), b.at))) }
 }
 
