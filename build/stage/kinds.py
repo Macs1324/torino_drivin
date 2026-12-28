@@ -9,7 +9,7 @@ import csv, json, math, os, sqlite3, struct, sys, time
 import numpy as np, pyproj, shapely
 from PIL import Image
 
-ROOT = '/home/macs/Code/torinosimulator'
+ROOT = __import__('os').path.abspath(__import__('os').path.join(__import__('os').path.dirname(__file__),'../..'))
 GEO = ROOT + "/data/raw/geo/"
 OUT = sys.argv[1] if len(sys.argv) > 1 else ROOT + "/data/cooked/work/city2d.bin"
 E0, N0, Q = 396500.0, 4991700.0, 128

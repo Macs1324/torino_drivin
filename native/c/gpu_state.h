@@ -96,7 +96,7 @@ typedef struct {
     VkImageView sampled, *mips, *targets; /* mips: one storage view each. targets: mip + layer * mips */
     Memory mem;
     uint64_t last;
-    uint32_t format, w, h_, d, layers, levels, usage;
+    uint32_t format, w, h_, d, layers, levels, usage, sampled_at, storage_at;
 } Image;
 typedef struct {
     VkAccelerationStructureKHR h;
@@ -134,7 +134,8 @@ static struct {
     VkDevice device;
     VkQueue queue[2];
     uint32_t family[2];
-    bool async, debug_names, has_budget, has_fault, lost, stamps_async;
+    uint32_t subgroup_min, subgroup_max;
+    bool async, debug_names, has_budget, has_fault, has_null, lost, stamps_async;
     char gpu_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     uint8_t cache_uuid[VK_UUID_SIZE];
     VkPhysicalDeviceMemoryProperties mem;

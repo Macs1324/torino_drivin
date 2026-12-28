@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # build/win.sh SCRIPT OUTDIR [args]: a run of the game in a real window behind the GPU lock. BIN=path, SECS=limit (at most 200),
 # RES=WxH or full, WITH=script run beside the game once its window is there: it gets the window id and OUTDIR (see tests/run/E3).
-r=/home/macs/Code/torinosimulator; cd "$r" || exit 1
-source build/devenv.sh >/dev/null 2>&1; export PATH="$r/build/guard/bin:$PATH"
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"; r=$TORINO_ROOT
+
 s=$(realpath "$1"); mkdir -p "$2"; o=$(realpath "$2"); shift 2
 [ -n "${WITH:-}" ] && WITH=$(realpath "$WITH")
 b=$(realpath "${BIN:-build/torino}"); cd "${b%/build/*}" || exit 1
 secs=${SECS:-90}; [ "$secs" -gt 200 ] && secs=200
 if [ "${RES:-1600x900}" = full ]; then size=(); else size=(--window "${RES:-1600x900}"); fi
 export b s o secs WITH
-flock -o -w 1500 /home/macs/Code/torinosimulator/build/gpu.lock bash -c '
+flock -o -w 1500 $TORINO_ROOT/build/gpu.lock bash -c '
   if [ -n "$WITH" ]; then
     ( for _ in $(seq 300); do
         id=$(niri msg --json windows | jq -r "[.[]|select(.app_id==\"torino\")][0].id // empty"); [ -n "$id" ] && break; sleep 0.1

@@ -3,8 +3,8 @@
 # The real Wayland path (swapchain, pacing, focus, hiding) without touching the user's screen, which may be locked.
 # BIN=path, SECS=limit (at most 200), RES=WxH or full, MODE=WxH@HzHz of the pretended screen, WITH=script run beside the game: it gets OUTDIR
 # and may use swaymsg. SOUND=dummy (default) or private: an own PipeWire with a null sink; its pid is in $PWPID for WITH.
-r=/home/macs/Code/torinosimulator; cd "$r" || exit 1
-source build/devenv.sh >/dev/null 2>&1; export PATH="$r/build/guard/bin:$PATH"
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"; r=$TORINO_ROOT
+
 nx=github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c
 export PATH="$(nix build --no-link --print-out-paths $nx#sway-unwrapped $nx#wtype $nx#pipewire $nx#wireplumber $nx#pulseaudio 2>/dev/null | sed 's|$|/bin|' | paste -sd:):$PATH"
 [ -n "${EXE:-}" ] && EXE=$(realpath "$EXE")
@@ -24,5 +24,5 @@ run=$(mktemp -d /tmp/torino-nest.XXXXXX); chmod 700 "$run"
   [ -n "${WITH:-}" ] && printf 'timeout -k 2 %q bash %q %q > %q 2>&1 & w=$!\n' "$secs" "$WITH" "$o" "$o/with.log"
   printf 'timeout -k 5 %q %q ' "$secs" "$b"; printf '%q ' --data data/cooked --script "$s" --out "$o" "${size[@]}" "$@"; echo "> $o/run.log 2>&1"
   echo "echo \$? > $run/code; [ -n \"\${PWPID:-}\" ] && kill \$PWPID; [ -n \"\${w:-}\" ] && kill \$w; swaymsg exit"; } > "$run/go.sh"
-flock -o -w 1500 /home/macs/Code/torinosimulator/build/gpu.lock env -u DISPLAY -u WAYLAND_DISPLAY -u NIRI_SOCKET -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$run" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 timeout -k 5 $((secs + 20)) sway -c "$run/config" > "$o/sway.log" 2>&1
+flock -o -w 1500 $TORINO_ROOT/build/gpu.lock env -u DISPLAY -u WAYLAND_DISPLAY -u NIRI_SOCKET -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$run" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 timeout -k 5 $((secs + 20)) sway -c "$run/config" > "$o/sway.log" 2>&1
 c=$?; [ -e "$run/code" ] && c=$(cat "$run/code"); tail -n 25 "$o/run.log"; rm -rf "$run"; exit "$c"

@@ -298,7 +298,21 @@ static bool is_depth(uint32_t format) { return formats[format].kind == 2; }
 static VkImageAspectFlags aspect(uint32_t format) { return is_depth(format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT; }
 static uint32_t at_least_1(uint32_t x) { return x ? x : 1; }
 
+/* Elements that name no image read as zero and swallow writes. Without this a shader that samples a slot after its image
+   went, or one never filled, reads through a stale address and takes the GPU down. */
+static void unbind(VkDescriptorType type, uint32_t from, uint32_t n) {
+    if (!G.has_null || !G.set) return;
+    static const VkDescriptorImageInfo none[256];
+    for (uint32_t k; n; from += k, n -= k) {
+        k = n < COUNT(none) ? n : COUNT(none);
+        VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = G.set, .dstBinding = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .dstArrayElement = from, .descriptorCount = k, .descriptorType = type, .pImageInfo = none};
+        vkUpdateDescriptorSets(G.device, 1, &w, 0, NULL);
+    }
+}
+
 static void image_free(Image *m) {
+    if (m->sampled) unbind(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, m->sampled_at, 1);
+    if (m->mips) unbind(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, m->storage_at, m->levels);
     if (m->sampled) vkDestroyImageView(G.device, m->sampled, NULL);
     for (uint32_t i = 0; m->mips && i < m->levels; i++) vkDestroyImageView(G.device, m->mips[i], NULL);
     for (uint32_t i = 0; m->targets && i < m->levels * m->layers; i++) vkDestroyImageView(G.device, m->targets[i], NULL);
@@ -397,7 +411,7 @@ static int32_t image_create(uint32_t slot, const ImageDesc *d) {
     if (d->usage & IMAGE_SAMPLED && d->sampled_index >= SAMPLED_COUNT) return ts_fail(ERR_ARG, "image %u: sampled_index %u", slot, d->sampled_index);
     if (d->usage & IMAGE_STORAGE && (d->storage_index >= STORAGE_COUNT || mips > STORAGE_COUNT - d->storage_index)) return ts_fail(ERR_ARG, "image %u: storage_index %u", slot, d->storage_index);
     if (d->usage & IMAGE_STORAGE && formats[d->format].kind == 3) return ts_fail(ERR_ARG, "image %u: an sRGB format has no storage view; use FMT_RGBA8", slot);
-    *m = (Image){.format = d->format, .w = d->width, .h_ = d->height, .d = depth, .layers = layers, .levels = mips, .usage = d->usage};
+    *m = (Image){.format = d->format, .w = d->width, .h_ = d->height, .d = depth, .layers = layers, .levels = mips, .usage = d->usage, .sampled_at = d->sampled_index, .storage_at = d->storage_index};
     int32_t r = image_fill(slot, d);
     if (r) image_free(m);
     return r;
@@ -566,6 +580,9 @@ static int32_t pipeline_build(uint32_t slot, const PipelineDesc *d, const uint32
     Entry e[8];
     uint32_t n = find_entries(code, bytes / 4, e, COUNT(e));
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sub = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = d->subgroup};
+    /* A wish, not a demand: Intel stops at 32, NVIDIA has only 32, AMD offers 32 and 64. */
+    if (sub.requiredSubgroupSize > G.subgroup_max) sub.requiredSubgroupSize = G.subgroup_max;
+    if (sub.requiredSubgroupSize < G.subgroup_min) sub.requiredSubgroupSize = G.subgroup_min;
     VkShaderModuleCreateInfo module = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = bytes, .pCode = code};
     VkPipelineShaderStageCreateInfo st[4];
     uint32_t k = 0;
@@ -777,6 +794,8 @@ static int32_t create_bindings(void) {
     TRY(vkCreateDescriptorPool(G.device, &pi, NULL, &G.pool));
     VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = G.pool, .descriptorSetCount = 1, .pSetLayouts = &G.set_layout};
     TRY(vkAllocateDescriptorSets(G.device, &ai, &G.set));
+    unbind(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0, SAMPLED_COUNT);
+    unbind(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0, STORAGE_COUNT);
     VkPushConstantRange pr = {VK_SHADER_STAGE_ALL, 0, PUSH_BYTES};
     VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &G.set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     TRY(vkCreatePipelineLayout(G.device, &pl, NULL, &G.layout));

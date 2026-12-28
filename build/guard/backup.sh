@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every 10 minutes: a hard-linked snapshot of all source, private copies and notes, flushed to disk. Keeps the newest 12.
 set -u
-root=/home/macs/Code/torinosimulator
+root=$(cd "$(dirname "$0")/../.." && pwd)
 scr=/tmp/claude-1000/s/421153787305/scratchpad
 top=$HOME/.local/state/torinosimulator/backup
 mkdir -p "$top"

@@ -76,6 +76,10 @@ def pull(home):
             if clash:
                 bad.append(n)
         put(base, n, r)
+    # Data files that came later.
+    for f in (ROOT / "data/cooked").iterdir():
+        if not f.name.endswith(".new") and not os.path.lexists(ws / "data/cooked" / f.name):
+            (ws / "data/cooked" / f.name).symlink_to(f)
     if bad:
         sys.exit("CONFLICT, fix the markers in: " + ", ".join(bad))
 
@@ -113,7 +117,7 @@ def main():
                 r = subprocess.run(["bash", "tools/shaders.sh", "8"], cwd=ws, capture_output=True, text=True)
                 if r.returncode:
                     sys.exit("not published, the merged shaders do not compile:\n" + (r.stdout + r.stderr)[-3000:])
-            r = subprocess.run(["blood", "check"], cwd=ws, capture_output=True, text=True)
+            r = subprocess.run(["blood", "check"], cwd=ws, env={**os.environ, "BLOOD_DB": os.path.expanduser(f"~/.cache/torinosimulator/db/w2-{sys.argv[2]}")}, capture_output=True, text=True)
             if r.returncode:
                 sys.exit("not published, `blood check` failed:\n" + (r.stdout + r.stderr)[-3000:])
             mine, old, n = files(ws), files(base), 0

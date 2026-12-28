@@ -88,6 +88,7 @@ typedef struct {
     VkPhysicalDevicePresentId2FeaturesKHR id2;
     VkPhysicalDevicePresentWait2FeaturesKHR wait2;
     VkPhysicalDeviceFaultFeaturesEXT fault;
+    VkPhysicalDeviceRobustness2FeaturesEXT null;
 } Features;
 
 #define REQUIRED(F) \
@@ -115,7 +116,7 @@ typedef struct {
 
 typedef struct {
     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE], missing[256];
-    bool present, fetch, deriv, bary, id1, wait1, id2, wait2, fault, budget, cal_khr, cal_ext;
+    bool present, fetch, deriv, bary, id1, wait1, id2, wait2, fault, null, budget, cal_khr, cal_ext;
     int score;
     uint32_t family[2], stamp_bits[2];
 } Candidate;
@@ -139,6 +140,7 @@ static void chain(Features *x, const Candidate *c) {
     if (c->id2) LINK(id2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR);
     if (c->wait2) LINK(wait2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR);
     if (c->fault) LINK(fault, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
+    if (c->null) LINK(null, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT);
 #undef LINK
 }
 
@@ -182,6 +184,7 @@ static void examine(VkPhysicalDevice gpu, Candidate *c) {
         FLAG(id2, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
         FLAG(wait2, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
         FLAG(fault, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        FLAG(null, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         FLAG(budget, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         FLAG(cal_khr, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
         FLAG(cal_ext, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
@@ -205,6 +208,7 @@ static void examine(VkPhysicalDevice gpu, Candidate *c) {
     if (!c->id1) c->wait1 = false;
     if (!(c->id2 && c->wait2 && x.id2.presentId2 && x.wait2.presentWait2)) c->id2 = c->wait2 = false;
     if (!x.fault.deviceFault) c->fault = false;
+    if (!x.null.nullDescriptor) c->null = false;
     if (p.properties.limits.maxPushConstantsSize < PUSH_BYTES) miss(c, "128 push constant bytes");
 
     VkQueueFamilyProperties q[16];
@@ -277,6 +281,7 @@ static int32_t create_device(void) {
     G.stamps_async = c->stamp_bits[1] == 64;
     G.has_budget = c->budget;
     G.has_fault = c->fault;
+    G.has_null = c->null;
     G.present_wait = c->wait2 ? 2 : c->wait1 ? 1 : 0;
 
     static Features have, want;
@@ -288,7 +293,7 @@ static int32_t create_device(void) {
     OPTIONAL(TAKE)
 #undef TAKE
     want.f.features.robustBufferAccess = VK_FALSE;
-    want.id1.presentId = want.wait1.presentWait = want.id2.presentId2 = want.wait2.presentWait2 = want.fault.deviceFault = VK_TRUE;
+    want.id1.presentId = want.wait1.presentWait = want.id2.presentId2 = want.wait2.presentWait2 = want.fault.deviceFault = want.null.nullDescriptor = VK_TRUE;
 
     const char *ext[24];
     uint32_t k = 0;
@@ -302,6 +307,7 @@ static int32_t create_device(void) {
     if (c->id2) ext[k++] = VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
     if (c->wait2) ext[k++] = VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME;
     if (c->fault) ext[k++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
+    if (c->null) ext[k++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     if (c->budget) ext[k++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
     if (c->cal_khr) ext[k++] = VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
     else if (c->cal_ext) ext[k++] = VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
@@ -330,8 +336,10 @@ static int32_t create_device(void) {
     VkPhysicalDeviceAccelerationStructurePropertiesKHR ap = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
     VkPhysicalDeviceMeshShaderPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT, .pNext = &ap};
     VkPhysicalDeviceVulkan11Properties p11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, .pNext = &mp};
-    VkPhysicalDeviceProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p11};
+    VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, .pNext = &p11};
+    VkPhysicalDeviceProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p13};
     vkGetPhysicalDeviceProperties2(G.gpu, &p);
+    G.subgroup_min = p13.minSubgroupSize, G.subgroup_max = p13.maxSubgroupSize;
     G.scratch_align = ap.minAccelerationStructureScratchOffsetAlignment;
     G.max_allocation = p11.maxMemoryAllocationSize;
     G.period = (double)p.properties.limits.timestampPeriod;

@@ -38,6 +38,7 @@
           ++ (with pkgs; [
             # renderer
             vulkan-tools
+            util-linux # flock
             vulkan-validation-layers
             shader-slang
             glslang
@@ -58,7 +59,9 @@
           bloodCache
           + ''
             export NIX_LDFLAGS="$NIX_LDFLAGS -rpath ${pkgs.lib.makeLibraryPath runtimeLibs}"
-            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            # Not the host's: a desktop's own PipeWire or Mesa there does not fit these libraries (libjack: undefined symbol).
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}"
+            export TORINO_DEVSHELL=1
             export VK_LAYER_PATH="${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d"
           '';
       };
@@ -70,7 +73,7 @@
           bloodCache
           + ''
             export SDL3_WINDOWS="${windows.sdl3}/bin"
-            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.vulkan-loader]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.vulkan-loader]}"
             export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
           '';
       };

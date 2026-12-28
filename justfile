@@ -1,4 +1,5 @@
-# Run inside `nix develop`. Each parallel worker sets its own BLOOD_DB: commands sharing a store cancel each other.
+# `just run` plays, and builds or fetches whatever is missing first. Works in or outside `nix develop`; the other recipes want the dev shell.
+# Each parallel worker sets its own BLOOD_DB: commands sharing a store cancel each other.
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 default:
@@ -19,25 +20,27 @@ abi-check:
     printf '#include "ts_types.h"\n' | clang -std=c23 -Wall -Werror -Inative/c -x c -c - -o /dev/null
 
 test *ARGS:
-    blood test {{ARGS}}
+    blood test --timeout 150 {{ARGS}}
 
 build:
     mkdir -p build
     blood build game.main -o build/torino
 
-run *ARGS: build
-    flock build/gpu.lock build/torino {{ARGS}}
+run *ARGS:
+    bash tools/run.sh {{ARGS}}
+
+# Everything in data/cooked, from open sources and the tracked paid files. Skips what is up to date; name steps to force them.
+data *STEPS:
+    bash tools/data.sh {{STEPS}}
+
+# Are all paid files present, unchanged and tracked in git?
+check-paid:
+    bash tools/gen/check.sh
 
 shaders:
     bash tools/shaders.sh
 
-# Raw map data to torino.world and shell.bin, then to city.geo. The second half depends on the first.
+# The city alone, after a change in its rules or meshes
 cook-city:
-    python3 -I tools/geo/cook2d.py
-    blood build cook.city.main --release -o build/cook-city && build/cook-city
-    blood build cook.mesh.main --release -o build/cook-mesh && build/cook-mesh city data/cooked
+    bash tools/data.sh city2d city geo_city
 
-# The ten fixed viewpoints, to captures/NAME
-views NAME:
-    mkdir -p captures/{{NAME}}
-    flock build/gpu.lock build/torino --headless 2560x1440 --fixed --script tests/views/all.jsonl --out captures/{{NAME}}
