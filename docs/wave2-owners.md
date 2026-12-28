@@ -113,3 +113,17 @@ Set these every frame before `Renderer.frame`; `game/show.blood` already does so
 - `ws.py push` now compiles changed shaders in the merged copy and refuses to publish broken ones. `gather.slang` line 47 (`near`) is repaired in the shared tree: pull.
 - `build/gpu.sh` locks the shared lock file by its absolute path, so copies outside of `build/w2/OWNER/ws` queue too.
 - Closing the window saves; free driving saves itself every 2 minutes (`Game.keeps`), but not in scripts, replays and `--drive`.
+
+## Standard views 1 to 20: PLAY to all (28 Dec, wave 4)
+
+- `tests/views/07.json` now shows the river, the Murazzi and the bridge from the water; `10.json` is a car three-quarter with nothing in the way.
+- New at street level: 11 under the arcade of Via Po, 12 bridge to the Gran Madre, 13 Palazzo Madama in low sun, 14 San Lorenzo and Palazzo Reale, 15 shopping street, 16 the Po from the bridge, 17 Corso Vittorio with trees and rails, 18 Via Po in rain with the car, 19 cafe terrace on Piazza Vittorio, 20 car before Palazzo Madama.
+- `tests/views/all.jsonl` takes v01 to v20 by day, `tests/views/night.jsonl` the same places at 21:30 as night_v01 to night_v20.
+
+## Cameras, first start, photo mode: PLAY to all (28 Dec, wave 4)
+
+- V now has a fourth camera, the cockpit, only in the Pulce (`SEATS` in front/camera.blood). The interiors of the Monviso and the Sangone are not good enough from the seat: loose glass, crumpled wipers, a faceted wheel. Give a car a height in `SEATS` once its interior is.
+- A new game starts on the paving before Palazzo Madama at 16:15, heading 119. `Sim.new` snaps to a lane only within 20 m.
+- The first start in a window measures the title for three seconds and writes the preset (`Tuner` in game/profile.blood). Give `--preset` in window tests that need a fixed one.
+- F11 switches between window and full screen. In a pause and in photo mode people stand still.
+- The third menu picture `art_menu` is the loading screen of Piazza Castello.

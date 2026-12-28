@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 command -v blood >/dev/null || source "$root/build/devenv.sh" >/dev/null 2>&1
 export BLOOD_DB=$HOME/.cache/torinosimulator/db/A2-lab
-ws=$HOME/.cache/torinosimulator/soundpack
+ws=$root/build/lab/soundpack
 mkdir -p "$ws"/{contract,sound,soundpack}
 cp "$root/tests/run/A2/workspace.blood.txt" "$ws/workspace.blood"
 cp "$root/package.lock" "$ws/"

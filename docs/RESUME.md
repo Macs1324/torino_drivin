@@ -22,6 +22,6 @@
 ## On another machine
 
 - Not in git: `data/raw` (7.8 GB; `data/raw/gen` was paid for and cannot be made again for free), `data/cooked` (5 GB; can be cooked again from `data/raw`), `captures`, `build` except its scripts. Copy the first two.
-- The helper scripts in `build/` and some notes name the absolute path `/home/macs/Code/torinosimulator`. Keep that path, or replace it.
+- The helper scripts find the checkout themselves (`build/env.sh`). Some notes still name the first machine's path `/home/macs/Code/torinosimulator`.
 - `build/devenv.sh` is made by `nix print-dev-env > build/devenv.sh`.
 - The renderer needs Vulkan 1.3 with ray queries and mesh shaders. All timings so far are from a Radeon RX 6750 XT.

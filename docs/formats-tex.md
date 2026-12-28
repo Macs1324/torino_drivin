@@ -1,7 +1,7 @@
 # `TTEX`: textures, materials, atlases
 
 File `data/cooked/textures.pak`, magic `TTEX`, version 1. Writer and reader: `cook/asset/tex.blood`. The code wins over this page.
-Build: `tools/tex/bake.py`, `draw.py`, `derive.py`, `rooms.py`, `actors.py` (blocks into `data/cooked/tex`), then `cook-asset textures`.
+Build: `tools/tex/bake.py`, `draw.py`, `derive.py`, `actors.py` (blocks into `data/cooked/tex`), then `cook-asset textures`.
 
 ## Container
 
@@ -76,18 +76,21 @@ Leaf images `leaf_*` hold four twigs, one a quadrant, stem at the bottom middle 
 
 Blend over plaster and paving with world uv: `streaks` (rain under sills), `grime` (pier feet), `damp`, `salt`, `leaks`, `blend` (wide variation, 8 to 30 m a tile), `puddles`, `dust`, `scratches`, `smudges`.
 
-## Rooms
+## Rooms behind windows
 
-`rooms` and `shops` are 4 x 4 cells of 512 pixels. The window plane is z = 0 with x, y in -1..1; the room runs to z = 2.
+In `extras.pak`, baked by `tools/tex/rooms.py` from `data/raw/gen/win`, read by `shaders/material/window.slang`. A room is a box in metres with flat pictures on its six sides and cut-outs that stand in it.
 
-```text
-cell uv   = 0.5 + 0.5 * p.xy * 2 / (2 + p.z)     // y up; flip for the image
-albedo    = col.rgb          daylit room, already shaded
-lamp      = col.a            light from the room's own lamp, multiply by its colour
-p.z       = dep * 2
-```
+| Set | Cells | Alpha |
+|---|---|---|
+| `win_walls` | 8 x 8 of 1024 x 768: 0 back walls of homes, 16 back and 32 side walls of shops by trade, 48 floors seen from above, 56 ceilings seen from below | share that glows of itself |
+| `win_cards` | 8 x 10 of 768 x 576: 0 furniture, 16 counters and 32 displays by trade, 48 people, 56 hanging lamps, 64 curtains, blinds and things on the sill | coverage |
+| `win_glow` | `win_cards` at a quarter of the size, BC4 | share that glows |
 
-March the view ray from the window, or intersect the box, then refine once with `dep`. Inset the cell by 2 texels; only 10 levels are stored, so neighbours never mix.
+- Trades: caffe, libreria, pasticceria, farmacia, tabacchi, sartoria, ottica, enoteca, gelateria, antichita, panetteria, cicli, fiori, musica, osteria, moda. `cook/mesh/trade.blood` uses the same order for the boards outside.
+- A cell of cards has a fixed size: furniture 2.8 x 2.1 m, counters 3.2 x 2.4, displays 1.6 x 1.2, a person 1.4 x 2.1, a lamp 0.93 x 1.4 from the ceiling down. People and lamps share a cell by two. Curtains fill the cell as they fill the window.
+- `win_walls` has 8 levels and `win_cards` 7, so neighbours never mix; the shader keeps the footprint inside the cell.
+
+Which room it is comes from `GpuInstance.seed` (`cook/mesh/room.blood`): wall, storey and bay. Walls that draw their windows carry the wall's name in the 16 bits of the tangent, in the shell for rays too. So the near window, the far wall and reflections agree on the room and its lamp. Windows without such a seed get a room of their own, repeated every 4.2 m. Hour by hour shares of lit homes and the opening times of shops are at the top of `window.slang`.
 
 ## Spike S6
 

@@ -67,7 +67,7 @@ The whole city as one plain mesh in 25 x 21 tiles of 128 m; tile `row * 25 + col
 | 17 | Names | 1 | UTF-8, each ended by a zero; name 0 is empty |
 | 18 | Grid | 4 | columns, rows |
 
-`Prop.kind` in the second file: 64 bench, 65 bin, 66 toret, 67 bikes, 68 stop pole, 69 subway, 70 wire pole from OpenStreetMap. 71 shelter, 72 table, 73 parasol, 74 planter, 75 kiosk, 76 container row, 77 post box, 78 meter, 79 bollard, 80 traffic sign and 81 street plate follow from the rules in `cook/city/items.blood`. For 80 `variant` is the sign, for 81 the plate; plates give the height of their middle in `y`.
+`Prop.kind` in the second file: 64 bench, 65 bin, 66 toret, 67 bikes, 68 stop pole, 69 subway, 70 wire pole from OpenStreetMap. 71 shelter, 72 table, 73 parasol, 74 planter, 75 kiosk, 76 container row, 77 post box, 78 meter, 79 bollard, 80 traffic sign, 81 street plate, 82 book stall, 83 lemon tree, 84 flowers, 85 greens, 86 tram stop pole and 87 parked scooter or motorcycle follow from the rules in `cook/city/items.blood`. For 80 `variant` is the sign, for 81 the plate; plates give the height of their middle in `y`. Other variants: 72 with 1 is a laid table, 79 with 1 has a chain to the next bollard, 84 with 1 a chestnut cart, 85 with 1 a market stand, 87 below 6 a scooter, below 13 a commuter, else a motorcycle. Nothing with a foot stands within 1.3 m of the middle of a track: `cook-city` stops if it does (`on_the_rails`).
 
 A lane inside the map that no open lane feeds, or that feeds none, is closed by the cook, so every open lane has a way in and out.
 

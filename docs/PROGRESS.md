@@ -1,0 +1,25 @@
+# Progress
+
+Newest first. Every finished step is committed and gets a line here. Older history: HANDOFF.md.
+
+## 28 December 2026, second machine (Intel Arc Pro B60)
+
+Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, wet dusk 82, night 79 with the floodlights. Before: 61 on nine views.
+
+- **Floodlights live.** `land.geo` cooked again: Palazzo Madama, San Carlo and Santa Cristina, Gran Madre, bridge, Murazzi, Cappuccini.
+- **After the second review:** nobody stands half transparent before the lens, weaker low beams, no fog glow on the car's own nose, cooler white at dusk, a bounded loop in `unlike`, 150 s limit for tests.
+- **Wave 5:** people with coats, faces and umbrellas; passage in Piazza Vittorio; Via Roma stone; rain splashes, cloud deck; reflections; lamps follow the light; culling lists and shadow refresh; police, delivery and arrest scripts; cameras.
+- **Wave 4:** interior mapping (`shaders/material/window.slang`), light and exposure, stone and paint, Palazzo Madama and other landmarks, trees, hill, river, crowds, shops and street furniture, title and first minutes.
+- **Running:** `just run` from any shell, `just data`, GPU guard for AMD, Intel and NVIDIA, null descriptors, subgroup sizes clamped to the card.
+- **Paid assets:** all 169 files in git with prompts, checked by `just check-paid`. Spent so far: 29.05 USD.
+
+## Open, most visible first
+
+1. Outlines of moving people and cars are ragged; dots trail beside walkers on bright paving (`tests/golden/L3/walkers.py` measures it).
+2. Speed gate (`tests/run/speed/run.sh`) fails on single frames over 16 ms: bridge at dusk, views 15, 17, 18. Measure with the desktop unlocked.
+3. Puddles with straight edges and a lone bright blob, view 15; brass shop frames there at golden hour.
+4. Blank plaster block at the start of the hero route, near x 135, z 105.
+5. The Po is mostly black at night (views 08, 16); haze on closed shop windows; saw-tooth seam in the passage of view 19; the driver is hardly visible from behind.
+6. Palazzo Reale and Palazzo Carignano's sides still use the generic kit; Murazzi ramps are smooth under their steps; a parapet crosses the river road at (997, 722).
+7. Cockpit camera only in the Pulce; its dials have no faces.
+8. Never tested: `tools/data.sh` from nothing, real Windows, AMD and NVIDIA since these changes, sound by ear.

@@ -74,9 +74,9 @@ Each `wip/` branch has two commits: the state the owner last merged from, then t
 
 **Data that must go live together:** N3 moved trees and landmarks out of `city.geo`. The new file waits as `data/cooked/land.geo.next`. It may be renamed to `land.geo` only together with a newly cooked `city.geo`; otherwise trees appear twice or not at all. Details in `docs/wave2-owners.md`. C3's new people files and N3's newer city and land files are only in `build/w2/C3/ws/data/cooked` and `build/w2/N3/ws/data/cooked`.
 
-## 5. The GPU fault that blocks everything
+## 5. The GPU fault of 28 December
 
-`build/gpu.hold` exists on the old machine and stops all GPU runs there, `build/play.sh` too. It is not in git: **on a new machine create it by hand until this is explained**: `echo "fault of 28 Dec 01:20 unexplained" > build/gpu.hold`.
+The cause is still not proven. State on the second machine (Intel Arc, 28 December 2026): validated runs of the city give 0 messages and no kernel fault. The likeliest class is closed off: a shader that reads a descriptor whose image is not made yet, or was freed, now gets zeros instead of a stray address (`unbind` in `native/c`, `nullDescriptor`). Subgroup sizes are clamped to what the card offers. The hold file of the new machine was therefore lifted; the guard makes a new one when the kernel reports a fault.
 
 What is known, from `build/evidence/fault-0120`:
 
@@ -123,7 +123,7 @@ Git holds the source only. Without the data the game does not start.
 | `build/w2/{C3,N3}/ws/data/cooked` | about 1 GB | Yes, by the owners' cook steps. Copy to save work.                                      |
 | `build/play`, `captures`          |            | Frozen build and pictures. Optional.                                                    |
 
-1. Clone to `/home/macs/Code/torinosimulator`, or replace that path in `build/*.sh` and `build/guard/`.
+1. Clone anywhere and type `just run` (see README.md). The scripts find the checkout themselves.
 2. `nix print-dev-env > build/devenv.sh`. The scripts in `build/` read it. Always start them with `bash`.
 3. The language guide is not in the package: clone the Blood repository at `e1eef3b9270a324467f7fd28637680cfce92edec` and read `skills/blood/SKILL.md` with `references/language.md` and `references/traps.md`.
 4. `bash build/shared.sh blood check`, `bash build/shared.sh bash tools/shaders.sh 8`, then `bash build/shared.sh blood build game.main --release -o build/torino`.

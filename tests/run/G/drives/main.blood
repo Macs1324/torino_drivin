@@ -1,0 +1,221 @@
+/// `drives ROUTE SEED [day|rain|night] [PEOPLE] [TICKS]`: the autopilot drives, and one line per event says where it stood and why.
+namespace drives
+
+const NONE: u32 = 0xffff_ffff
+
+priv fn num(args: Vec<str>, i: u64, other: u64) -> u64 { if i < args.len() { std.num.parse_u64(args[i]) ?? other } else { other } }
+
+priv fn flat(a: math.Vec3, b: math.Vec3) -> f32 { (a.x - b.x).hypot(a.z - b.z) }
+
+/// What the car and those before it are waiting for.
+priv fn tell(s: game.Sim, net: traffic.Net, v: contract.SimView, p: game.Autopilot) -> str {
+    let me = v.player.pose.pos
+    let d = v.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let out = "  at ${me.x.to_i32()} ${me.z.to_i32()} stuck ${p.stuck} why ${p.why} aside ${p.aside} lat ${p.lat} back ${p.back}\n"
+    let t = s.traffic
+    for i in 0..t.cars.mode.len() {
+        if t.cars.mode[i] == traffic.MODE_FREE { continue }
+        let q = t.box_of(net, i, 0)
+        let to = q.pos.sub(me)
+        let ahead = to.dot(d)
+        if flat(q.pos, me) > 40.0 || ahead < -8.0 { continue }
+        let n = t.cars.route[i * traffic.AHEAD.to_u64()]
+        let g = if n == NONE { NONE } else { net.lanes[n.to_u64()].group }
+        out.push("    car $i kind ${t.cars.kind[i]} model ${t.cars.model[i]} ahead ${ahead.to_i32()} right ${(to.z * d.x - to.x * d.z).to_i32()} cos ${q.dir.dot(d)} v ${t.cars.v[i]} mode ${t.cars.mode[i]} why ${t.cars.why[i]} still ${t.cars.still[i].to_i32()} wait ${t.cars.wait[i].to_i32()} held ${t.cars.held[i]} left ${(net.lanes[t.cars.lane[i].to_u64()].len - t.cars.s[i]).to_i32()} light ${if g == NONE { 99 } else { t.colours[g.to_u64()].to_u32() }} link ${net.lanes[t.cars.lane[i].to_u64()].is_link()}\n")
+    }
+    for u in s.rules.police.units {
+        if !u.d.on || flat(u.d.pos, me) > 60.0 { continue }
+        let to = u.d.pos.sub(me)
+        out.push("    police ahead ${to.dot(d).to_i32()} right ${(to.z * d.x - to.x * d.z).to_i32()} cos ${u.d.dir.dot(d)} v ${u.d.v} cap ${u.d.cap} wait ${u.d.wait} stuck ${u.d.stuck} halts ${u.d.halts} pushy ${u.d.pushy} back ${u.d.back} want ${u.d.want} way ${u.d.way.len()} at ${u.d.at}\n")
+    }
+    for o in v.people { if flat(o.pose.pos, me) < 7.0 && o.pose.pos.sub(me).dot(d) > 0.0 { out.push("    person ahead ${o.pose.pos.sub(me).dot(d)} v ${o.vel.length()}\n") } }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, contract.pak.Bad, game.Bad } {
+    let args = std.os.args()
+    let sky = if args.len() > 2 { args[2].clone() } else { "day" }
+    let talk = std.sys.Env.var("TALK").is_some()
+    let dir = "data/cooked"
+    let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let net = traffic.city(w)
+    if args[0] == "shared" {
+        for i in 0..net.lanes.len().to_u32() {
+            let l = net.lanes[i.to_u64()]
+            if l.kind != traffic.LANE_CAR || l.is_link() { continue }
+            for k in l.rel_at..l.rel_at + l.rel_n {
+                let r = net.rels[k.to_u64()]
+                if net.lanes[r.other.to_u64()].kind != traffic.LANE_TRAM || r.kind & 1 == 0 || r.a1 - r.a0 < 15.0 { continue }
+                let p = net.at(i, r.a0).pos
+                let q = net.at(i, r.a1).pos
+                let mid = net.at(i, (r.a0 + r.a1) * 0.5)
+                let near = net.project(r.other, mid.pos)
+                std.sys.Stdio.write_out("lane $i len ${l.len} flags ${l.flags} with ${r.other} a ${r.a0} ${r.a1} from ${p.x} ${p.z} to ${q.x} ${q.z} apart ${near.side} ${net.project(r.other, p).side} ${net.project(r.other, q).side}\n")?
+            }
+        }
+        return 0
+    }
+    if args[0] == "lights" {
+        for k in 0..net.signals.len() {
+            let q = net.signals[k]
+            for i in 0..net.lanes.len().to_u32() {
+                let l = net.lanes[i.to_u64()]
+                if l.group != q.first || !l.is_link() { continue }
+                let p = net.at(i, 0.0).pos
+                std.sys.Stdio.write_out("signal $k at ${p.x} ${p.z} roads ${q.plan.time.roads} tram ${q.plan.time.tram} ped ${q.plan.time.ped} major ${q.plan.time.major} side ${q.plan.time.side_green} green ${q.plan.time.min_green} ${q.plan.time.max_green} yellow ${q.plan.time.yellow} walk ${q.plan.time.walk} clear ${q.plan.time.walk_clear}\n")?
+                break
+            }
+            for i in 0..net.lanes.len().to_u32() {
+                let l = net.lanes[i.to_u64()]
+                if l.group < q.first || l.group >= q.first + q.plan.groups || !l.is_link() || i.to_u64() >= w.map.lanes.len() { continue }
+                let m = w.map.lanes[i.to_u64()]
+                std.sys.Stdio.write_out("  s$k link $i group ${l.group - q.first} in ${q.plan.green[0] >> (l.group - q.first).to_u8() & 1} ${q.plan.green[1] >> (l.group - q.first).to_u8() & 1} kind ${l.kind} class ${m.class} flags ${m.flags} speed ${l.speed} from ${net.lanes[net.prev[l.prev_at.to_u64()].to_u64()].len}\n")?
+            }
+        }
+        return 0
+    }
+    // Car lanes with something solid within 1.2 m of their middle.
+    if args[0] == "solid" {
+        let found: Vec<world.Wall> = []
+        for i in 0..net.lanes.len().to_u32() {
+            let l = net.lanes[i.to_u64()]
+            if l.kind != traffic.LANE_CAR { continue }
+            let at: f32 = 0.0
+            while at < l.len {
+                let q = net.at(i, at).pos
+                found.clear()
+                world.walls(w, math.Aabb { min: q.sub(math.Vec3.new(1.2, -0.5, 1.2)), max: q.add(math.Vec3.new(1.2, 1.4, 1.2)) }, mut found)
+                for f in found {
+                    if f.kind == world.WALL_KERB { continue }
+                    let (dx, dz) = (f.bx - f.ax, f.bz - f.az)
+                    let t = (((q.x - f.ax) * dx + (q.z - f.az) * dz) / std.f32.max(dx * dx + dz * dz, 1.0e-4)).clamp(0.0, 1.0)
+                    let gap = (q.x - f.ax - dx * t).hypot(q.z - f.az - dz * t)
+                    if gap < 1.2 { std.sys.Stdio.write_out("solid lane $i link ${l.is_link()} at $at of ${l.len} pos ${q.x} ${q.y} ${q.z} gap $gap kind ${f.kind} id ${f.id} y ${f.y0} ${f.y1}\n")? }
+                }
+                at += 0.5
+            }
+        }
+        return 0
+    }
+    // What is solid about a place.
+    if args[0] == "about" {
+        let (x, z) = (std.num.parse_f32(args[1]) ?? 0.0, std.num.parse_f32(args[2]) ?? 0.0)
+        let found: Vec<world.Wall> = []
+        world.walls(w, math.Aabb { min: math.Vec3.new(x - 4.0, -60.0, z - 4.0), max: math.Vec3.new(x + 4.0, 400.0, z + 4.0) }, mut found)
+        for f in found { std.sys.Stdio.write_out("wall ${f.ax} ${f.az} to ${f.bx} ${f.bz} y ${f.y0} ${f.y1} kind ${f.kind} id ${f.id}\n")? }
+        for i in 0..net.lanes.len().to_u32() {
+            let h = net.project(i, math.Vec3.new(x, 0.0, z))
+            if net.lanes[i.to_u64()].kind == traffic.LANE_CAR && h.side.abs() < 5.0 && h.dist < 5.0 { std.sys.Stdio.write_out("lane $i link ${net.lanes[i.to_u64()].is_link()} s ${h.s} side ${h.side} y ${net.at(i, h.s).pos.y}\n")? }
+        }
+        return 0
+    }
+    // The course of a lane, every 20 m, with its name and flags.
+    if args[0] == "course" {
+        let i = num(args, 1, 0)
+        let l = w.map.lanes[i]
+        std.sys.Stdio.write_out("class ${l.class} flags ${l.flags} speed ${l.speed}\n")?
+        for k in 0..(net.lanes[i].len / 20.0).to_u32() + 1 { let q = net.at(i.to_u32(), k.to_f32() * 20.0).pos; std.sys.Stdio.write_out("${k * 20} ${q.x} ${q.y} ${q.z}\n")? }
+        return 0
+    }
+    // How far apart the trams and buses of each line are, by the length of the line.
+    if args[0] == "lines" {
+        for q in net.lines {
+            let len: f32 = 0.0
+            let halts: u32 = 0
+            for k in q.at..q.at + q.count { len += net.lanes[net.line_lanes[k.to_u64()].to_u64()].len; halts += net.lanes[net.line_lanes[k.to_u64()].to_u64()].stop_n }
+            std.sys.Stdio.write_out("line ${q.number} bus ${q.bus} open ${q.open} $len m $halts stops\n")?
+        }
+        return 0
+    }
+    if args[0] == "lane" {
+        let l = net.lanes[num(args, 1, 0)]
+        let (a, b) = (net.at(num(args, 1, 0).to_u32(), 0.0).pos, net.at(num(args, 1, 0).to_u32(), l.len).pos)
+        std.sys.Stdio.write_out("len ${l.len} hold ${l.hold} kind ${l.kind} flags ${l.flags} from ${a.x} ${a.z} to ${b.x} ${b.z} prio ${l.prio} group ${l.group}\n")?
+        for k in l.rel_at..l.rel_at + l.rel_n {
+            let r = net.rels[k.to_u64()]
+            std.sys.Stdio.write_out("  rel kind ${r.kind} other ${r.other} (kind ${net.lanes[r.other.to_u64()].kind} link ${net.lanes[r.other.to_u64()].is_link()}) a ${r.a0} ${r.a1} b ${r.b0} ${r.b1}\n")?
+        }
+        for k in l.next_at..l.next_at + l.next_n { std.sys.Stdio.write_out("  next ${net.next[k.to_u64()]}\n")? }
+        return 0
+    }
+    let s = game.Sim.new(w, net, game.car_shapes(std.sys.Fs.read("$dir/actors.geo")?)?, game.Start { seed: num(args, 1, 1), people: num(args, 3, 1400).to_u32(), cars: std.num.parse_u32(std.sys.Env.var("CARS") ?? "") ?? game.Start {}.cars })
+    let v = contract.SimView {}
+    let p = game.Autopilot.along(game.read_route(std.sys.Fs.read_text(args[0])?)?)
+    let .Some((pos, dir)) = p.start(w) else { return 2 }
+    s.step(w, net, game.teleport(pos.x, pos.z, dir * 57.29578), { => 0u64 })
+    if sky != "day" { s.step(w, net, contract.TickInput { cmd: contract.CMD_WEATHER, a: if sky == "rain" { 2 } else { 0 }, b: 1 }, { => 0u64 }) }
+    if sky != "day" { s.step(w, net, contract.TickInput { cmd: contract.CMD_TIME, a: 1_290_000 }, { => 0u64 }) }
+    s.publish(net, mut v)
+    if !p.engage(w, v.player.pose.pos, v.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))) { return 2 }
+    let hurt: f32 = 0.0
+    // How long each patrol has stood without a red light before it, and the worst of all.
+    let idle: [u32; 4] = [0; 4]
+    let (most, spot) = (0u32, math.Vec3 {})
+    let halts: u32 = 0
+    let long: u32 = 0
+    let near: u64 = 0
+    // Within 150 m, second by second: taxis, vans, scooters, buses, trams, vans delivering, other cars.
+    let mix: [u64; 7] = [0; 7]
+    let spent: u64 = 0
+    // When the car passes the places that tests/run/G/hero.jsonl waits for.
+    let gates: str = ""
+    let gate: u64 = 0
+    let ticks = num(args, 4, 50000).to_u32()
+    let t: u32 = 0
+    while t < ticks && !p.done {
+        let was = p.stuck
+        let before = if talk && s.cars[0].speed().abs() > 0.5 { tell(s, net, v, p) } else { "" }
+        let i = p.drive(v, net, s.traffic.colours, s.params, s.assist)
+        s.step(w, net, i, { => std.perf.now_ns() })
+        s.publish(net, mut v)
+        spent += s.spent[0]
+        hurt = std.f32.max(hurt, s.hurt())
+        for e in s.events { if e.kind == contract.EVT_IMPACT && (e.id == game.PLAYER_ID || e.other == game.PLAYER_ID) && e.power > 1500.0 && e.id == game.PLAYER_ID && talk { std.sys.Stdio.write_out("tick $t hit of ${e.power} J by ${e.id} ${e.other} at ${e.pos.x} ${e.pos.z}, ${s.cars[0].speed()} m/s\n$before")? } }
+        if i.buttons & contract.BTN_RESET != 0 && t % 12 == 0 { std.sys.Stdio.write_out("tick $t RESET\n")? }
+        for k in [6.0f32, 14.0, 24.0] { if was < k && p.stuck >= k && talk { std.sys.Stdio.write_out("tick $t\n${tell(s, net, v, p)}")? } }
+        if gate < 4 && v.player.pose.pos.z > [300.0f32, 480.0, 760.0, 900.0][gate] { gate += 1; gates.push(" $t") }
+        if t % 120 == 0 {
+            if s.cars[0].speed().abs() < 0.4 {
+                halts += 1
+                if talk { std.sys.Stdio.write_out("stands $t at ${v.player.pose.pos.x.to_i32()} ${v.player.pose.pos.z.to_i32()} why ${p.why}\n")? }
+            }
+            for k in 0..rules.UNITS {
+                let d = s.rules.police.units[k].d
+                idle[k] = if d.on && d.v < 0.4 && !d.halts { idle[k] + 1 } else { 0 }
+                if idle[k] == 28 && talk { std.sys.Stdio.write_out("t $t patrol $k stands at ${d.pos.x} ${d.pos.z} dir ${d.dir.x} ${d.dir.z} cap ${d.cap} wait ${d.wait} stuck ${d.stuck} back ${d.back} way ${d.way.len()} at ${d.at}, player ${flat(d.pos, v.player.pose.pos)}\n")?
+                    for c in 0..s.traffic.cars.mode.len() {
+                        if s.traffic.cars.mode[c] == traffic.MODE_FREE { continue }
+                        let to = s.traffic.box_of(net, c, 0).pos.sub(d.pos)
+                        if to.length() < 14.0 && to.dot(d.dir) > 0.0 { std.sys.Stdio.write_out("    ahead ${to.dot(d.dir)} right ${to.z * d.dir.x - to.x * d.dir.z} ${traffic.describe(s.traffic, net, c.to_u32())}\n")? }
+                    }
+                }
+                if idle[k] > most { most = idle[k]; spot = d.pos }
+            }
+            near += s.traffic.near_cars(net, s.cars[0].position()).to_u64()
+            let c = s.traffic.cars
+            for i in 0..c.mode.len() {
+                if c.mode[i] == traffic.MODE_FREE || game.flat_gap(s.traffic.point_at(net, i, 0.0).pos, s.cars[0].position()) > 150.0 { continue }
+                let m = c.model[i]
+                let q: u64 = if m >= traffic.MODEL_TRAM { 4 } else if m == traffic.MODEL_BUS { 3 } else if m == traffic.MODEL_TAXI { 0 } else if m == traffic.MODEL_VAN { 1 } else if m == traffic.MODEL_MOPED { 2 } else { 6 }
+                mix[q] += 1
+                if c.mode[i] == traffic.MODE_DELIVER { mix[5] += 1 }
+            }
+            let still: u32 = 0
+            // Once for everybody who has just stood for forty seconds, and again at a hundred.
+            if std.sys.Env.var("HEADS").is_some() { for k in 0..s.traffic.cars.mode.len().to_u32() {
+                let c = s.traffic.cars
+                let q = c.still[k.to_u64()]
+                if c.mode[k.to_u64()] == traffic.MODE_FREE || !((q > 40.0 && q < 41.0) || (q > 100.0 && q < 101.0)) || c.why[k.to_u64()] == 1 || traffic.queue_head(s.traffic, net, k) != k { continue }
+                std.sys.Stdio.write_out("HEAD t $t ${traffic.describe(s.traffic, net, k)} || ${traffic.blockers(s.traffic, net, k)}\n")?
+            } }
+            for k in 0..s.traffic.cars.mode.len() { if s.traffic.cars.mode[k] != traffic.MODE_FREE && s.traffic.cars.still[k] > 30.0 && s.traffic.cars.why[k] != 1 { still += 1 } }
+            long += still
+        }
+        t += 1
+    }
+    let secs = std.num.max(t / 120, 1)
+    std.sys.Stdio.write_out("seed ${num(args, 1, 1)} $sky ${if p.done { "arrived" } else { "SHORT" }} ${t / 120} s ${s.metres.to_i32()} m, longest wait ${p.worst} s, stood $halts s, damage $hurt, off ${p.off}, ${near / secs.to_u64()} cars near, ${s.traffic.live_cars()} live, ${long.to_f32() / secs.to_f32()} long waits, traffic ${spent / t.to_u64() / 1000} us, gates$gates, patrol stood $most s at ${spot.x.to_i32()} ${spot.z.to_i32()}\n")?
+    let n = secs.to_f32()
+    std.sys.Stdio.write_out("  within 150 m: ${mix[0].to_f32() / n} taxis, ${mix[1].to_f32() / n} vans of which ${mix[5].to_f32() / n} deliver, ${mix[2].to_f32() / n} scooters, ${mix[3].to_f32() / n} buses, ${mix[4].to_f32() / n} trams, ${mix[6].to_f32() / n} cars\n")?
+    if p.done && p.worst < 25.0 && hurt < 0.05 { 0 } else { 1 }
+}

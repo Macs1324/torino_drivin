@@ -5,7 +5,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 command -v blood >/dev/null || source "$root/build/devenv.sh" >/dev/null 2>&1
 export BLOOD_DB=${LAB_DB:-$HOME/.cache/torinosimulator/db/S-lab}
-ws=${LAB_DIR:-$HOME/.cache/torinosimulator/soundlab}
+# Not under ~/.cache: Blood takes the nearest checkout above, which may be a home folder kept in git.
+ws=${LAB_DIR:-$root/build/lab/sound}
 mkdir -p "$ws"/{contract,sound,soundlab} "$root/build"
 cp "$root/tests/run/S/workspace.blood.txt" "$ws/workspace.blood"
 cp "$root/package.lock" "$ws/"

@@ -6,7 +6,7 @@ All of it was made with generators on fal.ai from generic prompts. Every name is
 ## Hooks
 
 - **I, R3:** add `extras.geo` to the geo list in `game/main.blood`, and let `render.Options` take a second texture pack. Set names do not clash with `textures.pak`. An image is loaded only if a material or a named lookup asks for it.
-- **R3, R2:** interior windows read sets `rooms` and `shops`. `rooms2` and `shops2` have the same 4 x 4 layout and can take their place. `rooms2_night` and `shops2_night` are the same rooms with the lamps on: when a window is lit, sample the night picture at the same place instead of tinting the day one. A cell of `rooms2` is 512 px, so there `log2(grad * 1024)` picks one level too coarse; use 512.
+- Interior windows: sets `win_walls`, `win_cards`, `win_glow`, see `docs/formats-tex.md`.
 - **S, G:** `Bank` stops at 41 clips. Read `extras_sound.pak` as a second bank, or grow the table to 170. Ids do not overlap `sound.pak`.
 
 ## W2: models in extras.geo
@@ -27,23 +27,16 @@ Metres. Statues and props stand on y = 0 and look towards -z. Wall pieces have t
 | `wall/portal` | 3.7 x 5.2 x 0.6 | 36 000 | Palace doors on the noblest facades |
 | `wall/mask`, `wall/cartouche` | 0.5 x 0.62, 1.3 x 1.7 | 9 000, 14 000 | Keystones; above portals and balcony doors |
 | `wall/capital` | 0.71 x 0.74 x 0.71 | 24 000 | Columns 0.5 to 0.65 m thick. Centred on the axis, foot at y = 0 |
+| `prop/scooter`, `prop/commuter`, `prop/motorbike` | 0.6 x 1.2 x 1.8, 0.8 x 1.5 x 2.0, 0.9 x 1.4 x 2.1 | 15 000 to 19 500 | Parked in rows; the lacquer takes the instance's tint |
+| `prop/cafeset`, `prop/geranium` | 1.95 x 1.2 x 1.05, 0.85 x 0.4 x 0.5 | 16 000, 7 600 | A laid table with two chairs; flower box for rails and sills |
+| `prop/kiosk`, `prop/stall`, `prop/chestnuts` | 3.4 x 2.9 x 2.2, 3.3 x 2.5 x 2.3, 2.4 x 2.2 x 1.9 | 34 000, 34 000, 22 000 | News kiosk, market stand, chestnut cart |
+| `blade/*`, `chalk/*`, `flag/*` | 0.8, 1.0, 2.2 high | 88, 48, 472 | Made by `goods.py` from the picture sheets `print/blades.png` and `print/chalk.png`: lit sign across the wall, blackboard, flag on a slanting pole |
 | `front/caffe` `libreria` `pasticceria` `farmacia` | 4.2 x 3.7 to 3.9, 0.3 out, 0.9 in | 4 500 | Whole shopfronts. Leave a hole 4.0 m wide, 3.6 m high and 1 m deep in the wall, or the recessed door is hidden |
 | `sign/*` (12) | 3.6 x 0.6 x 0.07 | 10 | Boards above plain shops: `caffe libreria pasticceria farmacia tabaccheria sartoria ottica enoteca gelateria antichita panetteria cicli` |
 | `poster/*` (12 small, 6 large) | 0.7 x 1.05, 1.2 x 1.8 (picture) | 58 | Framed. Small: `jazz cioccolato locandiera libri barocco tram amaro caffe circo coppa cinema ballo`, under the arcades and at theatres. Large: `gelato ottica cicli gomme olio musei`, tram stops |
 | `wall/ghost_*` (4) | 3.2 x 3.2 | 2 | Faded painted advertising with ragged edges (alpha test) for blind gables: `vermut pneumatici cioccolato sartoria` |
 
-The pane of a `front/*` uses window model 2 with set `shops2`; `GpuInstance.seed` picks the shop. Seeds whose lamp also comes on early at dusk:
-
-| Shop | Seeds | Shop | Seeds |
-|---|---|---|---|
-| café | 88, 205, 231 | wine | 43, 69, 87 |
-| books | 13, 33, 83 | antiques | 56, 82, 91 |
-| bakery | 42, 55, 58 | barber | 34, 68, 72 |
-| pharmacy | 23, 26, 147 | florist | 117, 154, 155 |
-| pastry | 94, 114, 119 | luthier | 38, 113, 176 |
-| tailor | 93, 99, 135 | trattoria | 10, 39, 47 |
-| fashion | 7, 35, 48 | gelato | 129, 156, 214 |
-| hats | 45, 70, 90 | toys | 46, 71, 73 |
+The pane of a `front/*` uses window model 2; `GpuInstance.seed` from `cook.mesh.shop_seed` picks the shop.
 
 ## G: key art
 
@@ -113,4 +106,3 @@ Paid sources in `data/raw/gen` cannot be made again bit for bit; keep that folde
 
 - Plaster, porphyry and Luserna stone: the generated plaster was worse than the CC0 sets we have, so nothing was replaced.
 - `murazzi_3`: the generator refused the prompt. Radio Murazzi has two songs.
-- `*.dep` depth pictures for rooms: the shader does not read them.

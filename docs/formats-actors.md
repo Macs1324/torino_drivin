@@ -2,7 +2,7 @@
 
 `data/cooked/actors.geo` is a normal `TGEO` file (`docs/formats-geo.md`) with extra sections. `data/cooked/anim.pak` has magic `TANM`, version 1.
 Code: `cook/asset/cars.blood`, `people.blood`, `actors.blood`, `anim.blood`. The code wins over this page.
-Build: `tools/tex/fbx.sh`, `tools/tex/actors.py`, then `cook-asset textures actors anim`. Pictures without a GPU: `tools/tex/look.py cars|people out.jpg`.
+Build: `tools/tex/fbx.sh`, `tools/tex/actors.py`, `tools/gen/people.py`, then `cook-asset textures people actors anim`. Pictures without a GPU: `tools/tex/look.py cars|people out.jpg`.
 
 ## Vehicles
 
@@ -33,6 +33,13 @@ Weight of vertex `v` of the geometry file: `weights[v - first_vertex + first_wei
 
 `v' = sum(weight/255 * skin[joint] * v)` with `skin = world * inverse_bind`, `world = parent.world * (rotation, offset)`. The pelvis takes its place from the clip, times `person.pelvis / clip.pelvis`.
 
+Materials of people: model 8 is a body, 9 a head, 10 cards of dark hair. The alpha of a body's colour map says what a texel is (0 skin, 0.5 trousers and shoes, 1 top), that of a head marks dark hair; `tools/tex/actors.py` makes both. `person()` in `surface.slang` dyes the marked parts from the instance's `seed`; `params[2]` is their mean luminance, 0 keeps the clothes as they are. Skin goes to the G-buffer as model 7.
+The last 12 people, `Coat_*`, are made from the paid models in `data/raw/gen/people` by `tools/gen/people.py`: it stands them on the skeleton of a donor avatar, weighs them and writes four levels and three pictures (`people.pak`). They are one piece of model 11, whose alpha says 0 skin, 1/3 hair, 2/3 other clothes, 1 the coat. `tools/gen/people.tsv` lists them; its last column is the hem of a short jacket.
+
+The order of `PEOPLE` plus that list in `cook/asset/actors.blood` is the order of `CROWD_OF` and `is_woman` in `traffic/people.blood`.
+
+Things in hands are the meshes `thing_umbrella`, `thing_bag`, `thing_phone`; `thing_taxi` is the sign on a taxi. `sitter_0` to `sitter_14` are people without bones, hips at the origin, in `*_seated` materials with dimmer skin: 0-3 drive, 4-6 ride a scooter, 7-11 sit, 12-14 stand and hold a rail.
+
 ## `TANM`
 
 | Section | Element | Fields |
@@ -43,4 +50,4 @@ Weight of vertex `v` of the geometry file: `weights[v - first_vertex + first_wei
 | 4 `ROOT` | 16 B | pelvis place xyz over the moving origin, distance travelled |
 
 30 Hz. Every clip loops: the last frame equals the first in place, and nearly in rotation. Walks and runs stay over the origin; move the instance by `speed * person.pelvis / clip.pelvis`, or play at `wanted / that` rate.
-Clips: `m_` and `f_` with `walk`, `run`, `idle`, `look`, `sit`, `talk`, `phone`, `umbrella`; variants end in `_1`, `_2`. `Clips.sample` allocates nothing.
+Clips: `m_` and `f_` with `walk`, `run`, `idle`, `look`, `sit`, `table`, `talk`, `listen`, `phone`, `text`, `bag`, `umbrella`; variants end in `_1`, `_2`. `Clips.sample` allocates nothing.
