@@ -57,7 +57,7 @@ float3 flat_normal(FrameData* f, uint2 p, float d, float3 at, float3 fallback) {
 
 // Layers 0 to 4 hold what stands, 5 to 7 what moves in the three near cascades.
 float sun_at(FrameData* f, uint k, float2 uv, float z) {
-    float lit = tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uv, k), z);
+    float lit = tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uv, still_layer(f, k)), z);
     if (k < 3 && f.dyn_count != 0) lit *= tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uv, 5 + k), z);
     return lit;
 }
@@ -91,7 +91,7 @@ float sun_shadow(FrameData* f, float3 p, float3 n, float2 pixel, out uint cascad
         for (uint i = 0; i < 6; i++) {
             float r = sqrt((i + 0.5) / 6), a = i * 2.399963;
             float2 o = (x * cos(a) + y * sin(a)) * r * search * uv_m;
-            float d = tex_layers[IMG_SHADOW].SampleLevel(samplers[POINT_CLAMP], float3(c.xy + o, cascade), 0);
+            float d = tex_layers[IMG_SHADOW].SampleLevel(samplers[POINT_CLAMP], float3(c.xy + o, still_layer(f, cascade)), 0);
             if (f.dyn_count != 0) d = max(d, tex_layers[IMG_SHADOW].SampleLevel(samplers[POINT_CLAMP], float3(c.xy + o, 5 + cascade), 0));
             if (d > c.z + (texel + r * search * slope) / range) { gap += (d - c.z) * range; found++; }
         }
@@ -139,12 +139,14 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
         float front = saturate((nl + 0.3) / 1.3), behind = saturate((0.35 - nl) / 1.35), glint = pow(saturate(dot(normalize(v + l), s.normal)), 24) * 0.04;
         return (diffuse * front + s.base * float3(1.3, 1.2, 0.4) * 0.75 * behind + glint) / PI * share;
     }
-    if (nl <= 0) return 0;
+    // Under skin light spreads, red the farthest, and it leaks past the edge of the shade.
+    float3 soft = s.model == 7 ? pow(saturate((nl + float3(0.32, 0.12, 0.07)) / (1 + float3(0.32, 0.12, 0.07))), float3(1.35, 1.12, 1.06)) : nl;
+    if (nl <= 0) return s.model == 7 ? diffuse / PI * soft * share : 0;
     float3 h = normalize(v + l);
     // The sun is a disc: widen the highlight a little.
     float a = max(s.rough * s.rough, 0.0025), nh = saturate(dot(s.normal, h)), vh = saturate(dot(v, h));
     float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1);
-    float3 c = (diffuse / PI * (1 - fresnel(f0, vh)) + spec) * nl;
+    float3 c = diffuse / PI * (1 - fresnel(f0, vh)) * soft + spec * nl;
     if (s.coat > 0) {
         float k = 0.04 + 0.96 * pow(1 - vh, 5);
         c = c * (1 - k * s.coat) + s.coat * k * ggx_d(nh, 0.003) * ggx_v(nl, nv, 0.003) * nl;
@@ -189,15 +191,20 @@ uint2 half_pixel(FrameData* f, uint2 p) { uint k = f.frame & 3; return min(p * 2
 
 // ---- Lamps ----
 
-// What a low-beam headlamp sends along `d`, as a factor on an even ball of light: bright and wide below a sharp edge that
-// climbs to the right, a trace above it for signs. The full beam adds a spear along the axis.
+// What a low-beam headlamp sends along `d`, as a factor on an even ball of light. A real one is shaped for the road: even light from
+// the bumper to the cut-off, which climbs to the right, and a trace above it for signs. The full beam adds a spear along the axis.
 float beam(LightRec* q, float3 d) {
     float z = dot(d, q.dir);
     if (z < 0.2) return 0;
     float3 side = normalize(cross(q.dir, float3(0, 1, 0)));
-    float h = dot(d, side) / z, v = (d.y - q.dir.y * z) / z, edge = -0.012 + 0.2 * clamp(h, 0, 0.12), under = edge - v;
-    float cut = smoothstep(-0.006, 0.012, under), wide = exp(-h * h * 5) , down = exp(-max(under, 0) * 9);
-    float low = cut * (200 * exp(-h * h * 22) * exp(-max(under, 0) * 22) + 45 * wide * down) + 0.35 * wide * exp(-v * v * 30);
+    float h = dot(d, side) / z, v = (d.y - q.dir.y * z) / z, under = 0.10 * clamp(h - 0.02, 0, 0.10) - v;
+    // Where this ray meets a level road, and the candela that give `EVEN` lux there; the far end gets what the lamp can do.
+    static const float HIGH = 0.65, EVEN = 5, MOST = 11000;
+    float far = HIGH / max(under + 0.016, 0.016), want = EVEN * far * far * far / HIGH;
+    float cd = want * MOST / (want + MOST) * smoothstep(1.0, 4.5, far) * smoothstep(-0.007, 0.006, under);
+    cd *= exp(-h * h * lerp(3.5, 22, saturate(far / 32)));
+    cd += 60 * exp(-h * h * 4 - v * v * 30);
+    float low = cd * (4 * PI / 1200);
     return q.range > 100 ? low * 0.6 + 260 * exp(-(h * h * 60 + v * v * 160)) : low;
 }
 // Illuminance on a plane that faces the lamp, lux.
@@ -205,7 +212,9 @@ float3 lamp_light(LightRec* q, float3 to_lamp, float d2) {
     float window = saturate(1 - pow(d2 / (q.range * q.range), 2));
     if (window <= 0) return 0;
     float cone = 1;
-    if (q.kind == 2) cone = beam(q, -to_lamp); else if (q.kind != 0) { float e = cos(q.cone); cone = smoothstep(e, lerp(e, 1, 0.4), dot(-to_lamp, q.dir)) / max(1 - e, 0.02) * 2; }
+    if (q.kind == 2) cone = beam(q, -to_lamp);
+    else if (q.kind == 3) { float e = cos(q.cone), t = saturate((dot(-to_lamp, q.dir) - e) / max(1 - e, 0.002)); cone = t * t * 2.4 / max(1 - e, 0.002); }
+    else if (q.kind != 0) { float e = cos(q.cone); cone = smoothstep(e, lerp(e, 1, 0.4), dot(-to_lamp, q.dir)) / max(1 - e, 0.02) * 2; }
     return float3(q.tint & 1023, q.tint >> 10 & 1023, q.tint >> 20) * (4.0 / 1023) * (q.lumens / (4 * PI) * cone * window * window / max(d2, 0.02));
 }
 uint* grid_at(FrameData* f, float3 at) {
@@ -213,6 +222,48 @@ uint* grid_at(FrameData* f, float3 at) {
     if (f.light_count == 0 || any(c < 0) || any(c >= GRID_SIDE)) return nullptr;
     uint2 k = uint2(c);
     return f.light.grid + (k.y * GRID_SIDE + k.x) * GRID_ROOM;
+}
+// The floodlights that may reach a place, a count and their numbers, or null. They count at any distance, unlike street lamps.
+static const uint FLOOD_COLUMNS = 200, FLOOD_ROWS = 168, FLOOD_ROOM = 32;
+static const float2 MAP_LOW = float2(-1664, -768);
+uint* floods_at(FrameData* f, float3 at) {
+    if (f.light.flood_count == 0) return nullptr;
+    float2 c = (at.xz - MAP_LOW) / 16;
+    bool off = any(c < 0) || c.x >= FLOOD_COLUMNS || c.y >= FLOOD_ROWS;
+    uint* q = f.light.floods + (off ? FLOOD_COLUMNS * FLOOD_ROWS : uint(c.y) * FLOOD_COLUMNS + uint(c.x)) * FLOOD_ROOM;
+    if (q[0] == 0) return nullptr;
+    return q;
+}
+// Street lamps near a place, then its floodlights.
+struct Lamps { uint* near; uint* far; uint street, count; };
+Lamps lamps_at(FrameData* f, float3 at) {
+    Lamps r;
+    r.near = grid_at(f, at);
+    r.far = floods_at(f, at);
+    r.street = r.near == nullptr ? 0 : r.near[0];
+    r.count = r.street + (r.far == nullptr ? 0 : r.far[0]);
+    return r;
+}
+LightRec* lamp_of(FrameData* f, Lamps l, uint i) {
+    return i < l.street ? f.lights + l.near[i + 1] : (LightRec*)(f.light.floods + (FLOOD_COLUMNS * FLOOD_ROWS + 1) * FLOOD_ROOM) + l.far[i - l.street + 1];
+}
+
+// Light of the street lamps, lux, on what lies beyond the lamps that are lights of their own.
+float3 glow_cell(FrameData* f, int2 c, float y, float3 n) {
+    if (any(c < 0) || c.x >= 800 || c.y >= 672) return 0;
+    float4 a = f.light.glow[(c.y * 800 + c.x) * 2], b = f.light.glow[(c.y * 800 + c.x) * 2 + 1];
+    if (a.z <= 0) return 0;
+    // Above and below the lamps their light falls off and comes at a slant.
+    float up = a.w - y, k = b.x * b.x / (b.x * b.x + up * up);
+    return b.yzw * (max(n.x * a.x + n.z * a.y + n.y * a.z * up / b.x, 0) * k * sqrt(k) + 0.06 * a.z * k);
+}
+float3 glow_on(FrameData* f, float3 at, float3 n, float away) {
+    float share = f.lamps_far <= 0 ? 0 : saturate((away / f.lamps_far - 0.8) * 5);
+    if (share <= 0) return 0;
+    float2 g = (at.xz - MAP_LOW) / 4 - 0.5;
+    int2 c = int2(floor(g));
+    float2 t = g - c;
+    return share * lerp(lerp(glow_cell(f, c, at.y, n), glow_cell(f, c + int2(1, 0), at.y, n), t.x), lerp(glow_cell(f, c + int2(0, 1), at.y, n), glow_cell(f, c + 1, at.y, n), t.x), t.y);
 }
 // What the half-size light passes found around a pixel.
 // `gloss` is the same light about the mirrored direction; `mirror` what the mirror rays saw, negative without any.
@@ -256,7 +307,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     float nv = saturate(dot(s.normal, v));
     Lit r;
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
-    bool faces = dot(geo_n, key) > 0 || s.model == 3;
+    bool faces = dot(geo_n, key) > (s.model == 7 ? -0.3 : 0) || s.model == 3;
     r.shadow = 0;
     r.cascade = CASCADES;
     // The first metre of a crown lets the sun through.
@@ -264,15 +315,16 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, p, geo_n, key, pixel);
     float3 c = direct(s, v, key, f0, diffuse, r.shadow) * f.sky.sun;
 
-    uint* cell = grid_at(f, f.eye + p);
-    if (cell != nullptr) {
+    Lamps lamps = lamps_at(f, f.eye + p);
+    c += diffuse / PI * glow_on(f, f.eye + p, s.normal, length(p));
+    if (lamps.count != 0) {
         float3 sum = 0;
-        for (uint i = 0; i < cell[0]; i++) {
-            LightRec* q = f.lights + cell[i + 1];
+        for (uint i = 0; i < lamps.count; i++) {
+            LightRec* q = lamp_of(f, lamps, i);
             float3 d = q.pos - f.eye - p;
             float d2 = dot(d, d);
             if (d2 >= q.range * q.range) continue;
-            if (dot(s.normal, d) <= 0 && s.model != 3) continue;
+            if (dot(s.normal, d) <= 0 && s.model != 3 && s.model != 7) continue;
             float3 l = d / sqrt(d2);
             float3 falls = lamp_light(q, l, d2);
             if (falls.g > 0) sum += direct(s, v, l, f0, diffuse, 1) * falls;
@@ -293,7 +345,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     float roof = (1 - open_sky(f, f.eye + p + geo_n * 0.6)) * saturate(f.sun_dir.y * 12);
     around.light *= 1 - 0.45 * roof;
     around.gloss *= 1 - 0.45 * roof;
-    float3 open = lerp(1, max(ao, ((ao * a + b) * ao + k) * ao), 0.6);
+    float3 open = lerp(1, max(ao, ((ao * a + b) * ao + k) * ao), 0.9);
     c += diffuse * around.light * open;
     // Leaves pass on what falls on their back.
     if (leaf) c += diffuse * float3(1.2, 1.3, 0.5) * 0.9 * around.light * open;
@@ -314,9 +366,12 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     // A rough surface mirrors about what lights it.
     float3 seen = around.gloss;
     // The river lies open: where no ray came back it shows the sky.
-    if (s.model == 5 && around.mirror.r < 0 && s.normal.y > 0.7) { seen = sky_mirror(float3(back.x, abs(back.y), back.z), s.rough); dim = 1; }
+    if (s.model == 5 && s.rough < 0.36 && around.mirror.r < 0 && s.normal.y > 0.7) { seen = sky_mirror(float3(back.x, abs(back.y), back.z), s.rough); dim = 1; }
     // Flakes under lacquer throw back a blurred picture of the street.
     if (s.coat > 0.4 && s.metal > 0.1 && around.mirror.r >= 0) seen = lerp(seen, around.mirror, 0.45);
+    // Dry stone mirrors little that does not light it too: what is far brighter came through a wall the rays do not know.
+    // Brushed brass in the shade does not shine like a lamp because one ray in ten met a sunlit wall.
+    if (around.mirror.r >= 0 && s.coat < 0.4 && (s.rough > 0.4 || s.metal > 0.5 && s.rough > 0.12)) around.mirror *= min(1, lerp(3.5, 2, smoothstep(0.12, 0.4, s.rough)) * luma(around.gloss) / max(luma(around.mirror), 1e-6));
     if (around.mirror.r >= 0 && s.coat < 0.4) { float k = mirror_share(s.rough, nv); seen = lerp(seen, around.mirror, k); dim = lerp(dim, 1, k); }
     c += seen * spec * dim * under * (leaf ? 0.35 : 1);
     c += s.base * s.emission;
@@ -341,3 +396,5 @@ float3 through_air(FrameData* f, float3 c, float2 uv, float far_m) {
     float4 near = tex3d[FX_FOG_SUM].SampleLevel(samplers[CLAMP], float3(uv, fog_slice(far_m)), 0);
     return c * near.a + near.rgb;
 }
+// Rain and mist carry the light of the lamps over the roofs too: sky and hills lie behind them.
+float3 through_mist(FrameData* f, float3 c, float2 uv) { return lerp(c, through_air(f, c, uv, FOG_FAR), saturate(2 * max(fx_of(f).rain, fx_of(f).fog))); }

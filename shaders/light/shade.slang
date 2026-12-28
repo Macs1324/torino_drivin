@@ -16,7 +16,23 @@ float3 stars(FrameData* f, float3 d) {
     if ((h & 7) != 0) return 0;
     float2 o = frac(p) - (0.2 + 0.6 * float2(h >> 8 & 255, h >> 16 & 255) / 255);
     float m = (h >> 24) / 255.0;
-    return lerp(float3(1, 0.8, 0.6), float3(0.7, 0.85, 1), frac(m * 7)) * 0.9 * pow(m, 7) * exp(-dot(o, o) * 900) * dark * smoothstep(0.02, 0.4, d.y);
+    return lerp(float3(1, 0.8, 0.6), float3(0.7, 0.85, 1), frac(m * 7)) * 2.2 * pow(m, 7) * exp(-dot(o, o) * 900) * dark * smoothstep(0.02, 0.4, d.y);
+}
+
+// What a wire thinner than a pixel leaves to see: the sky, or what the last picture showed beside it. In this frame's exposure.
+float3 beside(FrameData* f, uint2 p, float2 uv) {
+    int2 best = int2(p);
+    float far = 1e9;
+    for (uint i = 0; i < 8; i++) {
+        float a = i * PI / 4;
+        int2 q = clamp(int2(p) + int2(round(float2(cos(a), sin(a)) * 3)), 0, int2(f.size) - 1);
+        float d = tex2d[IMG_DEPTH][q].r;
+        if (d < far && uint(round(tex2d[IMG_GB2][q].a * 255)) != 6) { far = d; best = q; }
+    }
+    float3 sky = through_mist(f, sky_light(ray_at(f, uv), f.sun_dir), uv) * f.exposure.now;
+    if (far == 0 || pc.a.x == 0) return sky;
+    float2 old = (best + 0.5) / f.size + tex2d[IMG_MOTION][best].rg;
+    return all(old > 0) && all(old < 1) ? tex2d[pc.a.x].SampleLevel(samplers[CLAMP], old, 0).rgb * f.exposure.ratio : sky;
 }
 
 [shader("compute")] [numthreads(8, 8, 1)]
@@ -34,13 +50,18 @@ void shade(uint3 id: SV_DispatchThreadID) {
         c += min(disc, 5e7) * smoothstep(f.cos_sun - 2e-6, f.cos_sun + 2e-6, dot(ray, f.sun_dir)) * pow(clouds(ray).a, 2);
         c += 2500 * smoothstep(0.99998, 0.999985, dot(ray, f.moon_dir)) * clouds(ray).a;
         c += stars(f, ray) * clouds(ray).a;
+        c = through_mist(f, c, uv);
         if ((f.flags & FLAG_FURNACE) != 0) c = 1000;
     } else {
         float3 p = rel_at(f, uv, d);
         Surface s = unpack(id.xy);
+        float share = 1;
+        // A wire is too thin to show its roundness: one mean light along it, or its strands glitter as dots.
+        if (s.model == 6) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
         c = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal)).colour;
         if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
+        if (share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
     }
     rw2d[IMG_LIT][id.xy] = float4(min(c * f.exposure.now, 60000), 1);
 }

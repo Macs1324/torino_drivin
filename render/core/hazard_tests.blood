@@ -133,3 +133,22 @@ test "a warm graph records without touching the heap" {
     rebuild_free(mut g)
     assert g.cmds.len() > 100
 }
+
+test "a slot that was made anew has no past" {
+    let o = Oracle.new()
+    let g = Graph.new()
+    for again in 0..2u32 {
+        g.reset(0)
+        g.batch(0, 0, 0)
+        g.begin(1)
+        g.copy_from_image(3, 0, 8, 8, 5, 0)
+        g.host_read(5)
+        g.end()
+        o.frame(g.cmds, g.data, g.uses)
+        if again == 0 {
+            g.forget(gpuabi.KIND_BUFFER, 5)
+            o.forget(gpuabi.KIND_BUFFER, 5)
+        }
+    }
+    assert o.found.is_empty()
+}

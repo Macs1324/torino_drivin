@@ -5,6 +5,8 @@ namespace render
 const BUF_PROBES: u32 = 66
 const BUF_GRID: u32 = 67
 const BUF_COVER: u32 = 68
+const BUF_FLOODS: u32 = 69
+const BUF_GLOW: u32 = 70
 
 const PROBE_BYTES: u64 = 24576 * 32
 const PROBE_GROUPS: u32 = 1024
@@ -12,8 +14,8 @@ const GRID_BYTES: u64 = 64 * 64 * 32 * 4
 const COVER_SIDE: u32 = 512
 /// Rows of each rain map renewed in a frame.
 const COVER_ROWS: u32 = 32
-/// Rounds of the probes after a cut, before the first picture.
-const PROBE_BURST: u32 = 60
+/// Rounds of the probes in each step of a new place, before its first picture: they begin when the sky is done.
+const PROBE_BURST: [u32; 9] = [1, 0, 0, 0, 0, 0, 0, 30, 30]
 
 @derive(Copy)
 struct LightSlots { grid: u32, probes: u32, cover: u32, truth: u32, gather: u32, blend: u32, clean: u32, mirror: u32, mirror_clean: u32 }
@@ -25,10 +27,9 @@ fn light_slots(p: core.Pipelines) -> LightSlots fails { core.Failed } {
 pub struct LightWork {
     pub rays: Rays
     priv p: LightSlots
-    priv at: [u64; 9]
+    priv at: [u64; 11]
     priv rows: u64 = 0
     priv round: u32 = 0
-    priv burst: bool = true
     priv cover_row: u32 = 0
     // Bounces of the reference, 0 = off, and the pictures it holds.
     priv bounces: u32 = 0
@@ -42,11 +43,13 @@ fn load_light(sources: [Source], geo: Geo, pipes: core.Pipelines, mut l: core.Lo
     let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
     core.make_image(IMG_PROBE_LIGHT, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: 2048, height: 768, usage: both, flags: native.IMAGE_ASYNC }, "probe light")?
     core.make_image(IMG_PROBE_DEPTH, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: 4096, height: 1536, usage: both, flags: native.IMAGE_ASYNC }, "probe depth")?
-    let at: [u64; 9] = [0; 9]
+    let at: [u64; 11] = [0; 11]
     for i in 1..6u64 { at[i] = native.Native.address(BUF_SHELL_V + i.to_u32() - 1) }
     at[6] = core.make_buffer(BUF_GRID, GRID_BYTES, 0, "lamp grid")?
     at[7] = core.make_buffer(BUF_PROBES, PROBE_BYTES, 0, "probes")?
     at[8] = core.make_buffer(BUF_COVER, 2 * COVER_SIDE.to_u64() * COVER_SIDE.to_u64() * 4, 0, "rain cover")?
+    at[9] = put_floods(geo.floods, mut l, mut g, mut f)?
+    at[10] = put_glow(geo.lamps, mut l, mut g, mut f)?
     LightWork { rays, p: light_slots(pipes)?, at }
 }
 
@@ -84,8 +87,10 @@ fn Renderer.truth(mut r: Renderer) {
     if r.light.settle > 0 { r.light.settle -= 1 } else { r.light.pictures += 1 }
 }
 
-/// Colour of a black body by a fit to Planck, at luminance 1, a quarter of it in 3 x 10 bits.
+/// Colour of a black body by a fit to Planck, at luminance 1, a quarter of it in 3 x 10 bits. Below 0 it is the blue of
+/// neon rings.
 fn lamp_tint(kelvin: f32) -> u32 {
+    if kelvin < 0.0 { return 107 | 230 << 10 | 890 << 20 }
     let t = kelvin.clamp(1500.0, 12000.0) / 100.0
     let c: [f32; 3] = if t <= 66.0 { [1.0, 0.39008 * t.ln() - 0.63184, if t <= 19.0 { 0.0 } else { 0.54321 * (t - 10.0).ln() - 1.19625 }] } else { [1.29294 * (t - 60.0).pow(-0.1332), 1.12989 * (t - 60.0).pow(-0.07551), 1.0] }
     for i in 0..3u64 { c[i] = c[i].clamp(0.0, 1.0).pow(2.2) }
@@ -109,13 +114,12 @@ fn Renderer.light_data(mut r: Renderer, s: contract.RenderScene, base: u64) -> u
     let (rows, records) = r.light.rays.place(s.cam.pose.pos, s.instances, mut r.ring)
     r.light.rows = base + rows
     r.light.at[0] = base + records
-    if !r.history { r.light.burst = true }
     if !r.history || (r.light.stood[0] != s.cam.pose.pos || r.light.stood[1] != r.last_eye.ahead) { r.light.pictures = 0; r.light.settle = 8 }
     r.light.stood = [s.cam.pose.pos, r.last_eye.ahead]
     align(mut r.ring)
     let at = r.ring.len()
     for a in r.light.at { r.ring.push_u64_le(a) }
-    for x in [r.light.rays.count, r.light.round, r.light.pictures, r.light.bounces, 0] { r.ring.push_u32_le(x) }
+    for x in [r.light.rays.count, r.light.round, r.light.pictures, r.light.bounces, if burns(s) { r.geo.floods.len().to_u32() } else { 0 }] { r.ring.push_u32_le(x) }
     align(mut r.ring)
     at
 }
@@ -133,26 +137,27 @@ fn Renderer.light_world(mut r: Renderer) {
     r.g.buffer(BUF_GRID, WRITE)
     r.g.dispatch(p.grid, 0, [0, 0, 0, 0], 8, 8, 1)
     r.g.buffer(BUF_COVER, WRITE)
-    let rows = if r.light.burst { COVER_SIDE } else { COVER_ROWS }
-    for level in 0..2u32 { r.g.dispatch(p.cover, 0, [level, if r.light.burst { 0 } else { r.light.cover_row }, 0, 0], COVER_SIDE / 8, rows / 8, 1) }
+    let rows = if r.cold == 1 { COVER_SIDE } else { COVER_ROWS }
+    for level in 0..2u32 { r.g.dispatch(p.cover, 0, [level, if r.cold == 1 { 0 } else { r.light.cover_row }, 0, 0], COVER_SIDE / 8, rows / 8, 1) }
     r.light.cover_row = (r.light.cover_row + COVER_ROWS) % COVER_SIDE
     r.g.end()
 
     r.g.begin(SCOPE_PROBES)
+    if r.cold == 1 { r.g.fill(BUF_PROBES, 0, PROBE_BYTES.to_u32(), 0); r.g.end(); return }
+    let rounds = PROBE_BURST[r.cold.to_u64()]
+    if rounds == 0 { r.g.end(); return }
     r.g.buffer(BUF_GRID, READ)
     r.g.buffer(BUF_COVER, READ)
-    if r.light.burst { r.g.fill(BUF_PROBES, 0, PROBE_BYTES.to_u32(), 0) }
     for i in [IMG_SKYVIEW, IMG_TRANSMIT] { r.g.image(i, CS) }
     r.g.buffer(BUF_SKY, READ)
-    for k in 0..(if r.light.burst { PROBE_BURST } else { 1u32 }) {
+    for k in 0..rounds {
         r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
         r.g.image(IMG_PROBE_LIGHT, BOTH)
         r.g.image(IMG_PROBE_DEPTH, BOTH)
         r.g.buffer(BUF_PROBES, BOTH)
         r.g.dispatch(p.probes, 0, [k, 0, 0, 0], PROBE_GROUPS, 1, 1)
-        r.light.round += 1
     }
-    r.light.burst = false
+    r.light.round += 1
     r.g.end()
 }
 

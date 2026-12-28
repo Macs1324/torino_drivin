@@ -66,8 +66,8 @@ struct Fx {
     float3 cloud_step;            // drift between the last finished picture and the growing one, m
     uint cloud_turn;              // number of the growing picture
     uint2 prev_size;              // of the render targets one picture ago
-    uint rooms2, shops2;          // second atlases of rooms, 512 pixels a cell, 0 = none
-    uint rooms2_night, shops2_night; // the same with their lamps on
+    uint win_walls, win_cards, win_glow; // what stands behind windows (docs/formats-tex.md), 0 = none
+    float hour;                   // of the day, 0 to 24
     uint levels;                  // quality 0 to 3, four bits each: bounce light, mirrors, shadows, clouds
     float lens;                   // glow, 0 to 1
     float sharp;
@@ -77,7 +77,8 @@ struct Fx {
     uint grade;
     float grade_share;
     float since;                  // pictures since the time of day or the weather last jumped
-    float pad;
+    uint wear, street;            // masks of wear and the map of the streets, see tools/tex/faces.py; 0 = none
+    float dusk;                   // 0 by day, 1 when every lamp burns: by how dark it is, not by the clock
 };
 
 // How Slang pads FrameData, then the ring's alignment.

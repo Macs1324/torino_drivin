@@ -14,6 +14,8 @@ void bloom_down(uint3 id: SV_DispatchThreadID) {
     if (pc.a.z == 0) {
         for (uint i = 0; i < 4; i++) {
             float3 c = tex2d[pc.a.x].SampleLevel(samplers[CLAMP], uv + (float2(i & 1, i >> 1) - 0.5) * px, 0).rgb;
+            // A lamp's glass is hundreds of times brighter than the street: its glow must not wash the picture.
+            c /= 1 + luma(c) / 90;
             float k = 1 / (1 + luma(c));
             sum += c * k;
             weight += k;

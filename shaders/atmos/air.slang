@@ -8,6 +8,9 @@ static const float3 RAYLEIGH = float3(5.802, 13.558, 33.1) * 1e-3;
 // Red as a camera sees it lies near 610 nm, in the middle of ozone's band, not at 680. It is what keeps dusk blue, not violet.
 static const float3 OZONE = float3(2.3, 1.881, 0.14) * 1e-3;
 
+// Of the high moon with its share of the town's glow, lux, and its colour. More than the real quarter of a lux: a film lights its nights too.
+static const float3 MOON = float3(0.70, 0.84, 1.10) * 0.9;
+
 struct Medium { float3 rayleigh; float mie; float3 extinction; };
 // Haze lies low; `haze` is the visual range in km at the ground.
 Medium medium(float h, float haze) {
@@ -51,6 +54,11 @@ float3 sun_through(float rr, float mu) {
     return transmittance(rr, max(mu, low + 0.001)) * smoothstep(-0.006, 0.006, mu - low);
 }
 float3 multiple(float rr, float mu) { return tex2d[IMG_MULTI].SampleLevel(samplers[CLAMP], float2(mu * 0.5 + 0.5, saturate((rr - GROUND) / (TOP - GROUND))), 0).rgb; }
+
+// How closed the sky is: 0 with single clouds, 1 under a front's deck.
+float deck_of(Fx* q) { return smoothstep(0.7, 0.95, q.cover); }
+// Light that came down through a deck has met so many drops that it is white, whatever the sun's colour.
+float3 through_deck(Fx* q, float3 c) { return lerp(c, luma(c) * float3(0.93, 1, 1.09), 0.85 * deck_of(q)); }
 
 // The sky-view map: azimuth from the sun, more rows near the horizon.
 float2 skyview_uv(float3 d, float3 sun) {

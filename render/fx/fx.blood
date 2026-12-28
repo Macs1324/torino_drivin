@@ -11,15 +11,19 @@ const FX_BLUR: u32 = 108
 const FX_TILES: u32 = 109
 const FX_LENS: u32 = 110
 const FX_LOCAL: u32 = 111
+/// As in shaders/post/local_grid.slang.
+const LOCAL_BINS: u32 = 24
 const BUF_HILLS: u32 = 100
 const BUF_PARTICLES: u32 = 102
 
 const PARTICLES: u32 = 16384
 const MAX_SPAWNS: u64 = 64
 const MAX_SEGMENTS: u64 = 2048
-const MAX_BONES: u64 = 19968
+const MAX_BONES: u64 = 57344
 const MAX_ALL_DENTS: u64 = 1024
 const CLOUD_ROWS: u32 = 640
+/// Steps of a new place in which its clouds are drawn, a fifth of them in each.
+const CLOUD_STEPS: u32 = 5
 /// The cloud dome is drawn 8 rows a frame. Below this row, where rays run long, half of their width a frame.
 const CLOUD_LOW_ROWS: u32 = 320
 const CLOUD_TURNS: u32 = 120
@@ -37,6 +41,7 @@ struct Effects {
     weights_at: u64 = 0
     /// Nothing is drawn yet: noise, first clouds, empty particles.
     fresh: bool = true
+    blank: bool = true
     refill: bool = true
     // Pictures of the clouds: shown a towards b, growing c.
     a: u32 = 0
@@ -52,6 +57,8 @@ struct Effects {
     held: math.Vec3 = math.Vec3 {}
     settle: u32 = 0
     calm: u32 = 0
+    /// The time before the newest one.
+    before: f32 = 0.0
     measured: u64 = 0
     was_held: math.Vec3 = math.Vec3 {}
     turn: u32 = 0
@@ -123,8 +130,8 @@ fn Effects.load(mut e: Effects, horizon: str, mut l: core.Loader, mut g: core.Gr
 fn effects_resize(width: u32, height: u32, size: (u32, u32)) needs { native.Native } fails { core.Failed } {
     let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
     core.make_image(FX_BLUR, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width, height, usage: both }, "motion blur")?
-    core.make_image(FX_LENS, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: both }, "depth of field")?
-    for i in 0..2u32 { core.make_image(FX_LOCAL + i, gpuabi.ImageDesc { format: gpuabi.FMT_R16F, width: (width + 15) / 16, height: (height + 15) / 16, usage: both }, "local exposure")? }
+    core.make_image(FX_LENS, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: both | native.IMAGE_COLOR }, "depth of field or rain")?
+    for i in 0..2u32 { core.make_image(FX_LOCAL + i, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: tiles(width, 32), height: tiles(height, 32), depth: LOCAL_BINS, usage: both, flags: native.IMAGE_VOLUME }, "local exposure")? }
     core.make_image(FX_TILES, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: (width + 39) / 40, height: (height + 39) / 40, usage: both }, "motion tiles")?
 }
 
@@ -139,6 +146,26 @@ fn ramp(a: f32, b: f32, x: f32) -> f32 { let t = std.num.min(std.num.max((x - a)
 /// 0 in full leaf, 1 when the plane trees are brown.
 fn season(day: u16) -> f32 { let d = day.to_f32(); if d < 100.0 { 1.0 - ramp(70.0, 100.0, d) } else { ramp(262.0, 318.0, d) } }
 
+/// Share of the town's lamps that burn, 0 to 1, by how dark it is. A closed sky takes some four fifths of the light and rain half of
+/// the rest: then lamps go on with the sun still 12 degrees up, as sensors do it. `sun_y` is the height of the sun's direction.
+pub fn dusk(sun_y: f32, w: contract.Weather) -> f32 {
+    let sky = sun_y - 0.13 * ramp(0.7, 0.95, w.cloud) - 0.09 * std.num.min(w.rain, 1.0f32) - 0.06 * w.fog
+    ((0.06 - sky) * 12.0).clamp(0.0, 1.0)
+}
+
+/// Visual range in km. The air over the plain is hazier when the sun is low: that is what makes the last hour golden.
+fn haze(s: contract.RenderScene) -> f32 {
+    let y = s.time.sun_dir.y
+    std.num.max(s.weather.haze_km * (1.0 - 0.45 * ramp(0.42, 0.10, y)), std.num.min(s.weather.haze_km, 12.0f32))
+}
+
+test "lamps follow the light, not the clock" {
+    let clear = contract.Weather { cloud: 0.1 }
+    let rain = contract.Weather { cloud: 1.0, rain: 0.7 }
+    assert dusk(0.6, clear) == 0.0 && dusk(0.6, rain) == 0.0 && dusk(0.12, clear) == 0.0
+    assert dusk(0.12, rain) == 1.0 && dusk(0.21, rain) > 0.3 && dusk(-0.05, clear) == 1.0
+}
+
 /// Metres above the sea where snow begins on the Alps.
 fn snow_line(day: u16) -> f32 {
     let marks: [(f32, f32); 7] = [(0.0, 1050.0), (45.0, 1000.0), (105.0, 1800.0), (165.0, 2700.0), (235.0, 3050.0), (295.0, 2250.0), (366.0, 1050.0)]
@@ -152,10 +179,7 @@ fn push_f(mut b: std.bytes.Bytes, x: f32) { b.push_u32_le(x.to_bits()) }
 /// Bones, dents, ribbons and new particles go into the ring before the frame's constants.
 fn Renderer.fx_lists(mut r: Renderer, s: contract.RenderScene) {
     r.fx.bones = r.ring.len()
-    for i in 0..std.num.min(s.bones.len(), MAX_BONES) {
-        let m = s.bones[i]
-        for q in [[m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x], [m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y], [m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z]] { for x in q { push_f(mut r.ring, x) } }
-    }
+    r.ring.push_bytes(std.bytes.Bytes.view_range(s.bones, 0, std.num.min(s.bones.len(), MAX_BONES * 48)))
     align(mut r.ring)
     r.fx.dents = r.ring.len()
     for i in 0..std.num.min(s.dents.len(), MAX_ALL_DENTS) {
@@ -236,11 +260,11 @@ fn Renderer.fx_constants(mut r: Renderer, s: contract.RenderScene, base: u64, ah
     let storm = ramp(0.75, 1.0, w.rain)
     // Clouds ride in faster air than the street has.
     r.fx.drift = r.fx.drift.add(math.Vec3.new(wind.x * 2.2 + 3.0, 0.0, wind.y * 2.2 + 1.0).scale(s.dt))
-    let jumped = (w.cloud - r.fx.cover).abs() > 0.06 || (storm - r.fx.storm).abs() > 0.2 || s.time.sun_dir.sub(r.fx.sun).length() > 0.02
+    let jumped = r.fx.jumps(s)
     r.fx.since = std.num.min(r.fx.since + 1.0, 1000.0f32)
-    if r.fx.fresh || jumped {
+    if r.fx.blank || jumped || r.cold != 0 {
         r.fx.refill = true
-        r.fx.since = 0.0
+        if r.fx.blank || jumped { r.fx.since = 0.0 }
         r.fx.a = 0
         r.fx.b = 0
         r.fx.c = 0
@@ -279,23 +303,29 @@ fn Renderer.fx_constants(mut r: Renderer, s: contract.RenderScene, base: u64, ah
     for x in [r.fx.a, r.fx.b, r.fx.c, r.fx.row] { r.ring.push_u32_le(x) }
     for x in [w.cloud, storm, season(s.time.day_of_year), snow_line(s.time.day_of_year), s.cam.shutter * s.quality.motion_blur] { push_f(mut r.ring, x) }
     for x in [r.fx.spawns, r.fx.segments, r.fx.head] { r.ring.push_u32_le(x) }
-    for x in [w.haze_km, w.temperature, r.fx.prev_seconds] { push_f(mut r.ring, x) }
+    for x in [haze(s), w.temperature, r.fx.prev_seconds] { push_f(mut r.ring, x) }
     r.ring.push_u32_le(r.geo.mesh("wire") ?? 0xffff_ffff)
     push3(mut r.ring, r.fx.held.sub(r.fx.was_held))
     r.ring.push_u32_le(r.fx.turn % 64)
     if r.fx.last_w == 0 { r.fx.last_w = r.size.0; r.fx.last_h = r.size.1 }
     let k = r.look
-    for x in [r.fx.last_w, r.fx.last_h, r.geo.rooms2, r.geo.shops2, r.geo.rooms2_night, r.geo.shops2_night, levels_of(s.quality)] { r.ring.push_u32_le(x) }
+    for x in [r.fx.last_w, r.fx.last_h, r.geo.win_walls, r.geo.win_cards, r.geo.win_glow] { r.ring.push_u32_le(x) }
+    push_f(mut r.ring, s.time.minute / 60.0)
+    r.ring.push_u32_le(levels_of(s.quality))
     r.fx.coc = blur_disc(s.cam)
     for x in [k.lens.clamp(0.0, 1.0), k.sharpness.clamp(0.0, 1.0), if k.wet_lens { std.num.min(w.rain, 1.0f32) } else { 0.0 }, s.cam.focus_m, r.fx.coc] { push_f(mut r.ring, x) }
     r.ring.push_u32_le(if k.grade < GRADES { k.grade.to_u32() } else { 0 })
-    for x in [k.strength.clamp(0.0, 1.0), r.fx.since, 0.0] { push_f(mut r.ring, x) }
+    for x in [k.strength.clamp(0.0, 1.0), r.fx.since] { push_f(mut r.ring, x) }
+    for x in [r.geo.wear, r.geo.street, dusk(s.time.sun_dir.y, w).to_bits()] { r.ring.push_u32_le(x) }
     r.fx.last_w = r.size.0
     r.fx.last_h = r.size.1
     r.fx.prev_seconds = s.seconds.to_f32()
-    assert r.ring.len() - at == 240
+    assert r.ring.len() - at == 248
     align(mut r.ring)
 }
+
+/// Whether time or weather leap, so that the sky on record is wrong.
+fn Effects.jumps(q: Effects, s: contract.RenderScene) -> bool { (s.weather.cloud - q.cover).abs() > 0.06 || (ramp(0.75, 1.0, s.weather.rain) - q.storm).abs() > 0.2 || s.time.sun_dir.sub(q.sun).length() > 0.02 }
 
 /// First row, first column and width of what turn `k` draws.
 fn cloud_part(k: u32) -> (u32, u32, u32) {
@@ -312,28 +342,31 @@ test "the turns of the clouds cover the dome once" {
 
 /// First of the sky's passes: the noise, once.
 fn Renderer.make_noise(mut r: Renderer) {
-    if !r.fx.fresh { return }
+    if !r.fx.blank { return }
+    r.fx.blank = false
     r.g.image(FX_NOISE, WRITE)
     r.g.dispatch(r.fx.p.noise, 0, [0, 0, 0, 0], 32, 32, 32)
 }
 
 /// After the tables of the air, before anything asks for light.
 fn Renderer.draw_clouds(mut r: Renderer) {
+    if r.cold > CLOUD_STEPS { return }
     r.g.image(FX_NOISE, CS)
-    r.g.image(FX_CLOUD_SHADOW, WRITE)
-    r.g.dispatch(r.fx.p.shadow, 0, [if r.fx.refill { 0 } else { r.number % 8 * 32 }, 0, 0, 0], 32, if r.fx.refill { 32 } else { 4 }, 1)
-    r.g.image(FX_CLOUD_SHADOW, CS)
+    if r.cold < 2 {
+        r.g.image(FX_CLOUD_SHADOW, WRITE)
+        r.g.dispatch(r.fx.p.shadow, 0, [if r.fx.refill { 0 } else { r.number % 8 * 32 }, 0, 0, 0], 32, if r.fx.refill { 32 } else { 4 }, 1)
+        r.g.image(FX_CLOUD_SHADOW, CS)
+    }
     let c = FX_CLOUD + r.fx.c
     r.g.image(c, WRITE)
     if r.fx.refill {
         // In strips, so that no single dispatch takes long.
-        for k in 0..CLOUD_ROWS / 64 { r.g.dispatch(r.fx.p.dome, 0, [k * 64, 1, 0, 0], 320, 8, 1) }
+        for k in 0..CLOUD_ROWS / 64 { if r.cold == 0 || k % CLOUD_STEPS + 1 == r.cold { r.g.dispatch(r.fx.p.dome, 0, [k * 64, 1, 0, 0], 320, 8, 1) } }
     } else {
         let (row, from, wide) = cloud_part(r.fx.row)
         r.g.dispatch(r.fx.p.dome, 0, [row, 0, from, 0], wide / 8, 1, 1)
         r.fx.row += 1
     }
-    for i in [r.fx.a, r.fx.b] { r.g.image(FX_CLOUD + i, CS) }
 }
 
 fn Renderer.fog(mut r: Renderer) {
@@ -356,7 +389,7 @@ fn Renderer.fog(mut r: Renderer) {
 fn Renderer.horizon(mut r: Renderer) {
     if r.fx.hills_at == 0 && r.fx.segments == 0 { return }
     r.g.begin(SCOPE_HORIZON)
-    for i in [IMG_SKYVIEW, FX_CLOUD_SHADOW] { r.g.image(i, GFX) }
+    for i in [IMG_SKYVIEW, FX_CLOUD_SHADOW, FX_FOG_SUM] { r.g.image(i, GFX) }
     let lit = [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     if r.fx.hills_at != 0 {
         r.g.buffer(BUF_HILLS, READ)
@@ -383,6 +416,11 @@ fn Renderer.particles(mut r: Renderer) {
     for i in [IMG_DEPTH, IMG_SHADOW, IMG_SKYVIEW, FX_NOISE, FX_CLOUD_SHADOW, FX_CLOUD + r.fx.a, FX_CLOUD + r.fx.b, IMG_GB0, IMG_GB1, IMG_GB2] { r.g.image(i, GFX) }
     r.g.raster_begin(gpuabi.PassTargets { color: [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
     r.g.draw(r.fx.p.cards, 0, [0, 0, 0, 0], PARTICLES * 6, 1, 0)
+    // Falling drops get a picture of their own for `final`: the temporal filter would average them away.
+    if r.fx.drops != 0 && r.fx.coc <= 0.0 {
+        r.g.raster_end()
+        r.g.raster_begin(gpuabi.PassTargets { color: [FX_LENS, gpuabi.LOAD_CLEAR, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
+    }
     if r.fx.drops != 0 {
         r.g.draw(r.fx.p.splash, 0, [0, 0, 0, 0], r.fx.drops / 2 * 6, 1, 0)
         r.g.draw(r.fx.p.rain, 0, [0, 0, 0, 0], r.fx.drops * 6, 1, 0)
@@ -394,16 +432,14 @@ fn Renderer.particles(mut r: Renderer) {
 
 /// How bright each neighbourhood is, for `final`. After the exposure.
 fn Renderer.local_exposure(mut r: Renderer, from: u32) {
-    let (x, y) = (tiles((r.out.0 + 15) / 16, 8), tiles((r.out.1 + 15) / 16, 8))
+    let (x, y) = (tiles(r.out.0, 32), tiles(r.out.1, 32))
     r.g.image(from, CS)
     r.g.buffer(BUF_EXPOSURE, READ)
     r.g.image(FX_LOCAL, WRITE)
     r.g.dispatch(r.fx.p.local_meter, 0, [from, 0, 0, 0], x, y, 1)
-    for (gap, a, b) in [(1u32, FX_LOCAL, FX_LOCAL + 1), (3, FX_LOCAL + 1, FX_LOCAL)] {
-        r.g.image(a, CS)
-        r.g.image(b, WRITE)
-        r.g.dispatch(r.fx.p.local_smooth, 0, [a, b, gap, 0], x, y, 1)
-    }
+    r.g.image(FX_LOCAL, CS)
+    r.g.image(FX_LOCAL + 1, WRITE)
+    r.g.dispatch(r.fx.p.local_smooth, 0, [0, 0, 0, 0], tiles(x, 4), tiles(y, 4), LOCAL_BINS / 4)
 }
 
 /// Returns the lit picture as the lens throws it.
@@ -432,7 +468,7 @@ fn Renderer.motion_blur(mut r: Renderer, from: u32) -> u32 {
 }
 
 /// The next share of the full render size, from the share now and the GPU's time for it. Too slow: at once down to what
-/// should fit. Fast for 30 pictures: up by a fiftieth, if the larger picture would still fit.
+/// should fit. Fast for 12 pictures: up by a fiftieth, if the larger picture would still fit.
 fn next_share(share: f32, least: f32, gpu_ms: f32, target: f32, mut calm: u32) -> f32 {
     if gpu_ms <= 0.0 { return share }
     if gpu_ms > target {
@@ -444,22 +480,26 @@ fn next_share(share: f32, least: f32, gpu_ms: f32, target: f32, mut calm: u32) -
     let more = std.num.min(share + 0.02, 1.0f32)
     if share >= 1.0 || gpu_ms * (0.34 + 0.66 * more * more / (share * share)) > target * 0.96 { calm = 0; return share }
     calm += 1
-    if calm < 30 { return share }
+    if calm < 12 { return share }
     calm = 0
     more
 }
 
 /// Changes the part of the render targets in use. Every pass takes its size from `FrameData.size`.
 fn Renderer.adapt(mut r: Renderer, s: contract.RenderScene) {
-    if !r.dynamic || r.full.0 == 0 { return }
+    if !r.dynamic || r.full.0 == 0 || r.hold > 0 { return }
     // The newest number belongs to a picture two or three frames old: let a change show before the next one.
     r.fx.settle = if r.fx.settle > 0 { r.fx.settle - 1 } else { 0 }
     if r.fx.settle > 0 || r.stats.frame == r.fx.measured { return }
     r.fx.measured = r.stats.frame
-    let next = next_share(r.share, std.num.min(std.num.max(s.quality.scale_min, 0.5f32), 1.0), r.stats.total, r.target_ms, mut r.fx.calm)
+    // One slow picture alone is the desktop or a cut, not the load: two in a row are.
+    let ms = std.num.min(r.stats.total, r.fx.before)
+    r.fx.before = r.stats.total
+    let next = next_share(r.share, std.num.min(std.num.max(s.quality.scale_min, 0.5f32), 1.0), ms, r.target_ms, mut r.fx.calm)
     if next == r.share { return }
     r.share = next
     r.fx.settle = 4
+    r.fx.before = 0.0
     r.size = (scaled(r.full.0, next), scaled(r.full.1, next))
 }
 
@@ -468,7 +508,7 @@ test "the picture shrinks at once and grows slowly" {
     let s = next_share(1.0, 0.75, 16.0, 13.5, mut calm)
     assert s < 0.95 && s >= 0.75
     assert next_share(0.8, 0.75, 40.0, 13.5, mut calm) == 0.75
-    for _ in 0..29u32 { assert next_share(0.8, 0.75, 8.0, 13.5, mut calm) == 0.8 }
+    for _ in 0..11u32 { assert next_share(0.8, 0.75, 8.0, 13.5, mut calm) == 0.8 }
     assert next_share(0.8, 0.75, 8.0, 13.5, mut calm) > 0.815
     for _ in 0..90u32 { assert next_share(0.8, 0.75, 13.2, 13.5, mut calm) == 0.8 }
 }

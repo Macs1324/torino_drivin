@@ -123,9 +123,10 @@ float3 leaving_still(FrameData* f, Hit h, float spread) {
 #ifdef HAVE_CASCADES
     if (nl > 0) light += f.sky.sun * nl / PI * max(sun_tap(f, h.at - f.eye, h.normal), 0);
 #endif
-    uint* cell = grid_at(f, h.at);
-    if (cell != nullptr) for (uint i = 0; i < min(cell[0], 12); i++) {
-        LightRec* q = f.lights + cell[i + 1];
+    Lamps lamps = lamps_at(f, h.at);
+    light += glow_on(f, h.at, h.normal, length(h.at - f.eye)) / PI;
+    for (uint i = 0; i < min(lamps.count, 16); i++) {
+        LightRec* q = lamp_of(f, lamps, i);
         float3 d = q.pos - h.at;
         float d2 = max(dot(d, d), 0.01), l = dot(h.normal, d) / sqrt(d2);
         // Half of the lamps are behind something.
@@ -149,7 +150,7 @@ float3 leaving(FrameData* f, Hit h, float spread, inout Rand rng, bool ambient, 
 #endif
         light += f.sky.sun * nl / PI * lit;
     }
-    if (f.light_count != 0) light += lamps_matt(f, h.at, h.normal, rng);
+    if (f.lamps_far > 0 || f.light_count != 0) light += lamps_matt(f, h.at, h.normal, rng);
     if (ambient) light += probe_guess(f, h.at, h.normal, rng);
     return diffuse * light + (s.lamp && !lamps_too ? 0 : s.emission);
 }

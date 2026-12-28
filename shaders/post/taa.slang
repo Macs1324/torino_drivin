@@ -5,8 +5,10 @@
 float3 to_ycc(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 float3 from_ycc(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 // Weighs down bright samples, so that one spark does not own a pixel.
-float3 squeeze(float3 c) { return c / (1 + max(c.r, max(c.g, c.b))); }
-float3 stretch(float3 c) { return c / max(1 - max(c.r, max(c.g, c.b)), 1e-4); }
+// Only far above white, or every edge between two bright things would come out dark.
+static const float KNEE = 0.2;
+float3 squeeze(float3 c) { return c / (1 + KNEE * max(c.r, max(c.g, c.b))); }
+float3 stretch(float3 c) { return c / max(1 - KNEE * max(c.r, max(c.g, c.b)), 1e-4); }
 
 // Catmull-Rom in five bilinear taps.
 float4 sharp(Texture2D<float4> t, float2 uv, float2 size) {
@@ -58,25 +60,37 @@ void taa(uint3 id: SV_DispatchThreadID) {
     bool fresh = false;
     if (best > 0 && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float2 half = float2(fx_of(f).prev_size + 1) / 2, g = old * half;
-        float expect = dot(rel_at(f, (front + 0.5) / f.size, best) + f.eye_step, f.prev_ahead), far = 0;
+        float2 mid = (front + 0.5) / f.size;
+        float3 then = rel_at(f, mid, best) + f.eye_step;
+        float expect = dot(then, f.prev_ahead), far = 0;
+        // What stands still was as far away before, to a hand's breadth. A car that drives off was nearer.
+        float4 k4 = mul(f.prev_clip_from_rel, float4(then, 1));
+        bool stands = k4.w > 0 && length((k4.xy / k4.w * 0.5 + 0.5 - mid + f.jitter / f.size - motion) * f.out_size) < 0.3;
         for (uint k = 0; k < 5; k++) {
             float2 o = k == 0 ? 0 : float2(k == 1 ? 0.6 : k == 2 ? -0.6 : 0, k == 3 ? 0.6 : k == 4 ? -0.6 : 0);
             float z = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(clamp(g + o, 0, half - 1))].x;
             far = max(far, z == 0 ? 1e6 : z);
         }
-        fresh = far < expect * 0.93 - 0.3;
+        fresh = far < (stands ? expect * 0.98 - 0.05 : expect * 0.93 - 0.3);
     }
     if (!fresh && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float4 h = sharp(tex2d[pc.a.x], old, f.out_size);
         float3 c = to_ycc(squeeze(h.rgb * f.exposure.ratio)), mean = m1 / 9, dev = sqrt(max(m2 / 9 - mean * mean, 0));
         float speed = length(motion * f.out_size);
-        float3 span = dev * lerp(2.2, 1.35, saturate(speed / 4)) + 1e-5, slack = (hi - lo) * 0.25, a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
+        // Where nothing moves, louvres and railings finer than a pixel need all their samples: nine of one picture do not bound them.
+        // Only where nothing has moved for a while: a walker's past would stay behind him as a ghost. What moves never gets older than 22.
+        float still = saturate(1 - speed * 4) * saturate((h.a * 32 - 22) / 8);
+        float3 span = dev * lerp(lerp(2.2, 1.35, saturate(speed / 4)), 5, still) + 1e-5, slack = (hi - lo) * lerp(0.25, 1.2, still), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
         // Clip towards the mean.
         float3 e = (b + a) * 0.5, r = max((b - a) * 0.5, 1e-5), v = c - e, k = abs(v / r);
         float m = max(k.x, max(k.y, k.z));
         if (m > 1) c = e + v / m;
         // Trust in the history grows with its age, and a sample far from this output pixel says little about it.
-        float age = min(h.a * 32, 31) + 1, blend = max(1 / age, 0.045) * lerp(1, saturate(exp(-1.2 * closest) + 0.1), saturate(scale - 1));
+        float age = min(min(h.a * 32, 31) + 1, speed > 0.25 ? 22 : 32);
+        // The rim of ground beside something that moves took its past along with it: forget it soon, or it stays as a comb.
+        int2 own = clamp(near, 0, last);
+        if (tex2d[IMG_DEPTH][own].r < best * 0.98 && length(tex2d[IMG_MOTION][own].rg - motion) * f.out_size.x > 0.7) age = min(age, 3);
+        float blend = max(1 / age, 0.045) * lerp(1, saturate(exp(-1.2 * closest) + 0.1), saturate(scale - 1));
         blend = max(blend, saturate(speed / 60) * 0.12);
         // The younger the past, the more a single picture counts, and the smoother it has to be.
         result = float4(lerp(c, lerp(now, soft, saturate(blend * 6 - 0.4 + speed * 0.25)), blend), age);

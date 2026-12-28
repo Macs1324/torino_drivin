@@ -25,11 +25,13 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     uint k;
     float3 uvz;
     k = cascade_of(f, p, uvz);
-    float sun = k == CASCADES ? 1 : tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uvz.xy, k), uvz.z);
+    float sun = k == CASCADES ? 1 : tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uvz.xy, still_layer(f, k)), uvz.z);
     float phase = 0.75 * phase_mie(c) + 0.25 / (4 * PI);
     float3 l = f.sky.sun * sun * cloud_shade(f, p) * phase;
     // Isotropic light of the sky, half of it hidden by the houses.
     l += irradiance(f.sky, float3(0, 1, 0)) * 0.55 * (1 - 0.35 * saturate(1 - height / 25));
+    // In thick fog light has met so many drops that it comes from everywhere, without the colour of a low sun.
+    l = lerp(l, luma(l) * float3(0.95, 1, 1.07), 0.75 * q.fog);
     uint* cell = grid_at(f, f.eye + p);
     if (cell != nullptr) for (uint i = 0; i < cell[0]; i++) {
         LightRec* n = f.lights + cell[i + 1];
@@ -38,7 +40,9 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
         if (d2 >= n.range * n.range) continue;
         float3 to = o / sqrt(max(d2, 1e-4));
         float g1 = 0.6, cc = dot(d, to), lobe = (1 - g1 * g1) / (4 * PI * pow(1 + g1 * g1 - 2 * g1 * cc, 1.5));
-        l += lamp_light(n, to, max(d2, 0.35)) * (0.6 * lobe + 0.4 / (4 * PI));
+        // A beam starts to show ahead of the car, not as a veil over its own nose.
+        float show = n.kind == 2 ? 0.5 * smoothstep(2, 30, d2) : 1;
+        l += lamp_light(n, to, max(d2, 0.35)) * show * (0.6 * lobe + 0.4 / (4 * PI));
     }
     float4 now = float4(l * e * 0.95 * f.exposure.now, e);
     if ((f.flags & FLAG_HISTORY) != 0) {

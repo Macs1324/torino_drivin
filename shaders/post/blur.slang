@@ -14,7 +14,7 @@ void blur_tiles(uint3 id: SV_DispatchThreadID) {
     float most = -1;
     for (uint y = 0; y < 14; y++) for (uint x = 0; x < 14; x++) {
         float2 uv = (id.xy + (float2(x, y) + 0.5) / 14) * TILE / f.out_size;
-        float2 m = tex2d[IMG_MOTION][min(uint2(uv * f.size), f.size - 1)].rg * f.out_size;
+        float2 m = tex2d[IMG_MOTION][min(uint2(uv * f.size + f.jitter), f.size - 1)].rg * f.out_size;
         float l = dot(m, m);
         if (l > most) { most = l; best = m; }
     }
@@ -26,6 +26,24 @@ float2 open(FrameData* f, float2 m) {
     m *= fx_of(f).shutter;
     float l = length(m), most = f.out_size.y * 0.02;
     return l > most ? m * most / l : m;
+}
+
+// A place that was hidden a moment ago has few samples yet, and single pixels stand out in it as dots. Until its past is long enough
+// it lends from its neighbours: a dot is cut to what stands around it, and the youngest take half of their mean.
+float3 settled(Texture2D<float4> t, int2 p, int2 last) {
+    float4 c = t[p];
+    float young = smoothstep(24, 21, c.a * 32);
+    if (young <= 0) return c.rgb;
+    float3 lo = 1e9, hi = 0, mean = 0;
+    for (uint k = 0; k < 4; k++) {
+        float3 e = t[clamp(p + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), 0, last)].rgb;
+        lo = min(lo, e);
+        hi = max(hi, e);
+        mean += e / 4;
+    }
+    float3 r = clamp(c.rgb, lo, hi);
+    r = lerp(r, mean, 0.6 * smoothstep(14, 5, c.a * 32));
+    return lerp(c.rgb, r, young);
 }
 
 // a.x: the filtered picture.
@@ -41,24 +59,25 @@ void blur(uint3 id: SV_DispatchThreadID) {
         if (dot(m, m) > dot(wide, wide)) wide = m;
     }
     wide = open(f, wide);
-    float3 c = t[id.xy].rgb;
+    float3 c = settled(t, int2(id.xy), int2(f.out_size) - 1);
     float reach = length(wide);
     // A smear of two pixels nobody sees, but its weights come from the small depth picture and would break up smooth edges.
     float share = smoothstep(2, 6, reach);
     if (share <= 0) { rw2d[FX_BLUR][id.xy] = float4(c, 1); return; }
     float2 at = id.xy + 0.5, scale = float2(f.size) / f.out_size;
     uint2 last = f.size - 1;
-    float d0 = f.near / max(tex2d[IMG_DEPTH][min(uint2(at * scale), last)].r, 1e-7);
-    float v0 = length(open(f, tex2d[IMG_MOTION][min(uint2(at * scale), last)].rg * f.out_size));
+    // The small picture stands where its jitter put it.
+    uint2 own = min(uint2(at * scale + f.jitter), last);
+    float d0 = f.near / max(tex2d[IMG_DEPTH][own].r, 1e-7), v0 = length(open(f, tex2d[IMG_MOTION][own].rg * f.out_size));
     float weight = 1 / max(v0, 1) , j = ign(id.xy, f.frame) - 0.5;
     float3 sum = c * weight;
-    // A short smear needs few looks.
-    uint N = uint(clamp(reach * 0.45 + 3, 4, 10));
+    // Looks two pixels apart at most: nothing smooths them after this pass, and a wider step shows as rows of dots.
+    uint N = uint(clamp(reach * 0.6 + 3, 4, 16));
     for (uint i = 0; i < N; i++) {
         float s = (i + 0.5 + j) / N - 0.5;
         float2 p = at + wide * s;
         if (any(p < 0) || any(p >= float2(f.out_size))) continue;
-        uint2 q = min(uint2(p * scale), last);
+        uint2 q = min(uint2(p * scale + f.jitter), last);
         float d = f.near / max(tex2d[IMG_DEPTH][q].r, 1e-7), v = length(open(f, tex2d[IMG_MOTION][q].rg * f.out_size)), far = abs(s) * reach;
         // Something in front smears over us; what is behind shows only where we ourselves move.
         float front = saturate(1 - (d - d0) / (0.05 * d0)), back = saturate(1 - (d0 - d) / (0.05 * d0));

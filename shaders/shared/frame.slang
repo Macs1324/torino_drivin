@@ -22,29 +22,43 @@
 static const uint WRAP_ANISO = 0, CLAMP = 1, POINT_CLAMP = 2, WRAP = 5, SHADOW_BORDER = 15, WRAP_U = 13;
 static const float PI = 3.14159265;
 
-// View 0 is the camera, 1 to 5 are the shadow cascades. All are relative to the camera's eye.
-static const uint VIEWS = 6;
+// View 0 is the camera, 1 to 5 are the shadow cascades as they are read, 6 is the cascade whose next picture is being drawn, in
+// parts over some frames. All are relative to the camera's eye.
+static const uint VIEWS = 7;
 static const uint CASCADES = 5;
 struct View {
     float4x4 clip_from_rel;
     float4 planes[5];  // dot(xyz, p) + w >= -radius is inside
     float lod_scale;   // pixels a metre, at 1 m for a perspective view
     uint ortho;
-    uint2 pad;
+    uint role;         // the cascade's view, 1 to 5, also for view 6; 0 for the camera
+    uint part;         // only every (part >> 8)th thing, from number part & 255 on
 };
 
 // Buckets of a view: opaque, two-sided, alpha-tested, glass.
 static const uint BUCKETS = 4;
 static const uint REGIONS = VIEWS * BUCKETS;
-static const uint MAX_WORK = 196608;
-static const uint MAX_LATE = 65536;
+static const uint MAX_WORK = 393216;
+static const uint MAX_LATE = 131072;
 static const uint MAX_LATE_MESHLETS = 262144;
+static const uint MAX_SEEN = 131072;
 
 // Of a shadow view: 0 whole and 2 cut-out triangles of what stands, 1 and 3 the same of what moves.
-uint region_cap(uint r) { return r == 0 ? 524288 : r == 1 ? 65536 : r == 2 ? 131072 : r == 3 ? 32768 : r % 4 == 0 ? 180224 : r % 4 == 1 ? 16384 : r % 4 == 2 ? 57344 : 8192; }
+// What stands goes through view 6, and at once only into the two near cascades. The same numbers are in render/frame.blood.
+uint region_cap(uint r) {
+    uint v = r / 4, k = r % 4;
+    if (v == 0) return k == 0 ? 458752 : k == 1 ? 131072 : k == 2 ? 229376 : 32768;
+    if (v == 6) return k == 0 ? 327680 : k == 2 ? 131072 : 0;
+    if (k == 1 || k == 3) return v > 3 ? 0 : k == 3 ? 8192 : v == 3 ? 32768 : 16384;
+    return v > 2 ? 0 : k == 0 ? 131072 : 32768;
+}
 uint region_base(uint r) {
-    if (r < 4) return r == 0 ? 0 : r == 1 ? 524288 : r == 2 ? 589824 : 720896;
-    return 753664 + (r / 4 - 1) * 262144 + (r % 4 == 0 ? 0 : r % 4 == 1 ? 180224 : r % 4 == 2 ? 196608 : 253952);
+    uint v = r / 4, k = r % 4;
+    if (v == 0) return k == 0 ? 0 : k == 1 ? 458752 : k == 2 ? 589824 : 819200;
+    if (v == 6) return k == 0 ? 1269760 : 1597440;
+    // Each view: 131072 whole, 32768 cut out, 16384 and 8192 that move; the third sees a whole crowded square.
+    if (v < 3) return 851968 + (v - 1) * 188416 + (k == 0 ? 0 : k == 2 ? 131072 : k == 1 ? 163840 : 180224);
+    return 1228800 + (k == 3 ? 32768 : 0);
 }
 
 struct Work { uint instance; uint meshlet; uint count_view; };
@@ -55,17 +69,18 @@ struct CullState {
     uint work_count[2];
     uint late_count;
     uint late_meshlets;
-    uint visible[24];
-    uint first[24];      // of phase 2: what phase 1 had drawn
-    uint overflow;
+    uint visible[REGIONS]; // also beyond what fits, so that the CPU sees what is lost
+    uint first[REGIONS];   // of phase 2: what phase 1 had drawn
     uint triangles;
+    uint seen_count;
 };
 // Indirect arguments, apart from the counters because a buffer has one state at a time.
 struct CullArgs {
     Groups work[2];
     Groups late;
     Groups late_small;
-    Groups draw[48];     // phase * REGIONS + region
+    Groups draw[2 * REGIONS]; // phase * REGIONS + region
+    Groups seen;
 };
 
 // `material` is the first bone of a skinned body. `dents`: first and, from bit 16, count.
@@ -153,13 +168,17 @@ struct FrameData {
     float cascade_far[5];
     float cascade_texel[5];       // metres
     float grain;
-    uint rooms;                   // atlas of rooms behind windows, 0 = none
-    uint shops;
     uint signal_count;
     uint kept_views;              // bit i: shadow view i holds what stands from an earlier frame, only what moves is drawn
-    uint lamps_far;               // spare
+    uint shadow_layers;           // 4 bits a cascade: the layer of IMG_SHADOW that holds what stands
+    float lamps_far;              // metres to which street lamps are lights of their own; 0 by day
+    uint pad;
     LightData* light;
+    uint* seen;                   // cell | view << 27
 };
+
+// The layer of IMG_SHADOW with what stands in cascade `k`. Layers 5 to 7 hold what moves in the three near ones.
+uint still_layer(FrameData* f, uint k) { return f.shadow_layers >> (k * 4) & 15; }
 
 struct Push { FrameData* f; uint64_t pass; uint4 a; };
 [[vk::push_constant]] ConstantBuffer<Push, ScalarDataLayout> pc;

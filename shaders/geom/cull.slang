@@ -1,7 +1,8 @@
-// Culling for all views at once: cells and instances, then meshlets. Phase 1 tests the camera against the last frame's
+// Culling for all views at once: cells, instances, then meshlets. Phase 1 tests the camera against the last frame's
 // depth pyramid with the last frame's transforms; what fails is tested again in phase 2 against this frame's pyramid.
 #include "mesh.slang"
 //# pipe cull_cells compute=cull_cells
+//# pipe cull_seen compute=cull_seen
 //# pipe cull_late compute=cull_late
 //# pipe cull_meshlets compute=cull_meshlets
 //# pipe cull_late_meshlets compute=cull_late_meshlets
@@ -36,17 +37,28 @@ bool unhidden(FrameData* f, float3 c, float r, bool last) {
     return f.near / (v.z - r) >= far;
 }
 
-// A detail level by its error in pixels, then its meshlets in groups of 64.
+// The coarsest level is cooked to stay within 4 times the error of the one before, but on average it is out by half of that,
+// and its change is dithered. What a wood far away wins by it is a third of the picture's triangles.
+static const float LAST = 2.2;
+static const uint HANDFUL = 8;
+
+// Texels by which the sun, half a degree wide, blurs the shadow of a thing at `c` on the ground near the camera. The filter does the
+// same (sun_shadow). A low sun reaches far: without this, whole avenues would be drawn leaf by leaf for the street at the car.
+float blur(FrameData* f, uint view, float3 c) {
+    return 0.0047 * dot(c, f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir) * f.views[view].lod_scale;
+}
+// A detail level by its error in pixels, then its meshlets in handfuls of 8: most things have few, and a group of threads takes 8 handfuls.
 void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c, float r) {
     GpuMesh* m = f.meshes + f.instances[instance].mesh;
     View* v = f.views + view;
     float s = x.scale(), away = v.ortho != 0 ? 1 : max(length(c) - r, f.near);
     float px = s * v.lod_scale / away;
+    float most = view == 0 ? 1 : max(2.5, 0.6 * blur(f, view, c));
     uint level = 0;
     for (uint l = 1; l < 4; l++) {
-        float error = l == 3 ? 4 * m.lod_error[1] : m.lod_error[l - 1];
+        float error = l == 3 ? LAST * m.lod_error[1] : m.lod_error[l - 1];
         uint n = m.meshlet_count[l / 2] >> (l % 2 * 16) & 0xffff;
-        if (n != 0 && error * px < (view == 0 ? 1 : 2.5)) level = l;
+        if (n != 0 && error * px < most) level = l;
     }
     // Facade modules leave through the same dither in front of the drawn wall.
     if (view == 0 && (f.instances[instance].flags & 2) != 0 && length(c) > 244) {
@@ -57,7 +69,7 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
     // Everything changes its level through a dither: the finer level leaves while the coarser one comes.
     if (view == 0 && level != 0) {
         bool wide = instance >= f.static_count || (f.instances[instance].flags & INST_SWAY) != 0;
-        float error = (level == 3 ? 4 * m.lod_error[1] : m.lod_error[level - 1]) * px;
+        float error = (level == 3 ? LAST * m.lod_error[1] : m.lod_error[level - 1]) * px;
         if (error > (wide ? 0.75 : 0.9)) {
             uint k = uint(clamp((1 - error) * (wide ? 64 : 160), 1, 15));
             emit_level(f, view, phase, instance, m, level, (16 - k) << 24);
@@ -71,12 +83,12 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
 }
 void emit_level(FrameData* f, uint view, uint phase, uint instance, GpuMesh* m, uint level, uint thin) {
     uint n = m.meshlet_count[level / 2] >> (level % 2 * 16) & 0xffff, first = m.first_meshlet[level];
-    uint items = (n + 63) / 64, at;
+    uint items = (n + HANDFUL - 1) / HANDFUL, at;
     if (items == 0) return;
     InterlockedAdd(f.cull.work_count[phase], items, at);
     for (uint i = 0; i < items; i++) {
-        if (at + i >= MAX_WORK / 2) { f.cull.overflow = 1; return; }
-        Work w = { instance, first + i * 64 | thin, min(n - i * 64, 64) | view << 8 | level << 12 };
+        if (at + i >= MAX_WORK / 2) return;
+        Work w = { instance, first + i * HANDFUL | thin, min(n - i * HANDFUL, HANDFUL) | view << 8 | level << 12 };
         f.work[phase * (MAX_WORK / 2) + at + i] = w;
     }
 }
@@ -91,18 +103,19 @@ void test_instance(FrameData* f, uint view, uint phase, uint instance) {
     // Limbs reach out of the body at rest.
     if (instance >= f.static_count && (it.flags & DYN_SKIN) != 0) r = r * 1.15 + 0.2;
     if (!in_view(f.views + view, c, r)) return;
+    uint role = f.views[view].role;
     // Facade modules give way to the plain walls of their tile. Both are drawn in a narrow band. Far cascades take the walls only.
-    if ((it.flags & 2) != 0 && (view >= 4 || length(c) > 256)) return;
-    if ((it.flags & 8) != 0 && view < 4 && length(c) + r < 244) return;
-    // Too small for one shadow texel.
-    if (view != 0 && r * f.views[view].lod_scale < 1.5) return;
+    if ((it.flags & 2) != 0 && (role >= 4 || length(c) > 256)) return;
+    if ((it.flags & 8) != 0 && role < 4 && length(c) + r < 244) return;
+    // Too small for one shadow texel, or for the blur.
+    if (view != 0 && r * f.views[view].lod_scale < max(1.5, 0.25 * blur(f, view, c))) return;
     if (view == 0 && (f.flags & FLAG_NO_CULL) == 0) {
         if (phase == 0 && (f.flags & FLAG_PYRAMID) != 0) {
             Xform p = prev_xform(f, instance);
             if (!unhidden(f, p.point(origin), m.scale * 32767 * p.scale(), true)) {
                 uint at;
                 InterlockedAdd(f.cull.late_count, 1, at);
-                if (at < MAX_LATE) f.late[at] = instance; else f.cull.overflow = 1;
+                if (at < MAX_LATE) f.late[at] = instance;
                 return;
             }
         }
@@ -111,20 +124,44 @@ void test_instance(FrameData* f, uint view, uint phase, uint instance) {
     emit(f, view, phase, instance, x, c, r);
 }
 
-// z is the view, x a cell or a group of 64 moving instances.
+void see(FrameData* f, uint view, uint cell) {
+    uint at;
+    InterlockedAdd(f.cull.seen_count, 1, at);
+    if (at < MAX_SEEN) f.seen[at] = cell | view << 27;
+}
+
+// A thread takes a cell, or beyond them a group of 64 moving instances, and asks every view.
 [shader("compute")] [numthreads(64, 1, 1)]
-void cull_cells(uint3 g: SV_GroupID, uint i: SV_GroupIndex) {
+void cull_cells(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
-    if ((f.kept_views >> g.z & 1) != 0 && g.x < f.cell_count) return;
-    if (g.x < f.cell_count) {
-        GpuCell* c = f.cells + g.x;
-        if (i >= c.count || ((c.flags & 2) != 0 && (g.z >= 4 || length(float3(c.centre[0], c.centre[1], c.centre[2]) - f.eye) - c.radius > 256)) || !in_view(f.views + g.z, float3(c.centre[0], c.centre[1], c.centre[2]) - f.eye, c.radius)) return;
-        test_instance(f, g.z, 0, c.first_instance + i);
-    } else {
-        uint d = (g.x - f.cell_count) * 64 + i;
-        // The two far cascades show only what stands.
-        if (d < f.dyn_count && g.z < 4) test_instance(f, g.z, 0, f.static_count + d);
+    if (id.x >= f.cell_count) {
+        // The two far cascades show only what stands. Bit 0 is set while the camera draws nothing.
+        if ((id.x - f.cell_count) * 64 < f.dyn_count) for (uint v = f.kept_views & 1; v < 4; v++) see(f, v, id.x);
+        return;
     }
+    GpuCell c = f.cells[id.x];
+    float3 at = float3(c.centre[0], c.centre[1], c.centre[2]) - f.eye;
+    bool far = (c.flags & 2) != 0 && length(at) - c.radius > 256;
+    if (c.count == 0 || far) return;
+    for (uint v = 0; v < VIEWS; v++) {
+        if ((f.kept_views >> v & 1) != 0 || (c.flags & 2) != 0 && f.views[v].role >= 4) continue;
+        if (in_view(f.views + v, at, c.radius)) see(f, v, id.x);
+    }
+}
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void cull_seen(uint3 g: SV_GroupID, uint i: SV_GroupIndex) {
+    FrameData* f = pc.f;
+    uint n = g.x + g.y * 64;
+    if (n >= min(f.cull.seen_count, MAX_SEEN)) return;
+    uint code = f.seen[n], view = code >> 27, cell = code & 0x7ffffff;
+    if (cell >= f.cell_count) {
+        uint d = (cell - f.cell_count) * 64 + i;
+        if (d < f.dyn_count) test_instance(f, view, 0, f.static_count + d);
+        return;
+    }
+    uint first = f.cells[cell].first_instance, part = f.views[view].part;
+    if (i < f.cells[cell].count && (first + i) % max(part >> 8, 1) == (part & 255)) test_instance(f, view, 0, first + i);
 }
 
 [shader("compute")] [numthreads(64, 1, 1)]
@@ -134,7 +171,9 @@ void cull_late(uint3 g: SV_GroupID, uint i: SV_GroupIndex) {
     if (at < min(f.cull.late_count, MAX_LATE)) test_instance(f, 0, 1, f.late[at]);
 }
 
-void test_meshlet(FrameData* f, uint view, uint phase, uint instance, uint meshlet) {
+static const uint LATE = 254, NOWHERE = 255;
+// The region to draw a meshlet from, LATE to ask again with this picture's depth, or NOWHERE.
+uint region_of(FrameData* f, uint view, uint phase, uint instance, uint meshlet) {
     GpuMeshlet* m = f.meshlets + (meshlet & MESHLET_MASK);
     GpuMesh* mesh = f.meshes + f.instances[instance].mesh;
     uint model = f.materials[material_of(f, instance, m)].model;
@@ -147,53 +186,62 @@ void test_meshlet(FrameData* f, uint view, uint phase, uint instance, uint meshl
     Xform x = now_xform(f, instance);
     float3 c = x.point(local);
     float r = radius * x.scale();
-    if (!in_view(f.views + view, c, r)) return;
-    if ((f.instances[instance].flags & 8) != 0 && view < 4 && length(c) + r * 0.5 < 244) return;
+    if (!in_view(f.views + view, c, r)) return NOWHERE;
+    if ((f.instances[instance].flags & 8) != 0 && f.views[view].role < 4 && length(c) + r * 0.5 < 244) return NOWHERE;
     bool both_sides = (model & 512) != 0 || (model & 255) == 3;
     uint bucket = (model & 255) == 4 ? 3 : (model & 1024) != 0 ? 2 : both_sides ? 1 : 0;
+    if (bucket < 2 && view == 0 && instance < f.static_count && r < 1.5 && length(c) < POST_FAR + r) bucket = 2;
     if (bucket < 2 && ((meshlet & ~MESHLET_MASK) != 0 || fade_of(f, instance) < 1 || view == 0 && is_wire(f, instance))) bucket = 2;
-    if (view != 0) { if (bucket == 3 || (model & 32768) != 0) return; if (bucket == 1) bucket = 0; if (instance >= f.static_count) bucket++; }
+    if (view != 0) { if (bucket == 3 || (model & 32768) != 0) return NOWHERE; if (bucket == 1) bucket = 0; if (instance >= f.static_count) bucket++; }
     if (view == 0 && (f.flags & FLAG_NO_CULL) == 0) {
         if (!both_sides && !bent) {
             int4 k = int4(m.cone << 24, m.cone << 16, m.cone << 8, m.cone) >> 24;
             float cutoff = k.w / 127.0;
             float3 axis = x.normal(float3(k.xyz) / 127);
-            if (cutoff < 1 && dot(c, axis) >= cutoff * length(c) + r) return;
+            if (cutoff < 1 && dot(c, axis) >= cutoff * length(c) + r) return NOWHERE;
         }
         if (phase == 0 && (f.flags & FLAG_PYRAMID) != 0) {
             Xform p = prev_xform(f, instance);
-            if (!unhidden(f, p.point(local), radius * p.scale(), true)) {
-                uint at;
-                InterlockedAdd(f.cull.late_meshlets, 1, at);
-                if (at < MAX_LATE_MESHLETS) { f.late_small[at].instance = instance; f.late_small[at].meshlet = meshlet; } else f.cull.overflow = 2;
-                return;
-            }
+            if (!unhidden(f, p.point(local), radius * p.scale(), true)) return LATE;
         }
-        if (phase == 1 && !unhidden(f, c, r, false)) return;
+        if (phase == 1 && !unhidden(f, c, r, false)) return NOWHERE;
     }
-    uint region = view * BUCKETS + bucket, at;
-    InterlockedAdd(f.cull.visible[region], 1, at);
-    if (at >= region_cap(region)) { f.cull.overflow = 4 + region; return; }
-    Visible* v = f.visible + region_base(region) + at;
-    v.instance = instance;
-    v.meshlet = meshlet;
-    InterlockedAdd(f.cull.triangles, m.counts >> 8 & 255);
+    return view * BUCKETS + bucket;
+}
+// Threads that go to the same list ask for their places together: one by one they would stand in a queue at a few counters.
+void put(FrameData* f, uint region, uint instance, uint meshlet) {
+    uint tris = region < LATE ? f.meshlets[meshlet & MESHLET_MASK].counts >> 8 & 255 : 0, sum = WaveActiveSum(tris), was;
+    if (WaveIsFirstLane() && sum != 0) InterlockedAdd(f.cull.triangles, sum, was);
+    for (uint turn = 0; turn < 64 && region != NOWHERE; turn++) {
+        if (region != WaveReadLaneFirst(region)) continue;
+        uint n = WaveActiveCountBits(true), at = 0;
+        if (WaveIsFirstLane()) { if (region == LATE) InterlockedAdd(f.cull.late_meshlets, n, at); else InterlockedAdd(f.cull.visible[region], n, at); }
+        at = WaveReadLaneFirst(at) + WavePrefixCountBits(true);
+        Visible v = { instance, meshlet };
+        if (region == LATE) { if (at < MAX_LATE_MESHLETS) f.late_small[at] = v; }
+        else if (at < region_cap(region)) f.visible[region_base(region) + at] = v;
+        break;
+    }
 }
 
 [shader("compute")] [numthreads(64, 1, 1)]
 void cull_meshlets(uint3 g: SV_GroupID, uint i: SV_GroupIndex) {
     FrameData* f = pc.f;
-    uint phase = pc.a.x, at = g.x + g.y * 64;
-    if (at >= min(f.cull.work_count[phase], MAX_WORK / 2)) return;
-    Work w = f.work[phase * (MAX_WORK / 2) + at];
-    if (i < (w.count_view & 255)) test_meshlet(f, w.count_view >> 8 & 15, phase, w.instance, w.meshlet + i);
+    uint phase = pc.a.x, at = (g.x + g.y * 64) * (64 / HANDFUL) + i / HANDFUL;
+    Work w = {};
+    if (at < min(f.cull.work_count[phase], MAX_WORK / 2)) w = f.work[phase * (MAX_WORK / 2) + at];
+    i %= HANDFUL;
+    put(f, i < (w.count_view & 255) ? region_of(f, w.count_view >> 8 & 15, phase, w.instance, w.meshlet + i) : NOWHERE, w.instance, w.meshlet + i);
 }
 
 [shader("compute")] [numthreads(64, 1, 1)]
 void cull_late_meshlets(uint3 g: SV_GroupID, uint i: SV_GroupIndex) {
     FrameData* f = pc.f;
     uint at = (g.x + g.y * 64) * 64 + i;
-    if (at < min(f.cull.late_meshlets, MAX_LATE_MESHLETS)) test_meshlet(f, 0, 1, f.late_small[at].instance, f.late_small[at].meshlet);
+    Visible v = {};
+    uint region = NOWHERE;
+    if (at < min(f.cull.late_meshlets, MAX_LATE_MESHLETS)) { v = f.late_small[at]; region = region_of(f, 0, 1, v.instance, v.meshlet); }
+    put(f, region, v.instance, v.meshlet);
 }
 
 // 64 groups wide, since one dimension holds only 65535.
@@ -204,7 +252,7 @@ void cull_args() {
     CullState* c = pc.f.cull;
     CullArgs* o = pc.f.args;
     uint step = pc.a.x;
-    if (step == 0) o.work[0] = groups(min(c.work_count[0], MAX_WORK / 2));
+    if (step == 0) o.work[0] = groups((min(c.work_count[0], MAX_WORK / 2) * HANDFUL + 63) / 64);
     if (step == 1) for (uint r = 0; r < REGIONS; r++) {
         uint n = min(c.visible[r], region_cap(r));
         c.first[r] = n;
@@ -214,7 +262,8 @@ void cull_args() {
         o.late = groups((min(c.late_count, MAX_LATE) + 63) / 64);
         o.late_small = groups((min(c.late_meshlets, MAX_LATE_MESHLETS) + 63) / 64);
     }
-    if (step == 3) o.work[1] = groups(min(c.work_count[1], MAX_WORK / 2));
+    if (step == 3) o.work[1] = groups((min(c.work_count[1], MAX_WORK / 2) * HANDFUL + 63) / 64);
+    if (step == 5) o.seen = groups(min(c.seen_count, MAX_SEEN));
     // Glass is drawn once, after the light.
     if (step == 4) for (uint r = 0; r < 4; r++) {
         uint n = min(c.visible[r], region_cap(r));

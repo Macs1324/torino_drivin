@@ -14,6 +14,7 @@ struct Hit {
     float2 uv;
     uint material, tint, seed, flags;
     float2 grad;       // uv a metre along the surface
+    uint bits;         // what a wall that draws its windows says of them
 };
 
 // Leaves cover about half of what their cards span.
@@ -72,6 +73,7 @@ Hit shoot(FrameData* f, float3 from, float3 dir, float reach, uint mask, uint fl
     h.normal = dot(n, dir) > 0 ? -n : n;
     float2 w = q.CommittedTriangleBarycentrics(), ua = vertex_uv(a), ub = vertex_uv(b), uc = vertex_uv(c);
     h.uv = ua * (1 - w.x - w.y) + ub * w.x + uc * w.y;
+    h.bits = a.pos_z_tangent >> 16;
     h.grad = sqrt(abs(determinant(float2x2(ub - ua, uc - ua))) / max(area, 1e-9));
     return h;
 }
@@ -107,7 +109,7 @@ Stuff stuff_at(FrameData* f, Hit h, float spread) {
     if (model == 2 && (m.model & 16384) != 0) {
         r.metal = 0;
         float2 at = floor(uv), c = float2(uv.x - at.x - 0.5, uv.y - at.y - m.params[2]);
-        uint seed = hash(uint(int(at.x)) * 7919 + uint(int(at.y)) * 104729 + h.seed);
+        uint seed = hash(uint(int(at.x)) * 7919 + uint(int(at.y)) * 104729 + (h.bits >> 4));
         bool shop = uv.y < 0;
         bool hole = shop ? abs(c.x) < 0.33 && uv.y > -0.8 && uv.y < -0.1 : c.y > 0 && c.y < m.params[1] && abs(c.x) < m.params[0];
         r.glass = hole && (shop || abs(c.x) < m.params[0] * 0.5);
@@ -116,7 +118,7 @@ Stuff stuff_at(FrameData* f, Hit h, float spread) {
         if (r.glass) {
             r.base = 0.05;
             r.rough = 0.05;
-            if (!shop && dusk(f) > (hash(seed + 5) & 255) / 255.0 * 0.6 + 0.2 && (hash(seed + 9) & 7) < 3) r.emission = float3(1, 0.8, 0.55) * 18;
+            r.emission = window_glow(f, h.bits, uv, shop);
         } else if (hole) r.base = (seed & 3) == 0 ? float3(0.06, 0.09, 0.06) : float3(0.25, 0.23, 0.18);
         return r;
     }
@@ -151,16 +153,15 @@ float lamp_reach(LightRec* q, float d) { return max(d - (q.kind == 2 ? 0.35 : 0.
 static const uint LAMP_TRIES = 6;
 // Light of all lamps on a matt surface, over pi, with one shadow ray for one lamp picked by its share.
 float3 lamps_matt(FrameData* f, float3 at, float3 n, inout Rand rng) {
-    uint* cell = grid_at(f, at);
-    if (cell == nullptr) return 0;
-    float3 sum = 0;
+    Lamps lamps = lamps_at(f, at);
+    float3 sum = 0, far = glow_on(f, at, n, length(at - f.eye)) / PI;
     float total = 0, pick = rng.next();
-    uint chosen = 0xffffffff, n_all = cell[0], n_some = min(n_all, LAMP_TRIES);
-    if (n_all == 0) return 0;
+    uint chosen = 0xffffffff, n_all = lamps.count, n_some = min(n_all, LAMP_TRIES);
+    if (n_all == 0) return far;
     float lift = rng.next(), gap = n_all / float(n_some);
     for (uint k = 0; k < n_some; k++) {
-        uint which = cell[1 + min(uint((k + lift) * gap), n_all - 1)];
-        LightRec* q = f.lights + which;
+        uint which = min(uint((k + lift) * gap), n_all - 1);
+        LightRec* q = lamp_of(f, lamps, which);
         float3 d = q.pos - at;
         float d2 = dot(d, d), nl = dot(n, d) / sqrt(d2);
         if (nl <= 0) continue;
@@ -172,11 +173,11 @@ float3 lamps_matt(FrameData* f, float3 at, float3 n, inout Rand rng) {
         float share = w / total;
         if (pick < share) { chosen = which; pick /= share; } else pick = (pick - share) / (1 - share);
     }
-    if (chosen == 0xffffffff) return 0;
-    LightRec* q = f.lights + chosen;
+    if (chosen == 0xffffffff) return far;
+    LightRec* q = lamp_of(f, lamps, chosen);
     float3 d = q.pos - at;
     float len = length(d);
-    return sum * gap * clear_way(at + n * 0.03, d / len, lamp_reach(q, len), MASK_ALL);
+    return far + sum * gap * clear_way(at + n * 0.03, d / len, lamp_reach(q, len), MASK_ALL);
 }
 
 float3 key_of(FrameData* f) { return f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir; }

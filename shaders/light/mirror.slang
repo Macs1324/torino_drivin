@@ -76,7 +76,8 @@ void mirror(uint3 id: SV_DispatchThreadID) {
     if (dot(ray, n) < 0.005) ray = normalize(ray - n * (dot(ray, n) - 0.01) * 1.01);
     // The river never mirrors itself: what a look along it finds at its own height is a neighbouring wave.
     bool river = s.model == 5 && n.y > 0.95;
-    if (river) ray = normalize(float3(ray.x, max(ray.y, 0.015), ray.z));
+    // One that would go down meets the next wave and is thrown up again.
+    if (river) ray = normalize(float3(ray.x, abs(ray.y) + 0.015, ray.z));
     float nh = saturate(dot(s.normal, h)), nv = max(dot(s.normal, v), 1e-3);
     float pdf = ggx_d(nh, a) * 2 * nv / (nv + sqrt(a * a + (1 - a * a) * nv * nv)) / (4 * nv);
     // The ray scene knows no dents: start outside of what the lacquer was.
@@ -86,7 +87,7 @@ void mirror(uint3 id: SV_DispatchThreadID) {
     if (t < 0 || !remembered(f, from + ray * t, c)) {
         Hit q = shoot(f, f.eye + from, ray, 400, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
         t = q.t;
-        if (!q.found || river && t * ray.y < 0.25) c = sky_from(f, ray) * f.exposure.now;
+        if (!q.found || river && t * ray.y < 0.03) c = sky_from(f, ray) * f.exposure.now;
         else {
             float3 at = q.at - f.eye;
             float4 k = mul(f.clip_from_rel, float4(at, 1));
@@ -109,6 +110,10 @@ void mirror(uint3 id: SV_DispatchThreadID) {
 
 static const float2 RING[8] = { float2(0.35, 0.1), float2(-0.3, 0.45), float2(-0.55, -0.35), float2(0.3, -0.65), float2(0.85, -0.2), float2(0.55, 0.8), float2(-0.5, 0.95), float2(-0.98, 0.1) };
 
+// Means are taken of colours squeezed under 1: one ray that met a lamp must not outshine eight that did not.
+float3 damp(float3 c) { return c / (1 + max(c.r, max(c.g, c.b))); }
+float3 undamp(float3 c) { return c / max(1 - max(c.r, max(c.g, c.b)), 0.01); }
+
 // Full size: rays of the neighbours count by how well they fit this pixel's lobe (Stachowiak), then history.
 [shader("compute")] [numthreads(8, 8, 1)]
 void mirror_clean(uint3 id: SV_DispatchThreadID) {
@@ -123,25 +128,33 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
     float3 rel = rel_at(f, uv0, d), v = -normalize(rel);
     float rough = shine_of(s, saturate(dot(s.normal, v)));
     if (rough >= 1) return;
+    // Waves are finer than the rays: they share like something rougher, or they show as blocks.
+    if (s.model == 5 && s.normal.y > 0.7) rough = max(rough, 0.2);
     float z = f.near / d, away = length(rel), a = max(rough * rough, 0.01), nv = max(dot(s.normal, v), 1e-3);
     float3 sum = 0, m1 = 0, m2 = 0;
     float weight = 0, far = 0, n = 0;
     float turn = ign(id.xy, f.frame) * 2 * PI, cs = cos(turn), sn = sin(turn), reach = 1.0 + 9 * smoothstep(0.05, 0.4, rough);
     float2 g = (id.xy + 0.5) * 0.5 - 0.5;
     int2 mid = int2(id.xy) / 2, last = int2((f.size + 1) / 2) - 1;
-    for (uint i = 0; i < 9; i++) {
-        float2 o = i == 0 ? 0 : RING[i - 1];
+    for (uint i = 0; i < 17; i++) {
+        // At the rim of a puddle the nearest rays may belong to the dry stone: then look farther.
+        if (i == 9) { if (weight > 0) break; reach *= 2.5; }
+        float2 o = i == 0 ? 0 : RING[(i - 1) % 8];
         int2 q = clamp(mid + int2(round(float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs) * reach)), 0, last);
         float4 e = tex2d[IMG_MIRROR_AT][q];
         if (e.w <= 0) continue;
         float4 c = tex2d[IMG_MIRROR_RAW][q], k = tex2d[IMG_KEEP + (f.frame & 1)][q];
-        if (abs(k.x - z) > z * 0.05 / max(nv, 0.05) + 0.05) continue;
+        if (abs(k.x - z) > z * 0.02 / max(nv, 0.05) + 0.03) continue;
+        // Another face of the same frame mirrors another part of the street.
+        float same = saturate(dot(oct_decode(k.zw), s.normal));
+        if (same < 0.8) continue;
         float nl = dot(s.normal, e.xyz);
         if (nl <= 0) continue;
         float3 h = normalize(v + e.xyz);
         float w = ggx_d(saturate(dot(s.normal, h)), a) * ggx_v(nl, nv, a) * nl / max(e.w, 1e-3);
         // Smooth surfaces take what is nearest.
-        w = clamp(w, 1e-4, 4) * lerp(exp(-1.5 * dot(float2(q) - g, float2(q) - g)), 1, smoothstep(0.03, 0.15, rough));
+        w = clamp(w, 1e-4, 4) * lerp(exp(-1.5 * dot(float2(q) - g, float2(q) - g)) + 1e-4, 1, smoothstep(0.03, 0.15, rough)) * same * same;
+        c.rgb = damp(c.rgb);
         sum += c.rgb * w;
         far += min(c.w, 300) * w;
         weight += w;
@@ -149,9 +162,8 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
         m2 += c.rgb * c.rgb;
         n++;
     }
-    if (weight <= 0) { rw2d[now][id.xy] = float4(0, 0, 0, -1); return; }
-    float3 c = sum / weight;
-    far /= weight;
+    float3 c = weight > 0 ? sum / weight : 0;
+    far = weight > 0 ? far / weight : 0;
     float age = 0;
     float3 was = 0;
     if ((f.flags & FLAG_HISTORY) != 0) {
@@ -166,14 +178,16 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
             float4 k = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(su * (before + 1) / 2)], g = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(uv * (before + 1) / 2)];
             float4 o = tex2d[old].SampleLevel(samplers[CLAMP], min(uv * before, before - 0.5) / room, 0);
             float expect = dot(rel + f.eye_step, f.prev_ahead);
-            if (o.a > 0 && abs(k.x - expect) < 0.05 + expect * 0.02 / max(nv, 0.05) && dot(oct_decode(g.zw), s.normal) > 0.9) { was = o.rgb * f.exposure.ratio; age = o.a; }
+            if (o.a > 0 && abs(k.x - expect) < 0.05 + expect * 0.02 / max(nv, 0.05) && dot(oct_decode(g.zw), s.normal) > 0.9) { was = damp(o.rgb * f.exposure.ratio); age = o.a; }
         }
     }
+    // Without a ray of its own a place goes on with what it had.
+    if (weight <= 0) { rw2d[now][id.xy] = age > 0 ? float4(undamp(was), max(age - 1, 1)) : float4(0, 0, 0, -1); return; }
     age = min(age + 1, rough < 0.1 ? 14 : 30);
     if (age > 1) {
         float3 mean = m1 / n, dev = sqrt(max(m2 / n - mean * mean, 0)) * 1.6 + mean * 0.15 + 0.002;
         was = clamp(was, min(mean - dev, c), max(mean + dev, c));
         c = lerp(was, c, 1 / age);
     }
-    rw2d[now][id.xy] = float4(c, age);
+    rw2d[now][id.xy] = float4(undamp(c), age);
 }

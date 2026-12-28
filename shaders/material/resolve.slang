@@ -21,31 +21,120 @@ Bary bary(float4 a, float4 b, float4 c, float2 ndc, float2 px) {
 }
 
 // Colour of leaves by tree, twig and season. Planes and limes turn yellow, then brown; evergreen shrubs do not.
-// `grove`: a wood on the hill, whose crowns are lumps of one mesh. `at` is the place in the mesh.
-void leaves(FrameData* f, inout Surface s, GpuInstance* it, float3 at, float deep, bool crown, bool grove) {
-    float turn = crown || grove ? saturate(fx_of(f).season * 1.35 - 0.35 + 0.55 * ((it.seed & 255) / 255.0 - 0.3)) : 0;
-    // Neighbouring twigs share a tone, crowns of a wood too.
-    int3 q = int3(floor(at / (grove ? 7.0 : 0.8)));
-    uint h = hash(uint(q.x + 57 * q.y * (grove ? 0 : 1) + 3571 * q.z) + it.seed);
+void leaves(FrameData* f, inout Surface s, GpuInstance* it, float3 at, float deep, bool crown) {
+    float turn = crown ? saturate(fx_of(f).season * 1.35 - 0.35 + 0.55 * ((it.seed & 255) / 255.0 - 0.3)) : 0;
+    // Neighbouring twigs share a tone.
+    int3 q = int3(floor(at / 0.8));
+    uint h = hash(uint(q.x + 57 * q.y + 3571 * q.z) + it.seed);
     float twig = (h & 255) / 255.0, l = luma(s.base);
     s.base *= lerp(float3(0.78, 0.82, 0.9), float3(1.3, 1.22, 0.95), twig);
-    float3 gold = lerp(float3(3.4, 2.1, 0.25), float3(2.6, 1.1, 0.25), saturate(turn * 1.4 - 0.6 + (h >> 8 & 255) / 255.0 * 0.4));
+    float3 gold = lerp(float3(2.9, 2.0, 0.35), float3(2.4, 1.15, 0.32), saturate(turn * 1.4 - 0.6 + (h >> 8 & 255) / 255.0 * 0.4));
     s.base = saturate(lerp(s.base, l * gold, saturate(turn * 1.5 - twig * 0.6)));
-    s.occlusion *= crown || grove ? lerp(0.45, 1, smoothstep(0.25, 0.9, deep)) : 1;
-    if (grove) s.base *= lerp(0.45, 1, deep);
+    s.occlusion *= crown ? lerp(0.35, 1, smoothstep(0.25, 0.95, deep)) : 1;
     s.rough = max(s.rough, 0.5);
 }
 
-// The river: small waves from drifting noise at four sizes, each fading where a pixel cannot hold it, over slow swells of the stream.
+// One crown in the woods of the hill: oaks and chestnuts that turn at their own time, a few conifers.
+float3 wood_colour(FrameData* f, float2 at, uint h) {
+    float when = (h & 255) / 255.0, stand = blobs(at / 170) * 0.6 + blobs(at / 55 + 9) * 0.4;
+    if ((h >> 16 & 15) == 0) return float3(0.016, 0.030, 0.014);
+    float turn = saturate((fx_of(f).season * 1.5 - 0.2 + (stand - 0.5) * 1.1 + (when - 0.5) * 0.75) * 0.85);
+    float3 green = lerp(float3(0.026, 0.044, 0.014), float3(0.050, 0.070, 0.020), (h >> 8 & 255) / 255.0);
+    float3 warm = lerp(float3(0.150, 0.105, 0.022), float3(0.115, 0.055, 0.018), (h >> 20 & 255) / 255.0);
+    return lerp(lerp(green, float3(0.095, 0.088, 0.022), saturate(turn * 2)), warm, saturate(turn * 2 - 1));
+}
+// `at` in the mesh, `w` in the world.
+void grove(FrameData* f, inout Surface s, GpuInstance* it, float3 at, float2 w, float texel) {
+    int2 q = int2(floor(at.xz / 6.7 + 100));
+    float deep = smoothstep(1.5, 12, at.y), grain = clamp(luma(s.base) / 0.055, 0.45, 1.7);
+    s.base = wood_colour(f, w, hash(uint(q.x + 57 * q.y) + it.seed)) * grain * lerp(0.4, 1, deep);
+    // Boughs stand out as heaps of leaves with dark hollows between them, also where the mesh is coarse.
+    float3 heap = float3(blobs(at.xz / 1.9), blobs(at.zy / 1.6 + 11), blobs(at.xy / 1.6 + 23));
+    float3 leafy = float3(blobs(at.xz / 0.55 + 5), blobs(at.zy / 0.5 + 41), blobs(at.xy / 0.5 + 67));
+    float show = saturate(1.6 - texel / 0.9), small = saturate(1.6 - texel / 0.3);
+    heap = lerp(heap, heap * 0.55 + leafy * 0.45, small);
+    float high = smoothstep(0.36, 0.64, (heap.x + heap.y + heap.z) / 3);
+    s.base *= lerp(1, lerp(0.42, 1.4, high), show);
+    s.occlusion *= lerp(0.35, 1, deep) * lerp(1, lerp(0.55, 1, high), show);
+    s.normal = normalize(s.normal + (heap - 0.5) * 1.5 * show);
+    s.rough = 0.8;
+}
+// Woods too far for single meshes: each cell of 9 m holds the dome of a crown, with shade between them.
+void canopy(FrameData* f, inout Surface s, float3 n, float2 w, float texel) {
+    float show = saturate(1.7 - texel / 3.2), best = 9;
+    float2 p = w / 9, b = floor(p), out_ = 0;
+    uint own = 0;
+    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
+        float2 c = b + float2(x, y);
+        uint h = hash(uint(int(c.x)) * 7919 ^ hash(uint(int(c.y))));
+        float2 o = p - c - 0.5 - (float2(h & 255, h >> 8 & 255) / 255 - 0.5) * 0.7;
+        float d = dot(o, o) * (0.8 + 0.6 * (h >> 24) / 255.0);
+        if (d < best) { best = d; own = h; out_ = o; }
+    }
+    float edge = saturate(sqrt(best) / 0.62), gap = lerp(1, 0.3, smoothstep(0.45, 1, edge));
+    float2 rough = float2(blobs(w / 2.3), blobs(w / 2.3 + 31)) - 0.5;
+    s.base = wood_colour(f, w, own) * lerp(0.74, gap, show) * (1 + show * rough.x * 0.5);
+    s.occlusion = lerp(0.8, gap, show);
+    // From far a wood is a rough thing: it keeps some of its crowns' relief as larger lumps.
+    float2 lump = float2(blobs(w / 38 + 5), blobs(w / 38 + 77)) - 0.5;
+    s.normal = normalize(n + float3(out_.x, 0, out_.y) * 1.5 * show + float3(lump.x, 0, lump.y) * 0.7 + float3(rough.x, 0, rough.y) * 0.8 * show);
+    s.rough = 0.85;
+}
+
+// Fallen leaves lie flat, one here and there in each cell; returns how much of this place one covers.
+float litter(float2 w, float much, out float3 colour) {
+    float2 p = w / 0.17, b = floor(p);
+    uint h = hash(uint(int(b.x)) * 7919 ^ hash(uint(int(b.y)) + 41));
+    colour = lerp(lerp(float3(0.30, 0.20, 0.035), float3(0.20, 0.095, 0.03), (h >> 24) / 255.0), float3(0.10, 0.06, 0.035), (h >> 6 & 3) == 0 ? 1 : 0);
+    if ((h & 63) / 63.0 > much) return 0;
+    float a = (h >> 8 & 255) * 0.0246, r = 0.24 + 0.16 * (h >> 16 & 255) / 255.0;
+    float2 o = p - b - 0.5 - (float2(h >> 12 & 63, h >> 18 & 63) / 63 - 0.5) * 0.4;
+    o = float2(o.x * cos(a) - o.y * sin(a), o.x * sin(a) + o.y * cos(a));
+    float t = atan2(o.y, o.x), rim = r * (0.72 + 0.28 * abs(cos(t * 2.5)));
+    colour *= 0.75 + 0.5 * saturate(abs(o.y) / r * 3);
+    return step(length(o * float2(1, 1.25)), rim);
+}
+// A lawn: patches of clover, dry places, worn ones. `up` is the height of a blade over the ground, below 0 for the ground itself.
+void lawn(FrameData* f, inout Surface s, float2 w, float up, float texel) {
+    float wide = blobs(w / 23) * 0.5 + blobs(w / 7 + 13) * 0.5, near = blobs(w / 1.6 + 3), fine = blobs(w / 0.31);
+    float3 c = lerp(float3(0.026, 0.050, 0.013), float3(0.062, 0.088, 0.022), saturate(wide * 0.7 + near * 0.5 - 0.1));
+    c = lerp(c, float3(0.150, 0.125, 0.052), smoothstep(0.50, 0.80, wide * 0.5 + near * 0.35 + fine * 0.15) * 0.75);
+    s.base = c * clamp(luma(s.base) / (up < 0 ? 0.075 : 0.16), 0.5, 1.8);
+    // Blades take the light of the ground they stand on, whichever way they face.
+    if (up >= 0) { s.occlusion *= lerp(0.5, 1, saturate(up / 0.07)); s.normal = normalize(float3(near - 0.5, 1.6, fine - 0.5)); } else s.occlusion *= 0.8;
+    float season = fx_of(f).season, much = saturate(season * 1.2 - 0.15) * lerp(0.05, 0.75, smoothstep(0.3, 0.75, blobs(w / 11 + 57)));
+    if (much > 0.01) {
+        float3 leaf;
+        float lies = litter(w, much, leaf), show = saturate(1.6 - texel / 0.05);
+        s.base = lerp(s.base, lerp(float3(0.19, 0.12, 0.035), leaf, show), lerp(much * 0.33, lies, show));
+    }
+    s.rough = 0.85;
+    // Blades let the sun through, so they are not black against the light.
+    s.model = up >= 0 ? 3 : 0;
+}
+
+// The river: small waves from drifting noise at four sizes, each fading where a pixel cannot hold it, in calm lanes and ruffled ones.
 float water_height(float2 p, float t) { return tex3d[FX_NOISE].SampleLevel(samplers[WRAP], float3(p, t), 0).a; }
-void ripple(FrameData* f, inout Surface s, float2 at, float away, float3 to_eye) {
-    float2 slope = 0, stream = float2(0.28, -0.96) * 0.7;
-    float lost = 0, wind = length(fx_of(f).wind), rough_up = 0.7 + saturate(wind / 8) * 0.9;
-    // Calm lanes and ruffled ones.
-    float lane = 0.45 + 1.1 * water_height(at / 210 - stream * f.seconds / 420, 0.4);
+// White water at the Michelotti weir: distance below its crest, and streaks that the stream draws out.
+float froth(FrameData* f, float2 w, bool steep) {
+    static const float2 A = float2(1026, 721), ALONG = float2(0.703, 0.711), DOWN = float2(0.711, -0.703);
+    float2 o = w - A;
+    float x = dot(o, ALONG), z = dot(o, DOWN);
+    if (z < -3 || z > 60 || x < -12 || x > 142) return 0;
+    float t = f.seconds;
+    float2 q = float2(x, z - t * 1.6);
+    float streak = blobs(float2(q.x * 1.3, q.y * 0.35)) * 0.5 + blobs(q * float2(3.1, 1.4) + 7) * 0.3 + blobs(q * 7 + 31) * 0.2;
+    if (steep) return smoothstep(0.22, 0.6, streak + 0.25 * saturate(z / 3));
+    float much = z < 0 ? 0 : exp(-z / 11.0) * (0.75 + 0.5 * blobs(float2(x * 0.12, t * 0.1)));
+    return smoothstep(0.98 - much, 1.18 - much * 0.8, streak + 0.35);
+}
+void ripple(FrameData* f, inout Surface s, float3 n, float2 at, float away, float3 to_eye) {
+    float2 slope = 0, stream = float2(0.55, -0.55) * 0.5;
+    float lost = 0, wind = length(fx_of(f).wind), rough_up = 0.55 + saturate(wind / 8) * 1.1;
+    float lane = lerp(0.15, 1.5, smoothstep(0.35, 0.75, water_height(at / 260 - stream * f.seconds / 520, 0.4)));
     for (uint i = 0; i < 4; i++) {
-        float size = 26 * pow(0.38, float(i)), texel = size / 128, show = saturate(1.6 - away * 0.0011 * clamp(0.35 / max(to_eye.y, 0.01), 1, 5) / texel);
-        float power = (0.042 + 0.012 * i) * rough_up * lane;
+        float size = 15 * pow(0.36, float(i)), texel = size / 128, show = saturate(1.6 - away * 0.0011 * clamp(0.35 / max(to_eye.y, 0.01), 1, 5) / texel);
+        float power = (0.009 + 0.007 * i) * rough_up * lane;
         lost += power * power * (1 - show);
         if (show <= 0) continue;
         float2 p = (at - stream * f.seconds * (1 + 0.25 * i)) / size;
@@ -54,15 +143,46 @@ void ripple(FrameData* f, inout Surface s, float2 at, float away, float3 to_eye)
         float2 g = float2(water_height(p + float2(e, 0), t) - h, water_height(p + float2(0, e), t) - h) / e / 6;
         slope += float2(g.x * 0.8 + g.y * 0.6, -g.x * 0.6 + g.y * 0.8) * power * 2.2 * show;
     }
+    bool steep = n.y < 0.985;
     s.normal = normalize(float3(-slope.x, 1, -slope.y) + rings(f, at, away * 0.0011));
+    if (steep) s.normal = normalize(n + float3(slope.x, 0, slope.y) * 3);
     // What a pixel cannot show as waves it shows as roughness.
-    s.rough = clamp(0.09 + sqrt(lost) * 1.3, 0.09, 0.35);
-    s.base = float3(0.035, 0.05, 0.04);
+    s.rough = clamp(0.055 + sqrt(lost) * 1.3, 0.055, 0.3);
+    // Silt and algae: a murky green that light enters for half a metre.
+    s.base = lerp(float3(0.030, 0.044, 0.022), float3(0.042, 0.052, 0.026), lane * 0.6);
     s.metal = 0;
     s.coat = 0;
     s.model = 5;
-    float n = dot(s.normal, to_eye);
-    if (n < 0.02) s.normal = normalize(s.normal + to_eye * (0.02 - n));
+    float white = froth(f, at, steep);
+    if (white > 0) {
+        s.base = lerp(s.base, float3(0.72, 0.74, 0.72), white);
+        s.rough = lerp(s.rough, 0.7, white);
+        if (white > 0.4) s.model = 0;
+    }
+    float d = dot(s.normal, to_eye);
+    if (d < 0.02) s.normal = normalize(s.normal + to_eye * (0.02 - d));
+}
+
+// The material of the ground under paint or iron at a place in the world, all ones when there is none. `deep` is how far below.
+uint under(FrameData* f, float3 at, out float deep) {
+    deep = 0;
+    float3 from = at + float3(0, 0.05, 0);
+    if (!all(abs(from) < 1e5)) return 0xffffffff;
+    // What lies on the ground lies close above it; the ground is the first thing below that is not flat.
+    for (uint i = 0; i < 3; i++) {
+        RayQuery<RAY_FLAG_NONE> q;
+        RayDesc r = { from, 0.0, float3(0, -1, 0), 0.4 };
+        q.TraceRayInline(tlas[0], RAY_FLAG_FORCE_OPAQUE, 1, r);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return 0xffffffff;
+        RayRec rec = f.light.records[q.CommittedInstanceID()];
+        if (rec.kind != 0) return 0xffffffff;
+        uint k = f.light.shell_info[rec.first + q.CommittedPrimitiveIndex()] & 255;
+        deep = at.y - from.y + q.CommittedRayT();
+        if ((f.materials[k].model & 32768) == 0) return (f.materials[k].model & 8192) != 0 ? k : 0xffffffff;
+        from.y -= q.CommittedRayT() + 0.002;
+    }
+    return 0xffffffff;
 }
 
 [shader("compute")] [numthreads(8, 8, 1)]
@@ -108,18 +228,28 @@ void resolve(uint3 id: SV_DispatchThreadID) {
 
     float2 ua = vertex_uv(a), ub = vertex_uv(b), uc = vertex_uv(c);
     Tap s = { ua * k.at.x + ub * k.at.y + uc * k.at.z, ua * k.dx.x + ub * k.dx.y + uc * k.dx.z, ua * k.dy.x + ub * k.dy.y + uc * k.dy.z };
-    if ((f.materials[material_of(f, v.instance, m)].model & 8192) != 0) {
+    GpuMaterial mat = f.materials[material_of(f, v.instance, m)];
+    // Paint and iron are drawn on the ground they lie on.
+    Tap on = s;
+    GpuMaterial* over = nullptr;
+    if ((mat.model & 32768) != 0 && (mat.model & 8192) == 0) {
+        float deep = 0;
+        uint below = under(f, f.eye + p, deep);
+        if (below != 0xffffffff) { over = f.materials + material_of(f, v.instance, m); mat = f.materials[below]; p -= normalize(-p) * deep / max(normalize(-p).y, 0.05); }
+    }
+    if ((mat.model & 8192) != 0) {
         // Ground: world x and z in metres.
-        float s0 = f.materials[material_of(f, v.instance, m)].uv_scale;
         float3 dx = pa * k.dx.x + pb * k.dx.y + pc_ * k.dx.z, dy = pa * k.dy.x + pb * k.dy.y + pc_ * k.dy.z;
-        s.uv = (frac(f.eye.xz * s0) + p.xz * s0);
-        s.dx = dx.xz * s0;
-        s.dy = dy.xz * s0;
+        s.uv = f.eye.xz + p.xz;
+        s.dx = dx.xz;
+        s.dy = dy.xz;
     }
     // Sharper by the upscale, since the temporal filter resolves output pixels.
     float sharpen = float(f.size.x) / f.out_size.x;
     s.dx *= sharpen;
     s.dy *= sharpen;
+    on.dx *= sharpen;
+    on.dy *= sharpen;
     float3 rest = ra * k.at.x + rb * k.at.y + rc * k.at.z, ln = na * k.at.x + nb * k.at.y + nc * k.at.z;
     float hurt = 0;
     if (v.instance >= f.static_count && f.extras[v.instance - f.static_count].dents >> 16 != 0) {
@@ -132,23 +262,56 @@ void resolve(uint3 id: SV_DispatchThreadID) {
         // Light sees a crown, not single cards: normals lean to those of a ball, and the inside is dim.
         float3 out_ = (rest - float3(mesh.origin[0], mesh.origin[1] * 0.96, mesh.origin[2])) / (mesh.scale * 32767);
         deep = saturate(length(out_ * float3(1.25, 1.1, 1.25)));
-        if ((f.materials[material_of(f, v.instance, m)].model & 255) == 3) ln = normalize(ln * (dot(ln, out_) < 0 ? -0.35 : 0.35) + normalize(out_ + float3(0, 0.12, 0)));
+        if ((f.materials[material_of(f, v.instance, m)].model & 255) == 3) ln = normalize(ln * (dot(ln, out_) < 0 ? -0.55 : 0.55) + normalize(out_ + float3(0, 0.12, 0)));
     }
     float3 n = x.normal(ln);
     float4 tan = vertex_tangent(a, na);
     float3 tangent = normalize(x.vector(tan.xyz * k.at.x + vertex_tangent(b, nb).xyz * k.at.y + vertex_tangent(c, nc).xyz * k.at.z));
     float3 to_eye = normalize(-p);
-    GpuMaterial mat = f.materials[material_of(f, v.instance, m)];
     bool both = (mat.model & 512) != 0 || (mat.model & 255) == 3;
     // A crown's leaves have no back: both sides take the ball's normal.
     bool back = both && !(crown && (mat.model & 255) == 3) && dot(cross(pb - pa, pc_ - pa), to_eye) < 0;
-    Surface face = surface(f, mat, it, s, n, float4(tangent, tan.w), to_eye, back, f.eye + p, rest, hurt);
-    bool grove = (mat.model >> 16) == 9;
-    if (grove) deep = smoothstep(2, 11, rest.y);
+    Sight see = {};
+    if ((mat.model & 255) == 2) {
+        see.dx = (pa * k.dx.x + pb * k.dx.y + pc_ * k.dx.z) * sharpen;
+        see.dy = (pa * k.dy.x + pb * k.dy.y + pc_ * k.dy.z) * sharpen;
+        see.away = length(p);
+        float2 d1 = ub - ua, d2 = uc - ua;
+        float det = d1.x * d2.y - d2.x * d1.y;
+        if (abs(det) > 1e-9) see.unit = float2(length((pb - pa) * d2.y - (pc_ - pa) * d1.y), length((pc_ - pa) * d1.x - (pb - pa) * d2.x)) / abs(det);
+        see.bits = a.pos_z_tangent >> 16;
+        // A drawn wall keeps other things there.
+        if ((mat.model & 16384) != 0) tangent = cross(float3(0, 1, 0), n);
+    }
+    Surface face = surface(f, mat, it, s, n, float4(tangent, tan.w), to_eye, back, f.eye + p, rest, hurt, see, over, on, id.xy);
+    // A lit room moves behind its window as it stands, not as the glass does; by day the glass mostly mirrors.
+    if (face.behind > 0.3 && face.emission > 0 && dusk(f) > 0.5 && v.instance < f.static_count) {
+        q = mul(f.prev_clip_from_rel, float4(p - to_eye * face.behind + f.eye_step, 1));
+        if (q.w > 0) rw_rg[IMG_MOTION][id.xy] = (q.xy / q.w - (ndc - f.jitter * px)) * 0.5;
+    }
+    uint class_ = mat.model >> 16;
+    float2 world = f.eye.xz + p.xz;
+    float texel = length(p) * 2 / (f.focal_y * f.size.y);
     // The side of a hole in a house wall lies behind the wall that rays know: see `inside` in light/rays.slang.
-    if (face.model == 0 && v.instance < f.static_count && (it.flags & 2) != 0 && rest.z < -0.025 && rest.z > -1.05) face.model = 5;
-    if (face.model == 3) leaves(f, face, it, rest, deep, crown, grove);
-    if (mat.model >> 16 == 8) ripple(f, face, frac(f.eye.xz / 1024) * 1024 + p.xz, length(p), to_eye);
+    // A shallow panel looks out like the wall itself: rays that start on it are already outside.
+    if (face.model == 0 && v.instance < f.static_count && (it.flags & 2) != 0 && rest.z < (ln.z > 0.7 ? -0.12 : -0.05) && rest.z > -1.05) {
+        face.model = 11;
+        // A varnished ledge would mirror the sky as water does.
+        if (ln.y > 0.7) { face.rough = max(face.rough, 0.8); face.coat = 0; }
+    }
+    // How much of the pixel the wire fills; the light pass mixes in what is behind.
+    if (is_wire(f, v.instance)) { face.model = 6; face.occlusion = wire_share(f, length(p)); }
+    if (class_ == 8) ripple(f, face, n, world, length(p), to_eye);
+    else if (class_ == 9) grove(f, face, it, rest, world, texel);
+    else if (class_ == 10) canopy(f, face, n, world, texel);
+    else if (class_ == 11) lawn(f, face, world, (mat.model & 8192) != 0 ? -1 : max(rest.y, 0), texel);
+    else if (face.model == 3) leaves(f, face, it, rest, deep, crown);
+    // Where the shape turns within a pixel its highlight is spread over that pixel, or hair and mouldings glitter in white dots
+    // (Kaplanyan 2016).
+    if (face.model != 1 && face.model != 5 && (mat.model & 8192) == 0) {
+        float3 nx = na * k.dx.x + nb * k.dx.y + nc * k.dx.z, ny = na * k.dy.x + nb * k.dy.y + nc * k.dy.z;
+        face.rough = saturate(sqrt(sqrt(pow(face.rough, 4) + min(0.5 * (dot(nx, nx) + dot(ny, ny)), 0.18))));
+    }
     Packed g = pack(face);
     rw2d[IMG_GB0][id.xy] = g.gb0;
     rw_u[IMG_GB1][id.xy] = g.gb1;

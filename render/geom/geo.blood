@@ -22,7 +22,7 @@ pub enum Source { File(str), Memory(Vec<u8>) }
 /// Section `kind` with its element size and buffer. The order of the first five matters to `shift`.
 const PARTS: [(u32, u32, u32); 7] = [(1, 16, BUF_VERTICES), (2, 4, BUF_TRIANGLES), (3, 32, BUF_MESHLETS), (4, 48, BUF_MESHES), (5, 64, BUF_INSTANCES), (6, 32, BUF_CELLS), (7, 64, BUF_MATERIALS)]
 
-/// A lamp that never moves.
+/// A lamp that never moves. A floodlight has a direction longer than 1: its length is 2 and the half angle of its cone.
 @derive(Copy)
 pub struct Lamp { pub pos: math.Vec3, pub lumens: f32, pub dir: math.Vec3, pub kelvin: f32 }
 
@@ -31,18 +31,19 @@ pub struct Geo {
     pub meshes: Vec<str>
     pub materials: Vec<str>
     pub lamps: Vec<Lamp>
+    /// Lights that shine on monuments. They count at any distance.
+    pub floods: Vec<Lamp> = []
     pub static_count: u32 = 0
     pub cell_count: u32 = 0
     pub triangles: u64 = 0
     pub texture_bytes: u64 = 0
-    /// Image slots of the room atlases, 0 without textures.
-    pub rooms: u32 = 0
-    pub shops: u32 = 0
-    /// The second set of rooms and shops, 512 pixels a cell, and the same with their lamps on. 0 without `Options.more`.
-    pub rooms2: u32 = 0
-    pub shops2: u32 = 0
-    pub rooms2_night: u32 = 0
-    pub shops2_night: u32 = 0
+    /// What stands behind windows: walls, cut-outs and what of them glows. 0 without `Options.more`.
+    pub win_walls: u32 = 0
+    pub win_cards: u32 = 0
+    pub win_glow: u32 = 0
+    /// Masks of wear and the map of the streets, 0 without mat.pak.
+    pub wear: u32 = 0
+    pub street: u32 = 0
     /// Radius of each mesh, by number.
     pub radius: Vec<f32>
     /// By mesh number: what to add, modulo 2^32, to a vertex number to find its skin weights.
@@ -144,8 +145,8 @@ fn shift(kind: u32, mut r: [u8], base: [u32; 7]) {
 }
 
 /// Reads every file twice at most: first the tables, to size the buffers, then the sections in pieces of the ring.
-/// `more` and `land` are further texture packs for sets that `textures` lacks.
-pub fn load_geo(sources: [Source], textures: str, more: str, land: str, max_side: u32, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Geo needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+/// `more`, `land` and `people` are further texture packs for sets that `textures` lacks; `stone` goes before all.
+pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: str, people: str, max_side: u32, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Geo needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
     let files: Vec<Opened> = []
     for s in sources { files.push(open_source(s, GEO_MAGIC)?) }
     let total: [u64; 7] = [0; 7]
@@ -160,9 +161,11 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, max_side
     r.triangles = total[1]
     let base: [u32; 7] = [0; 7]
     let sets = TextureSets.new()
+    sets.open(stone)?
     sets.open(textures)?
     sets.open(more)?
     sets.open(land)?
+    sets.open(people)?
     for o in files {
         let set_names = text_of(o, 10)?
         let own_names = text_of(o, 9)?
@@ -199,7 +202,8 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, max_side
             read_into(o, s.offset, s.count * 32, mut b)?
             for k in 0..s.count {
                 let q = k * 32
-                r.lamps.push(Lamp { pos: math.Vec3.new(contract.pak.f32_at(b, q), contract.pak.f32_at(b, q + 4), contract.pak.f32_at(b, q + 8)), lumens: contract.pak.f32_at(b, q + 12), dir: math.Vec3.new(contract.pak.f32_at(b, q + 16), contract.pak.f32_at(b, q + 20), contract.pak.f32_at(b, q + 24)), kelvin: contract.pak.f32_at(b, q + 28) })
+                let one = Lamp { pos: math.Vec3.new(contract.pak.f32_at(b, q), contract.pak.f32_at(b, q + 4), contract.pak.f32_at(b, q + 8)), lumens: contract.pak.f32_at(b, q + 12), dir: math.Vec3.new(contract.pak.f32_at(b, q + 16), contract.pak.f32_at(b, q + 20), contract.pak.f32_at(b, q + 24)), kelvin: contract.pak.f32_at(b, q + 28) }
+                if one.dir.length_sq() > 2.0 { r.floods.push(one) } else { r.lamps.push(one) }
             }
         }
         while r.weight_shift.len() < r.meshes.len() { r.weight_shift.push(0) }
@@ -225,12 +229,11 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, max_side
         }
         for i in 0..7u64 { base[i] += count_of(o, PARTS[i].0, PARTS[i].1)?.to_u32() }
     }
-    r.rooms = sets.named("rooms")
-    r.shops = sets.named("shops")
-    r.rooms2 = sets.named("rooms2")
-    r.shops2 = sets.named("shops2")
-    r.rooms2_night = sets.named("rooms2_night")
-    r.shops2_night = sets.named("shops2_night")
+    r.win_walls = sets.named("win_walls")
+    r.win_cards = sets.named("win_cards")
+    r.win_glow = sets.named("win_glow")
+    r.wear = sets.named("wear")
+    r.street = sets.named("street")
     r.texture_bytes = sets.upload(max_side, mut l, mut g, mut f)?
     l.flush(mut g, mut f)?
     r
@@ -285,17 +288,49 @@ fn TextureSets.want(mut t: TextureSets, image: u32) -> u32 {
     t.images[i].slot
 }
 
+/// How shaders/material/ground.slang lays a ground or draws what lies on it, from 24 on how wall.slang weathers a wall,
+/// and 0 for neither. The same numbers stand there.
+fn paving(own: str) -> u32 {
+    let all = ["street/mark", "street/rail", "street/manhole", "street/drain", "ground/asphalt", "ground/slab", "ground/sett", "ground/pave", "ground/pave_asphalt", "ground/marble", "ground/trackbed", "ground/court"]
+    for i in 0..all.len() { if all[i] == own { return 12 + i.to_u32() } }
+    let walls = [["plaster", "plaster_panel", "arcade_plaster", "arcade_back", "shell_plaster"], ["plaster_trim", "concrete", "", "", ""], ["arcade_stone", "roma_stone", "white_stone", "mole_stone", "embankment"], ["granite_pale", "granite_dark", "marble_plate", "", ""], ["bronze", "", "", "", ""], ["brick", "", "", "", ""], ["iron", "city_green", "gate_green", "downpipe", "roller_shutter"], ["plaster_stain", "", "", "", ""], ["roof_tile", "shell_roof", "", "", ""]]
+    for i in 0..walls.len() { for name in walls[i] { if name != "" && name == own { return 24 + i.to_u32() } } }
+    0
+}
+
+/// Stone that is laid piece by piece brings no joints of its own.
+fn face(class: u32, set: str) -> str {
+    if class == 18 { return "face_porphyry" }
+    if class == 17 || class == 19 || class == 21 || class == 22 { return "face_gneiss" }
+    // Stains are drawn on the plaster that is around them.
+    if class == 31 { return "Plaster001" }
+    set.clone()
+}
+
+test "each ground has its own way of laying" {
+    assert paving("street/mark") == 12
+    assert paving("ground/sett") == 18
+    assert paving("ground/court") == 23
+    assert paving("bronze") == 28
+    assert paving("ground/grass") == 0
+    assert face(18, "sett_porphyry") == "face_porphyry"
+    assert face(16, "asphalt") == "asphalt"
+}
+
 /// Turns the set numbers of one GpuMaterial into image slots, and its average colour into a factor.
 fn TextureSets.patch(mut t: TextureSets, mut m: [u8], names: [str], own: str) {
-    let class: u32 = if own == "light_red" { 5 } else { if own == "light_green" { 6 } else { if own == "light_amber" { 7 } else { if own == "ground/water" || own == "water" { 8 } else if own == "grove" { 9 } else { 0 } } } }
-    // What is painted on or let into the road casts no shadow; iron lies over paint.
+    let class: u32 = if own == "light_red" { 5 } else { if own == "light_green" { 6 } else { if own == "light_amber" { 7 } else { if own == "ground/water" || own == "water" { 8 } else if own == "grove" { 9 } else if own == "canopy" { 10 } else if own == "ground/grass" || own == "hill/grass" || own == "turf" { 11 } else { paving(own) } } } }
+    let bare = t.sets.lookup("wear").is_none() || t.sets.lookup("street").is_none()
+    if class > 11 && bare { class = 0 }
+    // What is painted on or let into the road casts no shadow; iron lies over paint, and no cover breaks a rail.
     let flat = own == "street/mark" || own == "street/rail" || own == "street/manhole" || own == "street/drain" || own == "street/patch"
     put(mut m, 44, contract.pak.u32_at(m, 44) | class << 16 | if flat { 32768 } else { 0 })
-    if own == "street/rail" || own == "street/manhole" || own == "street/drain" { put(mut m, 60, 1.0f32.to_bits()) }
+    if own == "street/manhole" || own == "street/drain" { put(mut m, 60, 1.0f32.to_bits()) }
+    if own == "street/rail" { put(mut m, 60, 1.6f32.to_bits()) }
     for k in 0..4u64 {
         let line = contract.pak.u32_at(m, k * 4).to_u64()
         let image: u32 = 0
-        if line != 0 && line < names.len() { if t.sets.lookup(names[line]) is .Some(s) { image = s[k] } }
+        if line != 0 && line < names.len() { if t.sets.lookup(if class > 11 { face(class, names[line]) } else { names[line] }) is .Some(s) { image = s[k] } }
         // Heights are for parallax, which nothing reads yet.
         put(mut m, k * 4, if k == 3 { 0 } else { t.want(image) })
         if k == 0 && image != 0 {

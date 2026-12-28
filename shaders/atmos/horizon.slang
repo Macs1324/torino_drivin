@@ -38,7 +38,7 @@ float4 hill_frag(V v): SV_Target {
     n = normalize(n + float3(blobs(w / 95 + 7) - 0.5, 0, blobs(w / 95 + 31) - 0.5) * 0.35 * saturate(1 - far / 60000));
     float steep = 1 - n.y, tall = v.height + 238;
     // Woods, meadows between them, rock above the trees and snow above its line.
-    float3 wood = lerp(float3(0.028, 0.042, 0.016), float3(0.075, 0.050, 0.018), q.season * smoothstep(0.3, 0.7, rough));
+    float3 wood = lerp(float3(0.028, 0.042, 0.016), float3(0.095, 0.068, 0.021), q.season * smoothstep(0.3, 0.7, rough));
     float3 base = lerp(wood, float3(0.085, 0.105, 0.040), smoothstep(0.58, 0.72, rough) * (1 - steep * 2));
     base = lerp(base, float3(0.16, 0.15, 0.14) * (0.7 + 0.6 * rough), smoothstep(1500, 2300, tall + (rough - 0.5) * 900) * 0.9);
     float snow = smoothstep(-150, 250, tall - q.snow_line + (rough - 0.5) * 700 - (n.z > 0 ? 250 : -100)) * smoothstep(0.62, 0.35, steep);
@@ -56,5 +56,6 @@ float4 hill_frag(V v): SV_Target {
     float3 left = exp(-(mie * dust * 0.8 + RAYLEIGH * air) * km);
     float3 glow = sky_clear(normalize(float3(d.x, max(d.y, 0) + 0.015, d.z)), f.sun_dir);
     c = c * left + glow * (1 - left);
+    c = through_mist(f, c, v.pos.xy / f.size);
     return float4(min(c * f.exposure.now, 60000), 1);
 }

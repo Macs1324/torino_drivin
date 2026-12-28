@@ -24,9 +24,11 @@ struct LightData {
     uint* grid;            // GRID_SIDE^2 cells around the eye
     Probe* probes;
     float* cover;          // 2 levels of COVER_SIDE^2: height of what a drop from the sky meets first
+    uint* floods;          // cells of the city with their lights, then one for all that is beyond, then the lights
+    float4* glow;          // light of the street lamps for what is far away, a cell of 4 m each: see render/light/lamps.blood
     uint row_count;
     uint probe_shift;      // round of the update, for the ray pattern
     uint truth_count;      // pictures already in the reference
     uint truth_bounces;
-    uint pad;
+    uint flood_count;      // 0 by day
 };

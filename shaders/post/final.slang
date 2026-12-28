@@ -1,6 +1,7 @@
 // The last passes: tone map through a table, dither, the debug views and the UI.
 #include "gt7.slang"
 #include "../light/rays.slang"
+#include "local_grid.slang"
 //# pipe tone_table compute=tone_table
 //# pipe final compute=final
 //# pipe debug compute=debug
@@ -15,16 +16,26 @@ float3 srgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max
 [shader("compute")] [numthreads(4, 4, 4)]
 void tone_table(uint3 id: SV_DispatchThreadID) {
     float3 c = exp2(id / (TONE_SIZE - 1) * TONE_SPAN + TONE_LOW) - exp2(TONE_LOW);
+    // Film and good cameras see a clear sky blue; the bare numbers of sRGB show it violet.
+    c.g += 0.10 * max(c.b - c.g, 0);
     c = saturate(mul(TO_709, gt7(mul(TO_2020, c))));
     // The look: a touch of warmth in the lights and blue in the shadows.
     float l = luma(c);
-    c = lerp(l, c, 1.06);
-    c *= lerp(float3(0.985, 1.0, 1.025), float3(1.012, 1.0, 0.985), smoothstep(0.05, 0.6, l));
-    rw3d[IMG_TONE][id] = float4(srgb(saturate(c)), 1);
+    c = max(lerp(l, c, 1.12), 0);
+    c *= lerp(float3(0.975, 1.0, 1.035), float3(1.02, 1.0, 0.975), smoothstep(0.03, 0.5, l));
+    // A colour too bright for the screen keeps its hue: cut off channel by channel, a blue sky turns cyan.
+    float top = max(c.r, max(c.g, c.b));
+    if (top > 0.88) c *= (0.88 + 0.115 * (1 - exp((0.88 - top) / 0.115))) / top;
+    // Film's shoulders and feet: a little more contrast about the middle grey, on display values.
+    c = srgb(saturate(c));
+    c = lerp(c, c * c * (3 - 2 * c), 0.22);
+    rw3d[IMG_TONE][id] = float4(c, 1);
 }
 // The eye and a camera both take some of the orange out of street lamps: daylight white by day, some 3,300 K once they burn.
 // So old lanterns are golden, new ones white and the last of the day is blue.
-float3 white(FrameData* f) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * saturate((-0.02 - f.sun_dir.y) * 9)); }
+// It follows the light of the sky: at 60 lux and more the dusk is still the white, under one lux the lamps are.
+float lamp_white(FrameData* f) { return saturate((7.2 - log2(max(f.sky.shade, 0.1))) / 6) * saturate((-0.02 - f.sun_dir.y) * 20); }
+float3 white(FrameData* f) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)); }
 float3 tone(float3 c) {
     float3 t = saturate((log2(max(c, 0) + exp2(TONE_LOW)) - TONE_LOW) / TONE_SPAN);
     return tex3d[IMG_TONE].SampleLevel(samplers[CLAMP], (t * (TONE_SIZE - 1) + 0.5) / TONE_SIZE, 0).rgb;
@@ -42,6 +53,13 @@ static const Grade GRADES[8] = {
     { float3(0.93, 1.00, 1.10), 0.30, float3(1.03, 1.00, 0.96), 0.90, float3(-0.008, 0.004, 0.012), 0 },
     { float3(1.30, 1.00, 0.62), 0.28, float3(1.00, 1.00, 1.00), 0.00, float3(0.000, 0.000, 0.000), 0.01 },
 };
+// Shade under a blue sky: the eye takes grey stone there for grey, a camera shows it as slate. `solid` is 0 for sky, water and
+// the far hills, which stay blue, and what is blue or green by itself keeps its colour too.
+float3 grey_shade(FrameData* f, float3 c, float solid) {
+    float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c);
+    float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(0.8, 0.2, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
+    return lerp(c, l * float3(1.0, 1.0, 1.04), 0.65 * cool);
+}
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c) {
     c *= white(f);
@@ -100,25 +118,16 @@ float2 lens_drops(float2 uv, float aspect, float t, float rain, out float clear)
 
 // Stops to add for a place whose neighbourhood has the exposed luminance 2^`base`.
 float local_stops(FrameData* f, float base) {
-    float night = saturate((-0.02 - f.sun_dir.y) * 9);
-    float up = min(max(-1.3 - base, 0) * 0.42, lerp(1.25, 0.9, night)), down = min(max(base - 0.1, 0) * 0.68, 3);
+    float up = min(max(-1.4 - base, 0) * 0.42, 1.2), down = min(max(base - 0.35, 0) * 0.72, 3.5);
     return up - down;
 }
+// Read at the pixel's own brightness, so that a wall beside the sky takes the mean of the wall and the sky that of the sky.
 float local_base(FrameData* f, float2 uv, float l) {
-    int2 size = int2((f.out_size + 15) / 16);
-    float2 g = uv * f.out_size / 16 - 0.5, low = floor(g + 0.5), t = g - low;
-    float sum = 0, weight = 0;
-    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
-        float b = tex2d[FX_LOCAL][clamp(int2(low) + int2(x, y), 0, size - 1)].r, d = b - l;
-        float2 k = max(1.5 - abs(float2(x, y) - t), 0);
-        float w = k.x * k.y * (exp(-d * d * 0.18) + 2e-3);
-        sum += b * w;
-        weight += w;
-    }
-    return sum / max(weight, 1e-6);
+    float2 a = tex3d[FX_LOCAL + 1].SampleLevel(samplers[CLAMP], float3(uv * f.out_size / (LOCAL_TILE * float2(local_size(f))), local_at(l)), 0).rg;
+    return a.y > 1e-4 ? clamp(a.x / a.y, l - 2.5, l + 1.5) : l;
 }
 
-// a.x: the filtered picture.
+// a.x: the filtered picture, a.y: the falling rain, or 0.
 [shader("compute")] [numthreads(8, 8, 1)]
 void final(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
@@ -128,16 +137,26 @@ void final(uint3 id: SV_DispatchThreadID) {
     Fx* fx = fx_of(f);
     float3 c;
     c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * 1.1);
-    c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, 0.035 * fx.lens);
     if (fx.wet_lens > 0.02) {
         float drop;
         float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
         if (drop > 0) c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv + shift * float2(float(f.out_size.y) / f.out_size.x, 1), 1).rgb * f.exposure.ratio, drop * 0.8);
     }
+    if (pc.a.y != 0) {
+        float2 room;
+        tex2d[pc.a.y].GetDimensions(room.x, room.y);
+        float4 r = tex2d[pc.a.y].SampleLevel(samplers[CLAMP], min(uv * f.size, f.size - 0.5) / room, 0);
+        c = c * (1 - r.a) + r.rgb * f.exposure.ratio;
+    }
     float l = luma(c);
     c *= exp2(local_stops(f, local_base(f, uv, log2(max(l, 1e-4)))));
+    // The glow lies over the picture in the lens: it follows no neighbourhood.
+    c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, 0.035 * fx.lens);
     float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
+    uint2 at = min(uint2(uv * f.size + f.jitter), f.size - 1);
+    float d = tex2d[IMG_DEPTH][at].r;
+    c = grey_shade(f, c, d == 0 || unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300));
     float3 o = shown(f, c);
     float g = (hash(id.x + hash(id.y + hash(f.frame))) & 0xffff) / 65535.0 - 0.5;
     // Triangular noise of one step hides the bands of 8 bits.
@@ -197,6 +216,7 @@ void debug(uint3 id: SV_DispatchThreadID) {
     if (what == DBG_BLOOM) c = tone(tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb);
     if (what == DBG_EMISSION && hit) c = log2(1 + s.emission) / 20;
     if (what == DBG_GI && hit) c = srgb(saturate(around_at(f, p, at, s.normal).light * PI / max(f.sky.shade, 1))); // 1 = open ground under the sky
+    if (what == DBG_MIRROR && hit) { float3 m = around_at(f, p, at, s.normal).mirror; c = m.r < 0 ? float3(0.2, 0, 0.1) : srgb(saturate(m * f.exposure.now)); }
     if (what == DBG_TRUTH) {
         // What rays see from the eye; red where they meet the back of a face.
         float3 ray = ray_at(f, uv);

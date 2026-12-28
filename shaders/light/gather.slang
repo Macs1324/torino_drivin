@@ -44,7 +44,7 @@ void gather(uint3 id: SV_DispatchThreadID) {
     else {
     Hit h = shoot(f, from, ray, level == 1 ? 60 : 300, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     // What does not leave the recess meets its other side, which is lit about half as well.
-    if (s.model == 5 && inside(f, from, ray, h.t)) c = probe_light(f, at, s.normal, -rel / away) * 0.12;
+    if (s.model == 11 && inside(f, from, ray, h.t)) c = probe_light(f, at, s.normal, -rel / away) * 0.12;
     else if (h.found) { Stuff q; c = leaving(f, h, max(h.t * 0.5, 0.2), rng, true, false, q); } else if (level == 1) c = probe_light(f, at + ray * 20, ray, ray); else c = sky_from(f, ray);
     }
     // One bright spot must not own a pixel for a second.
@@ -54,16 +54,16 @@ void gather(uint3 id: SV_DispatchThreadID) {
 
     // Of all lamps one is asked whether it can see this place; its share of the light is its chance.
     float clear = 1;
-    uint* cell = grid_at(f, at);
-    if (cell != nullptr) {
+    Lamps lamps = lamps_at(f, at);
+    if (lamps.count != 0) {
         float total = 0, pick = rng.next();
         uint chosen = 0xffffffff;
         float3 v = -rel / away, f0 = lerp(0.04, s.base, s.metal), diffuse = max(s.base * (1 - s.metal), 0.02);
-        uint n_all = cell[0], n_some = min(n_all, 8);
+        uint n_all = lamps.count, n_some = min(n_all, 8);
         float lift = rng.next(), gap = n_all / float(max(n_some, 1));
         for (uint i = 0; i < n_some; i++) {
-            uint which = cell[1 + min(uint((i + lift) * gap), n_all - 1)];
-            LightRec* q = f.lights + which;
+            uint which = min(uint((i + lift) * gap), n_all - 1);
+            LightRec* q = lamp_of(f, lamps, which);
             float3 e = q.pos - at;
             float d2 = dot(e, e);
             float w = luma(lamp_light(q, e / sqrt(d2), d2) * (direct(s, v, e / sqrt(d2), f0, diffuse, 1) + 1e-4));
@@ -73,11 +73,11 @@ void gather(uint3 id: SV_DispatchThreadID) {
             if (pick < share) { chosen = which; pick /= share; } else pick = (pick - share) / (1 - share);
         }
         if (chosen != 0xffffffff) {
-            LightRec* q = f.lights + chosen;
+            LightRec* q = lamp_of(f, lamps, chosen);
             float3 e = q.pos + (float3(rng.next(), rng.next(), rng.next()) - 0.5) * 0.3 - at;
             float len = length(e);
             clear = clear_way(from, e / len, lamp_reach(q, len), MASK_ALL);
-            if (s.model == 5 && clear > 0 && inside(f, from, e / len, len)) clear = 0;
+            if (s.model == 11 && clear > 0 && inside(f, from, e / len, len)) clear = 0;
         }
     }
     rw2d[IMG_GI_RAW][id.xy] = float4(k.x, k.x * ray);

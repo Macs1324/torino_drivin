@@ -47,18 +47,23 @@ void cloud_noise(uint3 id: SV_DispatchThreadID) {
     rw3d[FX_NOISE][id] = float4(r, w1 * 0.5 + w2 * 0.3 + w3 * 0.2, patches, saturate(0.5 + soft));
 }
 
-static const float CLOUD_LOW = 1.35, CLOUD_HIGH = 3.6;  // km
+static const float CLOUD_LOW = 0.95, CLOUD_HIGH = 3.6;  // km, of all clouds
+// Fair weather's clouds have their base at 1.35 km; a front's deck hangs lower and is flatter.
+float2 cloud_floor(Fx* q) { float k = deck_of(q); return float2(lerp(1.35, 0.95 + 0.15 * (1 - q.storm), k), lerp(3.6, 2.7, k)); }
 
 float4 noise(float3 p) { return tex3d[FX_NOISE].SampleLevel(samplers[WRAP], p, 0); }
 
 // Extinction a km at `p`, km from the eye's column with y above the sea.
 float cloud_density(Fx* q, float3 p, bool fine) {
     float3 w = p + q.cloud_at / 1000;
-    float h = (p.y - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW);
+    float deck = deck_of(q);
+    float2 span = cloud_floor(q);
+    // Under a deck hang rolls and rags, some hundred metres deep.
+    if (deck > 0) span.x += (noise(float3(w.x / 5.3, 0.29, w.z / 3.7)).a * 0.7 + noise(float3(w.x / 1.7, 0.83, w.z / 1.25)).a * 0.3 - 0.35) * 0.5 * deck;
+    float h = (p.y - span.x) / (span.y - span.x);
     if (h <= 0 || h >= 1) return 0;
     float patches = noise(float3(w.x / 38, 0.37, w.z / 38)).b;
     // Fair weather makes flat bases with towers; a front makes a deep even deck.
-    float deck = smoothstep(0.7, 0.95, q.cover);
     float cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, deck));
     // The deck is thick and thin by turns, which is what gives a grey sky its folds.
     float folds = deck > 0 ? noise(float3(w.x / 13, 0.71, w.z / 8.5)).a * 0.65 + noise(float3(w.x / 3.9, 0.13, w.z / 2.9)).a * 0.35 : 0.5;
@@ -104,13 +109,17 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         // Long steps through clear air; at the first cloud one step back and then short ones.
         float dt = clamp((to - from) / (pc.a.y != 0 ? 200 : 110), 0.025, 0.11) * (level_of(f, 3) == 0 ? 1.7 : level_of(f, 3) == 1 ? 1.3 : 1), t = from + dt * 3 * jitter;
         float c = dot(d, key);
-        float3 sun = night ? float3(0.75, 0.85, 1) * 0.12 * saturate(key.y * 4) : f.sun_colour * sun_through(GROUND + 2.2, key.y);
+        float3 sun = night ? MOON * saturate(key.y * 4) : f.sun_colour * sun_through(GROUND + 2.2, key.y);
         // What the sky above and the ground below give the cloud.
         float3 top = 0, low = 0;
         for (uint i = 0; i < 4; i++) { float a = i * PI / 2 + 0.4; top += sky_clear(normalize(float3(cos(a), 1.2, sin(a))), f.sun_dir) * 0.25; low += sky_clear(normalize(float3(cos(a), 0.06, sin(a))), f.sun_dir) * 0.25; }
+        // Under the deck the light is white, and what counts is how much cloud lies above.
+        float deck = deck_of(q);
+        top = through_deck(q, top);
+        low = through_deck(q, low);
         low = low * 0.35 + (top * PI + sun * max(key.y, 0)) * 0.13 / PI * (1 - 0.75 * smoothstep(0.5, 1, q.cover));
         // The city lights the clouds from below.
-        low += float3(1, 0.62, 0.32) * 0.16 * saturate(0.1 - f.sun_dir.y * 4);
+        low += float3(1, 0.62, 0.32) * 0.22 * saturate(0.1 - f.sun_dir.y * 4);
         int near = 0;
         for (uint i = 0; i < 220 && t < to && through > 0.01; i++) {
             float3 p = d * t;
@@ -126,12 +135,15 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             near = 6;
             float tau = 0, s = 0.04;
             for (uint k = 0; k < 6; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
-            float h = saturate((up - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW));
+            float2 span = cloud_floor(q);
+            float h = saturate((up - span.x) / (span.y - span.x)), above = 0;
+            if (deck > 0) { for (uint k = 0; k < 4; k++) above += cloud_density(q, float3(p.x, up + (k + 0.5) * 0.35, p.z), false) * 0.35; }
             // Many bounces as weaker, wider and deeper copies of one (Wrenninge).
             float lit = 0, a = 1, b = 1, g = 1;
             for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.82 * g, c), 0.55) * exp(-tau * b); a *= 0.62; b *= 0.26; g *= 0.5; }
             float powder = 1 - 0.6 * exp(-e * 0.35) * saturate(0.5 - 0.5 * c);
             float3 l = sun * lit * powder + top * (0.25 + 0.75 * h) * exp(-(1 - h) * e * 0.05) + low * (1 - h) * 0.8;
+            if (deck > 0) l = lerp(l, (top + through_deck(q, sun) * max(key.y, 0.02) / PI) * (0.06 + 1.5 / (1 + 0.22 * above)) + low * (1 - h) * 0.4, deck);
             float k = exp(-e * dt), w = through * (1 - k);
             sum += l * w;
             depth += t * w;
@@ -147,14 +159,14 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         float a = noise(float3(w.x, 0.6, w.z)).a, b = noise(float3(w.x * 3.1 + a * 0.5, 0.2, w.z * 1.3)).a;
         float thin = saturate((a * 0.65 + b * 0.35 - 0.47) * 2.6) * smoothstep(0.02, 0.25, d.y) * 0.34 * (0.35 + q.cover);
         float c = dot(d, key);
-        float3 l = (night ? float3(0.75, 0.85, 1) * 0.12 : f.sun_colour * sun_through(GROUND + 8.5, key.y)) * (hg(0.75, c) * 0.55 + 0.06) + sky_clear(float3(0, 1, 0), f.sun_dir) * 0.5;
+        float3 l = (night ? MOON : f.sun_colour * sun_through(GROUND + 8.5, key.y)) * (hg(0.75, c) * 0.55 + 0.06) + sky_clear(float3(0, 1, 0), f.sun_dir) * 0.5;
         sum += l * thin * through;
         through *= 1 - thin;
     }
     // Air in front of far clouds takes their contrast.
     if (weight > 0) {
         float far = depth / weight, dust = 3.912 / max(f.haze, 0.5);
-        float path = min(far, 1.2 / max(d.y, 0.012)) * dust * 0.45 + far * 0.012;
+        float path = (min(far, 1.2 / max(d.y, 0.012)) * dust * 0.45 + far * 0.012) * (1 - 0.6 * deck_of(q));
         float clear = exp(-path);
         sum = lerp(sky_clear(d, f.sun_dir) * (1 - through), sum, clear);
     }

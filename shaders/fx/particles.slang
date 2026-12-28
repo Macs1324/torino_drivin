@@ -72,7 +72,7 @@ V nothing() { V o; o.pos = float4(0, 0, -1, 1); o.uv = 0; o.colour = 0; o.kind =
 float3 mist_light(FrameData* f, float3 p, float forward) {
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir, uvz;
     uint k = cascade_of(f, p, uvz);
-    float sun = k == CASCADES ? 1 : tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uvz.xy, k), uvz.z);
+    float sun = k == CASCADES ? 1 : tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uvz.xy, still_layer(f, k)), uvz.z);
     float c = dot(normalize(p), key);
     float3 l = f.sky.sun * sun * cloud_shade(f, p) * lerp(1 / (4 * PI), 0.5 * phase_mie(c) + 0.5 / (4 * PI), forward) + irradiance(f.sky, float3(0, 1, 0)) * 0.12;
     uint* cell = grid_at(f, f.eye + p);
@@ -163,54 +163,82 @@ V rain_vert(uint i: SV_VulkanVertexID) {
     float z = dot(at, f.ahead);
     if (z < 0.4 || open_sky(f, f.eye + at) < 0.5) return nothing();
     float3 rel = v - f.eye_step / max(f.dt, 1e-3), along = normalize(rel), side = normalize(cross(rel, at));
-    float wide = max(0.0011, z / (f.focal_y * f.size.y) * 0.75);
-    float shown = 0.0011 / wide;
+    float wide = max(0.0009, z / (f.focal_y * f.size.y) * 1.3);
+    float shown = 0.0009 / wide;
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
     V o;
     o.kind = 0;
     o.uv = c;
     float3 l = mist_light(f, at, 1) * 3.2 + sky_light(normalize(float3(at.x, abs(at.y) + 2, at.z)), f.sun_dir) * 1.0;
-    o.colour = float4(l * f.exposure.now, 0.42 * shown * saturate((z - 0.4) / 1.2) * saturate((13 + 9 - z) / 6));
-    at += along * c.y * length(rel) * 0.0052 + side * c.x * wide;
+    o.colour = float4(l * f.exposure.now, 0.30 * shown * saturate((z - 0.6) / 2.5) * saturate((13 + 9 - z) / 6));
+    at += along * c.y * length(rel) * (0.010 + 0.008 * dice(k, 5)) + side * c.x * wide;
     o.pos = mul(f.clip_from_rel, float4(at, 1));
     o.depth = float2(z, 0.05);
     return o;
 }
 [shader("fragment")]
 float4 rain_frag(V v): SV_Target {
-    // A splash is a small crown: two sides and a rim, open in the middle.
+    // A splash: the ring that runs out over the wet ground, thicker on one side than on the other.
     if (v.kind == 1) {
-        float y = v.uv.y * 0.5 + 0.5, wall = 1 - smoothstep(0.1, 0.32, abs(abs(v.uv.x) - 0.35 - 0.45 * y));
-        float a = v.colour.a * wall * (1 - y) * behind(v, pc.f);
+        float r = length(v.uv), k = (r - 0.72) / 0.17;
+        if (r > 1) discard;
+        float a = v.colour.a * exp(-k * k) * (0.65 + 0.35 * sin(atan2(v.uv.y, v.uv.x) + v.depth.y));
         return float4(v.colour.rgb * a, a);
     }
+    if (v.kind == 2) { float a = v.colour.a * saturate(1.3 - dot(v.uv, v.uv) * 1.3); return float4(v.colour.rgb * a, a); }
     float a = v.colour.a * (1 - abs(v.uv.x)) * (1 - v.uv.y * v.uv.y) * behind(v, pc.f);
     return float4(v.colour.rgb * a, a);
 }
 
-// Drops that burst on level ground: each picks a pixel for three pictures.
+// Drops that burst on level ground within some 12 m: of four cards one is the ring and three are droplets thrown up by it.
+// Each stays at its place in the world while it lasts. Farther off only the ripples in the puddles' normals show the rain.
+static const float SPLASH_FAR = 12;
 [shader("vertex")]
 V splash_vert(uint i: SV_VulkanVertexID) {
     FrameData* f = pc.f;
-    uint k = i / 6, life = 4, turn = (f.frame + k) / life, step = (f.frame + k) % life;
-    float2 c = CORNER[i % 6], uv = float2(dice(k, turn * 2 + 1), lerp(0.35, 1, dice(k, turn * 2 + 2)));
+    uint k = i / 24, part = i / 6 % 4;
+    float2 c = CORNER[i % 6];
+    float life = 0.13 + 0.12 * dice(k, 3), time = f.seconds / life + dice(k, 4), t = frac(time);
+    uint seed = hash(k + 7919 * uint(int(floor(time)) & 0xffff));
+    // Two drops of three fall close by, where they are seen.
+    float box = k % 3 == 0 ? SPLASH_FAR * 2 : 9;
+    float2 base = float2(dice(seed, 1), dice(seed, 2)), w = (floor(f.eye.xz / box - base + 0.5) + base) * box;
+    // The cover map knows the height of what the drop meets, the picture the exact place.
+    uint2 m = uint2(int2(floor(w / 0.25))) & (COVER_SIDE - 1);
+    float3 at = float3(w.x, f.light.cover[m.y * COVER_SIDE + m.x], w.y) - f.eye;
+    float4 q = mul(f.clip_from_rel, float4(at, 1));
+    float2 uv = q.xy / max(q.w, 1e-3) * 0.5 + 0.5;
+    if (!(q.w > 0.8 && q.w < SPLASH_FAR) || any(uv <= 0) || any(uv >= 1)) return nothing();
     uint2 p = uint2(uv * f.size);
     float d = tex2d[IMG_DEPTH][p].r;
     if (d <= 0) return nothing();
-    float3 at = rel_at(f, (p + 0.5) / f.size, d);
-    float z = length(at);
-    Surface s = unpack(p);
-    if (z > 22 || z < 1 || s.normal.y < 0.8 || open_sky(f, f.eye + at) < 0.5) return nothing();
-    // As many a square metre, near or far.
-    if (dice(k, turn + 77) > z * z / 90) return nothing();
-    float t = (step + 0.5) / life, size = 0.006 + 0.014 * t * (0.6 + 0.8 * dice(k, turn + 5));
+    float3 there = rel_at(f, (p + 0.5) / f.size, d);
+    if (length(there - at) > 0.35 || unpack(p).normal.y < 0.8) return nothing();
+    at = there;
+    float z = dot(at, f.ahead), shown = saturate((z - 0.8) / 0.8) * saturate((SPLASH_FAR - z) / 5), px = z * 2 / (f.focal_y * f.size.y), big = 0.45 + dice(seed, 5) * dice(seed, 6) * 1.6;
     V o;
-    o.kind = 1;
     o.uv = c;
-    o.colour = float4((mist_light(f, at, 1) + sky_light(normalize(float3(at.x, abs(at.y) + 3, at.z)), f.sun_dir) * 0.9) * f.exposure.now, 0.55 * (1 - t) * saturate(z / 3));
-    at += f.right * c.x * size * 1.4 + float3(0, 1, 0) * (c.y + 1) * size;
+    float3 light = (mist_light(f, at, 1) + sky_light(normalize(float3(at.x, abs(at.y) + 3, at.z)), f.sun_dir) * 0.8) * f.exposure.now;
+    if (part == 0) {
+        o.kind = 1;
+        float size = max((0.008 + 0.034 * sqrt(t)) * big, px);
+        o.colour = float4(light, 0.17 * (1 - t) * (1 - t) * shown);
+        at += float3(c.x, 0, c.y) * size;
+        at *= 1 - 0.006 / max(length(at), 1);
+        o.depth = float2(z, dice(seed, 7) * 6.28);
+    } else {
+        o.kind = 2;
+        float3 v = dice3(seed, 10 + part * 5);
+        v = float3(v.x * 0.35, 0.45 + 0.35 * v.y, v.z * 0.35) * (0.6 + 0.5 * big);
+        float s = t * life;
+        at += v * s + float3(0, -4.9 * s * s, 0);
+        // Under a pixel a droplet keeps a pixel's size and gives off light by its share of it.
+        float size = 0.0011 + 0.0009 * dice(seed, 30 + part), wide = max(size, px * 0.55);
+        o.colour = float4(light, 0.42 * size * size / (wide * wide) * saturate((1 - t) * 3) * shown);
+        at += (f.right * c.x + f.up * c.y * 1.4) * wide;
+        o.depth = float2(z, 0.02);
+    }
     o.pos = mul(f.clip_from_rel, float4(at, 1));
-    o.depth = float2(z, 0.02);
     return o;
 }
 

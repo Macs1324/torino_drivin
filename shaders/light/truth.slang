@@ -25,9 +25,9 @@ void truth(uint3 id: SV_DispatchThreadID) {
     float3 k = normalize(key + (float3(rng.next(), rng.next(), rng.next()) - 0.5) * 0.0093);
     float3 seen = direct(s, v, k, f0, diffuse, 1);
     if (any(seen > 0) && (dot(n, key) > 0 || s.model == 3)) sum += seen * f.sky.sun * clear_way(start, k, 600, MASK_ALL);
-    uint* cell = grid_at(f, at);
-    if (cell != nullptr) for (uint i = 0; i < cell[0]; i++) {
-        LightRec* q = f.lights + cell[i + 1];
+    Lamps lamps = lamps_at(f, at);
+    for (uint i = 0; i < lamps.count; i++) {
+        LightRec* q = lamp_of(f, lamps, i);
         float3 e = q.pos - at;
         float d2 = dot(e, e), len = sqrt(d2);
         float3 c = direct(s, v, e / len, f0, diffuse, 1) * lamp_light(q, e / len, d2);

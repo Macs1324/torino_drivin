@@ -103,7 +103,7 @@ void deform(FrameData* f, uint instance, uint index, bool old, inout float3 p, i
         for (uint k = 0; k < 4; k++) {
             float g = (w.weights >> (k * 8) & 255) / 255.0;
             if (g == 0) continue;
-            float* m = q.bones + (e.material + (w.joints >> (k * 8) & 255) + (old ? 52 : 0)) * 12;
+            float* m = q.bones + ((e.material & 0x3fffffff) + (w.joints >> (k * 8) & 255) + (old && (e.material >> 30 & 1) != 0 ? 52 : 0)) * 12;
             for (uint r = 0; r < 3; r++) { float3 row = float3(m[r * 4], m[r * 4 + 1], m[r * 4 + 2]); a[r] += g * (dot(row, p) + m[r * 4 + 3]); b[r] += g * dot(row, n); }
         }
         p = a;
@@ -121,8 +121,11 @@ void deform(FrameData* f, uint instance, uint index, bool old, inout float3 p, i
 // A wire never gets thinner than a pixel, or it would break into dots; `wire_share` says how much of that width it fills.
 static const float WIRE = 0.008;
 static const uint WIRE_BIT = 1u << 29;
+// What stands still and is slender gives way close before the lens, as people and cars do: the camera passes through posts.
+static const uint POST_BIT = 1u << 30;
+static const float POST_FAR = 1.6;
 float wire_width(FrameData* f, float away) { return max(WIRE, 1.2 * away / (f.focal_y * f.size.y)); }
-float wire_share(FrameData* f, float away) { float k = WIRE / wire_width(f, away); return k < 0.1 ? 0 : k; }
+float wire_share(FrameData* f, float away) { float k = WIRE / wire_width(f, away); return k < 0.08 ? 0 : k; }
 bool is_wire(FrameData* f, uint instance) { return instance < f.static_count && f.instances[instance].mesh == fx_of(f).wire; }
 void thicken(FrameData* f, Xform x, inout float3 l) { l.yz *= wire_width(f, length(x.point(float3(l.x, 0, 0)))) / WIRE; }
 

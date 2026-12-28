@@ -60,9 +60,9 @@ void sky_view(uint3 id: SV_DispatchThreadID) {
     if (d.y < 0) d = normalize(float3(d.x, 0, d.z));
     float3 l = march(f, d, HEIGHT, 0, true, 32, through);
     // Air under a deck of cloud scatters less sun.
-    l *= 1 - 0.72 * smoothstep(0.7, 1, fx_of(f).cover);
+    l = through_deck(fx_of(f), l) * (1 - 0.72 * smoothstep(0.7, 1, fx_of(f).cover));
     // Night: airglow and the lights of the city.
-    l += float3(0.72, 0.55, 0.40) * 0.06 * saturate(0.3 - f.sun_dir.y * 5) * (0.25 + exp(-5 * max(d.y, 0))) + float3(0.30, 0.42, 0.80) * lerp(0.002, 0.016, saturate(-f.sun_dir.y * 5));
+    l += float3(0.72, 0.55, 0.40) * 0.06 * saturate(0.3 - f.sun_dir.y * 5) * (0.25 + exp(-5 * max(d.y, 0))) + float3(0.30, 0.42, 0.80) * lerp(0.002, 0.11, saturate(-f.sun_dir.y * 5 - 0.3));
     rw2d[IMG_SKYVIEW][id.xy] = float4(l, 1);
 }
 
@@ -74,7 +74,7 @@ void sky_aerial(uint3 id: SV_DispatchThreadID) {
     float3 d = normalize(f.ahead + f.right * (uv.x * 2 - 1) / f.focal_x + f.up * (1 - uv.y * 2) / f.focal_y), through;
     float k = (id.z + 1) / 32.0;
     float3 l = march(f, d, HEIGHT + f.eye.y / 1000, 8 * k * k, false, 6, through);
-    rw3d[IMG_AERIAL][id] = float4(l * (1 - 0.72 * smoothstep(0.7, 1, fx_of(f).cover)), dot(through, 1.0 / 3));
+    rw3d[IMG_AERIAL][id] = float4(through_deck(fx_of(f), l) * (1 - 0.72 * smoothstep(0.7, 1, fx_of(f).cover)), dot(through, 1.0 / 3));
 }
 
 // Radiance from any direction, with the lit ground below.
@@ -85,7 +85,7 @@ void sky_state() {
     FrameData* f = pc.f;
     SkyState* s = f.sky;
     s.sun = f.sun_colour * sun_through(GROUND + HEIGHT, f.sun_dir.y);
-    if (f.sun_dir.y < -0.12) s.sun = float3(0.75, 0.85, 1) * 0.12 * saturate(f.moon_dir.y * 4);
+    if (f.sun_dir.y < -0.12) s.sun = MOON * saturate(f.moon_dir.y * 4);
     // Cloud shadow at the eye's neighbourhood, 600 m wide. Each place then takes its own share of it.
     float clear = 0;
     s.sh[3].w = 1;

@@ -1,0 +1,207 @@
+/// The lamps of the city: how each one burns, the floodlights of the monuments, and what street lamps give to what is far away.
+/// shaders/light/light.slang reads both tables.
+namespace render
+
+/// Street lamps and floodlights burn once it is dark enough, also under a rain sky.
+fn burns(s: contract.RenderScene) -> bool { dusk(s.time.sun_dir.y, s.weather) > 0.0 }
+
+/// A fixed lamp as it burns. No two are alike: old lanterns glow yellow and some are weak, and part of the street lamps
+/// has been changed for whiter ones, as in the real city.
+fn burning(q: Lamp, i: u32) -> contract.Light {
+    let hangs = q.dir.length_sq() < 0.1
+    let (a, b) = (unit_hash(i * 97 + 13), unit_hash(i * 61 + 5))
+    let l = contract.Light { kind: if hangs { contract.LIGHT_POINT } else { contract.LIGHT_SPOT }, pos: q.pos, dir: q.dir, lumens: q.lumens, kelvin: q.kelvin, range: lamp_range(q.lumens), cone: 1.2 }
+    if hangs {
+        l.lumens *= if a < 0.18 { 0.22 } else { 0.55 + 0.75 * a }
+        l.kelvin = if b < 0.25 { 3900.0 } else { 2650.0 + 500.0 * b }
+    } else {
+        l.lumens *= 0.75 + 0.5 * a
+        l.kelvin = if b < 0.4 { 4100.0 } else { 2900.0 + 400.0 * b }
+    }
+    l
+}
+
+/// How far a lamp counts: to where it gives a tenth of a lux or so. A candelabrum lights a square, an arcade lantern its bay.
+fn lamp_range(lumens: f32) -> f32 { (lumens.sqrt() * 0.285).clamp(12.0, 48.0) }
+
+test "a candelabrum reaches across a square, an arcade lantern does not" {
+    assert lamp_range(3000.0) > 14.0 && lamp_range(3000.0) < 17.0 && lamp_range(28000.0) > 45.0 && lamp_range(1.0e6) == 48.0
+}
+
+test "lamps differ but stay lamps" {
+    let q = Lamp { pos: math.Vec3 {}, lumens: 1000.0, dir: math.Vec3 {}, kelvin: 3000.0 }
+    let (sum, white) = (0.0f32, 0u32)
+    for i in 0..400u32 {
+        let l = burning(q, i)
+        assert l.lumens > 200.0 && l.lumens < 1350.0 && l.kelvin > 2600.0 && l.kelvin < 4000.0 && l.lumens == burning(q, i).lumens
+        sum += l.lumens / 400.0
+        if l.kelvin > 3800.0 { white += 1 }
+    }
+    assert sum > 800.0 && sum < 1000.0 && white > 60 && white < 140
+}
+
+/// How far every street lamp can be a light of its own when there is room for `most`: whole rings of 8 m, and the part of the
+/// next one that still fits, so that the edge moves without a jump.
+fn lamp_reach(lamps: [Lamp], eye: math.Vec3, most: u64) -> f32 {
+    let rings: [u32; 32] = [0; 32]
+    for q in lamps {
+        let k = (q.pos.sub(eye).length() / 8.0).to_u64()
+        if k < 32 { rings[k] += 1 }
+    }
+    let sum: u64 = 0
+    for k in 0..32u64 {
+        let n = rings[k].to_u64()
+        if sum + n > most { return std.f32.max(8.0 * (k.to_f32() + (most - sum).to_f32() / n.to_f32()), 1.0) }
+        sum += n
+    }
+    256.0
+}
+
+test "lamps reach as far as there is room for them" {
+    let q = Lamp { pos: math.Vec3 {}, lumens: 1.0, dir: math.Vec3 {}, kelvin: 3000.0 }
+    let all: Vec<Lamp> = []
+    for i in 0..100u32 { all.push(Lamp { pos: math.Vec3 { x: i.to_f32(), y: 0.0, z: 0.0 }, ..q }) }
+    assert lamp_reach(all, math.Vec3 {}, 512) == 256.0
+    assert (lamp_reach(all, math.Vec3 {}, 50) - 50.0).abs() < 2.0
+    assert lamp_reach(all, math.Vec3 {}, 0) >= 1.0
+}
+
+// ---- Floodlights ----
+
+const FLOOD_CELL: f32 = 16.0
+const FLOOD_COLUMNS: u64 = 200
+const FLOOD_ROWS: u64 = 168
+/// A count and the lights of a cell.
+const FLOOD_ROOM: u64 = 32
+/// The north-west corner of the map (docs/formats.md).
+const MAP_X: f32 = -1664.0
+const MAP_Z: f32 = -768.0
+
+/// Peak intensity of a floodlight in candela, as `lamp_light` in light.slang spreads it.
+fn flood_peak(q: Lamp) -> f32 { q.lumens / (2.0 * std.f32.PI * std.f32.max(1.0 - flood_cone(q).cos(), 0.002)) }
+
+fn flood_cone(q: Lamp) -> f32 { q.dir.length() - 2.0 }
+
+/// To where it gives two lux.
+fn flood_range(q: Lamp) -> f32 { (flood_peak(q) * 0.5).sqrt().clamp(6.0, 170.0) }
+
+/// The most a column of the grid gets of a light, looked at in steps of its height; 0 where it does not reach.
+fn flood_share(q: Lamp, x: f32, z: f32) -> f32 {
+    let range = flood_range(q)
+    let half = FLOOD_CELL * 0.71
+    let ahead = q.dir.normalize_or_zero()
+    let most: f32 = 0.0
+    let y = -range
+    while y <= range {
+        let to = math.Vec3 { x: x - q.pos.x, y, z: z - q.pos.z }
+        let far = to.length()
+        if far < half + 4.0 { return flood_peak(q) / 64.0 }
+        if far < range + half && (to.dot(ahead) / far).clamp(-1.0, 1.0).acos() < flood_cone(q) + (half / far).min(1.0).asin() { most = most.max(flood_peak(q) / (far * far)) }
+        y += 4.0
+    }
+    most
+}
+
+/// Cells, one more for whatever lies off the map, then the lights as in `LightRec`.
+fn put_floods(floods: [Lamp], mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> u64 needs { native.Native } fails { core.Failed } {
+    let cells = FLOOD_COLUMNS * FLOOD_ROWS
+    let table: Vec<u32> = Vec.filled((cells + 1) * FLOOD_ROOM, 0)
+    let share: Vec<f32> = Vec.filled((cells + 1) * FLOOD_ROOM, 0.0)
+    for i in 0..floods.len() {
+        let q = floods[i]
+        let reach = flood_range(q) + FLOOD_CELL
+        let (c0, c1) = (((q.pos.x - reach - MAP_X) / FLOOD_CELL).floor(), ((q.pos.x + reach - MAP_X) / FLOOD_CELL).floor())
+        let (r0, r1) = (((q.pos.z - reach - MAP_Z) / FLOOD_CELL).floor(), ((q.pos.z + reach - MAP_Z) / FLOOD_CELL).floor())
+        if c0 < 0.0 || r0 < 0.0 || c1 >= FLOOD_COLUMNS.to_f32() || r1 >= FLOOD_ROWS.to_f32() { flood_into(mut table, mut share, cells, i.to_u32(), q.lumens) }
+        for r in std.f32.max(r0, 0.0).to_u64()..(r1 + 1.0).clamp(0.0, FLOOD_ROWS.to_f32()).to_u64() {
+            for c in std.f32.max(c0, 0.0).to_u64()..(c1 + 1.0).clamp(0.0, FLOOD_COLUMNS.to_f32()).to_u64() {
+                let e = flood_share(q, MAP_X + (c.to_f32() + 0.5) * FLOOD_CELL, MAP_Z + (r.to_f32() + 0.5) * FLOOD_CELL)
+                if e > 0.0 { flood_into(mut table, mut share, r * FLOOD_COLUMNS + c, i.to_u32(), e) }
+            }
+        }
+    }
+    let b = std.bytes.Bytes.new()
+    for x in table { b.push_u32_le(x) }
+    for q in floods {
+        push3(mut b, q.pos)
+        b.push_u32_le(q.lumens.to_bits())
+        push3(mut b, q.dir.normalize_or_zero())
+        for x in [q.kelvin, flood_range(q), flood_cone(q)] { b.push_u32_le(x.to_bits()) }
+        b.push_u32_le(contract.LIGHT_FLOOD)
+        b.push_u32_le(lamp_tint(q.kelvin))
+    }
+    let at = core.make_buffer(BUF_FLOODS, b.len(), 0, "floodlights")?
+    send(BUF_FLOODS, b, mut l, mut g, mut f)?
+    at
+}
+
+/// A full cell keeps those that give it most.
+fn flood_into(mut table: Vec<u32>, mut share: Vec<f32>, cell: u64, i: u32, e: f32) {
+    let q = cell * FLOOD_ROOM
+    let n = table[q].to_u64()
+    let at = q + 1 + n
+    if n + 1 < FLOOD_ROOM { table[q] = (n + 1).to_u32() } else {
+        at = q + 1
+        for k in q + 1..q + FLOOD_ROOM { if share[k] < share[at] { at = k } }
+        if e <= share[at] { return }
+    }
+    table[at] = i
+    share[at] = e
+}
+
+test "a floodlight touches the columns in its cone" {
+    let up = Lamp { pos: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, lumens: 3000.0, dir: math.Vec3 { x: 0.0, y: 2.3, z: 0.0 }, kelvin: 3000.0 }
+    assert (flood_cone(up) - 0.3).abs() < 1.0e-4 && flood_range(up) > 20.0
+    assert flood_share(up, 0.0, 0.0) > 0.0 && flood_share(up, 60.0, 0.0) == 0.0
+    let flat = Lamp { dir: math.Vec3 { x: 2.3, y: 0.0, z: 0.0 }, ..up }
+    assert flood_share(flat, 30.0, 0.0) > 0.0 && flood_share(flat, -40.0, 0.0) == 0.0
+    let table: Vec<u32> = Vec.filled(FLOOD_ROOM, 0)
+    let share: Vec<f32> = Vec.filled(FLOOD_ROOM, 0.0)
+    for i in 0..60u32 { flood_into(mut table, mut share, 0, i, i.to_f32()) }
+    assert table[0] == 31
+    for k in 1..32u64 { assert table[k] > 28 }
+}
+
+// ---- Street lamps far away ----
+
+const GLOW_CELL: f32 = 4.0
+const GLOW_COLUMNS: u64 = 800
+const GLOW_ROWS: u64 = 672
+
+/// Two rows a cell: where the light comes from in x and z, all of it in lux at the height of the lamps, and that height; then the
+/// mean distance to the lamps and the colour of the light.
+fn put_glow(lamps: [Lamp], mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> u64 needs { native.Native } fails { core.Failed } {
+    let t: Vec<[f32; 8]> = Vec.filled(GLOW_COLUMNS * GLOW_ROWS, [0.0; 8])
+    for i in 0..lamps.len() {
+        let q = burning(lamps[i], i.to_u32())
+        let tint_ = lamp_tint(q.kelvin)
+        // Most of the light of an arcade's lantern stays in the arcade.
+        let power = q.lumens / (4.0 * std.f32.PI) * (if lamps[i].lumens < 4000.0 { 0.35f32 } else { 1.0 })
+        let n = (q.range / GLOW_CELL).ceil().to_i32()
+        let (c, r) = (((q.pos.x - MAP_X) / GLOW_CELL).floor().to_i32(), ((q.pos.z - MAP_Z) / GLOW_CELL).floor().to_i32())
+        for y in r - n..=r + n { for x in c - n..=c + n {
+            if x < 0 || y < 0 || x >= GLOW_COLUMNS.to_i32() || y >= GLOW_ROWS.to_i32() { continue }
+            let to = math.Vec2 { x: q.pos.x - MAP_X - (x.to_f32() + 0.5) * GLOW_CELL, y: q.pos.z - MAP_Z - (y.to_f32() + 0.5) * GLOW_CELL }
+            let d2 = to.length_sq()
+            let edge = (1.0 - (d2 / (q.range * q.range)).pow(2.0)).max(0.0)
+            if edge <= 0.0 { continue }
+            let e = power * edge * edge / (d2 + 4.0)
+            let k = y.to_u64() * GLOW_COLUMNS + x.to_u64()
+            let far = std.f32.max(d2.sqrt(), 0.5)
+            t[k][0] += e * to.x / far
+            t[k][1] += e * to.y / far
+            t[k][2] += e
+            t[k][3] += e * q.pos.y
+            t[k][4] += e * (d2 + 4.0).sqrt()
+            for j in 0..3u64 { t[k][5 + j] += e * (tint_ >> (10 * j.to_u32()) & 1023).to_f32() * 4.0 / 1023.0 }
+        } }
+    }
+    let b = std.bytes.Bytes.with_capacity(GLOW_COLUMNS * GLOW_ROWS * 32)
+    for q in t {
+        let k = 1.0 / std.f32.max(q[2], 1.0e-9)
+        for x in [q[0], q[1], q[2], q[3] * k, q[4] * k, q[5] * k, q[6] * k, q[7] * k] { b.push_u32_le(x.to_bits()) }
+    }
+    let at = core.make_buffer(BUF_GLOW, b.len(), 0, "far lamps")?
+    send(BUF_GLOW, b, mut l, mut g, mut f)?
+    at
+}
