@@ -1,7 +1,7 @@
 # Resuming after a crash or reboot
 
-1. Read this, then `docs/ARCHITECTURE.md` and `docs/wave2-owners.md`.
-2. Source lives in the shared tree and, unpublished, in `build/w2/OWNER/ws` (owners P3, L3, N3, W3, C3, E3). Nothing is committed.
+1. Read `docs/HANDOFF.md` first, then this, `docs/ARCHITECTURE.md` and `docs/wave2-owners.md`.
+2. Source lives in the shared tree and, unpublished, in `build/w2/OWNER/ws` (owners P3, L3, N3, W3, C3, E3). `main` and the `wip/` branches hold all of it as of 28 December 2026.
 3. Snapshots: `~/.local/state/torinosimulator/backup/DATE/{tree,scratch}`, newest 12, made every 10 minutes by the user timer `torino-backup.timer`. The timer is transient. After a reboot start it again:
    `systemd-run --user --unit=torino-backup --on-active=10min --on-unit-active=10min --property=Nice=15 /run/current-system/sw/bin/bash $PWD/build/guard/backup.sh`
 4. If `/tmp/claude-1000/...` is gone, copy `scratch/` from the newest snapshot to the path the scripts expect, or change the path in the workflow script.
@@ -16,7 +16,7 @@
 - After merging render code: rebuild `shaders.pak`, check that slot and scope numbers are unique, and run one short frame before anything long.
 - 27 December 2026, 22:44: a run of the reference path tracer (`--flags 32`) page-faulted; the desktop survived. Cause unproven; evidence in `build/evidence/fault-2244`. Since then rays with an unsound start or direction are refused in `shaders/light/rays.slang`, the crash text names the buffers next to the fault, and the lock wrapper refuses `--flags 32`. The live game then ran over 45,000 frames without a fault.
 - Headless GPU runs go through `build/gpu.sh SCRIPT OUTDIR [args]`.
-- 28 December 2026, 01:20: the card faulted a third time, during a run in the hidden sway desktop (`build/nest.sh`), and was reset with VRAM loss. The run was live play, not the reference mode. Cause unknown and not yet looked into; `build/gpu.hold` is in place. Several owners' copies, which may have held half-finished render code, were in use. Until it is explained treat every build after `main` of 00:15 (the frozen one in `build/play`) as suspect.
+- 28 December 2026, 01:20: fourth fault, in E3's test of the Linux release in a Debian container. A page fault by our program at frame 68, then a reset with VRAM loss. Cause unknown, `build/gpu.hold` is in place. Evidence in `build/evidence/fault-0120`, account in `docs/HANDOFF.md` section 5.
 - The save on closing the window (`Game.closed`) passes `blood check`, but `build/closetest.sh` never saw it work: one run ended without a save for an unknown reason, the next was stopped by the hold.
 
 ## On another machine
