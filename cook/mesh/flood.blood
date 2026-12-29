@@ -75,6 +75,22 @@ fn reach_of(b: Build, view: math.Transform, x: f32, y0: f32, y1: f32) -> Option<
     best
 }
 
+/// The highest point of a body at `x`, `z` below `most`: the step or ledge a lamp stands on.
+fn top_of(b: Build, view: math.Transform, x: f32, z: f32, most: f32) -> Option<f32> {
+    let best: Option<f32> = .None
+    for part in b.parts { for t in 0..part.indices.len() / 3 {
+        let c = [view.transform_point3(part.positions[part.indices[t * 3 + k].to_u64()]) for k in 0..3u64]
+        let (e, g, q) = (c[1].sub(c[0]), c[2].sub(c[0]), v3(x, 0.0, z).sub(c[0]))
+        let area = e.x * g.z - e.z * g.x
+        if area.abs() < 1.0e-6 { continue }
+        let (u, w) = ((q.x * g.z - q.z * g.x) / area, (e.x * q.z - e.z * q.x) / area)
+        let y = c[0].y + e.y * u + g.y * w
+        if u < 0.0 || w < 0.0 || u + w > 1.0 || y > most || best is .Some(h) && h >= y { continue }
+        best = .Some(y)
+    } }
+    best
+}
+
 /// The same for a lamp that stands on the paving, which is not level: only `at.x` and `at.z` count.
 pub fn Placer.flood_foot(mut p: Placer, w: world.World, xf: math.Transform, at: math.Vec3, to: math.Vec3, lumens: f32, half: f32, kelvin: f32) {
     let q = xf.transform_point3(at)
@@ -163,7 +179,9 @@ pub fn Placer.floodlights(mut p: Placer, bodies: [Build], w0: world.World) {
         for x in w.xs {
             // Where there is no wall no lamp is needed.
             let .Some(z) = reach_of(bodies[w.mark], xf.inverse(), x, w.y + 0.6, w.y + 3.0) else { continue }
-            let (at, to) = (v3(x, w.y, z + w.gap), v3(x, w.top, z))
+            // Farther out than a ledge is wide, it stands on the steps below.
+            let y = if w.y >= 1.0 && w.gap > 3.0 { if top_of(bodies[w.mark], xf.inverse(), x, z + w.gap, w.y) is .Some(h) { h + 0.33 } else { w.y } } else { w.y }
+            let (at, to) = (v3(x, y, z + w.gap), v3(x, w.top, z))
             if w.y < 1.0 { p.flood_foot(w0, site(w.mark).mul(xf), at, to, w.lumens, w.half, w.kelvin) } else { p.flood(site(w.mark).mul(xf), at, to, w.lumens, w.half, w.kelvin) }
         }
     }
@@ -226,6 +244,11 @@ test "a wash finds its wall" {
     assert front is .Some(z) && (z - 1.5).abs() < 1.0e-3
     let side = reach_of(b, turn_to(0.0, 0.0, 0.0, std.f32.HALF_PI).inverse(), 0.5, 1.0, 3.0)
     assert side is .Some(x) && (x - 3.0).abs() < 1.0e-3
+    // Two steps before it, of which the lower one lies under the lamp.
+    b.cuboid(M_STONE, v3(-3.0, 0.0, 1.5), v3(3.0, 1.0, 3.0), 0)
+    b.cuboid(M_STONE, v3(-3.0, 0.0, 3.0), v3(3.0, 0.5, 5.0), 0)
+    assert top_of(b, math.Transform.IDENTITY, 0.7, 4.1, 4.4) is .Some(h) && (h - 0.5).abs() < 1.0e-3
+    assert top_of(b, math.Transform.IDENTITY, 0.7, 9.0, 4.4).is_none()
     assert reach_of(b, math.Transform.IDENTITY, 5.0, 1.0, 3.0) is .None
     let p = Placer {}
     p.flood(move_to(1.0, 0.0, 0.0), v3(0.0, 0.0, 2.0), v3(0.0, 9.0, 2.0), 100.0, 0.4, 3000.0)
