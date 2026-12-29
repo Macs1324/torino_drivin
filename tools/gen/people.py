@@ -669,18 +669,22 @@ def paint(name, src, q, p, uv, t, w, at, hem, long, wears, size=2048):
     save(f"{name}.arm", "bc7", a[1:], row)
 
 
-def face_of(g, w, G, kind, long):
-    """The triangles of the head alone, down to where a collar begins, with long hair as far as it falls: for the same person without the coat."""
+def face_of(g, w, G, kind, long, beard):
+    """The triangles of the head alone, with the chin and what is seen of the neck, with long hair as far as it falls: for the same person without the coat."""
     size = len(kind); f = g["t"]
     k = kind[(g["uv"][:, 1] * size).astype(int).clip(0, size - 1), (g["uv"][:, 0] * size).astype(int).clip(0, size - 1)][f]
     y = g["p"][f][:, :, 1].min(1)
     neck = G["Head"][1, 3]
     mid = g["p"][f].mean(1)
-    # From the chin up along the jaw to the ears.
-    jaw = neck - .012 + .09 * ((mid[:, 2] - G["Head"][2, 3] + .055) / .06).clip(0, 1)
+    # Heads hang lower or higher: below every chin, and up to the ears at the nape. A rolled collar hides where it ends (cook/asset/collar.blood).
+    jaw = neck - .075 + .11 * ((mid[:, 2] - G["Head"][2, 3] + .055) / .06).clip(0, 1)
+    if beard: k = np.where((k == 85) & (mid[:, 2] < G["Head"][2, 3] + .02)[:, None], 0, k)
     falls = long & (k == 85).all(1) & ((np.abs(mid[:, 0]) > .06) | (mid[:, 2] > G["Head"][2, 3]))
-    keep = f[(k < 170).all(1) & (y > np.where(falls, neck - .5, np.where((k == 0).any(1), jaw, neck + (.02 if long else .078)))) | (y > neck + .16)]
+    keep = ((k < 170).all(1) & (y > np.where(falls, neck - .5, np.where((k == 0).any(1), jaw, neck + (.02 if long else .078)))) | (y > neck + .16))
+    # Light cloth beside the neck passes for skin.
+    keep &= ~((k == 0).any(1) & (y < neck + .03) & (np.abs(mid[:, 0]) > .066))
     # One piece: what hangs loose below it was a fold of the scarf.
+    keep = f[keep]
     _, same = np.unique((g["p"] * 1e5).round(), axis=0, return_inverse=True); same = same.reshape(-1)
     t = same[keep]; mark = np.arange(same.max() + 1)
     while True:
@@ -722,7 +726,7 @@ def person(row):
         write(file, P, g["n"], g["uv"], g["t"], W1, G)
         if i == 0:
             kind, _ = kinds(q, p, uv, t, w, at, float(top) if top != "-" else hem, "Female" in name, 1024, wears)
-            keep = face_of({**g, "p": P}, W1, G, kind, "long" in wears or "bob" in wears)
+            keep = face_of({**g, "p": P}, W1, G, kind, "long" in wears or "bob" in wears, "bearded" in wears)
             used, new = np.unique(keep, return_inverse=True)
             write(path.replace(".glb", ".face.glb"), P[used], g["n"][used], g["uv"][used], new.reshape(-1, 3), W1[used], G)
             # How light: all bare skin. What hue: cheeks and jaw, for the painter made hands redder.
