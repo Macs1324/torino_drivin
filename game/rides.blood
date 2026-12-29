@@ -281,7 +281,7 @@ fn Sim.tram_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
         at = traffic.Footing { part: p.part, x: p.x, y: p.y, z: p.z }
         head = ahead - p.yaw
         s.life.walker.seat = 0.44
-        if (key && !hops) || (go.push > 0.5 && s.life.walker.since > 1.0) {
+        if (key && !hops && ajar < 1.0) || (go.push > 0.5 && s.life.walker.since > 1.0) {
             s.life.rides.eaten = s.tick
             s.life.rides.seat = 0
             s.traffic.give_place()
@@ -337,8 +337,10 @@ fn Sim.rides_spots(mut s: Sim, net: traffic.Net) {
             if s.life.rides.come <= 0.0 && s.life.rides.skip <= 0.0 { if s.traffic.next_stop(net, s.life.rides.id) is .Some((_, far)) { if far > HOP_LEAST {
                 s.life.spots.moving.push(contract.Spot { id: R_HOP, kind: contract.USE_RIDE, verb: 3031, room: ABOARD, flags: contract.SPOT_ANY_SIDE | contract.SPOT_LAST, reach: 3.0, at: p.add(up) })
             } } }
-            if s.life.rides.seat != 0 || s.life.rides.come > 0.0 { return }
             let ajar = s.traffic.ajar(s.life.rides.id)
+            // At a stop with open doors the key takes one out from any seat, too.
+            if ajar >= 1.0 && s.life.rides.moved && s.life.rides.come <= 0.0 { s.life.spots.moving.push(contract.Spot { id: R_OFF, kind: contract.USE_BOARD, verb: 3, room: ABOARD, flags: contract.SPOT_ANY_SIDE | contract.SPOT_LAST, reach: 3.0, at: p.add(up) }) }
+            if s.life.rides.seat != 0 || s.life.rides.come > 0.0 { return }
             let old = traffic.is_old(model)
             for d in 0..traffic.door_count(model) {
                 let (part, z) = traffic.door_in(model, d)
@@ -392,7 +394,7 @@ fn Sim.rides_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot
         R_SEAT => if q.arg > 0 && s.traffic.take_place(s.life.rides.id, (q.arg - 1).to_u64()) { s.life.rides.seat = q.arg; s.life.walker.since = 0.0 }
         R_OFF => {
             // Through the open door to the kerb.
-            if s.traffic.doorway(net, p, 4.0) is .Some(d) { if d.id == s.life.rides.id { s.leave_tram(w, d.pos.add(d.out.scale(0.65)), walk.heading_of(d.out)) } }
+            if s.traffic.doorway(net, p, 9.0) is .Some(d) { if d.id == s.life.rides.id { s.traffic.give_place(); s.leave_tram(w, d.pos.add(d.out.scale(0.65)), walk.heading_of(d.out)) } }
         }
         R_TAXI => s.board_taxi(net)
         R_CALL => { let _ = s.call_taxi(net) }

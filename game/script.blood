@@ -32,7 +32,8 @@ pub enum Deed {
     /// The person on foot: put somewhere, walk along points, or press the use key.
     Foot([f32; 4])
     Near(u8)
-    Walk { goals: Vec<math.Vec2>, run: bool, goal: bool }
+    Gaze(math.Vec3)
+    Walk { goals: Vec<math.Vec2>, run: bool, goal: bool, car: bool, order: bool }
     Pace(f32)
     Use
     /// `CMD_RIDE` with its two numbers.
@@ -271,8 +272,10 @@ pub fn command(line: str) -> Command needs { std.sys.Fs } fails { Bad } {
             let goals: Vec<math.Vec2> = []
             if reals(v, "to", 2) is .Some(p) { goals.push(math.Vec2.new(p[0], p[1])) }
             if v.get_view("along") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(q) { if q.at_view(0) is .Some(x) { if q.at_view(1) is .Some(z) { goals.push(math.Vec2.new((x.as_f64() ?? 0.0).to_f32(), (z.as_f64() ?? 0.0).to_f32())) } } } } }
-            c.deed = .Walk { goals: move goals, run: flag(v, "run"), goal: flag(v, "goal") }
+            c.deed = .Walk { goals: move goals, run: flag(v, "run"), goal: flag(v, "goal"), car: flag(v, "car"), order: flag(v, "order") }
         }
+        // On foot: turns the head to a point of the world, as the mouse would.
+        "gaze" => { let p = reals(v, "at", 3) ?? fail Bad { why: "gaze needs at [x, y, z]" }; c.deed = .Gaze(math.Vec3.new(p[0], p[1], p[2])) }
         "pace" => c.deed = .Pace((count(v, "ticks") ?? 2).to_f32().clamp(1.0, 8.0))
         "use" => c.deed = .Use
         "ride" => c.deed = .Ride((count(v, "a") ?? 1).to_i32(), (count(v, "b") ?? 0).to_i32())

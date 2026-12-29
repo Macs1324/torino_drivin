@@ -37,6 +37,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     let shot = g.f.ui.shot()
     g.v.hud_on = 1.0
     g.v.intro = 0.0
+    g.v.coda_on = 0.0
     g.wear_dents()
     g.v.veil = 0.0
     if !g.held {
@@ -47,11 +48,11 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             cam = front.garage_camera(at.pos, q, g.r.out.0.to_f32() / g.r.out.1.to_f32())
         } else if flow.screen is .Photo {
             let look = g.f.input.look(set)
-            cam = g.photo.step(mut g.town.probe, own.pose.pos, g.f.input.pan(set), look, shot, dt)
+            cam = g.photo.step(mut g.town.probe, if g.town.sim.drives() { own.pose.pos } else { g.town.sim.person_pos() }, g.f.input.pan(set), look, shot, dt)
             // The car stays sharp while the camera moves, until the player sets the focus himself.
             let row = front.PH_FOCUS.to_u64()
             if g.photo.moving && g.f.ui.photo[row] == g.photo_focus {
-                g.photo_focus = front.focus_step(g.photo.pos.distance(own.pose.pos.add(math.Vec3.new(0.0, 0.7, 0.0))))
+                g.photo_focus = front.focus_step(g.photo.pos.distance((if g.town.sim.drives() { own.pose.pos.add(math.Vec3.new(0.0, 0.7, 0.0)) } else { g.town.sim.person_pos().add(math.Vec3.new(0.0, 1.4, 0.0)) })))
                 g.f.ui.photo[row] = g.photo_focus
             }
             g.still_s = if g.photo.moving { 0.0 } else { g.still_s + dt }
@@ -77,6 +78,20 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             g.rig_fresh = false
             solid = if afoot { 1.0 } else { g.rig.solid }
             g.scenery.body = if afoot { g.stroll.solid } else { 0.0 }
+            if g.closing >= 0.0 {
+                // It waits for the last word, and a step of the player brings the walking camera back.
+                if g.hurry && g.closing > 1.5 && g.closing < CLOSING - CLOSE_OUT { g.closing = CLOSING - CLOSE_OUT }
+                if flow.ticks() { g.closing += dt }
+                cam = closing_camera(cam, g.closing)
+                g.scenery.body = 1.0
+                g.v.hud_on = smooth(((g.closing - CLOSING + 0.8) / 0.8).clamp(0.0, 1.0))
+                g.say_coda(g.closing)
+                if g.closing >= CLOSING { g.closing = -1.0 }
+            }
+            if g.dusk > 0.0 {
+                g.v.veil = smooth((g.dusk / DUSK).clamp(0.0, 1.0))
+                if flow.ticks() { g.dusk -= dt }
+            }
             if g.opening >= 0.0 {
                 // Whoever drives off gets the car at once, but never with a jump.
                 if flow.ticks() { g.opening += if g.hurry && g.opening > 0.5 { dt * 5.0 } else { dt } }

@@ -53,6 +53,19 @@ fn Sim.bring_car(mut s: Sim, w: world.World, net: traffic.Net, model: u16, paint
     s.cars[0] = c
 }
 
+/// The car one drives stands in a free space near by, when it was too far off to walk to.
+fn Sim.car_to_hand(mut s: Sim, w: world.World, net: traffic.Net) {
+    let me = s.life.walker.pos
+    if s.drives() || flat_gap(s.cars[0].position(), me) < BRING_FAR { return }
+    let .Some(q) = s.traffic.free_space(net, me, BRING_NEAR, BRING_FAR) else { return }
+    let old = s.cars[0]
+    let at = q.pos.sub(q.dir.scale(s.params[old.model.to_u64()].hull.x))
+    let c = s.new_car(w, old.model, old.paint, math.Vec3.new(at.x, at.y + 1.0, at.z), q.dir.x.atan2(-q.dir.z))
+    c.id = PLAYER_ID
+    c.damage = old.damage
+    s.cars[0] = c
+}
+
 /// Fleet car `k` becomes the one that the player drives, and the one from before stays where it is.
 fn Sim.swap_car(mut s: Sim, k: u64) {
     let (old, new) = (s.cars[0], s.fleet[k])

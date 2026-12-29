@@ -117,6 +117,7 @@ priv fn Sim.carry_news(mut s: Sim, w: world.World, net: traffic.Net) {
                 s.set_down(w, p.x, p.z, p.y + 0.3, s.life.story.book.spots[spot.to_u64()].turn)
                 s.life.story.fresh = true
             }
+            .Car => s.car_to_hand(w, net)
             .Wear(k) => s.life.walker.tint = COATS_BOUGHT[std.num.min(k, 3u8).to_u64()]
             _ => ()
         }
@@ -147,7 +148,7 @@ priv fn Sim.fit_parts(mut s: Sim) {
 // ---- who stands where -------------------------------------------------------------------------------
 
 /// Ground near place `k` of the book where a person can stand, off the lanes of the cars. Looked for once.
-priv fn Sim.standing(mut s: Sim, w: world.World, net: traffic.Net, k: u32) -> Option<math.Vec3> {
+fn Sim.standing(mut s: Sim, w: world.World, net: traffic.Net, k: u32) -> Option<math.Vec3> {
     let i = k.to_u64()
     if s.life.story.ground[i] is .Some(p) { return .Some(p) }
     let q = s.life.story.book.spots[i]
@@ -244,7 +245,9 @@ priv fn Sim.cast(mut s: Sim, w: world.World, net: traffic.Net) {
             if post is .Some(p) {
                 let q = s.life.story.book.spots[p.spot.to_u64()]
                 // Only the ones close enough to matter are looked for on the ground.
-                if (q.x - me.x).hypot(q.z - me.z) < 160.0 { if s.standing(w, net, p.spot) is .Some(at) { if thing || fresh || !seen_by(look, at) {
+                // From far off nobody sees them come: whoever walks up looking at the place finds them there.
+                let far = (q.x - me.x).hypot(q.z - me.z)
+                if far < 240.0 { if s.standing(w, net, p.spot) is .Some(at) { if thing || fresh || far > 150.0 || !seen_by(look, at) {
                     f = s.at_post(w, net, p, at, thing)
                 } } }
             }
@@ -263,7 +266,7 @@ priv fn Sim.at_post(s: Sim, w: world.World, net: traffic.Net, p: rules.Post, at:
     Folk { on: true, berth, spot: p.spot, pos: at, heading: h, post: h, clip: p.clip, thing, lamp: p.lamp, wave: p.wave, room: s.room_at(at) }
 }
 
-/// Whoever is waited for turns to the player who comes near, and back when he has gone.
+/// Whoever is waited for turns to the player who comes near, and back when he has gone. The ones with lanterns look at the city.
 priv fn Sim.turn_folk(mut s: Sim) {
     let me = s.life.walker.pos
     for i in 0..s.life.story.near.len() {
@@ -272,7 +275,7 @@ priv fn Sim.turn_folk(mut s: Sim) {
         if f.thing || f.clip == traffic.CLIP_SIT || f.clip == traffic.CLIP_TABLE { continue }
         let d = me.sub(f.pos)
         let far = d.x.hypot(d.z)
-        let to = if !s.drives() && far > 0.3 && far < (if f.wave { WAVES } else { 4.5f32 }) { walk.heading_of(d) } else { f.post }
+        let to = if !s.drives() && far > 0.3 && far < (if f.wave { WAVES } else if f.lamp { 2.2f32 } else { 4.5f32 }) { walk.heading_of(d) } else { f.post }
         let by = (to - f.heading).sin().atan2((to - f.heading).cos())
         s.life.story.folk[k].heading += by.clamp(-2.4 * walk.DT, 2.4 * walk.DT)
     }
@@ -354,13 +357,15 @@ fn Sim.aim(s: Sim, q: u32) -> Option<math.Vec3> {
     let mine = s.life.walker.room
     let room = contract.OUTSIDE
     for r in s.life.rooms { if flat_gap(r.floor, math.Vec3.new(t.x, r.floor.y, t.y)) < 30.0 {
-        for o in b.spots { if o.y is .Some(y) { if o.x == t.x && o.z == t.y && r.holds(math.Vec3.new(o.x, y, o.z)) { room = r.id } } }
+        for o in b.spots { if o.y is .Some(y) { if o.x == t.x && o.z == t.y && r.holds(math.Vec3.new(o.x, y + 0.5, o.z)) { room = r.id } } }
     } }
     // Out of the room one is in, or to the door of the one it is in.
     if room != mine {
         let way = if mine != contract.OUTSIDE { mine } else { room }
         for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && (if mine != contract.OUTSIDE { d.room == way } else { d.id == contract.SPOT_PLACES + way.to_u32() * ROOM_IDS + ID_OUTER }) { return .Some(d.at) } }
     }
+    // A place named after a room means its street door.
+    if mine == contract.OUTSIDE && at.y != at.y { for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && d.room == contract.OUTSIDE && (d.at.x - t.x).hypot(d.at.z - t.y) < 5.0 { return .Some(d.at) } } }
     .Some(at)
 }
 

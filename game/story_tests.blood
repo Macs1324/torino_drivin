@@ -111,12 +111,15 @@ test "everybody can be reached and talked to wherever the text puts him" { provi
         for i in l.at..l.at + l.n {
             let q = s.life.story.book.posts[i.to_u64()]
             s.minute = ((q.from.to_u32() + 5) % 1440).to_f64()
+            // Some only stand there while the player is near.
+            for c in q.cond.at..q.cond.at + q.cond.n { if s.life.story.book.terms[c.to_u64()].ask is .Near { if s.standing(w, net, q.spot) is .Some(o) { s.set_down(w, o.x, o.z + 3.0, o.y, 0.0) } } }
             // Early in the stories, or when an earlier post of the same person holds then, late.
             for base in [0i32, rules.DONE] {
                 for f in 0..s.life.story.tale.facts.len() { s.life.story.tale.facts[f] = base }
+                for c in q.cond.at..q.cond.at + q.cond.n { let t = s.life.story.book.terms[c.to_u64()]; if t.ask is .Fact { s.life.story.tale.facts[t.a.to_u64()] = 0 } }
                 for c in q.cond.at..q.cond.at + q.cond.n {
                     let t = s.life.story.book.terms[c.to_u64()]
-                    if t.ask is .Fact { s.life.story.tale.facts[t.a.to_u64()] = if t.not { 0 } else { std.num.max(t.lo, 0) } }
+                    if t.ask is .Fact && !t.not { s.life.story.tale.facts[t.a.to_u64()] = std.num.max(t.lo, s.life.story.tale.facts[t.a.to_u64()]) }
                 }
                 if s.life.story.tale.post(s.life.story.book, p.to_u32(), s.moment()) is .Some(o) { if o.spot == q.spot { break } }
             }
@@ -132,7 +135,7 @@ test "everybody can be reached and talked to wherever the text puts him" { provi
             let open = s.life.story.tale.talk.on && s.life.story.tale.talk.person == p.to_u32()
             // The two stand on one floor, close, with the face free.
             let gap = flat_gap(f.pos, s.life.walker.pos)
-            if !open || gap > 3.0 || (f.pos.y - s.life.walker.pos.y).abs() > 0.8 { bad.push("$name at $place: talk $open, $gap m, stance ${s.life.walker.stance}, reach $before then ${s.life.reach.kind} ${s.life.reach.name}, doing ${s.life.walker.doing}, using ${s.life.using.id}, at ${s.life.walker.pos.x} ${s.life.walker.pos.z}, she ${f.on} ${f.pos.x} ${f.pos.z}, height ${f.pos.y - s.life.walker.pos.y}\n") }
+            if !open || gap > 3.0 || (f.pos.y - s.life.walker.pos.y).abs() > (if f.thing { 1.2f32 } else { 0.8 }) { bad.push("$name at $place: talk $open, $gap m, stance ${s.life.walker.stance}, reach $before then ${s.life.reach.kind} ${s.life.reach.name}, doing ${s.life.walker.doing}, using ${s.life.using.id}, at ${s.life.walker.pos.x} ${s.life.walker.pos.z}, she ${f.on} ${f.pos.x} ${f.pos.z}, height ${f.pos.y - s.life.walker.pos.y}\n") }
             story(mut s, w, net, STORY_LEAVE, 0)
             quiet(mut s, w, net, 30)
         }
@@ -180,4 +183,45 @@ test "a walker is led over pavements, both ways, and not much further than he ha
         let there = q.least
         assert q.lead(w, net, to, from, mut out) && (q.least - there).abs() < 1.0
     }
+} }
+
+/// Walks a line of the map from corner to corner, past those that cannot be reached. Where it ends, when that is not at `to`.
+priv fn barred(w: world.World, way: Way, from: math.Vec3, to: math.Vec3) -> Option<math.Vec2> {
+    let line: Vec<math.Vec2> = []
+    corners(way, 0, from, math.Vec2.new(to.x, to.z), 1.1, mut line)
+    let at = from
+    let leg: Vec<math.Vec3> = []
+    for p in line {
+        for _ in 0..8u32 {
+            let gone = math.Vec3.new(p.x - at.x, 0.0, p.y - at.z)
+            let far = gone.length()
+            if far < 0.6 { break }
+            let next = if far > 36.0 { at.add(gone.scale(32.0 / far)) } else { math.Vec3.new(p.x, at.y, p.y) }
+            next.y = world.ground(w, next.x, next.z, at.y + 1.5).y
+            let _ = walk.find_way(w, at, next, [], mut leg)
+            if leg.is_empty() { break }
+            at = leg[leg.len() - 1]
+            if far <= 36.0 { break }
+        }
+    }
+    if flat_gap(at, to) > 3.5 { .Some(math.Vec2.new(at.x, at.z)) } else { .None }
+}
+
+test "every place of the stories can be walked to from Piazza Castello" { provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0, save: first_save() })
+    let q = Walkway {}
+    let way = Way {}
+    let bad: u32 = 0
+    let from = s.standing(w, net, s.life.story.book.find("spot", "fermata") ?? 0) ?? math.Vec3 {}
+    for i in 0..s.life.story.book.spots.len() {
+        let p = s.life.story.book.spots[i]
+        if p.y.is_some() { continue }
+        let .Some(to) = s.standing(w, net, i.to_u32()) else { std.sys.Stdio.eprintln("no ground at ${p.x} ${p.z}"); bad += 1; continue }
+        let ok = q.lead(w, net, from, to, mut way)
+        if !ok { std.sys.Stdio.eprintln("no line to ${p.x} ${p.z}"); bad += 1; continue }
+        if barred(w, way, from, to) is .Some(at) { std.sys.Stdio.eprintln("the way to ${p.x} ${p.z} ends at ${at.x} ${at.y}, of ${way.length()} m"); bad += 1 }
+    }
+    std.sys.Stdio.eprintln("$bad of ${s.life.story.book.spots.len()} cannot be walked to")
+    assert bad == 0
 } }

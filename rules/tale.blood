@@ -26,6 +26,8 @@ pub enum News {
     Wear(u8)
     /// Open the wardrobe.
     Dress
+    /// Somebody has left the player's car round the corner.
+    Car
     Parcel { late: bool, euro: u32 }
 }
 
@@ -158,6 +160,15 @@ pub fn Tale.step_of(t: Tale, b: Book, quest: u32) -> Option<Step> {
     .Some(b.steps[q.steps.at.to_u64() + v.to_u64() - 1])
 }
 
+/// The chapter of the main story that is open: what is followed when nothing else is.
+priv fn Tale.chapter(t: Tale, b: Book) -> Option<u32> {
+    for i in 0..b.quests.len() {
+        let v = t.fact(b.quests[i].fact)
+        if b.quests[i].order > 0 && v > 0 && v < DONE { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
 /// Leaves the step that quest `q` stands at.
 pub fn Tale.advance(mut t: Tale, b: Book, quest: u32, mut money: i32, rng: u32) {
     let .Some(s) = t.step_of(b, quest) else { return }
@@ -165,7 +176,7 @@ pub fn Tale.advance(mut t: Tale, b: Book, quest: u32, mut money: i32, rng: u32) 
     let over = t.fact(q.fact) == q.steps.n.to_i32()
     t.facts[q.fact.to_u64()] = if over { DONE } else { t.fact(q.fact) + 1 }
     t.tell(.Quest { quest, over })
-    if over { if t.track == .Some(quest) { t.track = .None } } else { t.track = .Some(quest) }
+    if over { if t.track == .Some(quest) { t.track = t.chapter(b) } } else { t.track = .Some(quest) }
     t.carry(b, s.deeds, mut money, rng)
 }
 
@@ -208,6 +219,7 @@ priv fn Tale.carry(mut t: Tale, b: Book, s: Span, mut money: i32, rng: u32) {
             .Sky => t.tell(.Sky(d.n.to_u8()))
             .Wear => t.tell(.Wear(d.n.to_u8()))
             .Dress => t.after = .Some(.Dress)
+            .Car => t.tell(.Car)
             .Parcel => t.load(b, d.a, rng)
         }
     }

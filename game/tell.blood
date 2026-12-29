@@ -84,9 +84,14 @@ fn Game.hear_tale(mut g: Game, n: rules.News) {
         .Sight(_) => (front.S_TOAST_SIGHT, " ", 0u32)
         .Parcel { late, euro } => (if late { front.S_TOAST_LATE } else { front.S_TOAST_ONTIME }, "", euro)
         .Job(id) => { g.tell.job = id; return }
-        .Go(_) => { g.town.jumped = true; return }
+        .Go(spot) => {
+            g.town.jumped = true
+            g.dusk = DUSK
+            if b.find("spot", "accanto") == .Some(spot) && !g.f.ui.set.on(front.SET_REDUCE) { g.closing = 0.0; g.hurry = false }
+            return
+        }
         .Dress => { g.dress(true); return }
-        .Clock { .. } => { g.town.jumped = true; return }
+        .Clock { .. } => { g.town.jumped = true; g.dusk = DUSK; return }
         _ => return
     }
     g.queue_tale(text, words, euro)
@@ -334,6 +339,8 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
                 let y = p.y
                 if y != y { y = world.ground(g.town.probe.city, p.x, p.z, me.y + 2.5).y }
                 g.tell.mark = .Some(math.Vec3.new(p.x, y + (if s.to is .Person(_) { 2.05 } else { 1.5 }), p.z))
+                // Where a photograph is wanted the mark shows what belongs in it.
+                if flat_gap(p, me) < 9.0 { for v in b.sights { if (v.x - p.x).hypot(v.z - p.z) < 1.0 && x.tale.fact(v.fact) == 0 { g.tell.mark = .Some(v.at) } } }
             }
         }
     } }

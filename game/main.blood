@@ -337,13 +337,29 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                     t.finish(mut a, "", "")
                 } else { t.finish(mut a, "nothing of kind $kind", "") }
             }
-            .Walk { goals, run, goal } => {
+            .Walk { goals, run, goal, car, order } => {
                 let why = ""
-                if goal {
+                if order {
+                    // To the nearest place at a counter of the room one is in.
+                    let me = a.g.town.sim.life.walker
+                    let best = contract.Spot { stand: math.Vec3.splat(1.0e6) }
+                    for q in a.g.town.sim.life.spots.fixed { if q.room == me.room && q.poised && q.kind == contract.USE_ORDER && flat_gap(q.stand, me.pos) < flat_gap(best.stand, me.pos) { best = q } }
+                    if best.kind == contract.USE_ORDER { a.g.legs.walk([math.Vec2.new(best.stand.x, best.stand.z)], run) } else { why = "no counter in this room" }
+                } else if car {
+                    let line: Vec<math.Vec2> = []
+                    a.g.line_to_car(mut line)
+                    a.g.legs.walk(line, run)
+                } else if goal {
                     let line: Vec<math.Vec2> = []
                     if a.g.line_to_goal(mut line) { a.g.legs.walk(line, run) } else { why = "there is no goal to walk to" }
                 } else { a.g.legs.walk(goals, run) }
                 t.finish(mut a, "", why)
+            }
+            .Gaze(p) => {
+                let d = p.sub(a.g.cam.pose.pos)
+                a.g.stroll.yaw = walk.heading_of(d)
+                a.g.stroll.pitch = d.y.atan2(d.x.hypot(d.z))
+                t.finish(mut a, "", "")
             }
             .Pace(n) => { a.pace = n; t.finish(mut a, "", "") }
             .Dress { model, tint } => { a.g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: model.to_i32(), b: tint.to_i32() }); a.g.settle_orders(); t.finish(mut a, "", "") }

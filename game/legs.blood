@@ -94,10 +94,24 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Sol
 fn Game.line_to_goal(g: Game, mut out: Vec<math.Vec2>) -> bool {
     let me = g.town.sim.person_pos()
     let end = if g.tell.goal.x < 1.0e8 { g.tell.goal } else { if g.guide.to is .Some(q) { q } else { return false } }
-    let w = g.guide.way
-    if g.guide.on && w.steps.len() > 1 {
-        let last = g.guide.at
-        for i in g.guide.at..w.steps.len() {
+    corners(if g.guide.on { g.guide.way } else { Way {} }, g.guide.at, me, end, 1.1, mut out)
+    true
+}
+
+/// The same to the player's car.
+fn Game.line_to_car(mut g: Game, mut out: Vec<math.Vec2>) {
+    let me = g.town.sim.person_pos()
+    let car = g.town.sim.cars[0].position()
+    let way = Way {}
+    let _ = g.guide.foot.lead(g.town.probe.city, g.town.net, me, car, mut way)
+    corners(way, 0, me, math.Vec2.new(car.x, car.z), 1.6, mut out)
+}
+
+/// The corners of a way, some metres apart, and at last `end` less `gap`.
+fn corners(w: Way, at: u64, me: math.Vec3, end: math.Vec2, gap: f32, mut out: Vec<math.Vec2>) {
+    if w.steps.len() > 1 {
+        let last = at
+        for i in at..w.steps.len() {
             let p = w.steps[i].pos
             if (p.x - end.x).hypot(p.z - end.y) < 12.0 { break }
             if w.steps[i].s - w.steps[last].s > 14.0 { out.push(math.Vec2.new(p.x, p.z)); last = i }
@@ -105,9 +119,8 @@ fn Game.line_to_goal(g: Game, mut out: Vec<math.Vec2>) -> bool {
     }
     let from = if out.is_empty() { math.Vec2.new(me.x, me.z) } else { out[out.len() - 1] }
     let d = end.sub(from)
-    let short = std.f32.max(1.0 - 1.1 / std.f32.max(d.length(), 0.1), 0.0)
+    let short = std.f32.max(1.0 - gap / std.f32.max(d.length(), 0.1), 0.0)
     out.push(from.add(d.scale(short)))
-    true
 }
 
 /// The hands of somebody on foot, for one tick.

@@ -203,3 +203,45 @@ test "the opening ends exactly in the driving camera" {
     let c = opening_camera(rig, OPENING)
     assert c.pose.pos.distance(rig.pose.pos) < 1.0e-4 && c.vfov == 44.0
 }
+
+/// Seconds of black that lift after a story has moved the player or the clock.
+const DUSK: f32 = 1.4
+/// Seconds of the closing shot, and of its way back into the walking camera.
+pub const CLOSING: f32 = 26.0
+const CLOSE_OUT: f32 = 3.5
+/// The closing shot begins at eye height behind those at the wall of the terrace and ends above them, always towards the Mole.
+const CLOSE_FROM: math.Vec3 = math.Vec3.new(949.1, 45.7, 1270.6)
+const CLOSE_TO: math.Vec3 = math.Vec3.new(950.8, 48.0, 1275.6)
+const CLOSE_LOOK: math.Vec3 = math.Vec3.new(900.0, 32.0, 1105.0)
+
+pub fn closing_camera(rig: contract.Camera, t: f32) -> contract.Camera {
+    let pos = CLOSE_FROM.lerp(CLOSE_TO, smooth((t / (CLOSING - 1.0)).clamp(0.0, 1.0)))
+    let see = CLOSE_LOOK.sub(pos)
+    let own = math.Quat.from_rotation_y(-see.x.atan2(-see.z)).mul(math.Quat.from_rotation_x(see.y.atan2(see.x.hypot(see.z))))
+    let back = smooth(((t - CLOSING + CLOSE_OUT) / CLOSE_OUT).clamp(0.0, 1.0))
+    let c = rig
+    c.pose = contract.Pose { pos: pos.lerp(rig.pose.pos, back), rot: own.slerp(rig.pose.rot, back) }
+    c.vfov = 34.0 + (rig.vfov - 34.0) * back
+    c
+}
+
+/// Michel's last page over the closing shot, a line at a time.
+fn Game.say_coda(mut g: Game, t: f32) {
+    let b = g.town.sim.life.story.book
+    let .Some(i) = b.find("page", "monte") else { return }
+    let l = b.pages[i.to_u64()].lines
+    let each: f32 = 6.0
+    let at = (t - 4.0) / each
+    if at < 0.0 || at >= l.n.to_f32() || t > CLOSING - CLOSE_OUT { return }
+    let own = at.fract() * each
+    g.v.coda.clear()
+    g.v.coda.push(b.text(b.lines[(l.at + at.to_u32()).to_u64()], g.english()))
+    g.v.coda_on = smooth((own / 0.9).clamp(0.0, 1.0)) * (1.0 - smooth(((own - each + 0.9) / 0.9).clamp(0.0, 1.0)))
+}
+
+test "the closing shot ends exactly in the walking camera and rises on the way" {
+    let rig = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(947.0, 45.5, 1267.0) }, vfov: 50.0 }
+    let c = closing_camera(rig, CLOSING)
+    assert c.pose.pos.distance(rig.pose.pos) < 1.0e-3 && c.vfov == 50.0
+    assert closing_camera(rig, 20.0).pose.pos.y > closing_camera(rig, 0.0).pose.pos.y + 1.5
+}

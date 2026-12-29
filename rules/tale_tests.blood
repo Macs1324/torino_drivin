@@ -2,7 +2,7 @@
 /// Whatever a step waits for must be found somewhere in the text, at an hour when somebody is there.
 namespace rules
 
-priv struct Reading { b: Book, t: Tale, now: Now = Now { money: 60 }, rng: std.rand.Rng, spent: u32 = 0, talks: u32 = 0, waited: u32 = 0 }
+priv struct Reading { b: Book, t: Tale, now: Now = Now { money: 60 }, rng: std.rand.Rng, spent: u32 = 0, talks: u32 = 0, waited: u32 = 0, rude: bool = false }
 
 priv fn Reading.new(seed: u64) -> Reading {
     let b = Book.torino()
@@ -64,6 +64,7 @@ priv fn Reading.meet(mut r: Reading, p: u32) -> bool {
         r.talks += 1
         for _ in 0..200u32 {
             if !r.t.talk.on { break }
+            if r.rude && r.rng.below(4) == 0 { r.t.leave(); break }
             let k = if r.t.talk.n > 0 { r.rng.below(r.t.talk.n.to_u64()).to_u32() } else { 0 }
             assert r.t.answer(r.b, k, r.now, mut money, 13)
         }
@@ -283,4 +284,59 @@ test "whoever is not there yet is expected at the hour of his next place" {
     let t = Tale.new(b)
     let toni = b.find("person", "toni") ?? 0
     assert t.back_at(b, toni, Now { minute: 400.0 }) == .Some(480) && t.back_at(b, toni, Now { minute: 700.0 }).is_none()
+}
+
+test "the chapter leads again after a side story, and errands given on the way do not take the lead" {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    let (toro, gatto) = (b.find("quest", "toro") ?? 0, b.find("quest", "gatto") ?? 0)
+    let money: i32 = 0
+    t.begin(b, toro)
+    t.begin(b, gatto)
+    assert t.track == .Some(gatto)
+    for _ in 0..5u32 { t.advance(b, gatto, mut money, 1) }
+    assert t.track == .Some(toro)
+}
+
+test "on the last night everybody stands on the terrace and speaks of it, whatever was told before" {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    let money: i32 = 0
+    for q in ["chiave", "posto", "debiti", "toro", "magia", "foto", "emme"] { t.facts[(b.fact("q.$q") ?? 0).to_u64()] = DONE }
+    t.facts[(b.fact("q.monte") ?? 0).to_u64()] = 6
+    t.facts[(b.fact("colle") ?? 0).to_u64()] = 1
+    let here = b.spots[(b.find("spot", "accanto") ?? 0).to_u64()]
+    let n = Now { minute: 1240.0, pos: math.Vec3.new(here.x, 43.8, here.z), money: 40 }
+    for who in ["nives", "adelina", "renzo", "idris", "beppe", "ermete", "tecla", "ottavia", "margherita", "cavour"] {
+        let p = b.find("person", who) ?? 0
+        let post = t.post(b, p, n)
+        assert post.is_some()
+        let at = b.spots[(post ?? Post {}).spot.to_u64()]
+        assert (at.x - here.x).hypot(at.z - here.z) < 9.0
+        assert t.speak(b, p, n, mut money, 0)
+        // The words belong to this night: by day in town the same person begins otherwise.
+        let said = t.talk.text
+        t.leave()
+        let day = Tale.new(b)
+        day.facts[(b.fact("q.monte") ?? 0).to_u64()] = DONE
+        assert day.speak(b, p, Now { minute: 700.0, money: 40 }, mut money, 0)
+        assert b.text(day.talk.text, false) != b.text(said, false) || who == "cavour"
+    }
+}
+
+test "whoever walks off in the middle of a talk can still end every story" {
+    let bad: str = ""
+    for seed in 40..52u64 {
+        let r = Reading.new(seed)
+        r.rude = true
+        r.t.begin(r.b, r.b.find("quest", "chiave") ?? 99)
+        for main in [true, false] {
+            for q in 0..r.b.quests.len() {
+                if (r.b.quests[q].order > 0) != main { continue }
+                let said = r.stuck(q.to_u32(), 600)
+                if said != "" { bad.push("$seed $said\n") }
+            }
+        }
+    }
+    assert bad == ""
 }
