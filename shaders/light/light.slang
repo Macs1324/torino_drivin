@@ -315,7 +315,7 @@ Around around_at(FrameData* f, uint2 p, float3 rel, float3 n) {
 }
 
 // `around.lamps` is the part of the lamps' light that gets here.
-Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 pixel, Around around) {
+Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 pixel, Around around, bool body) {
     // The picture is balanced for the lamps at night, which would turn their light on leaves to lime: a crown under a lantern is olive.
     if (s.model == 3) s.base = lerp(s.base, luma(s.base) * float3(1.12, 0.96, 0.62), 0.6 * saturate(-0.2 - f.sun_dir.y * 10));
     float3 v = normalize(-p), f0 = lerp(0.04, s.base, s.metal), diffuse = s.base * (1 - s.metal);
@@ -368,8 +368,9 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     // Under a roof the probes give too much of the day: calibrated on arcade walls against whole paths.
     // A cornice is no roof: two metres before the wall the sky is open. Its edge on the squares of the map stood as stripes down the wall.
     float roof = saturate(f.sun_dir.y * 12);
-    if (roof > 0) roof *= 1 - open_sky(f, f.eye + p + geo_n * 0.6, true);
-    if (roof > 0 && abs(geo_n.y) < 0.7) roof *= 1 - open_sky(f, f.eye + p + geo_n * 2.4, true);
+    // Somebody is under a roof as a whole: along the flat normals of a face the triangles of a brow would look for the sky each on its own.
+    if (roof > 0) roof *= 1 - open_sky(f, f.eye + p + (body ? 0 : geo_n * 0.6), true);
+    if (roof > 0 && !body && abs(geo_n.y) < 0.7) roof *= 1 - open_sky(f, f.eye + p + geo_n * 2.4, true);
     around.light *= 1 - 0.45 * roof;
     around.gloss *= 1 - 0.45 * roof;
     float3 open = lerp(1, max(ao, ((ao * a + b) * ao + k) * ao), 0.9);

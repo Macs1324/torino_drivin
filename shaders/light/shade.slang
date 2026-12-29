@@ -98,16 +98,18 @@ void shade_as<let K: uint>(uint2 at) {
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
         Around around = around_at(f, id.xy, p, s.normal);
         // The mirror rays know no people: past his own forehead somebody's brows and the side of his nose would mirror the open sky, in white grain.
-        if (around.mirror.r >= 0 && s.coat == 0) {
+        bool body = false;
+        if ((K & K_THING) != 0) {
             uint vis = tex_u[IMG_VIS][id.xy], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
-            if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) != 0) around.mirror = -1;
+            body = who >= f.static_count && (f.instances[who].flags & DYN_SKIN) != 0;
         }
+        if (body && around.mirror.r >= 0 && s.coat == 0) around.mirror = -1;
         // In a cab or a tram the rays for the light of the sky find every nook already, and a slice as wide as the screen brings streaks.
         if (dot(p, f.ahead) < 14) {
             uint vis = tex_u[IMG_VIS][id.xy], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
             if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) == 0) ao = lerp(1, ao, 0.35);
         }
-        Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around);
+        Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around, body);
         c = lit.colour;
         // Whoever stands near keeps a faint edge of sky at night, or a dark coat is lost before dark trees.
         float night = night_lift(f) - 1;
