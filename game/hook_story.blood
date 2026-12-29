@@ -359,10 +359,16 @@ fn Sim.aim(s: Sim, q: u32) -> Option<math.Vec3> {
     for r in s.life.rooms { if flat_gap(r.floor, math.Vec3.new(t.x, r.floor.y, t.y)) < 30.0 {
         for o in b.spots { if o.y is .Some(y) { if o.x == t.x && o.z == t.y && r.holds(math.Vec3.new(o.x, y + 0.5, o.z)) { room = r.id } } }
     } }
-    // Out of the room one is in, or to the door of the one it is in.
-    if room != mine {
-        let way = if mine != contract.OUTSIDE { mine } else { room }
-        for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && (if mine != contract.OUTSIDE { d.room == way } else { d.id == contract.SPOT_PLACES + way.to_u32() * ROOM_IDS + ID_OUTER }) { return .Some(d.at) } }
+    // Out of the room one is in, or to the door of the one it is in. That door may stand in a third room, as the attic's does in the stair hall.
+    for _ in 0..3u32 {
+        if room == mine { break }
+        let door: Option<contract.Spot> = if room == contract.OUTSIDE { .None } else { s.life.spots.find(contract.SPOT_PLACES + room.to_u32() * ROOM_IDS + ID_OUTER) }
+        if door is .Some(d) {
+            if d.room == mine { return .Some(d.at) }
+            if mine == contract.OUTSIDE { room = d.room; continue }
+        }
+        if s.life.spots.find(contract.SPOT_PLACES + mine.to_u32() * ROOM_IDS + ID_INNER) is .Some(d) { return .Some(d.at) }
+        break
     }
     // A place named after a room means its street door.
     if mine == contract.OUTSIDE && at.y != at.y { for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && d.room == contract.OUTSIDE && (d.at.x - t.x).hypot(d.at.z - t.y) < 5.0 { return .Some(d.at) } } }

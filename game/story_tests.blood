@@ -225,3 +225,33 @@ test "every place of the stories can be walked to from Piazza Castello" { provid
     std.sys.Stdio.eprintln("$bad of ${s.life.story.book.spots.len()} cannot be walked to")
     assert bad == 0
 } }
+
+test "the way to the bed leads through the house door, up the stairs, and out again" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0, save: first_save() })
+    let b = s.life.story.book
+    let (q, away) = (b.find("quest", "chiave") ?? 0, b.find("quest", "posto") ?? 0)
+    let money: i32 = 0
+    s.life.story.tale.begin(b, q)
+    for _ in 0..3u32 { s.life.story.tale.advance(b, q, mut money, 1) }
+    let bed = b.spots[(b.find("spot", "letto") ?? 0).to_u64()]
+    let attic: u16 = 0
+    for r in s.life.rooms { if r.holds(math.Vec3.new(bed.x, (bed.y ?? 0.0) + 0.5, bed.z)) { attic = r.id } }
+    let up = s.life.spots.find(contract.SPOT_PLACES + attic.to_u32() * ROOM_IDS + ID_OUTER) ?? contract.Spot {}
+    let house = s.life.spots.find(contract.SPOT_PLACES + up.room.to_u32() * ROOM_IDS + ID_OUTER) ?? contract.Spot {}
+    let street = s.life.spots.find(contract.SPOT_PLACES + up.room.to_u32() * ROOM_IDS + ID_INNER) ?? contract.Spot {}
+    let down = s.life.spots.find(contract.SPOT_PLACES + attic.to_u32() * ROOM_IDS + ID_INNER) ?? contract.Spot {}
+    assert attic != 0 && up.room != contract.OUTSIDE && house.room == contract.OUTSIDE
+    assert (s.aim(q) ?? math.Vec3 {}).distance(house.at) < 0.01
+    s.life.walker.room = up.room
+    assert (s.aim(q) ?? math.Vec3 {}).distance(up.at) < 0.01
+    s.life.walker.room = attic
+    assert flat_gap(s.aim(q) ?? math.Vec3 {}, math.Vec3.new(bed.x, 0.0, bed.z)) < 1.0
+    // The next chapter lies in the city: down, then out.
+    s.life.story.tale.begin(b, away)
+    s.life.story.tale.advance(b, away, mut money, 1)
+    s.life.story.tale.advance(b, away, mut money, 1)
+    assert (s.aim(away) ?? math.Vec3 {}).distance(down.at) < 0.01
+    s.life.walker.room = up.room
+    assert (s.aim(away) ?? math.Vec3 {}).distance(street.at) < 0.01
+} }

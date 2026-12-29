@@ -16,6 +16,9 @@ pub struct Legs {
     pub missed: u32 = 0
     pub done: bool = false
     last: math.Vec3 = math.Vec3 {}
+    /// Where it has been for the last `round` seconds, give or take some metres.
+    haunt: math.Vec3 = math.Vec3 {}
+    round: f32 = 0.0
     /// Press the key once.
     pub key: bool = false
 }
@@ -30,6 +33,7 @@ pub fn Legs.walk(mut l: Legs, goals: Vec<math.Vec2>, run: bool) {
     l.stuck = 0.0
     l.worst = 0.0
     l.missed = 0
+    l.round = 0.0
 }
 
 /// One tick of the autopilot on foot.
@@ -49,6 +53,9 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Sol
         return contract.with_stride(contract.TickInput { buttons: contract.BTN_FEET | press | (if l.run { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: to, push: 1.0 })
     }
     if q.stance != contract.ON_FOOT || !(q.errand is .None) { return none }
+    // Round and round before something: no light and no tram takes a minute, so there is no way.
+    if flat_gap(q.pos, l.haunt) > 6.0 { l.haunt = q.pos; l.round = 0.0 } else { l.round += walk.DT }
+    if l.round > 60.0 { l.goals.clear(); l.way.clear(); l.at = 0; l.missed += 1; l.on = false; l.done = true; return none }
     if l.at >= l.way.len() {
         if l.goals.is_empty() { l.on = false; l.done = true; return none }
         let g = l.goals[0]

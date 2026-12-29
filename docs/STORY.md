@@ -83,7 +83,7 @@ More for a spot: `y N` (its floor, for rooms), `snap 0` (exactly there), `turn D
 
 ## Scripts
 
-`{"do":"story","quest":"toro","step":2}` puts a story at a step, `{"do":"story","meet":"beppe"}` puts the player before somebody. Facts: `story.quest`, `story.step`, `story.talk`, `story.answers`, `story.talking`, `story.counter`, `story.torets`, `story.parcels`, `story.sights`, `story.here` (the key would talk to the one the goal means), `story.goal_m`.
+`{"do":"story","quest":"toro","step":2}` puts a story at a step, `{"do":"story","meet":"beppe"}` puts the player before somebody. Facts: `story.quest`, `story.step`, `story.talk`, `story.answers`, `story.talking`, `story.counter`, `story.torets`, `story.parcels`, `story.sights`, `story.here` (the key would use the person the goal means, or who stands at the place it means), `story.goal_m`.
 
 `{"do":"walk","goal":true,"run":true}` walks to the goal, `"car":true` to the own car, `"order":true` to the counter of the room. `{"do":"pace","ticks":8}` lets more time pass per picture. `{"do":"gaze","at":[x,y,z]}` turns the head. `foot` restarts the walker, so `story` comes after it.
 

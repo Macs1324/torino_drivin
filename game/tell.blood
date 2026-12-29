@@ -394,7 +394,11 @@ fn Game.tale_facts(g: Game, mut out: Vec<Fact>) {
     // Whether the key would now do what the step asks for.
     let reach = g.town.now.walker.reach.id
     let here = false
-    if t.track is .Some(q) { if t.goal(x.book, q, g.town.sim.moment()) is .Some(s) { if s.to is .Person(p) { here = reach == SPOT_PERSON + p } } }
+    if t.track is .Some(q) { if t.goal(x.book, q, g.town.sim.moment()) is .Some(s) { match s.to {
+        .Person(p) => here = reach == SPOT_PERSON + p
+        // A place: whoever or whatever of the story stands there.
+        _ => if reach >= SPOT_PERSON && reach - SPOT_PERSON < g.town.sim.life.story.folk.len().to_u32() { let f = g.town.sim.life.story.folk[(reach - SPOT_PERSON).to_u64()].pos; here = (f.x - g.tell.goal.x).hypot(f.z - g.tell.goal.y) < 4.0 }
+    } } }
     out.push(Fact { name: "story.here", value: "$here" })
     out.push(Fact { name: "story.goal_m", value: "${if g.tell.goal.x < 1.0e8 { let p = g.town.sim.person_pos(); (g.tell.goal.x - p.x).hypot(g.tell.goal.y - p.z) } else { -1.0 }}" })
     out.push(Fact { name: "story.talking", value: "${t.talk.on}" })
