@@ -12,7 +12,8 @@ const JETS_MOST: u64 = 100
 @derive(Copy)
 struct Jet { at: math.Vec3, vel: math.Vec3, life: f32, rate: f32, size: f32 }
 
-struct Fountain { at: math.Vec3, jets: Vec<Jet> = [] }
+/// `loud` at its edge, `wide` metres from the middle, and heard `carry` metres on; its drops are seen as far as `seen`.
+struct Fountain { at: math.Vec3, jets: Vec<Jet> = [], loud: f32 = 0.55, wide: f32 = 2.5, carry: f32 = 45.0, seen: f32 = WATER_SEEN }
 
 /// A jet from `at` with `vel` that ends `drop` metres lower.
 fn jet(at: math.Vec3, vel: math.Vec3, drop: f32, rate: f32, size: f32) -> Jet {
@@ -37,6 +38,8 @@ fn fountains(w: world.World) -> Vec<Fountain> {
         if angelica {
             if p.kind != world.PROP_MONUMENT { continue }
             f.at = math.Vec3.new(-593.0, p.y + 0.10, 157.2)
+            f.loud = 1.0
+            f.wide = 7.0
             for i in 0..18u32 { let e = round((i.to_f32() + 0.5) * std.f32.TAU / 18.0); f.jets.push(jet(e.scale(6.05).add(up.scale(0.86)), e.scale(-2.75).add(up.scale(4.75)), 0.06, 85.0, 0.011)) }
             // What the two giants pour runs over the edge of their rocks in a sheet.
             for x in [-2.75f32, 2.75] { for i in 0..11u32 {
@@ -59,6 +62,14 @@ fn fountains(w: world.World) -> Vec<Fountain> {
         }
         out.push(f)
     }
+    // The torets never stop: a thin jet from the tap into the bowl at their feet.
+    for p in w.map.street_props {
+        if p.kind != world.PROP_TORET { continue }
+        let f = Fountain { at: math.Vec3.new(p.x, p.y, p.z), loud: 0.42, wide: 0.5, carry: 9.0, seen: 24.0 }
+        f.jets.push(jet(math.Vec3.new(0.0, 0.602, -0.196), math.Vec3.new(0.0, -0.55, -0.50), 0.515, 95.0, 0.0065))
+        f.turned(p.yaw)
+        out.push(f)
+    }
     out
 }
 
@@ -67,8 +78,8 @@ fn Scenery.fountains(c: Scenery, mut r: contract.RenderScene) {
     let n: u64 = 0
     for f in c.water {
         let far = f.at.distance(eye)
-        if far > WATER_SEEN { continue }
-        let share = ((WATER_SEEN - far) / (WATER_SEEN - WATER_FULL)).min(1.0)
+        if far > f.seen { continue }
+        let share = ((f.seen - far) / (f.seen * (1.0 - WATER_FULL / WATER_SEEN))).min(1.0)
         for j in f.jets {
             if n >= JETS_MOST { return }
             r.emitters.push(contract.Emitter { kind: contract.EMIT_WATER, pos: j.at, vel: j.vel, rate: j.rate * share, size: j.size, life: j.life })
@@ -77,13 +88,12 @@ fn Scenery.fountains(c: Scenery, mut r: contract.RenderScene) {
     }
 }
 
-/// 1 at the edge of a basin, 0 from 45 m on. The small ones carry less far.
+/// How loud the water is that one hears most of.
 fn fountain_near(water: Vec<Fountain>, p: math.Vec3) -> f32 {
     let best: f32 = 0.0
     for f in water {
-        let big = f.jets.len() > 20
-        let gap = (f.at.distance(p) - (if big { 7.0f32 } else { 2.5 })).max(0.0)
-        best = best.max((if big { 1.0f32 } else { 0.55 }) * (1.0 - gap / 45.0).max(0.0))
+        let gap = (f.at.distance(p) - f.wide).max(0.0)
+        best = best.max(f.loud * (1.0 - gap / f.carry).max(0.0))
     }
     best * best
 }

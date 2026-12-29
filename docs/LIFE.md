@@ -6,7 +6,7 @@ Code wins over this page.
 | What | Where | Way in | Lasts | Rules |
 |---|---|---|---|---|
 | Accordion | any of the five musicians, 9:30 to 22 | leave him a coin, then he offers: "Suona tu" | 1.5 to 2.5 min a tune | `rules/busk.blood` |
-| Rowing | quay of the Murazzi, z = 1040, 7:15 to 19, not in rain | the coach Piero: "Voga con" | 2.5 to 5 min | `rules/row.blood` |
+| Rowing | quay of the Murazzi, z = 1040, 7:15 to 19, not in rain | the coach Nerio: "Voga con" | 2.5 to 5 min | `rules/row.blood` |
 | Behind the bar | Mulassano, Piazza Castello, while it is open | at the counter by the glass: "Dai una mano" | 2 to 3 min | `rules/bar.blood` |
 
 All three take five keys, on a pad the left stick and the use button: up, down, left, right and use. Holding is part of each.

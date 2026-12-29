@@ -1,14 +1,15 @@
 /// Street furniture. Origins sit on the ground under the middle of the object unless noted; fronts face -z.
 namespace cook.mesh
 
-priv const NAMES: [str; 44] = [
+priv const NAMES: [str; 48] = [
     "lantern/700", "lamp/impero", "lamp/teresa_wall", "lamp/teresa_pole", "lamp/teresa_globe", "lamp/casanova", "lamp/piacentini", "lamp/torch", "lamp/gas_wall", "lamp/teresa_span"
     "toret", "bollard", "chain_post", "bin", "bench", "newsstand", "signal/pole", "signal/hung", "stop/pole", "stop/shelter"
     "sign/no_entry", "sign/pass_right", "sign/no_stopping", "sign/yield", "sign/one_way", "sign/parking", "sign/ztl", "tram_pole", "wire", "rosette"
     "planter", "table", "parasol", "display_case", "bikes", "recycling", "post_box", "meter", "monument", "horseman", "fountain", "balcony/modern", "book_stall", "roadworks"
+    "prop/bowl", "gesso/0", "gesso/1", "gesso/2"
 ]
 
-pub const PROPS: u64 = 44
+pub const PROPS: u64 = 48
 
 pub fn prop_name(kind: u64) -> str { NAMES[kind].clone() }
 
@@ -19,7 +20,7 @@ pub fn prop(kind: u64, d: u64) -> Build {
     else if kind == 16 { signal(true, d) } else if kind == 17 { signal(false, d) } else if kind == 18 { stop_pole(d, "13", "15") } else if kind == 19 { shelter(d) }
     else if kind < 27 { sign(kind - 20, d) } else if kind == 27 { tram_pole(d) } else if kind == 28 { wire(d) } else if kind == 29 { rosette(d) }
     else if kind == 30 { planter(d) } else if kind == 31 { table(d) } else if kind == 32 { parasol(d) } else if kind == 33 { display_case(d) } else if kind == 34 { bikes(d) }
-    else if kind == 35 { recycling(d) } else if kind == 36 { post_box(d) } else if kind == 37 { meter(d) } else if kind == 38 { monument(d) } else if kind == 39 { horseman(d) } else if kind == 40 { fountain(d) } else if kind == 41 { modern_balcony(d) } else if kind == 42 { book_stall(d) } else { roadworks(d) }
+    else if kind == 35 { recycling(d) } else if kind == 36 { post_box(d) } else if kind == 37 { meter(d) } else if kind == 38 { monument(d) } else if kind == 39 { horseman(d) } else if kind == 40 { fountain(d) } else if kind == 41 { modern_balcony(d) } else if kind == 42 { book_stall(d) } else if kind == 44 { dog_bowl(d) } else if kind > 44 { gesso(kind - 45) } else { roadworks(d) }
 }
 
 pub fn Build.finial(mut b: Build, x: f32, y: f32, z: f32, s: f32) {
@@ -227,6 +228,63 @@ priv fn toret(d: u64) -> Build {
     if d < 2 { let w: Vec<math.Vec3> = []; for i in 0..=8 { let t = i.to_f32() / 8.0; w.push(v3(0.0, 0.725 - 0.69 * t * t, 0.31 + 0.13 * t)) }; b.tube(M_WATER, w, [0.007], 5) }
     b.xf = move_to(0.0, 0.0, -0.44)
     b.lathe(M_IRON, [v2(0.2, -0.01), v2(0.2, 0.012), v2(0.0, 0.012)], segments(20, d), false)
+    b
+}
+
+/// The cast bowl at the foot of a toret that dogs drink from, in the toret's own frame. The jet is `fountains` in game/water.blood.
+priv fn dog_bowl(d: u64) -> Build {
+    let b = Build {}
+    b.xf = move_to(0.0, 0.0, -0.385)
+    let n = segments(32, d)
+    b.lathe(M_GREEN, [v2(0.125, -0.03), v2(0.15, 0.015), v2(0.172, 0.085), v2(0.178, 0.095), v2(0.172, 0.106), v2(0.156, 0.104), v2(0.14, 0.06), v2(0.0, 0.05)], n, false)
+    b.lathe(M_WATER, [v2(0.151, 0.082), v2(0.0, 0.082)], n, false)
+    b
+}
+
+/// Capitals drawn by hand, `h` high, centred on the origin: each stroke a run of points in a box 0..6 wide and 0..9 high.
+priv fn Build.chalked(mut b: Build, s: str, h: f32) {
+    let u = h / 9.0
+    let x = -s.len().to_f32() * 3.8 * u
+    let k: u32 = 0
+    for c in std.bytes.of_str(s) {
+        let strokes: str = match c {
+            80 => "03 09|09 59 66 54 05"
+            82 => "10 09|09 49 67 45 05|25 60"
+            65 => "00 39 60|13 53"
+            71 => "68 39 17 03 20 51 64 34"
+            76 => "09 00 61"
+            73 => "19 10"
+            79 => "38 06 03 30 62 66 39"
+            78 => "00 09 60 69"
+            69 => "59 09 00 60|05 45"
+            _ => "09 69|39 30"
+        }
+        let lean = 0.35 * (k.to_f32() * 2.4).sin()
+        for one in strokes.split("|") {
+            let p: Vec<math.Vec3> = []
+            for q in one.split(" ") {
+                let (px, py) = ((q.byte(0) - 48).to_f32(), (q.byte(1) - 48).to_f32())
+                p.push(v3(x + (px + py * lean * 0.1) * u, (py - 4.5 + lean) * u, 0.0))
+            }
+            b.tube(M_WHITE, p, [0.0013, 0.0019, 0.0012], 4)
+        }
+        x += (if c == 73 { 4.2f32 } else { 8.0 }) * u
+        k += 1
+    }
+}
+
+/// What the old man wrote under three spouts in grease chalk: a small triangle and a word, and by the last two a line in a smaller hand.
+priv fn gesso(i: u64) -> Build {
+    let b = Build {}
+    // On the front panel, a hair before the iron.
+    let face = turn_to(0.0, 0.0, -0.1085, std.f32.PI)
+    b.xf = face.mul(turn_to(-0.038, 0.462, 0.0, 0.0)).mul(math.Transform.from_quat(math.Quat.from_rotation_z(0.06)))
+    let c = [v2(-0.021, -0.016), v2(0.022, -0.018), v2(0.002, 0.021)]
+    for k in 0..3u64 { let (p, q) = (c[k], c[(k + 1) % 3]); let o = q.sub(p); b.tube(M_WHITE, [p.sub(o.scale(0.05)).extend(0.0), p.add(o.scale(0.5)).extend(0.0008), q.add(o.scale(0.04)).extend(0.0)], [0.0017, 0.0022, 0.0014], 4) }
+    b.xf = face.mul(turn_to(0.0, 0.385, 0.0, 0.0)).mul(math.Transform.from_quat(math.Quat.from_rotation_z(0.035)))
+    b.chalked(["PRAGA", "LIONE", "TORINO"][i], 0.028)
+    if i == 1 { b.words(SCRIPT, M_WHITE, "stringere ancora", 0.006, -0.032, 0.0, 0.011, TRACK); b.words(SCRIPT, M_WHITE, "di mezzo giro", 0.0, -0.049, 0.0, 0.011, TRACK) }
+    if i == 2 { b.words(SCRIPT, M_WHITE, "Non esagerare. M.", 0.004, -0.036, 0.0, 0.011, TRACK) }
     b
 }
 

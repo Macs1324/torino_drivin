@@ -36,8 +36,9 @@ void particle_step(uint3 id: SV_DispatchThreadID) {
         p.life = life * (0.6 + 0.8 * dice(seed, 12));
         p.size = s.size * (0.7 + 0.6 * dice(seed, 13));
         if (s.kind == WATER) {
-            // A jet holds together: its drops differ by a few hundredths and spread as they go.
-            float late = f.dt * dice(seed, 11);
+            // A jet holds together: its drops differ by a few hundredths and spread as they go. They leave at even times, or a thin
+            // jet would have gaps, and each gap would wipe its past out of the picture.
+            float late = f.dt * (k + 0.35 + 0.3 * dice(seed, 11)) / s.count;
             p.vel = s.vel * (0.985 + 0.03 * dice(seed, 9)) + v * 0.05;
             p.pos = s.pos + r * s.size * 0.6 + p.vel * late;
             p.vel.y -= 9.8 * late;
@@ -133,7 +134,7 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         float wide = max(size, z / (f.focal_y * f.size.y) * 1.2);
         float3 l = mist_light(f, at, 1) * 2.4 + sky_light(normalize(float3(at.x, abs(at.y) + 2, at.z)), f.sun_dir) * 0.8;
         o.colour = float4(l, 0.55 * size / wide * saturate((1 - t) * 20) * saturate((z - 0.3) / 0.7));
-        at += along * c.y * (length(v) * 0.011 + size) + side * c.x * wide;
+        at += along * c.y * (length(v) * 0.017 + size) + side * c.x * wide;
         size = wide;
     } else if (p.kind == LEAF) {
         float a = p.spin + p.age * 4, b = p.spin * 1.7 + p.age * 5.3;
