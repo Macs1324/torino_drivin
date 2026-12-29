@@ -5,7 +5,7 @@ namespace game
 const PARKED_FAR: f32 = 250.0
 
 @derive(Copy)
-struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0 }
+struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0, foot: f32 = 0.0 }
 
 @derive(Copy)
 struct Held { id: u32 = 0, turn: u32 = 0, at: math.Transform = math.Transform {} }
@@ -175,7 +175,7 @@ fn Scenery.driver(c: Scenery, p: contract.WalkerView) -> (u64, u32) {
     (who, p.tint)
 }
 
-pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimView, parked: [contract.VehicleView], alpha: f32, own: contract.VehicleView, solid: f32, mut r: contract.RenderScene) {
+pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimView, parked: [contract.VehicleView], alpha: f32, own: contract.VehicleView, solid: f32, w: world.World, mut r: contract.RenderScene) {
     r.instances.clear()
     r.lights.clear()
     r.dents.clear()
@@ -233,7 +233,7 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
     c.fountains(mut r)
     c.cycles(was, now, alpha, mut r)
     c.turn += 1
-    c.people(was, now, alpha, mut r)
+    c.people(was, now, alpha, w, mut r)
     c.trails.put(mut r)
     c.fresh = false
 }
@@ -359,6 +359,8 @@ fn Scenery.suits(c: Scenery, clip: u32, p: actors.Person, speed: f32, most: f32)
 
 /// Seconds that one clip takes to become another.
 const CHANGE_S: f32 = 0.3
+/// Up to here people stand on the ground that is really under them.
+const FEET_FAR: f32 = 60.0
 
 /// People are drawn from the nearest ring to the farthest, so that whoever finds no more room is far away.
 const RINGS: [f32; 6] = [0.0, 12.0, 30.0, 65.0, 110.0, 1.0e9]
@@ -369,7 +371,7 @@ struct Seen { far: f32 = 0.0, fade: f32 = 0.0, now: u32 = 0, was: u32 = 0xffff_f
 /// People who found no room in the worst picture so far.
 pub fn Scenery.refused(c: Scenery) -> u32 { c.crowd.worst }
 
-fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, mut r: contract.RenderScene) {
+fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, alpha: f32, w: world.World, mut r: contract.RenderScene) {
     c.crowd.begin(mut r)
     if !c.frozen { c.clock = (c.clock + r.dt) % 7200.0 }
     if c.persons.is_empty() { return }
@@ -447,9 +449,18 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
                 }
             }
         }
+        let known = g.id == q.id
         if g.id != q.id { g = Gait { id: q.id, phase: q.phase, clip, from: clip, mix: 1.0, age: if c.fresh { 1.0 } else { 0.0 } } }
         if g.clip != clip { g = Gait { from: g.clip, from_phase: g.phase, clip, phase: if doing == DO_WALK || doing == DO_RUN { g.phase } else { q.phase }, mix: 0.0, ..g } }
         g.wet = up
+        // The simulation knows the height of the way, not of the kerb somebody was pushed onto: near by the feet find the ground themselves.
+        let foot = v.pose.pos.y
+        if far < FEET_FAR && doing != DO_SIT && doing != DO_TABLE && q.id & 0xffff < traffic.RIDERS_FROM && !indoors {
+            let under = world.ground(w, v.pose.pos.x, v.pose.pos.z, foot + 0.2)
+            if under.found && under.flags & world.TRI_WATER == 0 && under.y - foot < 0.5 && foot - under.y < 0.9 { foot = under.y }
+        }
+        g.foot = if known && (foot - g.foot).abs() < 1.0 { g.foot + (foot - g.foot) * (1.0 - (-(if c.frozen { 0.0 } else { r.dt }) / 0.05).exp()) } else { foot }
+        v.pose.pos.y = g.foot
         // Everybody has a size; steps are as long as the clip's own, so feet do not slide.
         let size = 0.95 + 0.09 * (dice >> 9 & 255).to_f32() / 255.0
         let k = c.clips.clips[clip.to_u64()]
