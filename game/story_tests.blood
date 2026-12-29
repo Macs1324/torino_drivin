@@ -266,3 +266,19 @@ test "the way to the bed leads through the house door, up the stairs, and out ag
     assert (s.aim(away) ?? math.Vec3 {}).distance(street.at) < 0.01
 } }
 
+
+test "from every place of the stories there is a kerb for a taxi close by" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0, save: first_save() })
+    let bad = ""
+    for p in s.life.story.book.spots {
+        if p.y.is_some() { continue }
+        let near: Option<f32> = .None
+        for ring in 0..50u32 { for k in 0..24u32 {
+            let q = math.Vec3.new(p.x, 0.0, p.z).add(walk.ahead(k.to_f32() * 0.2617994).scale(ring.to_f32() * 4.0))
+            if near.is_none() && s.can_hail(net, q) { near = .Some(ring.to_f32() * 4.0) }
+        } }
+        if near is .Some(m) { if m > 180.0 { bad.push("$m m from ${p.x} ${p.z}\n") } } else { bad.push("none near ${p.x} ${p.z}\n") }
+    }
+    assert bad == ""
+} }

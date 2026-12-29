@@ -166,6 +166,12 @@ test "every free chair and bench can be taken and left again" { provide { std.sy
         if q.kind != contract.USE_SIT { std.sys.Stdio.eprintln("no offer at ${n.pos.x} ${n.pos.z} why ${n.why}, stands ${flat_gap(p, n.pos)} m away, reach ${q.kind}"); continue }
         use_it(mut s, w, net, 700)
         if s.life.walker.stance == contract.IN_SEAT { sat += 1 } else { std.sys.Stdio.eprintln("stands at ${n.pos.x} ${n.pos.z} why ${n.why}, stance ${s.life.walker.stance}"); continue }
+        // At a table in the street the key first brings a coffee, and gets one up when it is drunk.
+        if n.why == traffic.NOOK_CAFE {
+            s.rules.save.money = 5
+            use_it(mut s, w, net, 1800)
+            assert s.rules.save.money == 4
+        }
         use_it(mut s, w, net, 400)
         let walls: Vec<world.Wall> = []
         if s.life.walker.stance == contract.ON_FOOT && walk.fits(w, s.life.walker.pos, mut walls) { up += 1 } else { std.sys.Stdio.eprintln("cannot leave ${n.pos.x} ${n.pos.z}, stance ${s.life.walker.stance}") }
@@ -273,9 +279,18 @@ fn walk_to_river(mut s: Sim, w: world.World, net: traffic.Net, minute: f64) -> (
     (longest, flat_gap(s.life.walker.pos, math.Vec3.new(930.0, 0.0, 850.0)), std.f32.max(by[0], by[1]))
 }
 
-test "at a busy hour one walks from the square to the river without being held" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+test "at noon one walks from the square to the river without being held" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
-    for minute in [750.0f64, 1080.0] {
+    for minute in [750.0f64] {
+        let s = Sim.new(w, net, shapes, Start { cars: 300, people: 1400, trams: 8 })
+        let (longest, left, by) = walk_to_river(mut s, w, net, minute)
+        assert longest < 2.0 && left < 6.0 && by < 6.0
+    }
+} }
+
+test "in the evening rush one walks from the square to the river without being held" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for minute in [1080.0f64] {
         let s = Sim.new(w, net, shapes, Start { cars: 300, people: 1400, trams: 8 })
         let (longest, left, by) = walk_to_river(mut s, w, net, minute)
         assert longest < 2.0 && left < 6.0 && by < 6.0

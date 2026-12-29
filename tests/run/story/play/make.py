@@ -2,25 +2,36 @@
 """make.py FILE.play > FILE.jsonl: writes a script that plays with the keys, from lines such as
 
 new                    a new game through the menu, until the player stands in Piazza Castello
+resume                 the saved game of this profile through the menu
+save                   out to the title through the pause, which writes the game down
+step QUEST N           the story stands at this step now
+visit NAME [KEYS]      go, here and talk in one
 at X Z DEG MINUTE [weather]   stand there at that minute
 quest KEY STEP         for a script that begins in the middle
 go [run]               walk to the goal and up to it
 to X Z                 walk there by the pavements
+in X Z                 straight there, in a room
+home                   to the house in Via Po, up the stairs, into bed until morning, and out again
 order NAME [KEYS]      in a shop: walk to the counter, open it, a picture, then the keys, and leave
 counter NAME [KEYS] [x] the same once the counter is open; x leaves it with the key
 gaze X Y Z             look there
 photo NAME             a photograph of what is seen
 money N | sky MINUTE WEATHER
 fetch                  walk to the car and get in
+job N                  driving job N begins here and now
 brief NAME | results NAME   the paper of a driving job is signed; the job is over
 chase N                the autopilot follows a goal that moves, N times five seconds
 drive N [NAME]         the autopilot drives to the next N places, stops at each and takes a picture on the way
 enter                  the key at a door, until one is inside
+leave                  the key at a street door, until one is outside
 taxi                   to the next kerb, hail one, leave out the wait, get in and ride to where the story leads
 here                   the key would now do what the step asks for
 use                    the key at whatever is within reach
 talk NAME [KEYS]       the key, a picture of the talk, then e for Return and d for Down; without KEYS on to the end
 key K [TIMES]          a key
+screen NAME [SHOT]     that screen is open now, and a picture of it
+pad BUTTON [TIMES]     a button of the pad
+pace N                 ticks for each picture
 wait N | until COND [TICKS] | assert COND | shot NAME | dump NAME
 """
 import json, sys
@@ -49,6 +60,32 @@ def step(a):
         put(do="wait", until="ui.screen == Drive", timeout_ticks=2400)
         wait(900)
         put(do="pace", ticks=8)
+    elif w == "resume":
+        for screen, more in (("Title", 0), ("Main", 40)):
+            put(do="wait", until=f"ui.screen == {screen}", timeout_ticks=600)
+            if more: wait(more)
+            key("Return")
+            wait(36)
+        put(do="wait", until="ui.screen == Drive", timeout_ticks=2400)
+        wait(300)
+        put(do="pace", ticks=8)
+    elif w == "save":
+        key("Escape")
+        put(do="wait", until="ui.screen == Pause", timeout_ticks=600)
+        wait(70)
+        for k, screen in (("Up", ""), ("Return", "Quit"), ("Return", "Title")):
+            key(k)
+            wait(60)
+            if screen: put(do="wait", until=f"ui.screen == {screen}", timeout_ticks=900)
+        put(do="wait", until="saves >= 1", timeout_ticks=1200)
+        wait(120)
+    elif w == "step":
+        put(do="assert", that=f"story.quest == {r[0]}")
+        put(do="assert", that=f"story.step == {r[1]}")
+    elif w == "visit":
+        step(["go", "run"])
+        step(["here"])
+        step(["talk"] + r)
     elif w == "at":
         put(do="foot", pose=[float(x) for x in r[:3]])
         wait(30)
@@ -70,9 +107,35 @@ def step(a):
         put(do="walk", to=[float(r[0]), float(r[1])], path=True, run=True)
         wait(1)
         put(do="wait", until="foot.busy == false", timeout_ticks=60000)
+    elif w == "in":
+        put(do="autopilot", file="")
+        put(do="walk", to=[float(r[0]), float(r[1])])
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=3000)
+        wait(40)
+    elif w == "home":
+        def door(x, z, room):
+            step(["in", x, z])
+            key("F")
+            put(do="wait", until=f"foot.room == {room}", timeout_ticks=1800)
+            wait(240)
+        step(["to", 417.6, 348.9])
+        door(417.6, 348.9, 19)
+        door(418.6, 345.6, 42)
+        step(["in", 423.2, 355.7])
+        step(["talk", "bed", "ee"])
+        put(do="pace", ticks=2)
+        wait(1300)
+        put(do="pace", ticks=8)
+        door(419.6, 353.1, 19)
+        door(419.2, 347.2, 0)
     elif w == "enter":
         key("F")
         put(do="wait", until="foot.room > 0", timeout_ticks=1800)
+        wait(240)
+    elif w == "leave":
+        key("F")
+        put(do="wait", until="foot.room == 0", timeout_ticks=1800)
         wait(240)
     elif w == "order":
         put(do="walk", order=True)
@@ -127,6 +190,12 @@ def step(a):
             put(do="wait", until="autopilot.left < 12", timeout_ticks=60000)
             wait(400)
             put(do="dump", name=f"at{i + 1}")
+    elif w == "job":
+        put(do="world", mission=int(r[0]))
+        put(do="ui", on=True)
+        put(do="wait", until="rules.phase == 2", timeout_ticks=3000)
+        put(do="pace", ticks=8)
+        wait(60)
     elif w == "brief":
         put(do="wait", until="ui.screen == Brief", timeout_ticks=1200)
         wait(60)
@@ -195,6 +264,15 @@ def step(a):
         for _ in range(int(r[1]) if len(r) > 1 else 1):
             key(r[0])
             wait(30)
+    elif w == "pad":
+        for _ in range(int(r[1]) if len(r) > 1 else 1):
+            put(do="pad", button=r[0])
+            wait(40)
+    elif w == "screen":
+        put(do="wait", until=f"ui.screen == {r[0]}", timeout_ticks=1800)
+        wait(150)
+        if len(r) > 1: put(do="shot", name=r[1], warmup=20)
+    elif w == "pace": put(do="pace", ticks=int(r[0]))
     elif w == "wait": wait(int(r[0]))
     elif w == "until": put(do="wait", until=" ".join(r[:3]), timeout_ticks=int(r[3]) if len(r) > 3 else 6000)
     elif w == "assert": put(do="assert", that=" ".join(r))

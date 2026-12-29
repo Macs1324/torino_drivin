@@ -61,21 +61,29 @@ priv fn plate_of(mut b: Build, r: f32, d: u64) {
 /// A round cake on a glass stand, a piece already sold.
 priv fn cake(body: u16, top: u16, d: u64) -> Build {
     let b = Build {}
-    let n = seg(32, d)
-    b.lathe(R_PORCELAIN, [v2(0.075, 0.0), v2(0.07, 0.008), v2(0.018, 0.02), v2(0.016, 0.07), v2(0.15, 0.085), v2(0.152, 0.092), v2(0.0, 0.092)], n, false)
+    let n = seg(48, d)
+    b.lathe(R_PORCELAIN, [v2(0.0, 0.0), v2(0.075, 0.0), v2(0.076, 0.004), v2(0.066, 0.010), v2(0.024, 0.020), v2(0.017, 0.034), v2(0.017, 0.066), v2(0.030, 0.078), v2(0.150, 0.084), v2(0.154, 0.088), v2(0.152, 0.092), v2(0.0, 0.092)], n, false)
     let (r, y0, y1): (f32, f32, f32) = (0.125, 0.093, 0.158)
     let (a0, a1): (f32, f32) = (0.35, 5.75)
-    b.turned(body, [v2(r, y0), v2(r, y1 - 0.008), v2(r - 0.008, y1), v2(0.0, y1)], n, false, a0, a1)
+    b.turned(body, [v2(r + 0.002, y0), v2(r, y0 + 0.004), v2(r, y1 - 0.014), v2(r - 0.002, y1 - 0.007), v2(r - 0.007, y1 - 0.002), v2(r - 0.014, y1), v2(0.0, y1)], n, false, a0, a1)
+    // The cut shows three floors of sponge with cream between them.
     for (a, m) in [(a0, -1.0f32), (a1, 1.0)] {
         let e = ring(a)
-        for k in 0..3u64 {
-            let (h0, h1) = (y0 + 0.0217 * k.to_f32(), y0 + 0.0217 * (k + 1).to_f32())
-            let q = [v3(0.0, h0, 0.0), v3(e.x * r, h0, e.z * r), v3(e.x * r, h1, e.z * r), v3(0.0, h1, 0.0)]
-            let c = if k == 1 { top } else { body }
+        let h = y0
+        let sponge = if body == R_CHOCOLATE { R_BEAM } else { R_CRUMB }
+        for (tall, c) in [(0.015f32, sponge), (0.0055, top), (0.016, sponge), (0.0055, top), (0.016, sponge), (0.007, body)] {
+            let q = [v3(0.0, h, 0.0), v3(e.x * r, h, e.z * r), v3(e.x * r, h + tall, e.z * r), v3(0.0, h + tall, 0.0)]
             if m < 0.0 { b.quad(c, q[1], q[0], q[3], q[2]) } else { b.quad(c, q[0], q[1], q[2], q[3]) }
+            h += tall
         }
     }
-    if d < 2 { for i in 0..10 { let e = ring(a0 + 0.22 + (a1 - a0 - 0.44) * i.to_f32() / 9.0).scale(r * 0.8); b.turn_at(top, e.x, y1, e.z, [v2(0.016, 0.0), v2(0.015, 0.008), v2(0.008, 0.016), v2(0.0, 0.021)], seg(9, d)) } }
+    // Piped rosettes, a nut on every other one.
+    if d < 2 { for i in 0..11u64 {
+        let e = ring(a0 + 0.20 + (a1 - a0 - 0.40) * i.to_f32() / 10.0).scale(r * 0.80)
+        let k: u64 = if d == 0 { 36 } else { 12 }
+        b.sheet(top, k, if d == 0 { 6 } else { 3 }) { u, v => let a = u * std.f32.TAU; let w = 0.0175 * (1.0 - v).pow(0.75) * (1.0 + 0.13 * (a * 6.0 + v * 4.0).cos()); v3(e.x + w * a.cos(), y1 + 0.024 * v, e.z - w * a.sin()) }
+        if i % 2 == 0 { b.turn_at(R_BISCUIT, e.x, y1 + 0.017, e.z, [v2(0.0, 0.0), v2(0.0055, 0.002), v2(0.0068, 0.006), v2(0.004, 0.011), v2(0.0, 0.013)], seg(12, d)) }
+    } }
     b
 }
 
@@ -109,12 +117,15 @@ priv fn bookshow(d: u64) -> Build {
 /// A silver tray of bite-sized cream puffs, four by six, in the colours of their glaze.
 priv fn bignole(d: u64) -> Build {
     let b = Build {}
-    b.tray_up(R_SILVER, 0.21, 0.14, 0.0, 0.006)
+    b.soft_box(R_SILVER, v3(-0.21, 0.0, -0.14), v3(0.21, 0.006, 0.14), 0.0028, 1, 0.0)
     let glaze = [R_CHOCOLATE, R_CREAM, R_PISTACHIO, R_COFFEE, R_ROSE, R_CREAM]
     for i in 0..6u64 { for j in 0..4u64 {
-        let (x, z) = (-0.17 + 0.068 * i.to_f32(), -0.099 + 0.066 * j.to_f32())
-        b.turn_at(R_BISCUIT, x, 0.006, z, [v2(0.018, 0.0), v2(0.0275, 0.009), v2(0.026, 0.02)], seg(10, d))
-        b.turn_at(glaze[i], x, 0.006, z, [v2(0.0262, 0.0195), v2(0.022, 0.030), v2(0.012, 0.036), v2(0.0, 0.0375)], seg(10, d))
+        let h = dice(i.to_u32(), j.to_u32(), 19)
+        let (x, z) = (-0.17 + 0.068 * i.to_f32() + 0.0006 * ((h & 7).to_f32() - 3.5), -0.099 + 0.066 * j.to_f32() + 0.0006 * ((h >> 3 & 7).to_f32() - 3.5))
+        let g = 0.94 + 0.018 * (h >> 6 & 7).to_f32()
+        b.turn_at(R_BISCUIT, x, 0.006, z, [v2(0.018 * g, 0.0), v2(0.0255 * g, 0.004), v2(0.0280 * g, 0.011), v2(0.0265 * g, 0.020)], seg(16, d))
+        b.turn_at(glaze[i], x, 0.006, z, [v2(0.0272 * g, 0.0175), v2(0.0274 * g, 0.0205), v2(0.0245 * g, 0.0272), v2(0.0185 * g, 0.0328), v2(0.0100 * g, 0.0362), v2(0.0, 0.0375)], seg(16, d))
+        if d == 0 && i % 2 == 1 { b.turn_at(R_COFFEE, x, 0.0428, z, [v2(0.005, 0.0), v2(0.0045, 0.002), v2(0.0, 0.0032)], 8) }
     } }
     b
 }
@@ -173,12 +184,24 @@ priv fn tramezzini(d: u64) -> Build {
 priv fn boxes(d: u64) -> Build {
     let b = Build {}
     let keep = b.xf
-    for (x, y, z, w, dp, h, a, m) in [(-0.10f32, 0.0f32, 0.0f32, 0.12f32, 0.09f32, 0.07f32, 0.12f32, R_VELVET), (-0.09, 0.07, 0.0, 0.09, 0.07, 0.06, -0.15, R_CREAM), (0.14, 0.0, 0.01, 0.10, 0.08, 0.055, -0.3, R_GREEN), (0.145, 0.055, 0.01, 0.075, 0.06, 0.05, 0.1, R_ROSE)] {
+    let k: u64 = if d == 0 { 2 } else { 1 }
+    for (x, y, z, w, dp, h, a, m, tape) in [(-0.10f32, 0.0f32, 0.0f32, 0.12f32, 0.09f32, 0.07f32, 0.12f32, R_VELVET, R_GILT), (-0.09, 0.07, 0.0, 0.09, 0.07, 0.06, -0.15, R_LINEN, R_VELVET), (0.14, 0.0, 0.01, 0.10, 0.08, 0.055, -0.3, R_GREEN_PAINT, R_GILT), (0.145, 0.055, 0.01, 0.075, 0.06, 0.05, 0.1, R_ROSE, R_LINEN)] {
         b.xf = keep.mul(turn_to(x, y, z, a))
-        b.tray_up(m, w, dp, 0.0, h)
-        b.cuboid(R_GILT, v3(-0.009, 0.0, -dp - 0.001), v3(0.009, h + 0.001, dp + 0.001), F_BOTTOM)
-        b.cuboid(R_GILT, v3(-w - 0.001, 0.0, -0.009), v3(w + 0.001, h + 0.0015, 0.009), F_BOTTOM)
-        if y > 0.0 && d < 2 { for s in [-1.0f32, 1.0] { b.tube(R_GILT, flowing([v3(0.0, h, 0.0), v3(s * 0.025, h + 0.022, 0.008), v3(s * 0.045, h + 0.014, 0.0), v3(s * 0.02, h + 0.004, -0.004), v3(0.0, h, 0.0)], if d == 0 { 4 } else { 2 }), [0.0045], 4) } }
+        // Box and lid; the lid stands a paper's width over it.
+        b.soft_box(m, v3(-w, 0.0, -dp), v3(w, h * 0.62, dp), 0.002, 1, 0.0)
+        b.soft_box(m, v3(-w - 0.0022, h * 0.50, -dp - 0.0022), v3(w + 0.0022, h, dp + 0.0022), 0.003, k, 0.0)
+        let (e, t) = (0.0034f32, 0.0105f32)
+        b.cuboid(tape, v3(-t, 0.0, -dp - e), v3(t, h + 0.0011, dp + e), F_BOTTOM)
+        b.cuboid(tape, v3(-w - e, 0.0, -t), v3(w + e, h + 0.0014, t), F_BOTTOM)
+        if y > 0.0 && d < 2 {
+            // A full bow: two loops, two ends, the knot.
+            let n: u64 = if d == 0 { 14 } else { 6 }
+            for s in [-1.0f32, 1.0] { for o in [1.0f32, -1.0] {
+                b.sheet(tape, n, 2) { u, v => let q = if s * o > 0.0 { u } else { 1.0 - u }; let l = q * std.f32.TAU; let wide = (v - 0.5) * 0.021 * (0.45 + 0.55 * (l * 0.5).sin()); v3(s * (0.026 - 0.026 * l.cos()), h + 0.010 + 0.0135 * l.sin() * (l * 0.5).sin() + 0.007 * (l * 0.5).sin(), wide + 0.004 * s * (l * 0.5).sin() - 0.0002 * o) }
+                b.sheet(tape, 6, 2) { u, v => let q = if s * o > 0.0 { u } else { 1.0 - u }; v3(s * 0.050 * q, h + 0.0045 + 0.004 * (q * 7.0).sin() * q, 0.030 * q + (v - 0.5) * 0.017 - 0.0002 * o) }
+            } }
+            b.soft_box(tape, v3(-0.007, h, -0.0075), v3(0.007, h + 0.0155, 0.0075), 0.005, 2, 0.0)
+        }
     }
     b.xf = keep
     b
@@ -222,7 +245,7 @@ priv fn vase(d: u64) -> Build {
         let (s, c) = a.sin_cos()
         let tip = v3(c * 0.045, 0.17 + 0.012 * (i % 3).to_f32(), s * 0.045)
         b.tube(R_GREEN, [v3(0.0, 0.09, 0.0), v3(c * 0.02, 0.14, s * 0.02), tip], [0.0022], 4)
-        b.turn_at([R_ROSE, R_LINEN, R_VELVET][(i % 3).to_u64()], tip.x, tip.y - 0.006, tip.z, [v2(0.004, 0.0), v2(0.017, 0.008), v2(0.019, 0.019), v2(0.008, 0.022), v2(0.0, 0.016)], seg(9, d))
+        b.turn_at([R_ROSE, R_LINEN, R_VELVET][(i % 3).to_u64()], tip.x, tip.y - 0.006, tip.z, [v2(0.004, 0.0), v2(0.014, 0.005), v2(0.0185, 0.013), v2(0.017, 0.022), v2(0.012, 0.027), v2(0.006, 0.024), v2(0.0, 0.026)], seg(12, d))
     } }
     b
 }

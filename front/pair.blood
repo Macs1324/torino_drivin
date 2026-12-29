@@ -2,12 +2,17 @@
 namespace front
 
 /// Where the lens can stand for a talk: metres behind the player's person, seen along the line to the other, and metres beside it.
-const PAIR_AT: [[f32; 2]; 6] = [[1.25, 1.15], [0.95, 1.35], [1.55, 0.95], [0.6, 1.5], [0.2, 1.7], [1.3, 0.75]]
+const PAIR_AT: [[f32; 2]; 8] = [[1.25, 1.15], [0.95, 1.35], [1.55, 0.95], [0.6, 1.5], [0.2, 1.7], [1.3, 0.75], [-0.35, 1.8], [0.45, 1.05]]
+pub const PAIR_PLACES: u64 = 16
+/// Half the width of the player's back and of the other, and the air that has to stay between them, in radians.
+const BACK: f32 = 0.31
+const FACE: f32 = 0.24
+const AIR: f32 = 0.05
 /// Heads end this far above the middle, in heights of the picture, and the words begin that far below it.
 const PAIR_TOP: f32 = 0.38
 const PAIR_LOW: f32 = -0.13
 
-/// One of the twelve places. `me` and `other` are the middles of the two heads; for something low the lens goes down to it.
+/// One of `PAIR_PLACES`. `me` and `other` are the middles of the two heads; for something low the lens goes down to it.
 pub fn pair_place(i: u64, me: math.Vec3, other: math.Vec3) -> math.Vec3 {
     let to = other.sub(me)
     let far = std.f32.max(to.x.hypot(to.z), 0.05)
@@ -18,12 +23,21 @@ pub fn pair_place(i: u64, me: math.Vec3, other: math.Vec3) -> math.Vec3 {
     me.sub(on.scale(q[0] + 0.7 * low)).add(right.scale((q[1] + 0.35 * low) * (if i % 2 == 0 { 1.0f32 } else { -1.0f32 }))).add(math.Vec3.new(0.0, 0.03 - 0.55 * low, 0.0))
 }
 
+/// The air between the player's back and the other, in radians, for a lens at `at`; below 0 the back hides part of the other.
+pub fn pair_gap(at: math.Vec3, me: math.Vec3, other: math.Vec3) -> f32 {
+    let (a, b) = (me.sub(at), other.sub(at))
+    let (fa, fb) = (std.f32.max(a.x.hypot(a.z), 0.05), std.f32.max(b.x.hypot(b.z), 0.05))
+    angle_between(a.x.atan2(-a.z), b.x.atan2(-b.z)).abs() - (BACK / fa).atan() - (FACE / fb).atan()
+}
+
 /// How good place `i` is: free of walls, with a free look at the other, and nobody else before the lens.
 pub fn pair_worth<P: Probe>(i: u64, me: math.Vec3, other: math.Vec3, mut w: P, others: [math.Vec3]) -> f32 {
     let at = pair_place(i, me, other)
     let free = w.sweep_piers(me, at, 0.2)
     let sees = w.sweep_piers(at, other.lerp(at, 0.12), 0.1)
     let v = 2.0 * free + 1.5 * sees - 0.05 * (i / 2).to_f32()
+    // Where a wall pushes the lens in, the player's back grows wide.
+    v -= 5.0 * std.f32.max(AIR - pair_gap(me.lerp(at, free), me, other), 0.0)
     let (dx, dz) = (other.x - at.x, other.z - at.z)
     let l = std.f32.max(dx * dx + dz * dz, 0.01)
     for o in others {
@@ -59,7 +73,7 @@ pub fn pair_shot(at: math.Vec3, me: math.Vec3, other: math.Vec3, aspect: f32) ->
 
 test "both heads of a talk are in the picture, above the words, also when the other is a cat" {
     let me = math.Vec3.new(10.0, 1.62, 5.0)
-    for other in [math.Vec3.new(11.2, 1.6, 5.4), math.Vec3.new(9.4, 1.5, 3.2), math.Vec3.new(10.5, 0.35, 6.3)] { for i in 0..12u64 {
+    for other in [math.Vec3.new(11.2, 1.6, 5.4), math.Vec3.new(9.4, 1.5, 3.2), math.Vec3.new(10.5, 0.35, 6.3)] { for i in 0..PAIR_PLACES {
         let at = pair_place(i, me, other)
         let c = pair_shot(at, me, other, 1.78)
         let k = 0.5 / (c.vfov * 0.5 * 0.017453292).tan()
@@ -76,4 +90,29 @@ test "a talk is seen from the side where nobody stands" {
     let (me, other) = (math.Vec3.new(0.0, 1.62, 0.0), math.Vec3.new(0.0, 1.6, -1.2))
     let crowd = [pair_place(0, me, other), pair_place(2, me, other)]
     assert pair_worth(1, me, other, mut w, crowd) > pair_worth(0, me, other, mut w, crowd) + 0.5
+}
+
+test "the player's back hides nobody, on open ground and with a wall behind him" {
+    for (far, wall) in [(1.0f32, 9.0f32), (1.5, 9.0), (2.2, 9.0), (1.2, 0.8), (1.6, 0.5)] {
+        let (me, other) = (math.Vec3.new(0.0, 1.62, 0.0), math.Vec3.new(0.0, 1.6, -far))
+        let w = LongWall { z: wall }
+        let best: f32 = -1.0e9
+        let gap: f32 = -1.0
+        for i in 0..PAIR_PLACES {
+            let v = pair_worth(i, me, other, mut w, [])
+            let at = pair_place(i, me, other)
+            if v > best { best = v; gap = pair_gap(me.lerp(at, w.sweep_piers(me, at, 0.2)), me, other) }
+        }
+        assert gap > 0.0
+    }
+}
+
+/// Open ground with one long wall at `z`.
+@derive(Copy)
+struct LongWall { z: f32 }
+
+impl Probe for LongWall {
+    fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 { if to.z + r <= p.z || to.z <= from.z { 1.0 } else { ((p.z - r - from.z) / (to.z - from.z)).clamp(0.0, 1.0) } }
+    fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 { p.sweep(from, to, r) }
+    fn room(mut _p: Self, _at: math.Vec3) -> (f32, f32) { (0.0, 1.0e9) }
 }

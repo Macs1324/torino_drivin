@@ -122,6 +122,29 @@ fn Game.line_to(mut g: Game, to: math.Vec2, gap: f32, mut out: Vec<math.Vec2>) {
     corners(way, 0, me, to, gap, mut out)
 }
 
+/// Where a taxi can be hailed: on `line` before its end, or else the nearest pavement round about. False when there is none.
+fn Game.to_kerb(mut g: Game, line: [math.Vec2], mut out: Vec<math.Vec2>) -> bool {
+    let me = g.town.sim.person_pos()
+    let from = math.Vec2.new(me.x, me.z)
+    for p in line {
+        let n = std.num.max((p.sub(from).length() / 2.0).ceil().to_u32(), 1)
+        for k in 0..n + 1 {
+            let q = from.lerp(p, k.to_f32() / n.to_f32())
+            if g.town.sim.can_hail(g.town.net, math.Vec3.new(q.x, me.y, q.y)) { out.push(q); return true }
+        }
+        out.push(p)
+        from = p
+    }
+    for ring in 1..50u32 { for k in 0..24u32 {
+        let q = me.add(walk.ahead(k.to_f32() * 0.2617994).scale(ring.to_f32() * 4.0))
+        if !g.town.sim.can_hail(g.town.net, q) || walk.footing(g.town.probe.city, q.x, q.z, me.y + 1.5).is_none() { continue }
+        out.clear()
+        g.line_to(math.Vec2.new(q.x, q.z), 0.0, mut out)
+        return true
+    } }
+    false
+}
+
 /// The corners of a way, some metres apart, and at last `end` less `gap`.
 fn corners(w: Way, at: u64, me: math.Vec3, end: math.Vec2, gap: f32, mut out: Vec<math.Vec2>) {
     if w.steps.len() > 1 {
@@ -247,6 +270,7 @@ fn Game.within_reach(mut g: Game, dt: f32) {
         r.floats = q.id != 0 && !w.aboard
         r.at = q.at
         r.shut = q.flags & contract.SPOT_SHUT != 0
+        r.aside = q.flags & contract.SPOT_ASIDE != 0
     } else { r.on = false }
     r.age += dt
     r.shown += ((if r.on { 1.0f32 } else { 0.0f32 }) - r.shown) * front.decay(dt, 0.06)

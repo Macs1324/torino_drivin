@@ -46,11 +46,11 @@ uint shop_state(FrameData* f, uint h, uint trade) {
     if (late && t < share_of(h, 8) * 0.8) return 2;
     return share_of(h, 16) < (t > 1 && t < 7 ? 0.3 : 0.72) ? 1 : 0;
 }
-// Bulbs of 2,700 to 4,000 K. By day the eye takes them for paler than they are; at night the camera's white already leans to them.
+// Bulbs of 3,000 to 5,000 K, like those of the rooms one can enter. By day the eye takes them for paler than they are; at night the camera's white already leans to them.
 float3 lamp_colour(FrameData* f, uint h) {
     uint k = h % 16;
-    float3 day = k < 8 ? float3(1, 0.66, 0.36) : k < 13 ? float3(1, 0.74, 0.48) : k < 15 ? float3(1, 0.86, 0.70) : float3(0.82, 0.92, 1);
-    float3 night = k < 8 ? float3(1, 0.47, 0.15) : k < 13 ? float3(1, 0.54, 0.21) : k < 15 ? float3(1, 0.66, 0.36) : float3(1, 0.88, 0.76);
+    float3 day = k < 8 ? float3(1, 0.76, 0.52) : k < 13 ? float3(1, 0.83, 0.64) : k < 15 ? float3(1, 0.91, 0.80) : float3(0.82, 0.92, 1);
+    float3 night = k < 8 ? float3(1, 0.57, 0.26) : k < 13 ? float3(1, 0.65, 0.35) : k < 15 ? float3(1, 0.76, 0.51) : float3(1, 0.91, 0.82);
     return lerp(day, night, dusk(f));
 }
 // Light of a lamp that fills the scale of a room's picture, cd/m2.

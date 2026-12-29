@@ -168,8 +168,11 @@ fn Sim.wait_at_kerb(mut s: Sim, net: traffic.Net) {
     if s.life.rides.kind != RIDE_NONE || q.stance != contract.ON_FOOT || q.room != contract.OUTSIDE || q.vel.x.hypot(q.vel.z) > 0.2 { s.life.rides.still = 0.0; s.life.rides.at_kerb = false; return }
     let was = s.life.rides.still
     s.life.rides.still = std.f32.min(was + walk.DT, 60.0)
-    if was < 1.2 && s.life.rides.still >= 1.2 { s.life.rides.at_kerb = s.traffic.beside_lane(net, q.pos) && s.traffic.kerb(net, q.pos, KERB).is_some() }
+    if was < 1.2 && s.life.rides.still >= 1.2 { s.life.rides.at_kerb = s.can_hail(net, q.pos) }
 }
+
+/// Whether a taxi stops for somebody who stands at `p`.
+fn Sim.can_hail(mut s: Sim, net: traffic.Net, p: math.Vec3) -> bool { s.traffic.beside_lane(net, p) && s.traffic.kerb(net, p, KERB).is_some() }
 
 /// Whether nobody sees what stands at `p`.
 priv fn hidden_from(w: world.World, f: traffic.Focus, p: math.Vec3) -> bool {
@@ -190,7 +193,7 @@ fn Sim.wait_at_stop(mut s: Sim, w: world.World, net: traffic.Net) {
         if stop != s.life.rides.waits { s.life.rides.waited = 0.0 }
         s.life.rides.waits = stop
         if stop == 0xffff_ffff { return }
-        s.life.rides.line = traffic.main_line(net, stop)
+        s.life.rides.line = if s.goal_far() is .Some(p) { traffic.line_to(net, stop, p) } else { traffic.main_line(net, stop) }
         s.life.rides.due = s.traffic.due(net, stop, s.life.rides.line)
         // One that is held up on its way counts as far off too.
         let late = s.life.rides.waited > HELD_UP && s.life.rides.due > 14.0
@@ -418,7 +421,7 @@ fn Sim.rides_spots(mut s: Sim, net: traffic.Net) {
         RIDE_NONE => {
             if s.life.walker.stance != contract.ON_FOOT || s.life.walker.room != contract.OUTSIDE { return }
             if s.traffic.doorway(net, p, 3.2) is .Some(d) { if d.ajar >= 0.8 {
-                s.life.spots.moving.push(contract.Spot { id: R_TRAM, kind: contract.USE_BOARD, name: 3100 + d.line, flags: contract.SPOT_ANY_SIDE, reach: 3.0, at: d.pos.add(math.Vec3.new(0.0, 1.5, 0.0)), stand: math.Vec3.new(d.pos.x + d.out.x * 0.55, p.y, d.pos.z + d.out.z * 0.55), face: walk.heading_of(d.out.neg()), poised: true })
+                s.life.spots.moving.push(contract.Spot { id: R_TRAM, kind: contract.USE_BOARD, name: 3100 + d.line, flags: contract.SPOT_ANY_SIDE | (if s.helpful(net, d.line) { 0 } else { contract.SPOT_ASIDE }), reach: 3.0, at: d.pos.add(math.Vec3.new(0.0, 1.5, 0.0)), stand: math.Vec3.new(d.pos.x + d.out.x * 0.55, p.y, d.pos.z + d.out.z * 0.55), face: walk.heading_of(d.out.neg()), poised: true })
             } }
             if s.life.rides.called && s.traffic.fare.arrived { if s.taxi_pose(net) is .Some(q) {
                 let d = q.pos.add(q.rot.mul_vec3(math.Vec3.new(1.45, 0.0, 0.7)))
@@ -539,6 +542,27 @@ fn Sim.ride_to_story(s: Sim) -> bool {
     let .Some(q) = s.life.story.tale.track else { return false }
     let .Some(p) = s.life.story.tale.target(s.life.story.book, q, s.moment()) else { return false }
     flat_gap(math.Vec3.new(p.x, 0.0, p.y), s.life.walker.pos) > 160.0
+}
+
+/// The place that the story leads to, if it is a ride away.
+fn Sim.goal_far(s: Sim) -> Option<math.Vec3> {
+    let .Some(q) = s.life.story.tale.track else { return .None }
+    let .Some(p) = s.life.story.tale.target(s.life.story.book, q, s.moment()) else { return .None }
+    let at = math.Vec3.new(p.x, s.life.walker.pos.y, p.y)
+    if flat_gap(at, s.life.walker.pos) > RIDE_LEAST { .Some(at) } else { .None }
+}
+
+/// Nobody takes a tram for less.
+const RIDE_LEAST: f32 = 260.0
+
+/// Whether a tram of `line` that stands here brings the player nearer to where the story leads. Also true when it leads nowhere, or round the corner.
+fn Sim.helpful(s: Sim, net: traffic.Net, line: u16) -> bool {
+    let .Some(p) = s.goal_far() else { return true }
+    let stop: u32 = 0xffff_ffff
+    let least: f32 = 60.0
+    for b in s.life.rides.boards { let d = flat_gap(b.at, s.life.walker.pos); if d < least { least = d; stop = b.stop } }
+    if stop == 0xffff_ffff { return true }
+    traffic.line_gap(net, stop, line, p) < std.f32.max(300.0, flat_gap(p, s.life.walker.pos) * traffic.HELPS)
 }
 
 /// The place that the guest has chosen; the last one is his own car.

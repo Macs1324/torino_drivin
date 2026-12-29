@@ -65,6 +65,8 @@ pub struct Places {
     pub served: contract.ServedView = contract.ServedView {}
     clears: f32 = 0.0
     asked: u32 = 0
+    /// Whoever sits here has had his coffee: the key gets him up now.
+    had: bool = false
     /// The facts that bring something into the flat, how much each needs, and a bit for each that is there.
     brings: Vec<(Option<u32>, i32)> = []
     pub kept: u32 = 0
@@ -212,6 +214,28 @@ fn price(room: u16, trade: u8) -> u32 {
 /// Row of Al Bicerin in `rooms()`, from 1. A test holds it to the table.
 const BICERIN_ROOM: u16 = 6
 
+/// A look near `look` whose body nobody in room `k` has yet; when all are taken they repeat.
+fn Places.new_face(p: Places, k: u16, look: u32) -> u32 {
+    for i in 0..48u32 {
+        let l = mix(look + i * 131)
+        let m = traffic.person_model(if i == 0 { look } else { l })
+        let seen = false
+        for g in p.guests { if g.place == k && traffic.person_model(g.look) == m { seen = true; break } }
+        if !seen { return if i == 0 { look } else { l } }
+    }
+    look
+}
+
+test "people in one room have different faces" {
+    let p = Places {}
+    for i in 0..14u32 {
+        let look = p.new_face(3, mix(i % 2))
+        for g in p.guests { assert traffic.person_model(g.look) != traffic.person_model(look) }
+        p.guests.push(Guest { place: 3, pos: math.Vec3.ZERO, heading: 0.0, clip: 9, look })
+    }
+    assert p.new_face(4, 5) == 5
+}
+
 /// Once, when a game starts from `save`. `Sim.places_save` puts back what has to stay.
 fn Sim.places_start(mut s: Sim, save: rules.Save) {
     let p = Places {}
@@ -235,7 +259,7 @@ fn Sim.places_start(mut s: Sim, save: rules.Save) {
             count += 1
             if v[5] != 0.0 || v[4] != 0.0 { p.tops.push((contract.SPOT_PLACES + id.to_u32() * ROOM_IDS + (if r.kind == "seat" { ID_SEAT } else { ID_COUNTER }) + count, math.Vec3.new(v[4], v[5], v[6]))) }
         }
-        let look = mix(id.to_u32() * 7919 + p.guests.len().to_u32())
+        let look = p.new_face(k.to_u16(), mix(id.to_u32() * 7919 + p.guests.len().to_u32()))
         let at = math.Vec3.new(v[0], p.list[k].door.y, v[2])
         if r.kind == "seat" && v[7] > 0.5 { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: if look % 3 == 0 { 4 } else { 9 }, look }) }
         // Whoever looks at a stall of the market or at a drawing.
@@ -260,7 +284,7 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
     if s.life.places.clears > 0.0 {
         s.life.places.clears -= walk.DT
         s.life.places.served.warm = ((s.life.places.clears - CLEARED_S) / CUP_S).clamp(0.0, 1.0)
-        if s.life.places.clears <= 0.0 || s.life.walker.room == 0 { s.life.places.clears = 0.0; s.life.places.served = contract.ServedView {} }
+        if s.life.places.clears <= 0.0 || s.life.walker.room == 0 && flat_gap(s.life.places.served.at, s.life.walker.pos) > 25.0 { s.life.places.clears = 0.0; s.life.places.served = contract.ServedView {} }
     }
     if s.life.places.trim > 0 {
         s.life.places.trim_s -= walk.DT
@@ -311,7 +335,7 @@ fn Sim.sold_cut(mut s: Sim, key: str) -> bool {
 /// Something was bought from the list of a shop. In a house of ours it is put before the guest, and the list closes; else false.
 fn Sim.places_bought(mut s: Sim, key: str) -> bool {
     let q = s.life.places.asked
-    if q == 0 || s.life.walker.room == 0 { return false }
+    if q == 0 || s.life.walker.room == 0 && s.life.walker.stance != contract.IN_SEAT { return false }
     s.life.story.tale.shop = .None
     s.life.places.asked = 0
     if s.sold_cut(key) { return true }
@@ -329,11 +353,22 @@ fn Sim.places_bought(mut s: Sim, key: str) -> bool {
 /// Every tick in which the hands are free: push spots that move into `s.life.spots.moving`.
 fn Sim.places_spots(mut s: Sim, net: traffic.Net) {
     let q = s.life.walker
-    if q.stance != contract.IN_SEAT || q.room == 0 || q.doing == contract.DOING_CUP { return }
-    for p in s.life.places.list { if p.id == q.room && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_BARBER || p.trade == PLACE_LIBRARY || p.trade == PLACE_CINEMA) {
+    if q.stance != contract.IN_SEAT { s.life.places.had = false; return }
+    if q.doing == contract.DOING_CUP { s.life.places.had = true; return }
+    let u = s.life.using.id
+    // A chair of a terrace belongs to its house.
+    let house = if q.room != 0 { q.room.to_u32() } else if u >> 28 == 2 { (u - contract.SPOT_PLACES) / ROOM_IDS } else { 0 }
+    // At the tables that no house of ours has set out there is coffee.
+    if house == 0 && u >= SPOT_NOOK && u < SPOT_TORET && s.life.using.arg == CAFE_SEAT {
+        if s.life.places.had || s.rules.save.money == 0 { return }
+        let at = q.pos.add(walk.ahead(q.heading).scale(0.5)).add(math.Vec3.new(0.0, 1.0, 0.0))
+        s.life.spots.moving.push(contract.Spot { id: contract.SPOT_PLACES + ID_TABLE, kind: contract.USE_ORDER, name: 2100, at, reach: 1.6, flags: contract.SPOT_SEATED | contract.SPOT_ANY_SIDE, arg: 1 })
+        return
+    }
+    for p in s.life.places.list { if p.id.to_u32() == house && p.open(s.minute) && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_SWEETS || p.trade == SHOP_BARBER || p.trade == PLACE_LIBRARY || p.trade == PLACE_CINEMA) {
         let at = q.pos.add(walk.ahead(q.heading).scale(0.5))
         at.y += 1.0
-        s.life.spots.moving.push(contract.Spot { id: contract.SPOT_PLACES + p.id.to_u32() * ROOM_IDS + ID_TABLE, kind: contract.USE_ORDER, name: 2093, room: p.id, at, reach: 1.6, flags: contract.SPOT_SEATED | contract.SPOT_ANY_SIDE, arg: price(p.id, p.trade) })
+        s.life.spots.moving.push(contract.Spot { id: contract.SPOT_PLACES + p.id.to_u32() * ROOM_IDS + ID_TABLE, kind: contract.USE_ORDER, name: 2093, room: q.room, at, reach: 1.6, flags: contract.SPOT_SEATED | contract.SPOT_ANY_SIDE, arg: price(p.id, p.trade) })
     } }
 }
 
@@ -345,7 +380,7 @@ fn Sim.places_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spo
     // At a table the cup comes to the seat. A chair without a table asks for itself.
     let seat = if q.id % ROOM_IDS == ID_TABLE && !s.at_barber(room) { s.life.places.seat_near(room, s.life.walker.pos) } else { 0 }
     s.life.places.asked = if seat != 0 { seat } else { q.id }
-    if s.story_order(w, net, q) { return }
+    if q.room != contract.OUTSIDE && s.story_order(w, net, q) { return }
     if s.house_list(room) is .Some(k) { s.life.story.tale.shop = .Some(k); return }
     let euro = if s.on_the_house(room) { 0u32 } else { q.arg }
     if s.rules.save.money < euro { return }
@@ -390,8 +425,11 @@ fn Places.rank(x: Places, k: u64) -> f32 {
     (before.to_f32() + 0.5) / n.to_f32()
 }
 
+/// Bodies that are rare in the street: one of them stands in for a guest who would look like the player, whose body is `me`.
+const STAND_INS: [u16; 4] = [1, 13, 18, 19]
+
 /// Keepers and guests of the open rooms near `eye`, among the people of a picture.
-fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<contract.ActorView>) {
+fn Places.views(x: Places, me: u16, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<contract.ActorView>) {
     for k in 0..x.guests.len() {
         let g = x.guests[k]
         let p = x.list[g.place.to_u64()]
@@ -399,7 +437,9 @@ fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<
         if g.clip != 0 && g.place.to_u64() < x.taken.len() && x.rank(k) >= x.taken[g.place.to_u64()] { continue }
         // Somebody of the stories keeps this counter now.
         if g.clip == 0 { let taken = false; for q in out { if q.pose.pos.distance(g.pos) < 0.9 { taken = true; break } }; if taken { continue } }
-        out.push(contract.ActorView { id: guest_id(k), model: traffic.person_model(g.look), clip: g.clip, phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
+        let model = traffic.person_model(g.look)
+        if model == me { model = STAND_INS[k % 4] }
+        out.push(contract.ActorView { id: guest_id(k), model, clip: g.clip, phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
     }
 }
 

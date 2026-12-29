@@ -348,3 +348,34 @@ test "a car in its lane at the pace of its street frightens nobody, a faster one
     assert t.wildness(net, car(6.0, 9.0)) == 1.0 && t.wildness(net, car(6.0, 3.0)) == 0.0
     assert t.wildness(net, Obstacle { skids: true, ..car(0.0, 9.0) }) == 1.0
 }
+
+test "somebody set down on a crossing leaves it, and one who is gone holds no cars up" {
+    let b = NetBuilder {}
+    b.lane(Lane { flags: LANE_END }, [at(0.0, 1.6), at(50.0, 1.6)])
+    b.lane(Lane { flags: LANE_END }, [at(50.0, -1.6), at(0.0, -1.6)])
+    let near = b.lane(Lane { kind: LANE_FOOT, width: 3.0 }, [at(0.0, 5.0), at(20.0, 5.0)])
+    let over = b.lane(Lane { kind: LANE_FOOT, flags: LANE_LINK }, [at(20.0, 5.0), at(20.0, -5.0)])
+    let far = b.lane(Lane { kind: LANE_FOOT, width: 3.0 }, [at(20.0, -5.0), at(40.0, -5.0)])
+    b.join(near, over)
+    b.join(over, far)
+    let net = b.finish()
+    let lane: u64 = 0
+    while net.crossing[lane] == NONE { lane += 1 }
+    let c = net.crossing[lane].to_u64()
+    let t = Traffic.new(net, 5, 0, 0, 2)
+    put_walker(mut t, 0, 1.0, 1.0, 0.2)
+    t.people.lane[0] = lane.to_u32()
+    let p = t.person_at(net, 0).pos
+    let f = Focus { pos: p, eye: at(p.x + 90.0, p.z + 90.0), look: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+    let ev: Vec<contract.SimEvent> = []
+    step(mut t, net, f, [], Clock { tick: 0, crowd: 1.0 }, mut ev)
+    assert t.people.on[c] == 1
+    for tick in 1..3600u32 { if t.people.lane[0] == lane.to_u32() { step(mut t, net, f, [], Clock { tick, crowd: 1.0 }, mut ev) } }
+    assert t.people.lane[0] != lane.to_u32() || t.people.state[0] == WALK_GONE
+    t.people.lane[0] = lane.to_u32()
+    t.people.state[0] = WALK_ON
+    step(mut t, net, f, [], Clock { tick: 3600, crowd: 1.0 }, mut ev)
+    vanish(mut t, 0)
+    step(mut t, net, f, [], Clock { tick: 3601, crowd: 1.0 }, mut ev)
+    assert t.people.on[c] == 0
+}

@@ -71,7 +71,7 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.alpha = base * m.shown[SHOW_TURN]
     if p.alpha > 0.004 { next_turn(mut p, city, s, h, r) }
     p.alpha = base * m.shown[SHOW_OBJ] * calm
-    if p.alpha > 0.004 { objective(mut p, s, h, v.tale.goal, v.out, r, age[0], m.still) }
+    if p.alpha > 0.004 { objective(mut p, s, h, v.tale.goal, v.out, v.out_door, r, age[0], m.still) }
     p.alpha = base * m.shown[SHOW_TIMER]
     if p.alpha > 0.004 { timer(mut p, h, r) }
     p.alpha = base * m.shown[SHOW_HEAT]
@@ -332,8 +332,9 @@ priv fn next_turn(mut p: Pen, city: CityMap, s: UiState, h: Hud, r: Rect) {
 /// The text of string `id`, where the stories have a text of their own for one of them.
 priv fn say_goal(p: Pen, mut b: std.bytes.Bytes, id: u16, goal: str) { if id == S_TALE_GOAL { b.push_str(goal) } else { p.say(mut b, id) } }
 
-priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, r: Rect, age: f32, still: bool) {
-    // Large when new; after eight seconds the same words stay, smaller. They are never cut: a goal is no use without its place.
+priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, door: bool, r: Rect, age: f32, still: bool) {
+    // Large when new; after eight seconds the same words stay, smaller, and sooner where one already stands before it. They are never cut: a goal is no use without its place.
+    let age = if h.target_m > 0.0 && h.target_m < 12.0 && age > 3.0 { age + 5.0 } else { age }
     let open = if still { if age < 8.0 { 1.0 } else { 0.0 } } else { 1.0 - ease((age - 8.0) / 0.4) }
     let w: f32 = 460.0
     let words = p.take_buf()
@@ -343,7 +344,7 @@ priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, r: Rect
     if out.n > 0 { b.push_bytes(out.b[0..out.n]) } else if h.target_m >= 5.0 { push_distance(mut b, h.target_m, s.set.get(SET_UNITS) == 1, p.lang) }
     let far = Face { tabular: true, ..T_LABEL }
     // Room for the longest distance, so that the lines do not jump while one walks.
-    let small = w - 58.0 - (if b.len() > 0 { std.f32.max(p.wide_raw(far, b), 74.0) + (if out.n > 0 { 46.0f32 } else { 18.0f32 }) } else { 0.0 })
+    let small = w - 58.0 - (if b.len() > 0 { std.f32.max(p.wide_raw(far, b), 92.0) + (if door { 46.0f32 } else { 18.0f32 }) } else { 0.0 })
     let one = p.lead(T_LABEL)
     let two = p.block_height(words, w - 60.0, T_BODY) + one
     let less = p.block_height(words, small, T_LABEL)
@@ -354,7 +355,7 @@ priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, r: Rect
     let old = p.clip_to(Rect { x: r.x, y: r.y, w, h: tall })
     let ly = r.y + 13.0 + one * 0.74
     let _ = p.raw(b, r.x + w - 20.0, ly, far, CALCE, RIGHT)
-    if out.n > 0 { way_out(mut p, r.x + w - 20.0 - p.wide_raw(far, b) - 32.0, ly - p.cap(T_LABEL) * 0.5) }
+    if door { way_out(mut p, r.x + w - 20.0 - p.wide_raw(far, b) - 32.0, ly - p.cap(T_LABEL) * 0.5) }
     p.spare = move b
     p.alpha = keep * std.f32.max(open * 2.0 - 1.0, 0.0)
     if open > 0.5 {
@@ -469,18 +470,22 @@ priv fn toast(mut p: Pen, n: Note, news: str, r: Rect) {
 /// One line of help above the subtitles: the symbol of an action and what it does.
 priv fn prompt(mut p: Pen, s: UiState, h: Hud, r: Rect, dev: u8, talking: bool) {
     if h.prompt == 0 { return }
-    let size: f32 = 38.0
-    let tw = p.wide(T_BODY, h.prompt)
+    let (size, tall, face, ink) = if h.aside { (28.0f32, 46.0f32, T_LABEL, PIETRA) } else { (38.0f32, 62.0f32, T_BODY, CALCE) }
+    // An offer beside the way says that its key has to be held.
+    let b = p.take_buf()
+    if h.aside { b.push_str(if p.lang == LANG_IT { "Tieni premuto: " } else { "Hold: " }) }
+    p.say(mut b, h.prompt)
     let code = s.binds.get(h.prompt_act, dev)
     let gw = size * (if dev == DEV_KEYS { 1.7f32 } else { 1.4f32 })
-    let w = tw + gw + 60.0
+    let w = p.wide_raw(face, b) + gw + 60.0
     let x = r.x + (r.w - w) * 0.5
     let tight = w > r.w - 2.0 * 340.0 - 80.0
-    let y = r.bottom() - (if talking && !tight { 342.0f32 } else { 62.0f32 }) - (if tight { MAP_H + 74.0 } else { 0.0 })
-    p.round_rect(Rect { x, y, w, h: 62.0 }, 2.0, plate(p))
-    let g = p.symbol(dev, code, x + 22.0, y + 31.0, size, CALCE)
-    let _ = p.text(h.prompt, x + 22.0 + g + 18.0, y + 31.0 + p.cap(T_BODY) * 0.5, T_BODY, CALCE, LEFT)
-    if h.hold > 0.0 { p.rect(x, y + 59.0, w * h.hold.clamp(0.0, 1.0), 3.0, p.pal.accent) }
+    let y = r.bottom() - (if talking && !tight { 280.0f32 } else { 0.0f32 }) - tall - (if tight { MAP_H + 74.0 } else { 0.0 })
+    p.round_rect(Rect { x, y, w, h: tall }, 2.0, plate(p))
+    let g = p.symbol(dev, code, x + 22.0, y + tall * 0.5, size, ink)
+    let _ = p.raw(b, x + 22.0 + g + 18.0, y + tall * 0.5 + p.cap(face) * 0.5, face, ink, LEFT)
+    p.buf = move b
+    if h.hold > 0.0 { p.rect(x, y + tall - 3.0, w * h.hold.clamp(0.0, 1.0), 3.0, p.pal.accent) }
 }
 
 /// A line of help at the top, where it hides neither the person nor the way.
@@ -519,13 +524,15 @@ priv fn choice(mut p: Pen, dev: u8, code: u16, words: Words, x: f32, y: f32) {
 
 /// The key and what it does, close under the thing itself; at the foot of the picture when the thing is out of sight.
 priv fn within(mut p: Pen, mut m: Motion, s: UiState, q: Within, r: Rect, dev: u8, talking: bool) {
-    let size: f32 = 32.0
+    let size: f32 = if q.aside { 25.0 } else { 32.0 }
+    let face = if q.aside { Face { size: 20.0, ..T_BODY } } else { T_BODY }
+    let faint = if q.aside { Face { size: 19.0, ..T_LABEL } } else { T_LABEL }
     let code = s.binds.get(ACT_USE, dev)
     let gw = if q.shut { -14.0 } else { p.symbol_width(dev, code, size) }
-    let verb = p.wide_raw(T_BODY, q.verb.b[0..q.verb.n])
-    let name = if q.name.n > 0 { p.wide_raw(T_LABEL, q.name.b[0..q.name.n]) + 16.0 } else { 0.0 }
+    let verb = p.wide_raw(face, q.verb.b[0..q.verb.n])
+    let name = if q.name.n > 0 { p.wide_raw(faint, q.name.b[0..q.name.n]) + 16.0 } else { 0.0 }
     let w = 16.0 + gw + 14.0 + verb + name + 20.0
-    let h: f32 = 50.0
+    let h: f32 = if q.aside { 40.0 } else { 50.0 }
     let low = r.bottom() - (if talking { 330.0f32 } else { 50.0f32 })
     let floats = q.floats && q.seen
     let (cx, cy) = if floats { (q.x * p.w, q.y * p.h) } else { (r.x + r.w * 0.5, low + h * 0.5) }
@@ -537,11 +544,12 @@ priv fn within(mut p: Pen, mut m: Motion, s: UiState, q: Within, r: Rect, dev: u
         p.disc(cx, cy, 4.0, if q.shut { PIETRA } else { CALCE })
     }
     p.round_rect(Rect { x, y, w, h }, 3.0, plate(p))
-    p.rect(x, y + h - 2.0, w, 2.0, if q.shut { fade(PIETRA, 0.5) } else { fade(p.pal.accent, 0.85) })
-    let line = y + h * 0.5 + p.cap(T_BODY) * 0.5 - 1.0
-    let g = if q.shut { -14.0 } else { p.symbol(dev, code, x + 16.0, y + h * 0.5 - 1.0, size, CALCE) }
-    let _ = p.raw(q.verb.b[0..q.verb.n], x + 16.0 + g + 14.0, line, T_BODY, CALCE, LEFT)
-    if q.name.n > 0 { let _ = p.raw(q.name.b[0..q.name.n], x + 16.0 + g + 14.0 + verb + 16.0, line, T_LABEL, PIETRA, LEFT) }
+    // Only what the story waits for, or what is alone here, has the bright line.
+    if !q.aside { p.rect(x, y + h - 2.0, w, 2.0, if q.shut { fade(PIETRA, 0.5) } else { fade(p.pal.accent, 0.85) }) }
+    let line = y + h * 0.5 + p.cap(face) * 0.5 - 1.0
+    let g = if q.shut { -14.0 } else { p.symbol(dev, code, x + 16.0, y + h * 0.5 - 1.0, size, if q.aside { PIETRA } else { CALCE }) }
+    let _ = p.raw(q.verb.b[0..q.verb.n], x + 16.0 + g + 14.0, line, face, if q.aside { PIETRA } else { CALCE }, LEFT)
+    if q.name.n > 0 { let _ = p.raw(q.name.b[0..q.name.n], x + 16.0 + g + 14.0 + verb + 16.0, line, faint, PIETRA, LEFT) }
 }
 
 /// The corner of a plate of `w` by `h` beside the thing at `c`: clear of the player's body and of faces, near the thing, and on the side

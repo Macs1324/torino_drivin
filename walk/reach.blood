@@ -45,12 +45,20 @@ pub fn Spots.pick(mut s: Spots, p: Walker, last: u32) -> contract.Spot {
     }
     let best = contract.Spot {}
     let least: f32 = 1.0e9
+    let wished = false
+    if s.wish != 0 {
+        for q in s.near { if q.id == s.wish && rank(p, q) < 1.0e9 { wished = true } }
+        for q in s.moving { if q.id == s.wish && rank(p, q) < 1.0e9 { wished = true } }
+    }
     for k in 0..s.near.len() + s.moving.len() {
         let q = if k < s.near.len() { s.near[k] } else { s.moving[k - s.near.len()] }
         let score = rank(p, q) - (if q.id == last { 0.35 } else { 0.0 }) - (if q.kind == contract.USE_TALK { 0.6 } else { 0.0 }) - (if q.kind == contract.USE_DOOR || q.kind == contract.USE_TALK { FACED * faces(p, q) } else { 0.0 }) + (if q.kind == contract.USE_SHOP && q.room == 0 { STREET } else { 0.0 }) + (if q.flags & contract.SPOT_SHUT != 0 { SHUT } else { 0.0 })
-        if q.id == s.wish && q.id != 0 { score -= WISHED }
+        // What the step waits for comes first. Only a person or a door that is looked at may take the key from it.
+        if q.id == s.wish && q.id != 0 { score -= if q.kind == contract.USE_DOOR || q.kind == contract.USE_TALK { WISHED } else { FACED } }
         // The door on the way does not take the key from a person who is looked at.
         else if q.kind == contract.USE_TALK { score -= WISHED * faces(p, q) }
+        // Benches, fountains and the like wait until nothing is within reach that the step asks for.
+        if wished && q.id != s.wish && q.kind != contract.USE_DOOR && q.kind != contract.USE_TALK { score += 20.0 }
         if score < least { least = score; best = q }
     }
     best
@@ -134,4 +142,18 @@ test "a shut door is named, but anything that can be used beside it goes first" 
     assert s.pick(p, 2).id == 1
     s.moving.push(contract.Spot { id: 3, kind: contract.USE_DOOR, flags: any, at: math.Vec3.new(0.15, 1.2, -1.2), reach: 2.0 })
     assert s.pick(p, 1).id == 3
+}
+
+test "what the step waits for has the key alone: no bench or fountain beside it takes it away" {
+    let s = Spots.new()
+    let p = Walker {}
+    let any = contract.SPOT_ANY_SIDE
+    s.moving.push(contract.Spot { id: 1, kind: contract.USE_SIT, flags: any, at: math.Vec3.new(0.0, 0.7, -0.4), reach: 1.5 })
+    s.moving.push(contract.Spot { id: 2, kind: contract.USE_ORDER, flags: any, at: math.Vec3.new(1.3, 1.1, 0.0), reach: 1.5 })
+    assert s.pick(p, 1).id == 1
+    s.wish = 2
+    assert s.pick(p, 1).id == 2
+    // Out of reach it takes nothing away.
+    s.moving[1].at.x = 3.0
+    assert s.pick(p, 1).id == 1
 }

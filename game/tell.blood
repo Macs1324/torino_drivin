@@ -14,6 +14,8 @@ struct Tell {
     /// What the words in the view were written for.
     talk: u32 = 0
     lang: i16 = -1
+    /// The language of the goal's words.
+    worded: i16 = -1
     money: u32 = 0
     page: u32 = 0xffff_ffff
     /// What stands behind the lines of the open screen: quests, or rows of the counter.
@@ -23,14 +25,15 @@ struct Tell {
     hour: Option<u32> = .None
     /// The head of the person or the door to go to, for the mark over it.
     mark: Option<math.Vec3> = .None
+    /// The mark is what a photograph is wanted of, and the player stands where it is taken.
+    sight: bool = false
     wait: f32 = 0.0
     /// The camera of a talk: 1 over the right shoulder, -1 over the left, 0 outside a talk. It stays until the talk is over.
     side: f32 = 0.0
     /// Which of the places of front/pair.blood the lens has in this talk.
     place: u8 = 0
-    /// The stop that was called last, and the minutes in the goal.
+    /// The stop that was called last.
     called: u32 = 0xffff_ffff
-    minutes: u8 = 255
     /// What is said on the way: the lines to come, whether they come over the phone, and seconds until the next one.
     said: rules.Span = rules.Span {}
     phone: bool = false
@@ -144,7 +147,7 @@ fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
             if n < crowd.len() && far > 0.35 && far < 6.0 && flat_gap(p.pose.pos, me) > 0.3 { crowd[n] = p.pose.pos; n += 1 }
         }
         let best: f32 = -1.0e9
-        for i in 0..12u64 {
+        for i in 0..front.PAIR_PLACES {
             let v = front.pair_worth(i, me, w.mind, mut g.town.probe, crowd)
             // Of two that are as good, the one near where the camera is.
             v -= 0.06 * front.pair_place(i, me, w.mind).distance(g.cam.pose.pos)
@@ -423,23 +426,25 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
     let to = math.Vec2 { x: 1.0e9, y: 0.0 }
     let step: u32 = 0xffff_ffff
     g.tell.mark = .None
+    g.tell.sight = false
     g.v.out = front.Words {}
+    g.v.out_door = false
     if x.tale.track is .Some(q) { if x.tale.goal(b, q, g.town.sim.moment()) is .Some(s) {
         step = q * 256 + x.tale.fact(b.quests[q.to_u64()].fact).to_u32()
-        // At a stop the goal tells the minutes as well, but only to somebody who has far to go.
+        // At a stop the minutes stand beside the goal, but only for somebody who has far to go.
         let mine = g.town.sim.life.walker.room
-        if mine != contract.OUTSIDE && mine != ABOARD && g.town.sim.life.spots.wish == contract.SPOT_PLACES + mine.to_u32() * ROOM_IDS + ID_INNER { g.v.out = front.Words.of(if en { "Way out" } else { "Esci" }) }
+        if mine != contract.OUTSIDE && mine != ABOARD && g.town.sim.life.spots.wish == contract.SPOT_PLACES + mine.to_u32() * ROOM_IDS + ID_INNER { g.v.out = front.Words.of(if en { "Way out" } else { "Esci" }); g.v.out_door = true }
         let minutes = if flat_gap(math.Vec3.new(g.tell.goal.x, 0.0, g.tell.goal.y), g.town.sim.person_pos()) > 600.0 && g.tell.goal.x < 1.0e8 { g.tram_minutes() } else { 255 }
         // Somebody who is not there yet: the goal says from what hour he is.
         let hour: Option<u32> = if s.to is .Person(p) { x.tale.back_at(b, p, g.town.sim.moment()) } else { .None }
-        if step != g.tell.step || minutes != g.tell.minutes || hour != g.tell.hour {
-            let line = b.text(s.text, en)
-            g.v.tale.goal = if minutes == 255 { line.to_owned() } else { "$line. ${tram_words(g.town.sim.life.rides.line, minutes, en)}" }
+        if minutes != 255 { g.v.out = front.Words.of(tram_words(g.town.sim.life.rides.line, minutes, en)) }
+        if step != g.tell.step || hour != g.tell.hour || g.tell.worded != g.tell.lang {
+            g.tell.worded = g.tell.lang
+            g.v.tale.goal = b.text(s.text, en).to_owned()
             if hour is .Some(m) {
                 let clock = "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}"
                 g.v.tale.goal.push(if en { " (from $clock)" } else { " (dalle $clock)" })
             }
-            g.tell.minutes = minutes
             g.tell.hour = hour
         }
         if g.town.sim.aim(q) is .Some(p) {
@@ -450,7 +455,7 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
                 if y != y { y = world.ground(g.town.probe.city, p.x, p.z, me.y + 2.5).y }
                 g.tell.mark = .Some(math.Vec3.new(p.x, y + (if s.to is .Person(_) { 2.05 } else { 1.5 }), p.z))
                 // Where a photograph is wanted the mark shows what belongs in it.
-                if flat_gap(p, me) < 9.0 { for v in b.sights { if (v.x - p.x).hypot(v.z - p.z) < 1.0 && x.tale.fact(v.fact) == 0 { g.tell.mark = .Some(v.at) } } }
+                if flat_gap(p, me) < 9.0 { for v in b.sights { if (v.x - p.x).hypot(v.z - p.z) < 1.0 && x.tale.fact(v.fact) == 0 { g.tell.mark = .Some(v.at); g.tell.sight = true } } }
             }
         }
     } }

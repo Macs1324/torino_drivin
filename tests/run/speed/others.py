@@ -10,8 +10,13 @@ BUSY, CLOCK, CLIENT = (re.compile(rb"drm-" + x + rb":\s*(\d+)") for x in (rb"cyc
 
 SLICE = 19_200_000 // 20 # 50 ms of the card's clock
 
+class Client:
+    """One program's counter: its open file, the last count and clock, and for how many looks in a row it stood still or was odd."""
+    __slots__ = ("file", "busy", "clock", "still", "odd")
+    def __init__(self, file, busy, clock): self.file, self.busy, self.clock, self.still, self.odd = file, int(busy), int(clock), 0, 0
+
 def clients(old):
-    """Counters of every other program, open files kept: client number -> [file, last count, still samples, last clock, odd samples]."""
+    """Counters of every other program by client number."""
     found = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -22,7 +27,7 @@ def clients(old):
                 f = open(f"/proc/{pid}/fdinfo/{n}", "rb", buffering=0)
                 m = CLIENT.search(text := f.read())
                 if not m or not BUSY.search(text) or not CLOCK.search(text) or m[1] in found: f.close(); continue
-                found[m[1]] = old.get(m[1]) or [f, int(BUSY.search(text)[1]), 0, int(CLOCK.search(text)[1]), 0]
+                found[m[1]] = old.get(m[1]) or Client(f, BUSY.search(text)[1], CLOCK.search(text)[1])
         except OSError: continue
     return found
 
@@ -33,20 +38,20 @@ while True:
     moved, clock = 0, 0
     for k, c in list(known.items()):
         # Who has been idle for long is asked now and then only.
-        if c[2] > 200 and turn % 50: continue
-        try: c[0].seek(0); text = c[0].read()
+        if c.still > 200 and turn % 50: continue
+        try: c.file.seek(0); text = c.file.read()
         except OSError: known.pop(k); continue
         busy, now = BUSY.search(text), CLOCK.search(text)
         if not busy or not now: known.pop(k); continue
         n, now = int(busy[1]), int(now[1])
         # Now and then the kernel gives a number that is off by minutes, and the right one again at the next look. A slice is counted when it
         # ends, so a true step may be longer than the time since the last look, but not by SLICE. After many odd ones the program is another.
-        if not 0 <= n - c[1] <= now - c[3] + SLICE:
-            c[4] += 1
-            if c[4] > 1000: c[1], c[3], c[4] = n, now, 0
+        if not 0 <= n - c.busy <= now - c.clock + SLICE:
+            c.odd += 1
+            if c.odd > 1000: c.busy, c.clock, c.odd = n, now, 0
             continue
-        c[2] = 0 if n != c[1] else c[2] + 1
-        moved += n - c[1]
-        c[1], c[3], c[4], clock = n, now, 0, now
+        c.still = 0 if n != c.busy else c.still + 1
+        moved += n - c.busy
+        c.busy, c.clock, c.odd, clock = n, now, 0, now
     if moved: total += moved; out.write(f"{time.monotonic_ns()} {total} {clock}\n")
     time.sleep(0.00004)

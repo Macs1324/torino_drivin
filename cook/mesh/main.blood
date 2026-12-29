@@ -100,8 +100,8 @@ priv fn props(name: str, out: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, s
     for i in 0..parts.len() { let k = l.geo.meshes[i]; let c: str = ""; for d in 0..4 { let (a, m) = lod_range(k, d); let t: u64 = 0; for j in a..a + m { t += (l.geo.meshlets[j].counts >> 8 & 255).to_u64() }; c.push(" $t") }; std.sys.Stdio.write_out("${l.geo.mesh_names[i]}:$c\n")? }
 }
 
-/// One part by itself: `show:NAME`, or `show:NAME@LOD`. The camera fits it.
-priv fn show(name: str, out: str, from_point: str, at_point: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError } {
+/// One part by itself: `show:NAME`, or `show:NAME@LOD`; `show:set/NAME` is one of the finished room sets. The camera fits it.
+priv fn show(name: str, out: str, from_point: str, at_point: str) needs { std.sys.Fs, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, contract.pak.Bad } {
     let ks = kits()
     let lod: u64 = if name.contains("@1") { 1 } else if name.contains("@2") { 2 } else if name.contains("@3") { 3 } else { 0 }
     let parts: Vec<Part> = []
@@ -109,8 +109,10 @@ priv fn show(name: str, out: str, from_point: str, at_point: str) needs { std.sy
     all.append_move(land_parts())
     all.append_move(ride_parts())
     for p in all { let n = p.name(ks); if name == "show:$n" || name.starts_with("show:$n@") { parts.push(move p) } }
-    if parts.len() == 0 { std.sys.Stdio.write_out("no part $name\n")?; return }
+    let set = name.starts_with("show:set/")
+    if parts.len() == 0 && !set { std.sys.Stdio.write_out("no part $name\n")?; return }
     let l = Library.build_from(parts, ride_materials())
+    if set && l.borrow(Geo.read(std.sys.Fs.read("data/cooked/places.geo")?)?, name[5..].clone()) is .None { std.sys.Stdio.write_out("no part $name\n")?; return }
     let m = l.geo.meshes[0]
     let floor = l.geo.add("ground", pack(ground(400.0).done().parts, PackOptions {}), 0)
     l.geo.instances.push(instance(floor, move_to(0.0, 0.0, 0.0), 0xffff_ffff, 0, 0))

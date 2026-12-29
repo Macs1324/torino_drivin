@@ -46,17 +46,19 @@ fn smooth(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
 @derive(Copy)
 struct Living { a: math.Vec3, b: math.Vec3, at: math.Vec3, vfov: f32, minute: f32 }
 
-const LIVING: [Living; 5] = [
-    // The bridge, the Mole and the Alps.
-    Living { a: math.Vec3.new(985.0, 4.5, 980.0), b: math.Vec3.new(972.0, 7.0, 994.0), at: math.Vec3.new(900.0, 5.0, 820.0), vfov: 40.0, minute: 1000.0 }
-    // Palazzo Madama.
-    Living { a: math.Vec3.new(-60.0, 1.3, 22.0), b: math.Vec3.new(-50.0, 2.2, 12.0), at: math.Vec3.new(36.0, 14.0, 9.0), vfov: 42.0, minute: 962.0 }
-    // The arcade of Via Po.
-    Living { a: math.Vec3.new(457.6, -3.0, 387.4), b: math.Vec3.new(464.3, -3.1, 393.4), at: math.Vec3.new(568.0, -2.6, 486.8), vfov: 50.0, minute: 1000.0 }
-    // The Po into the sun, from the bridge.
-    Living { a: math.Vec3.new(945.3, -13.7, 878.8), b: math.Vec3.new(941.5, -11.5, 883.0), at: math.Vec3.new(745.0, -20.0, 1112.0), vfov: 48.0, minute: 1012.0 }
+const LIVING: [Living; 6] = [
+    // The Po when the sun goes down behind the houses, from the bridge: the first picture of the game.
+    Living { a: math.Vec3.new(945.3, -13.7, 878.8), b: math.Vec3.new(941.5, -11.5, 883.0), at: math.Vec3.new(745.0, -20.0, 1112.0), vfov: 46.0, minute: 1097.0 }
+    // The whole city and the Alps, from the Monte.
+    Living { a: math.Vec3.new(948.0, 50.5, 1262.0), b: math.Vec3.new(940.0, 48.0, 1252.0), at: math.Vec3.new(700.0, 2.0, 640.0), vfov: 34.0, minute: 1015.0 }
+    // Palazzo Madama in the last sun.
+    Living { a: math.Vec3.new(-60.0, 2.6, 22.0), b: math.Vec3.new(-50.0, 3.6, 12.0), at: math.Vec3.new(36.0, 14.0, 9.0), vfov: 42.0, minute: 1084.0 }
+    // The arcade of Via Po, its lamps lit.
+    Living { a: math.Vec3.new(457.6, -3.0, 387.4), b: math.Vec3.new(464.3, -3.1, 393.4), at: math.Vec3.new(568.0, -2.6, 486.8), vfov: 50.0, minute: 1112.0 }
+    // Down Piazza Vittorio to the hills.
+    Living { a: math.Vec3.new(696.0, -2.6, 596.0), b: math.Vec3.new(706.0, -1.0, 606.0), at: math.Vec3.new(1040.0, 2.0, 962.0), vfov: 38.0, minute: 1100.0 }
     // Piazza San Carlo.
-    Living { a: math.Vec3.new(-250.0, 1.8, 430.0), b: math.Vec3.new(-241.0, 2.8, 422.0), at: math.Vec3.new(-226.0, 9.0, 360.0), vfov: 42.0, minute: 945.0 }
+    Living { a: math.Vec3.new(-250.0, 3.0, 430.0), b: math.Vec3.new(-241.0, 4.2, 422.0), at: math.Vec3.new(-226.0, 9.0, 360.0), vfov: 42.0, minute: 1078.0 }
 ]
 const LIVING_S: f32 = 16.0
 
@@ -85,13 +87,17 @@ pub struct WalkTeacher { now: u8 = 0, known: u8 = 0, rest: f32 = 1.2, shown: f32
 
 /// The help to show, in the player's language, and the key code or the pad code that it names; no words when there is nothing to say.
 pub fn WalkTeacher.step(mut t: WalkTeacher, gone: f32, gait: u8, eyes: bool, english: bool, dt: f32) -> (str, u8) {
-    if gone > 4.0 { t.known = t.known | 1 }
+    if gone > 1.5 { t.known = t.known | 1 }
     if gait > 1 { t.known = t.known | 2 }
     if eyes { t.known = t.known | 4 }
     t.rest = std.f32.max(t.rest - dt, 0.0)
     if t.now != 0 {
         t.shown += dt
-        if t.known & t.now != 0 && t.shown > 1.0 || t.shown > 7.0 && t.now != 1 { t.known = t.known | t.now; t.now = 0; t.rest = 2.5 }
+        if t.known & t.now != 0 && t.shown > 1.0 { t.now = 0; t.rest = 2.5 } else if t.shown > 7.0 {
+            // How to walk comes again for somebody who still stands there; the rest is said once.
+            if t.now == 1 { t.rest = 10.0 } else { t.known = t.known | t.now; t.rest = 2.5 }
+            t.now = 0
+        }
     } else if t.rest == 0.0 {
         for w in [(1u8, gone < 1.0), (2, gone > 14.0), (4, gone > 60.0)] { if t.known & w.0 == 0 && w.1 { t.now = w.0; t.shown = 0.0; break } }
     }

@@ -13,7 +13,7 @@ const LOOSE: u32 = 3
 pub struct Item { pub set: str, pub at: math.Transform, pub tint: u32 = 0xffff_ffff }
 
 @derive(Copy)
-pub struct Glim { pub at: math.Vec3, pub lumens: f32, pub kelvin: f32 = 4100.0, pub night: bool = false }
+pub struct Glim { pub at: math.Vec3, pub lumens: f32, pub kelvin: f32 = 4700.0, pub night: bool = false }
 
 /// Kinds of places for people: numbers of `docs/PLACES.md`.
 pub const SPOT_SEAT: str = "seat"
@@ -68,7 +68,7 @@ pub fn Layout.table_of(mut l: Layout, table: str, chair: str, x: f32, z: f32, ch
 
 /// Which seats belong to guests, the same every day, and what stands before them. The game reads it from the table.
 priv fn Layout.seat_guests(mut l: Layout, room: u32, trade: u8) {
-    let share: u32 = if trade == TRADE_BARBER { 34 } else if trade == TRADE_CHURCH || trade == TRADE_CINEMA { 25 } else if trade == TRADE_LIBRARY { 50 } else if trade == TRADE_CAFE || trade == TRADE_BAR || trade == TRADE_SWEETS { 52 } else { 0 }
+    let share: u32 = if trade == TRADE_BARBER { 60 } else if trade == TRADE_CHURCH || trade == TRADE_CINEMA { 38 } else if trade == TRADE_LIBRARY { 66 } else if trade == TRADE_CAFE || trade == TRADE_BAR || trade == TRADE_SWEETS { 76 } else { 0 }
     let drinks = ["coffee", "d_cappuccino", "coffee", "d_vermouth", "d_chocolate", "d_petits"]
     for i in 0..l.spots.len() {
         if l.spots[i].kind != SPOT_SEAT { continue }
@@ -97,7 +97,7 @@ pub fn Layout.block(mut l: Layout, x: f32, z: f32, hx: f32, hz: f32, high: f32) 
 fn Layout.till(mut l: Layout, x: f32, z: f32) {
     l.put("desk", x, 0.0, z, 0.0)
     l.put("lamp", x + 0.5, 0.755, z - 0.1, 0.0)
-    l.lamps.push(Glim { at: v3(x + 0.5, 1.02, z), lumens: 260.0, kelvin: 3600.0 })
+    l.lamps.push(Glim { at: v3(x + 0.5, 1.02, z), lumens: 260.0, kelvin: 4600.0 })
     l.put("chair", x, 0.0, z - 0.62, 0.0)
     l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: x - 0.75, y: 0.0, z: z - 0.75, yaw: 0.3 })
     l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x, y: 0.0, z: z + 0.85, yaw: std.f32.PI })
@@ -154,7 +154,7 @@ priv fn furnish_barber(mut l: Layout, r: Room, s: Site) {
         l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: -hw + 1.45, y: 0.54, z, yaw: -std.f32.HALF_PI })
         l.block(-hw + 1.45, z, 0.32, 0.36, 1.1)
         for q in [-0.62f32, 0.62] { l.put("sconce", -hw + 0.05, 1.75, z + q, std.f32.HALF_PI) }
-        l.lamps.push(Glim { at: v3(-hw + 0.45, 2.0, z), lumens: 620.0, kelvin: 4600.0 })
+        l.lamps.push(Glim { at: v3(-hw + 0.45, 2.0, z), lumens: 620.0, kelvin: 4800.0 })
     }
     l.block(-hw + 0.22, zb + 3.0, 0.24, 2.5, 0.95)
     // He stands behind the middle chair, which is the one that is free.
@@ -178,8 +178,8 @@ pub fn furnish(r: Room, s: Site) -> Layout {
     if r.trade == TRADE_LIBRARY { furnish_library(mut l, r, s) }
     if r.trade == TRADE_CINEMA { furnish_cinema(mut l, r, s) }
     if plan_of(r.id) is .Some(p) { furnish_cafe(mut l, r, s, p); l.show_goods(r, s, p.window, p.kelvin) }
-    if r.trade == TRADE_BOOKS { l.show_goods(r, s, ["bookshow"], 4500.0) }
-    if r.trade == TRADE_ANTIQUES { l.show_goods(r, s, ["vase", "bookshow", "lamp", "candle"], 4300.0) }
+    if r.trade == TRADE_BOOKS { l.show_goods(r, s, ["bookshow"], 4700.0) }
+    if r.trade == TRADE_ANTIQUES { l.show_goods(r, s, ["vase", "bookshow", "lamp", "candle"], 4700.0) }
     l
 }
 
@@ -204,27 +204,54 @@ priv fn extras_of(r: Room, s: Site, d: u64) -> Build {
         if r.trade == TRADE_BAR { calendar(mut b, s.w * 0.36, 1.55, zb + 0.05); b.xf = turn_to(s.w * 0.5 - SIDE - 0.02, 0.0, zb + r.deep * 0.45, -std.f32.HALF_PI); screen(mut b, 0.0, 2.35, 0.05); b.xf = math.Transform.IDENTITY }
         return b
     }
-    if r.trade == TRADE_BOOKS || r.trade == TRADE_MARKET { return b }
-    for (i, x) in [(0u64, -s.w * 0.24), (1, s.w * 0.24)] {
-        let (w, y) = (0.42f32, 1.62f32)
-        let (u, v) = ((i % 2).to_f32() * 0.5, (r.sign / 2 % 2).to_f32() * 0.5)
-        b.painted(R_PAINTINGS, [v3(x - w, y, zb + 0.06), v3(x + w, y, zb + 0.06), v3(x + w, y + w * 2.0, zb + 0.06), v3(x - w, y + w * 2.0, zb + 0.06)], [u + 0.004, v + 0.004, u + 0.496, v + 0.496])
-        b.sweep(R_GILT, [v3(x + w, y, zb + 0.01), v3(x + w, y + w * 2.0, zb + 0.01), v3(x - w, y + w * 2.0, zb + 0.01), v3(x - w, y, zb + 0.01)], true, math.Vec3.Z, [v2(0.09, 0.0), v2(0.085, 0.05), v2(0.055, 0.07), v2(0.03, 0.05), v2(0.0, 0.055), v2(-0.004, 0.045)])
+    if r.trade == TRADE_MARKET { b.old_squares(r, s, d); return b }
+    if r.trade == TRADE_BOOKS { return b }
+    // Paintings for sale, each in the middle of a field: a frame never crosses a pilaster.
+    b.fields_of(r, s, [0, 2]) { b, side, j, w, x =>
+        if side == 2 && [1.4f32, 2.4, 5.6].any({ z => (z - r.deep * 0.5 - x).abs() < 0.55 }) { return }
+        let half = (w * 0.5 - 0.31).min(0.44)
+        if (j + side) % 2 == 0 { b.hung(R_PAINTINGS, R_GILT, j / 2 + side + r.sign.to_u64() / 2, 2, 2, x, 1.58, 0.012, half, half, d) }
+        else { b.hung(R_ART, R_GILT, (j * 2 + side) % 9, 3, 3, x, 1.42, 0.012, half, half * 0.75, d); b.hung(R_ART, R_MAHOGANY, (j * 2 + side + 4) % 9, 3, 3, x, 1.62 + half * 1.5, 0.012, half * 0.8, half * 0.6, d) }
     }
     b
+}
+
+/// Every field of the walls `sides`, with the frame of the wall set: side, number, width with its pilaster, middle.
+priv fn Build.fields_of(mut b: Build, r: Room, s: Site, sides: [u64], f: (mut Build, u64, u64, f32, f32) -> ()) {
+    for i in sides {
+        let (at, len) = inner(s, r.deep, i)
+        let n = (len / 1.45).round().max(1.0)
+        let w = len / n
+        b.xf = at
+        for j in 0..n.to_u64() { f(mut b, i, j, w, -len * 0.5 + w * (j.to_f32() + 0.5)) }
+    }
+    b.xf = math.Transform.IDENTITY
+}
+
+/// Large photographs of the squares as they were, one in every other field over the stalls.
+priv fn Build.old_squares(mut b: Build, r: Room, s: Site, d: u64) {
+    b.fields_of(r, s, [0, 1, 2]) { b, i, j, w, x =>
+        if (i + j) % 2 == 0 { let half = w * 0.5 - 0.24; b.hung(R_PHOTO, R_IRON, (i * 4 + j) % 9, 3, 3, x, 2.62, 0.012, half, half * 0.75, d) }
+    }
 }
 
 /// Mirrors, a marble shelf and basins along the left wall.
 priv fn barber_wall(mut b: Build, r: Room, s: Site, d: u64) {
     let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    // Heads of forty years ago over the bench.
+    b.fields_of(r, s, [0, 2]) { b, i, j, w, x =>
+        if i == 0 && ((x - 0.4).abs() < 0.75 || x < -1.2) { return }
+        let half = (w * 0.5 - 0.34).min(0.30)
+        b.hung(R_PHOTO, R_MAHOGANY, (i * 2 + j * 4 + 1) % 9, 3, 3, x, 1.50, 0.012, half, half * 0.75, d)
+    }
     b.cuboid(R_WHITE, v3(-hw, 0.84, zb + 0.5), v3(-hw + 0.44, 0.88, zb + 5.5), F_LEFT)
     b.cuboid(R_IVORY, v3(-hw, 0.0, zb + 0.52), v3(-hw + 0.36, 0.84, zb + 5.48), F_LEFT | F_BOTTOM | F_TOP)
     for i in 0..3 {
         let z = zb + 1.3 + 1.75 * i.to_f32()
         let keep = b.xf
         b.xf = keep.mul(turn_to(-hw, 0.0, z, std.f32.HALF_PI))
-        b.quad(R_MIRROR, v3(-0.45, 1.05, 0.05), v3(0.45, 1.05, 0.05), v3(0.45, 2.15, 0.05), v3(-0.45, 2.15, 0.05))
-        b.sweep(R_SILVER, [v3(0.45, 1.05, 0.0), v3(0.45, 2.15, 0.0), v3(-0.45, 2.15, 0.0), v3(-0.45, 1.05, 0.0)], true, math.Vec3.Z, [v2(0.05, 0.0), v2(0.05, 0.05), v2(0.02, 0.07), v2(0.0, 0.055), v2(-0.002, 0.045)])
+        b.quad(R_MIRROR, v3(-0.45, 1.05, 0.072), v3(0.45, 1.05, 0.072), v3(0.45, 2.15, 0.072), v3(-0.45, 2.15, 0.072))
+        b.sweep(R_SILVER, [v3(0.45, 1.05, 0.0), v3(0.45, 2.15, 0.0), v3(-0.45, 2.15, 0.0), v3(-0.45, 1.05, 0.0)], true, math.Vec3.Z, [v2(0.05, 0.0), v2(0.05, 0.075), v2(0.036, 0.092), v2(0.016, 0.092), v2(0.0, 0.080), v2(-0.002, 0.066)])
         let n = std.num.max(20u64 >> d.to_u32(), 7u64)
         b.turn_at(R_PORCELAIN, 0.0, 0.0, 0.24, [v2(0.0, 0.89), v2(0.10, 0.895), v2(0.165, 0.95), v2(0.175, 0.965), v2(0.185, 0.96), v2(0.17, 0.88)], n)
         if d < 2 {

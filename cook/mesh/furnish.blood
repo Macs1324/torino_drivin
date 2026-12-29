@@ -245,7 +245,8 @@ priv fn book_case(d: u64) -> Build {
     let cut: [f32; 7] = [0.0, 0.168, 0.335, 0.502, 0.668, 0.834, 1.0]
     for i in 0..6u64 {
         let (y0, y1) = (0.12 + (h - 0.22) * (5 - i).to_f32() / 6.0, 0.12 + (h - 0.22) * (6 - i).to_f32() / 6.0)
-        b.cuboid(R_WALNUT, v3(-0.465, y0, 0.02), v3(0.465, y0 + 0.022, dp - 0.01), F_BACK | F_LEFT | F_RIGHT)
+        b.cuboid(R_WALNUT, v3(-0.465, y0, 0.02), v3(0.465, y0 + 0.022, dp - 0.014), F_BACK | F_LEFT | F_RIGHT)
+        if d < 2 { b.run(R_WALNUT, [v3(-0.465, y0 + 0.011, dp - 0.014), v3(0.465, y0 + 0.011, dp - 0.014)], math.Vec3.Y, [v2(0.0, -0.011), v2(0.005, -0.008), v2(0.007, 0.0), v2(0.005, 0.008), v2(0.0, 0.011)]) }
         // Blocks of books, some pushed further in.
         for k in 0..(if d == 0 { 6u64 } else { 2u64 }) {
             let n = if d == 0 { 6.0f32 } else { 2.0 }
@@ -253,10 +254,11 @@ priv fn book_case(d: u64) -> Build {
             let z = dp - 0.05 - 0.03 * (dice(i.to_u32(), k.to_u32(), 9) % 3).to_f32()
             let (x0, x1) = (-0.465 + 0.93 * t0, -0.465 + 0.93 * t1)
             b.painted(R_BOOKS, [v3(x0, y0 + 0.022, z), v3(x1, y0 + 0.022, z), v3(x1, y1 - 0.045, z), v3(x0, y1 - 0.045, z)], [t0, cut[i] + 0.012, t1, cut[i + 1] - 0.022])
-            b.quad(R_PAPER, v3(x0, y1 - 0.046, z), v3(x1, y1 - 0.046, z), v3(x1, y1 - 0.046, 0.05), v3(x0, y1 - 0.046, 0.05))
+            // Over the books it is dark; their paper would show as a bright line.
+            b.quad(R_DARK, v3(x0, y1 - 0.046, z), v3(x1, y1 - 0.046, z), v3(x1, y1 - 0.046, 0.05), v3(x0, y1 - 0.046, 0.05))
         }
     }
-    b.quad(R_BLACK, v3(-0.465, 0.12, 0.02), v3(0.465, 0.12, 0.02), v3(0.465, h - 0.1, 0.02), v3(-0.465, h - 0.1, 0.02))
+    b.quad(R_DARK, v3(-0.465, 0.12, 0.02), v3(0.465, 0.12, 0.02), v3(0.465, h - 0.1, 0.02), v3(-0.465, h - 0.1, 0.02))
     b
 }
 
@@ -281,66 +283,112 @@ priv fn pendant(d: u64) -> Build {
 
 priv fn table_lamp(d: u64) -> Build {
     let b = Build {}
-    b.lathe(R_BRASS, [v2(0.09, 0.0), v2(0.088, 0.014), v2(0.03, 0.03), v2(0.014, 0.06), v2(0.022, 0.16), v2(0.010, 0.2), v2(0.010, 0.33)], seg(16, d), false)
-    b.lathe(R_GREEN, [v2(0.15, 0.30), v2(0.11, 0.375), v2(0.03, 0.41), v2(0.0, 0.41)], seg(20, d), false)
-    b.lathe(R_LAMP, [v2(0.0, 0.30), v2(0.03, 0.31), v2(0.03, 0.35), v2(0.0, 0.36)], seg(8, d), false)
+    let n = seg(32, d)
+    b.lathe(R_BRASS, [v2(0.09, 0.0), v2(0.09, 0.008), v2(0.082, 0.016), v2(0.040, 0.026), v2(0.022, 0.036), v2(0.014, 0.06), v2(0.017, 0.13), v2(0.023, 0.16), v2(0.012, 0.19), v2(0.010, 0.21), v2(0.010, 0.33)], n, false)
+    // A bell of green glass, white inside, with a brass gallery on top.
+    b.lathe(R_ENAMEL, [v2(0.150, 0.300), v2(0.152, 0.304), v2(0.146, 0.330), v2(0.128, 0.360), v2(0.098, 0.386), v2(0.060, 0.404), v2(0.034, 0.410)], n, false)
+    b.lathe(R_PORCELAIN, [v2(0.032, 0.405), v2(0.058, 0.399), v2(0.095, 0.381), v2(0.124, 0.356), v2(0.142, 0.328), v2(0.148, 0.302), v2(0.150, 0.300)], n, false)
+    b.lathe(R_BRASS, [v2(0.036, 0.404), v2(0.038, 0.412), v2(0.024, 0.424), v2(0.010, 0.430), v2(0.010, 0.440), v2(0.0, 0.446)], seg(16, d), false)
+    b.lathe(R_LAMP, [v2(0.0, 0.312), v2(0.018, 0.318), v2(0.027, 0.336), v2(0.020, 0.356), v2(0.012, 0.372), v2(0.0, 0.374)], seg(12, d), false)
     b
 }
 
 /// Chrome and red leather on a pump foot.
 priv fn barber_chair(d: u64) -> Build {
     let b = Build {}
-    let n = seg(24, d)
-    b.lathe(R_SILVER, [v2(0.30, 0.0), v2(0.30, 0.02), v2(0.12, 0.05), v2(0.07, 0.08), v2(0.06, 0.38)], n, false)
-    b.cuboid(R_LEATHER, v3(-0.27, 0.42, -0.24), v3(0.27, 0.54, 0.28), 0)
-    b.cuboid(R_IRON, v3(-0.25, 0.37, -0.22), v3(0.25, 0.42, 0.26), F_TOP)
+    let (n, k): (u64, u64) = (seg(36, d), if d == 0 { 4 } else { 2 })
+    b.lathe(R_SILVER, [v2(0.0, 0.0), v2(0.305, 0.0), v2(0.31, 0.012), v2(0.29, 0.026), v2(0.20, 0.036), v2(0.125, 0.060), v2(0.095, 0.10), v2(0.078, 0.18), v2(0.070, 0.27), v2(0.055, 0.28), v2(0.050, 0.37)], n, false)
+    b.soft_box(R_SILVER, v3(-0.265, 0.365, -0.235), v3(0.265, 0.425, 0.265), 0.025, k, 0.0)
+    b.soft_box(R_LEATHER, v3(-0.255, 0.42, -0.23), v3(0.255, 0.535, 0.275), 0.05, k, 0.025)
+    // Back and head rest lean in their chrome frame.
     let keep = b.xf
     b.xf = keep.mul(move_to(0.0, 0.52, -0.24)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.22), v3(0.0, 0.0, 0.0)))
-    b.cuboid(R_LEATHER, v3(-0.26, 0.0, -0.10), v3(0.26, 0.60, 0.0), 0)
-    b.cuboid(R_LEATHER, v3(-0.14, 0.66, -0.09), v3(0.14, 0.84, -0.01), 0)
-    for s in [-0.07f32, 0.07] { b.tube(R_SILVER, [v3(s, 0.58, -0.05), v3(s, 0.70, -0.05)], [0.009], 6) }
+    b.soft_box(R_LEATHER, v3(-0.235, 0.02, -0.075), v3(0.235, 0.60, 0.015), 0.045, k, 0.03)
+    b.soft_box(R_SILVER, v3(-0.25, 0.0, -0.10), v3(0.25, 0.62, -0.055), 0.022, k, 0.0)
+    b.soft_box(R_LEATHER, v3(-0.135, 0.70, -0.095), v3(0.135, 0.82, 0.01), 0.05, k, 0.01)
+    for s in [-0.05f32, 0.05] { b.tube(R_SILVER, [v3(s, 0.58, -0.06), v3(s, 0.74, -0.06)], [0.008], seg(8, d)) }
     b.xf = keep
     for s in [-1.0f32, 1.0] {
-        b.tube(R_SILVER, [v3(s * 0.31, 0.45, -0.2), v3(s * 0.31, 0.72, -0.2), v3(s * 0.31, 0.74, 0.18), v3(s * 0.31, 0.5, 0.24)], [0.014], seg(8, d))
-        b.cuboid(R_LEATHER, v3(s * 0.31 - 0.035, 0.74, -0.18), v3(s * 0.31 + 0.035, 0.785, 0.16), 0)
-        b.tube(R_SILVER, [v3(s * 0.18, 0.40, 0.26), v3(s * 0.17, 0.16, 0.50)], [0.012], 6)
+        b.tube(R_SILVER, flowing([v3(s * 0.26, 0.40, 0.20), v3(s * 0.305, 0.44, 0.22), v3(s * 0.315, 0.58, 0.18), v3(s * 0.31, 0.70, 0.13), v3(s * 0.31, 0.735, 0.10)], if d == 0 { 5 } else { 2 }), [0.013], seg(10, d))
+        b.tube(R_SILVER, [v3(s * 0.31, 0.735, -0.16), v3(s * 0.295, 0.66, -0.25), v3(s * 0.26, 0.58, -0.27)], [0.012], seg(10, d))
+        b.soft_box(R_PORCELAIN, v3(s * 0.31 - 0.034, 0.735, -0.19), v3(s * 0.31 + 0.034, 0.780, 0.20), 0.020, k, 0.0)
+        b.tube(R_SILVER, flowing([v3(s * 0.20, 0.39, 0.25), v3(s * 0.20, 0.34, 0.31), v3(s * 0.19, 0.22, 0.38), v3(s * 0.19, 0.13, 0.46), v3(s * 0.19, 0.125, 0.60)], if d == 0 { 4 } else { 2 }), [0.013], seg(10, d))
     }
-    b.cuboid(R_SILVER, v3(-0.2, 0.13, 0.42), v3(0.2, 0.16, 0.60), 0)
+    b.soft_box(R_LEATHER, v3(-0.17, 0.19, 0.335), v3(0.17, 0.35, 0.375), 0.018, k, 0.0)
+    b.soft_box(R_SILVER, v3(-0.185, 0.105, 0.43), v3(0.185, 0.125, 0.60), 0.008, k, 0.0)
+    if d < 2 { for i in 0..6 { let z = 0.452 + 0.026 * i.to_f32(); b.tube(R_IRON, [v3(-0.165, 0.126, z), v3(0.165, 0.126, z)], [0.004], 5) } }
+    b.tube(R_SILVER, [v3(0.06, 0.31, 0.0), v3(0.27, 0.33, 0.06), v3(0.36, 0.35, 0.08)], [0.009], seg(8, d))
+    b.button(R_PORCELAIN, 0.365, 0.351, 0.081, 0.018)
     b
+}
+
+/// A point of the bedclothes: `s` across from side to side, `lift` over the mattress, `drop` down past its edges.
+priv fn bedding_at(s: f32, z: f32, lift: f32, drop: f32) -> math.Vec3 {
+    let l = (s - 0.5) * (1.38 + 2.0 * drop)
+    let over = (l.abs() - 0.655).max(0.0)
+    let side: f32 = if l < 0.0 { -1.0 } else { 1.0 }
+    // Over the edge in a quarter of a circle, then down in folds.
+    let r: f32 = 0.045
+    let a = (over / r).min(std.f32.HALF_PI)
+    let fall = (over - r * std.f32.HALF_PI).max(0.0)
+    let fold = (0.004 + 0.045 * fall) * (z * 23.0 + side * 1.3 + 1.6 * (z * 5.0).sin()).sin() * (fall * 14.0).min(1.0)
+    let rest = 0.007 * (l * 8.0 + z * 3.0).sin() * (z * 6.0 + l * 2.0).cos() + 0.004 * (l * 19.0 - z * 13.0).sin()
+    v3(side * (l.abs().min(0.655) + (r + lift) * a.sin() + 0.012 * (fall * 9.0).min(1.0)) + side * fold, 0.545 + lift + rest * (1.0 - a / std.f32.HALF_PI) - r * (1.0 - a.cos()) - fall, z)
 }
 
 /// An iron bed with a white quilt, head to the wall at -z, 1.4 by 2.0 m.
 priv fn bed(d: u64) -> Build {
     let b = Build {}
     for (z, h) in [(-0.96f32, 1.15f32), (0.96, 0.75)] {
-        for s in [-1.0f32, 1.0] { b.tube(R_IRON, [v3(s * 0.7, 0.0, z), v3(s * 0.7, h, z)], [0.018], seg(8, d)); b.turn_at(R_BRASS, s * 0.7, h, z, [v2(0.0, 0.0), v2(0.028, 0.02), v2(0.028, 0.04), v2(0.0, 0.06)], seg(10, d)) }
-        b.tube(R_IRON, [v3(-0.7, h - 0.05, z), v3(0.0, h + 0.10, z), v3(0.7, h - 0.05, z)], [0.013], 6)
-        b.tube(R_IRON, [v3(-0.7, 0.42, z), v3(0.7, 0.42, z)], [0.013], 6)
-        if d < 2 { for i in 1..9 { let x = -0.7 + 1.4 * i.to_f32() / 9.0; b.tube(R_IRON, [v3(x, 0.42, z), v3(x, h - 0.03 + 0.11 * (1.0 - (x / 0.7) * (x / 0.7)), z)], [0.007], 5) } }
+        for s in [-1.0f32, 1.0] { b.tube(R_IRON, [v3(s * 0.7, 0.0, z), v3(s * 0.7, h, z)], [0.018], seg(12, d)); b.turn_at(R_BRASS, s * 0.7, h, z, [v2(0.0, 0.0), v2(0.014, 0.004), v2(0.027, 0.018), v2(0.030, 0.032), v2(0.022, 0.050), v2(0.0, 0.060)], seg(16, d)) }
+        b.tube(R_IRON, [{ let t = i.to_f32() / 12.0 * 2.0 - 1.0; v3(0.7 * t, h - 0.05 + 0.13 * (1.0 - t * t), z) } for i in 0..=12u64], [0.013], seg(10, d))
+        b.tube(R_IRON, [v3(-0.7, 0.42, z), v3(0.7, 0.42, z)], [0.013], seg(8, d))
+        if d < 2 { for i in 1..9 { let x = -0.7 + 1.4 * i.to_f32() / 9.0; let top = h - 0.05 + 0.13 * (1.0 - (x / 0.7) * (x / 0.7)); b.tube(R_IRON, [v3(x, 0.42, z), v3(x, top, z)], [0.007], 6); if i % 2 == 0 { b.turn_at(R_BRASS, x, (0.42 + top) * 0.5 - 0.018, z, [v2(0.0, 0.0), v2(0.013, 0.010), v2(0.015, 0.018), v2(0.013, 0.026), v2(0.0, 0.036)], seg(10, d)) } } }
     }
-    b.cuboid(R_WALNUT, v3(-0.68, 0.26, -0.94), v3(0.68, 0.34, 0.94), 0)
-    let (nu, nv): (u64, u64) = if d == 0 { (24, 24) } else { (8, 8) }
-    b.sheet(R_LINEN, nu, nv) { s, t =>
-        let (x, z) = ((s - 0.5) * 1.62, 0.98 - 1.90 * t)
-        let over = ((x.abs() - 0.66) / 0.15).clamp(0.0, 1.0)
-        v3(x.clamp(-0.72, 0.72), 0.56 + 0.012 * (x * 9.0 + z * 3.0).sin() * (z * 7.0).cos() - 0.26 * over * over, z)
+    let k: u64 = if d == 0 { 3 } else { 1 }
+    b.soft_box(R_BEAM, v3(-0.68, 0.24, -0.94), v3(0.68, 0.32, 0.94), 0.01, 1, 0.0)
+    b.soft_box(R_LINEN, v3(-0.675, 0.32, -0.93), v3(0.675, 0.535, 0.93), 0.05, k, 0.0)
+    // A wool blanket falls over both sides and is tucked in at the foot; the sheet is turned down over it before the pillows.
+    let (nu, nv): (u64, u64) = if d == 0 { (56, 26) } else { (16, 8) }
+    b.sheet(R_WOOL, nu, nv) { s, t => bedding_at(s, 0.935 - 1.335 * t, 0.006, 0.27) }
+    b.sheet(R_LINEN, nu, if d == 0 { 8 } else { 3 }) { s, t => let p = bedding_at(s, -0.21 - 0.26 * t, 0.022, 0.24); v3(p.x, p.y - 0.014 * (2.0 * t - 1.0).abs().pow(6.0), p.z) }
+    // Stripes across the blanket's foot.
+    if d < 2 { for (z, w) in [(0.72f32, 0.035f32), (0.63, 0.012), (0.80, 0.012)] { b.sheet(R_LINEN, nu, 2) { s, t => bedding_at(s, z + w * (0.5 - t), 0.0085, 0.27) } } }
+    for s in [-1.0f32, 1.0] {
+        let keep = b.xf
+        b.xf = keep.mul(move_to(s * 0.335, 0.565, -0.73)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.22).mul(math.Quat.from_rotation_y(s * 0.05)), v3(0.0, 0.0, 0.0)))
+        b.soft_box(R_LINEN, v3(-0.31, -0.02, -0.19), v3(0.31, 0.055, 0.19), 0.036, k + 1, 0.055)
+        b.xf = keep
     }
-    for s in [-1.0f32, 1.0] { b.sheet(R_LINEN, 10, 8) { u, t => let (p, q) = (u * 2.0 - 1.0, t * 2.0 - 1.0); v3(s * 0.34 + 0.30 * p, 0.56 + 0.13 * ((1.0 - p.abs().pow(4.0)) * (1.0 - q.abs().pow(4.0))).max(0.0).sqrt(), -0.74 - 0.19 * q) } }
     b
 }
 
 /// A pew of walnut, 2.7 m, seen from the seat's side at +z, with a board to kneel on behind it.
 priv fn pew(d: u64) -> Build {
     let b = Build {}
-    b.slab(R_WALNUT, v3(-1.35, 0.42, -0.02), v3(1.35, 0.46, 0.38), 0.012)
-    b.slab(R_WALNUT, v3(-1.35, 0.46, -0.09), v3(1.35, 0.90, -0.05), 0.01)
-    b.slab(R_WALNUT, v3(-1.36, 0.90, -0.20), v3(1.36, 0.93, -0.02), 0.01)
-    b.slab(R_WALNUT, v3(-1.3, 0.16, -0.44), v3(1.3, 0.20, -0.24), 0.01)
-    for x in [-1.36f32, 0.0, 1.36] {
-        b.cuboid(R_WALNUT, v3(x - 0.03, 0.0, -0.09), v3(x + 0.03, 0.42, 0.34), F_TOP | F_BOTTOM)
-        b.cuboid(R_WALNUT, v3(x - 0.025, 0.0, -0.44), v3(x + 0.025, 0.16, -0.09), F_BOTTOM)
-        if x != 0.0 { b.tube(R_WALNUT, [v3(x, 0.42, 0.34), v3(x, 0.64, 0.30), v3(x, 0.68, 0.12), v3(x, 0.66, -0.06)], [0.026], seg(8, d)) }
+    let k: u64 = if d == 0 { 2 } else { 1 }
+    b.soft_box(R_WALNUT, v3(-1.34, 0.42, -0.06), v3(1.34, 0.455, 0.38), 0.012, k, 0.0)
+    // The back leans; four panels in it, and a rail for books on top.
+    let keep = b.xf
+    b.xf = keep.mul(move_to(0.0, 0.45, -0.07)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.10), v3(0.0, 0.0, 0.0)))
+    b.cuboid(R_WALNUT, v3(-1.34, 0.0, -0.018), v3(1.34, 0.46, 0.0), 0)
+    for i in 0..4 { let x = -1.005 + 0.67 * i.to_f32(); b.framed(R_WALNUT, R_MAHOGANY, Rect { x0: x - 0.27, x1: x + 0.27, y0: 0.09, y1: 0.40 }, 0.0, 0.035, d); let hold = b.xf; b.xf = hold.mul(turn_to(x, 0.0, -0.018, std.f32.PI)); b.framed(R_WALNUT, R_MAHOGANY, Rect { x0: -0.27, x1: 0.27, y0: 0.06, y1: 0.40 }, 0.0, 0.035, d); b.xf = hold }
+    b.xf = keep
+    b.soft_box(R_WALNUT, v3(-1.35, 0.895, -0.23), v3(1.35, 0.925, -0.06), 0.012, k, 0.0)
+    b.soft_box(R_LEATHER, v3(-1.30, 0.17, -0.46), v3(1.30, 0.215, -0.27), 0.018, k, 0.0)
+    b.cuboid(R_WALNUT, v3(-1.30, 0.13, -0.45), v3(1.30, 0.175, -0.28), 0)
+    // The ends are cut to a scroll, as thick as a hand.
+    let line: Vec<math.Vec3> = flowing([v3(0.36, 0.0, 0.0), v3(0.35, 0.10, 0.0), v3(0.31, 0.22, 0.0), v3(0.37, 0.38, 0.0), v3(0.41, 0.52, 0.0), v3(0.39, 0.64, 0.0), v3(0.30, 0.69, 0.0), v3(0.18, 0.67, 0.0), v3(0.06, 0.69, 0.0), v3(-0.02, 0.80, 0.0), v3(-0.07, 0.93, 0.0), v3(-0.13, 0.985, 0.0), v3(-0.21, 0.95, 0.0), v3(-0.22, 0.80, 0.0), v3(-0.17, 0.45, 0.0), v3(-0.14, 0.0, 0.0)], if d == 0 { 4 } else { 1 })
+    for x in [-1.37f32, 1.37] {
+        // Drawn with +x towards the front, so it is turned to look along the bench.
+        b.xf = keep.mul(turn_to(x, 0.0, 0.0, -std.f32.HALF_PI))
+        b.extrude(R_WALNUT, [v2(p.x, p.y) for p in line], -0.03, 0.03)
+        if d < 2 { for q in [-1.0f32, 1.0] { b.xf = keep.mul(turn_to(x + q * 0.030, 0.62, 0.30, q * std.f32.HALF_PI)); b.boss(R_WALNUT, 9, 0.0, -0.04, 0.045, 0.045, 0.016) } }
     }
+    b.xf = keep.mul(turn_to(0.0, 0.0, 0.0, -std.f32.HALF_PI))
+    b.extrude(R_WALNUT, [v2(0.33, 0.0), v2(0.33, 0.42), v2(-0.10, 0.42), v2(-0.12, 0.0)], -0.022, 0.022)
+    b.xf = keep
+    for x in [-1.2f32, 0.0, 1.2] { b.cuboid(R_WALNUT, v3(x - 0.02, 0.0, -0.43), v3(x + 0.02, 0.13, -0.30), F_TOP | F_BOTTOM) }
     b
 }
 
@@ -380,16 +428,34 @@ priv fn desk(d: u64) -> Build {
 
 priv fn armchair(d: u64) -> Build {
     let b = Build {}
+    let k: u64 = if d == 0 { 4 } else { 2 }
+    b.soft_box(R_MOSS, v3(-0.36, 0.13, -0.34), v3(0.36, 0.33, 0.35), 0.03, k, 0.0)
+    b.soft_box(R_MOSS, v3(-0.275, 0.32, -0.26), v3(0.275, 0.475, 0.385), 0.06, k, 0.03)
     for s in [-1.0f32, 1.0] {
-        b.cuboid(R_VELVET, v3(s * 0.36 - 0.08, 0.10, -0.34), v3(s * 0.36 + 0.08, 0.58, 0.34), F_BOTTOM)
-        let arm: Vec<math.Vec2> = [v2(0.085 * (std.f32.PI * i.to_f32() / 8.0).cos(), 0.085 * (std.f32.PI * i.to_f32() / 8.0).sin()) for i in 0..=8u64]
-        let path: Vec<math.Vec3> = [v3(s * 0.36, 0.58, -0.34), v3(s * 0.36, 0.58, 0.34)]
-        b.run(R_VELVET, path, math.Vec3.Y, arm)
+        b.soft_box(R_MOSS, v3(s * 0.355 - 0.075, 0.14, -0.36), v3(s * 0.355 + 0.075, 0.56, 0.355), 0.03, k, 0.0)
+        // The arm rolls outwards and ends in a pleated disc with a button.
+        let keep = b.xf
+        b.xf = keep.mul(move_to(s * 0.372, 0.555, 0.0)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI), v3(0.0, 0.0, 0.0)))
+        b.lathe(R_MOSS, [v2(0.0, -0.37), v2(0.07, -0.365), v2(0.098, -0.33), v2(0.102, 0.0), v2(0.098, 0.35), v2(0.088, 0.372), v2(0.060, 0.376), v2(0.030, 0.368), v2(0.0, 0.366)], seg(28, d), false)
+        b.xf = keep
+        if d < 2 { b.button(R_BRASS, s * 0.372, 0.555, 0.368, 0.009) }
     }
-    b.cuboid(R_VELVET, v3(-0.28, 0.12, -0.28), v3(0.28, 0.46, 0.33), F_BOTTOM)
-    b.sheet(R_VELVET, seg(12, d), seg(10, d)) { s, t => let (x, y) = ((s - 0.5) * 0.62, 0.42 + 0.56 * t); let e = (1.0 - (2.0 * s - 1.0).abs().pow(4.0)).max(0.0).sqrt() * (1.0 - (2.0 * t - 1.0).max(0.0).pow(4.0)).max(0.0).sqrt(); v3(x, y, -0.32 + 0.14 * e - 0.10 * t) }
-    b.cuboid(R_VELVET, v3(-0.32, 0.12, -0.42), v3(0.32, 0.94, -0.33), F_BOTTOM)
-    legs(mut b, R_WALNUT, 0.36, 0.30, 0.12, 0.022)
+    // The back leans, swells and is rounded at the top.
+    let keep = b.xf
+    b.xf = keep.mul(move_to(0.0, 0.30, -0.30)).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.19), v3(0.0, 0.0, 0.0)))
+    b.soft_box(R_MOSS, v3(-0.33, -0.10, -0.13), v3(0.33, 0.70, 0.02), 0.07, k + 1, 0.035)
+    // A blanket hangs over it.
+    let (n, m): (u64, u64) = if d == 0 { (10, 18) } else { (4, 8) }
+    for q in [1.0f32, -1.0] { b.sheet(R_LINEN, n, m) { s, t =>
+        let u = if q > 0.0 { s } else { 1.0 - s }
+        let (x, l) = (-0.02 + 0.26 * u + 0.006 * (t * 9.0).sin(), t * 0.86)
+        let ripple = 0.004 * (u * 21.0 + t * 4.0).sin()
+        let o = if q > 0.0 { 0.012f32 } else { 0.006 }
+        // Up the front, over the rounded top, down behind.
+        if l < 0.40 { v3(x, 0.32 + l * 0.80, 0.055 + o + ripple - 0.03 * (l / 0.40) * (l / 0.40)) } else if l < 0.62 { let a = (l - 0.40) / 0.22 * std.f32.PI; v3(x, 0.64 + (0.070 + o) * a.sin(), -0.055 + (0.080 + o) * a.cos()) } else { v3(x, 0.64 - (l - 0.62), -0.135 - o - ripple - 0.018) }
+    } }
+    b.xf = keep
+    for x in [-0.33f32, 0.33] { for (z, w) in [(0.29f32, 0.022f32), (-0.31, 0.018)] { b.turn_at(R_WALNUT, x, 0.0, z, [v2(0.0, 0.0), v2(w * 0.7, 0.0), v2(w * 0.8, 0.02), v2(w * 1.5, 0.07), v2(w, 0.10), v2(w * 1.5, 0.135)], seg(12, d)) } }
     b
 }
 
@@ -409,10 +475,25 @@ priv fn jar_row(d: u64) -> Build {
 /// A small iron stove with its pipe, 2.6 m high.
 priv fn stove(d: u64) -> Build {
     let b = Build {}
-    b.lathe(R_IRON, [v2(0.20, 0.12), v2(0.22, 0.14), v2(0.21, 0.70), v2(0.24, 0.73), v2(0.24, 0.76), v2(0.0, 0.77)], seg(20, d), false)
-    b.tube(R_IRON, [v3(0.0, 0.75, -0.08), v3(0.0, 2.6, -0.08)], [0.055], seg(12, d))
-    for i in 0..3 { let (s, c) = (i.to_f32() * 2.094).sin_cos(); b.tube(R_IRON, [v3(c * 0.16, 0.14, s * 0.16), v3(c * 0.2, 0.0, s * 0.2)], [0.02], 6) }
-    b.slab(R_IRON, v3(-0.10, 0.34, 0.19), v3(0.10, 0.54, 0.235), 0.01)
+    let k: u64 = if d == 0 { 3 } else { 1 }
+    b.soft_box(R_IRON, v3(-0.22, 0.17, -0.18), v3(0.22, 0.70, 0.17), 0.012, k, 0.0)
+    b.soft_box(R_IRON, v3(-0.26, 0.70, -0.22), v3(0.26, 0.735, 0.22), 0.014, k, 0.0)
+    b.soft_box(R_IRON, v3(-0.245, 0.15, -0.205), v3(0.245, 0.185, 0.195), 0.012, k, 0.0)
+    b.tube(R_IRON, [v3(0.10, 0.73, -0.08), v3(0.10, 2.6, -0.08)], [0.055], seg(22, d))
+    for y in [0.735f32, 1.45, 2.15] { b.turn_at(R_IRON, 0.10, y, -0.08, [v2(0.055, 0.0), v2(0.064, 0.004), v2(0.064, 0.026), v2(0.055, 0.030)], seg(22, d)) }
+    for x in [-0.20f32, 0.20] { for z in [-0.15f32, 0.15] { let o: f32 = if z > 0.0 { 1.0 } else { -1.0 }; let i: f32 = if x > 0.0 { 1.0 } else { -1.0 }; b.tube(R_IRON, flowing([v3(x, 0.17, z), v3(x + i * 0.030, 0.11, z + o * 0.026), v3(x + i * 0.010, 0.04, z + o * 0.010), v3(x + i * 0.034, 0.0, z + o * 0.030)], 3), [0.024, 0.024, 0.023, 0.021, 0.019, 0.017, 0.015, 0.016, 0.018, 0.020], seg(10, d)) } }
+    // The door with its window of mica, the ash drawer, and brass to hold them by.
+    b.framed(R_IRON, R_IRON, Rect { x0: -0.16, x1: 0.16, y0: 0.32, y1: 0.67 }, 0.170, 0.05, d)
+    b.framed(R_IRON, R_COFFEE, Rect { x0: -0.085, x1: 0.085, y0: 0.42, y1: 0.58 }, 0.176, 0.025, d)
+    if d < 2 { b.tube(R_IRON, [v3(0.0, 0.42, 0.186), v3(0.0, 0.58, 0.186)], [0.004], 5); b.tube(R_IRON, [v3(-0.085, 0.50, 0.186), v3(0.085, 0.50, 0.186)], [0.004], 5) }
+    b.framed(R_IRON, R_IRON, Rect { x0: -0.16, x1: 0.16, y0: 0.20, y1: 0.295 }, 0.170, 0.02, d)
+    b.button(R_BRASS, 0.0, 0.248, 0.186, 0.013)
+    b.tube(R_BRASS, [v3(-0.135, 0.52, 0.20), v3(-0.135, 0.44, 0.215)], [0.008, 0.011], seg(10, d))
+    // A kettle of blue enamel.
+    b.turn_at(R_GREEN_PAINT, -0.10, 0.735, 0.04, [v2(0.0, 0.0), v2(0.075, 0.0), v2(0.088, 0.010), v2(0.090, 0.045), v2(0.080, 0.085), v2(0.055, 0.110), v2(0.046, 0.114), v2(0.044, 0.120), v2(0.024, 0.132), v2(0.0, 0.135)], seg(28, d))
+    b.button(R_BLACK, -0.10, 0.878, 0.04, 0.011)
+    b.tube(R_GREEN_PAINT, flowing([v3(-0.10, 0.775, 0.11), v3(-0.10, 0.790, 0.155), v3(-0.10, 0.835, 0.175), v3(-0.10, 0.855, 0.195)], 3), [0.022, 0.021, 0.019, 0.017, 0.015, 0.013, 0.012, 0.011, 0.011, 0.011], seg(10, d))
+    b.tube(R_BLACK, [{ let a = std.f32.PI * i.to_f32() / 10.0; v3(-0.10, 0.835 + 0.115 * a.sin(), 0.04 + 0.070 * a.cos()) } for i in 0..=10u64], [0.005], seg(8, d))
     b
 }
 
@@ -500,8 +581,19 @@ priv fn coat_stand(d: u64) -> Build {
     b.lathe(R_WALNUT, [v2(0.03, 0.05), v2(0.022, 0.4), v2(0.028, 0.9), v2(0.018, 1.7), v2(0.03, 1.8), v2(0.0, 1.86)], seg(10, d), false)
     for i in 0..4 {
         let (s, c) = (i.to_f32() * std.f32.HALF_PI + 0.4).sin_cos()
-        b.tube(R_WALNUT, [v3(c * 0.02, 0.18, s * 0.02), v3(c * 0.18, 0.10, s * 0.18), v3(c * 0.27, 0.0, s * 0.27)], [0.016], seg(8, d))
-        b.tube(R_WALNUT, [v3(c * 0.02, 1.52, s * 0.02), v3(c * 0.16, 1.55, s * 0.16), v3(c * 0.2, 1.68, s * 0.2), v3(c * 0.15, 1.74, s * 0.15)], [0.012], seg(8, d))
+        b.tube(R_WALNUT, flowing([v3(c * 0.02, 0.20, s * 0.02), v3(c * 0.13, 0.17, s * 0.13), v3(c * 0.21, 0.07, s * 0.21), v3(c * 0.28, 0.008, s * 0.28)], if d == 0 { 5 } else { 2 }), [0.015], seg(10, d))
+        b.tube(R_WALNUT, flowing([v3(c * 0.02, 1.52, s * 0.02), v3(c * 0.12, 1.53, s * 0.12), v3(c * 0.19, 1.61, s * 0.19), v3(c * 0.185, 1.71, s * 0.185), v3(c * 0.14, 1.755, s * 0.14)], if d == 0 { 5 } else { 2 }), [0.011], seg(10, d))
+        b.button(R_WALNUT, c * 0.135, 1.757, s * 0.135, 0.017)
     }
+    // A raincoat on one hook, a scarf on the next, a cap on top of the third.
+    let (n, m): (u64, u64) = if d == 0 { (40, 22) } else { (14, 8) }
+    b.sheet(R_BEIGE, n, m) { u, t =>
+        let (a, y) = (u * std.f32.TAU, 0.62 + 1.04 * t)
+        let slim = 0.055 + 0.105 * (1.0 - t).pow(0.55) * (1.0 - 0.25 * (1.0 - t))
+        let fold = 1.0 + 0.16 * (1.0 - t).sqrt() * (a * 7.0 + 2.0 * t).sin()
+        v3(-0.12 + slim * 1.25 * fold * a.cos(), y, 0.13 - slim * 0.72 * fold * a.sin())
+    }
+    b.sheet(R_VELVET, 8, 20) { u, t => let l = t * 1.5; let q: f32 = if l < 0.75 { 1.0 } else { -1.0 }; let down = (0.75 - l).abs(); v3(0.17 + 0.075 * (u - 0.5) + 0.004 * (l * 20.0).sin(), 1.66 - down + 0.03 * (1.0 - (down * 14.0).min(1.0)), -0.05 + q * (0.012 + 0.010 * (down * 10.0).min(1.0)) + 0.006 * (u * 16.0).sin()) }
+    b.turn_at(R_WOOL, 0.02, 1.80, 0.0, [v2(0.095, 0.0), v2(0.118, 0.012), v2(0.115, 0.032), v2(0.070, 0.058), v2(0.0, 0.066)], seg(24, d))
     b
 }

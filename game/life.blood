@@ -57,6 +57,8 @@ pub struct Life {
 /// Rows of the seats of the street among the ids of FOOT.
 const SPOT_NOOK: u32 = 0x1001_0000
 const SPOT_CAR: u32 = 0x1000_0001
+/// Height in millimetres of the chairs at a table in the street.
+const CAFE_SEAT: u32 = 475
 const SPOT_TORET: u32 = 0x1002_0000
 
 fn Life.new(w: world.World) -> Life {
@@ -225,6 +227,7 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
         s.ride_spots(net)
         if !rides { s.story_spots(net); s.places_spots(net); s.play_spots(net) }
         s.life.reach = s.life.spots.pick(s.life.walker, last)
+        if s.aside(s.life.reach) { s.life.reach.flags |= contract.SPOT_ASIDE }
         if key && s.life.reach.id != 0 { s.use_spot(w, net, s.life.reach) } else if key && seated { s.get_up() }
     } else if key && s.life.there { s.finish() }
     // Whoever wants to walk gets up and lets go.
@@ -299,7 +302,7 @@ fn Sim.offer(mut s: Sim, net: traffic.Net) {
     for k in s.life.seats {
         if !s.traffic.nook_free(k) { continue }
         let n = net.nooks[k.to_u64()]
-        s.life.spots.moving.push(contract.Spot { id: SPOT_NOOK + k, kind: contract.USE_SIT, at: n.pos.add(math.Vec3.new(0.0, 0.75, 0.0)), reach: 1.5, stand: n.pos, face: walk.heading_of(n.dir), poised: true, arg: if n.why == traffic.NOOK_CAFE { 475 } else { 470 }, arg2: k + 1 })
+        s.life.spots.moving.push(contract.Spot { id: SPOT_NOOK + k, kind: contract.USE_SIT, at: n.pos.add(math.Vec3.new(0.0, 0.75, 0.0)), reach: 1.5, stand: n.pos, face: walk.heading_of(n.dir), poised: true, arg: if n.why == traffic.NOOK_CAFE { CAFE_SEAT } else { 470 }, arg2: k + 1 })
     }
 }
 

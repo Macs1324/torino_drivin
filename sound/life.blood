@@ -125,7 +125,7 @@ pub fn place_levels(h: contract.HearCue, zone: u8, minute: f32, w: contract.Weat
 
 /// A room, a wood, a river bank: what goes on around the walker, and the things that happen in a room.
 pub struct Around {
-    beds: Vec<Voice>
+    beds: Vec<Bed>
     gain: [f32; 13]
     started: bool
     room: u8
@@ -135,7 +135,7 @@ pub struct Around {
     rng: Rng
 }
 
-pub fn Around.new() -> Around { Around { beds: Vec.filled(PLACES, Voice {}), gain: [0.0; 13], started: false, room: 0, open: false, cup_s: 2.0, steam_s: 12.0, rng: seeded(77) } }
+pub fn Around.new() -> Around { Around { beds: Vec.filled(PLACES, Bed {}), gain: [0.0; 13], started: false, room: 0, open: false, cup_s: 2.0, steam_s: 12.0, rng: seeded(77) } }
 
 pub fn Around.control(mut a: Around, bank: Bank, h: contract.HearCue, zone: u8, minute: f32, w: contract.Weather, cover: f32) {
     let want = place_levels(h, zone, minute, w, cover)
@@ -145,16 +145,11 @@ pub fn Around.control(mut a: Around, bank: Bank, h: contract.HearCue, zone: u8, 
         // Rooms end at their door, and rain on an umbrella when it shuts.
         let q = if i < 6 { std.f32.max(k, follow(0.12, BLOCK_S)) } else { k }
         a.gain[i] += (want[i] - a.gain[i]) * q
-        let id = CLIP_ROOM_CAFE + i.to_u32()
-        if a.gain[i] > 0.0005 && !a.beds[i].playing() && bank.has(id) { a.beds[i].start(bank, id, a.rng.unit() * 0.8 * bank.clip(id).frames.to_f32() / RATE) }
-        if a.beds[i].playing() {
-            a.beds[i].gain.to(a.gain[i] * a.beds[i].clip.gain)
-            if a.gain[i] < 0.0002 && a.beds[i].gain.v < 0.0002 { a.beds[i].id = 0 }
-        }
+        a.beds[i].control(bank, CLIP_ROOM_CAFE + i.to_u32(), a.gain[i], mut a.rng)
     }
 }
 
-pub fn Around.block(mut a: Around, bank: Bank, mut out: Bus) { for i in 0..PLACES { a.beds[i].play(bank, 1.0, mut out.l, mut out.r) } }
+pub fn Around.block(mut a: Around, bank: Bank, mut out: Bus) { for i in 0..PLACES { a.beds[i].play(bank, mut out.l, mut out.r) } }
 
 // Shoes, from bit 8 of `SimEvent.other` of a step; the low bits are the ground.
 pub const SHOE_LEATHER: u32 = 0

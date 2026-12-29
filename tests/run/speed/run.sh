@@ -13,6 +13,8 @@ hero=0; [ "${1:-}" = --hero ] && { hero=1; shift; }
 cd "$main"
 rm -f "$out"/*/*.frames.jsonl
 mkdir -p "$out"
+# Ends the test with 3 when the helper died: then the share of other programs is not known and no number says anything.
+stop() { kill $others 2>/dev/null || { echo "not measured: others.py ended before the runs did"; exit 3; }; }
 python3 -I "$here/others.py" "$out/others.txt" "$out/" & others=$!
 trap 'kill $others 2>/dev/null || true' EXIT
 # The last line of a run counts what the lists lost over the whole of it, between the timed scenes too.
@@ -25,7 +27,7 @@ if [ "${1:-}" = --ultra ]; then
   # The dearest places on foot: a crowd in rain, the panes of a cafe, the river, the square before the wooded hill, a shop from outside and inside, and the foyer of the Mole.
   RES=3440x1440 SECS=150 bash build/gpu.sh "$here/life.jsonl" "$out/life" --preset ultra "$@" | last
   RES=3440x1440 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/drive" --preset ultra --autopilot tests/routes/bridge_dusk.json "$@" | last
-  kill $others; code=0
+  stop; code=0
   for res in 3440x1440 3840x2160 life drive; do echo "$res"; bash build/shared.sh python3 -I "$here/report.py" --gate $([[ $res = [ld]* ]] && echo 14 || echo 16.6) 16.6 --passes --others "$out/others.txt" "$out/$res"/*.frames.jsonl || code=1; done
   whole || code=1
   exit $code
@@ -34,7 +36,7 @@ SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/bridge" --autopilot tests/
 SECS=150 bash build/gpu.sh "$here/views.jsonl" "$out/views" "$@" | last
 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/dusk" --autopilot tests/routes/bridge_dusk.json "$@" | last
 [ $hero = 1 ] && SECS=420 bash build/gpu.sh "$here/../G/hero.jsonl" "$out/hero" --autopilot tests/routes/hero.json "$@" | last
-kill $others
+stop
 bash build/shared.sh python3 -I "$here/report.py" --gate 14 16 --passes --others "$out/others.txt" "$out"/*/*.frames.jsonl || code=1
 whole || code=1
 exit ${code:-0}

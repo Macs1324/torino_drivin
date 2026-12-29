@@ -19,7 +19,7 @@ Twenty-three rooms behind doors in the street, four stages behind a fade, four g
 | `cook/mesh/hall.blood` | the glass-roofed galleries: Subalpina, San Federico, Umberto I (two wings) |
 | `cook/mesh/furnish.blood` | furniture, one mesh for each name in `SETS` |
 | `cook/mesh/places.blood` | what stands where, lamps, seats; writes `places.geo` and the table |
-| `cook/mesh/room_mat.blood`, `tools/tex/places.py` | materials 240 to 313 and their pictures, 32 sign boards |
+| `cook/mesh/room_mat.blood`, `tools/tex/places.py` | materials 240 to 323 and their pictures, 32 sign boards |
 | `game/rooms.blood` | the table, written by the cook. Do not edit |
 | `game/hook_places.blood` | doors, seats, orders, opening hours, keepers and guests |
 
@@ -68,6 +68,13 @@ the list is an `@shop` of `rules/tales/` with a `@spot` within reach of the coun
 - A lamp with direction (0, -0.1, 0) burns by day as well and has its own range.
 - Floors of rooms are private and covered ground: the crowd gets no ways there.
 - Arcade ribs near a room's front end on brackets (`X/hung`) so that nothing stands before sign or door.
+- Lamps of rooms are 4,700 K, small ones at a bed or on a stand 2,900 to 4,000 K. White paint is nearly neutral (`R_IVORY`, `R_LIME`, `R_CHALK`): the warmth comes from wood and lamps, not from the wall.
+- Pictures hang in the middle of a field (`fields_of`): a frame across a pilaster lets it through.
+- A gap that light must not find (over books, under a chest) is `R_DARK`, not `R_BLACK`: that is polished marble.
+- `Build.soft_box` for whatever has a rounded edge or a cushion; `drape` for hanging cloth.
+- `build/cook-mesh view show:set/NAME OUT.png EYE AT` shows one piece of furniture without a GPU.
+- In a script put `world` after every `foot` and `camera`: both set the hour back to that of the start. The clock on the wall tells.
+- People in one room never share a body, and nobody looks like the player (`Places.new_face`, `Places.views`).
 - People stand in mirrors: `render/light/rays.blood` cuts every body into one rigid piece for each bone and places those within 14 m, 20 at most,
   when an indoor lamp is near. Only the rays of mirrors meet them (`MASK_BODY`).
 - Material group 41 (`R_FILM`) is the screen of the cinema: 16 stills of five seconds each in `shaders/material/surface.slang`.

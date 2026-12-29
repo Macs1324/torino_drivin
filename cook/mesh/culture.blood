@@ -121,14 +121,15 @@ fn library_shell(r: Room, s: Site, d: u64) -> Build {
         let (at, len) = inner(s, r.deep, i)
         b.xf = at
         b.wall(R_SAGE, Rect { x0: -len * 0.5, x1: len * 0.5, y0: 0.0, y1: h }, 0.0, [])
-        // Over the shelves fields in gilt, and small pictures in every other one.
+        // Over the shelves a picture in every gilt field: square ones and wide ones in turn.
         if !two_rows(r, s) {
             let n = (len / 1.5).round()
             for j in 0..n.to_u64() {
                 let x = len * ((j.to_f32() + 0.5) / n - 0.5)
                 let w = len / n * 0.5 - 0.10
-                b.framed(R_GILT, R_CREAM, Rect { x0: x - w, x1: x + w, y0: 2.56, y1: y0 - 0.22 }, 0.004, 0.03, d)
-                if j % 2 == i % 2 && !(i == 0 && x.abs() < 0.7) { b.hung(R_PAINTINGS, R_GILT, j / 2 + i, 2, 2, x, 2.70, 0.012, 0.32, 0.32, d) }
+                b.framed(R_GILT, R_SAGE, Rect { x0: x - w, x1: x + w, y0: 2.56, y1: y0 - 0.22 }, 0.004, 0.03, d)
+                if i == 0 && x.abs() < 0.7 { continue }
+                if j % 2 == i % 2 { b.hung(R_PAINTINGS, R_GILT, j / 2 + i, 2, 2, x, 2.70, 0.012, 0.32, 0.32, d) } else { b.hung(R_ART, R_GILT, (j * 2 + i * 3) % 9, 3, 3, x, 2.76, 0.012, 0.34, 0.255, d) }
             }
         }
         if i > 0 { b.moulding(R_WALNUT, -len * 0.5, len * 0.5, y0 - 0.12, 0.0, [v2(0.0, 0.0), v2(0.05, 0.03), v2(0.06, 0.08), v2(0.14, 0.12), v2(0.16, 0.18), v2(0.0, 0.2)]) }
@@ -191,7 +192,7 @@ fn furnish_library(mut l: Layout, r: Room, s: Site) {
         let (x, z) = (if i % 2 == 0 { -1.15f32 } else { 1.15 }, zb + 2.3 + 2.5 * (i / 2).to_f32())
         l.put("sheets$i", x, 0.0, z, 0.0)
         l.block(x, z, 0.60, 0.32, 1.1)
-        l.lamps.push(Glim { at: v3(x, 1.9, z + 0.25), lumens: 170.0, kelvin: 4200.0 })
+        l.lamps.push(Glim { at: v3(x, 1.9, z + 0.25), lumens: 170.0, kelvin: 4700.0 })
         l.spots.push(Spot { kind: SPOT_STAND.clone(), x, y: 0.0, z: z + 0.72, yaw: std.f32.PI })
     }
     // Readers sit on both sides of them, their backs to the shelves.
@@ -201,7 +202,7 @@ fn furnish_library(mut l: Layout, r: Room, s: Site) {
         l.put("lectern", x, 0.0, z, turn)
         l.block(x, z, 0.40, 0.90, 0.8)
         l.put("lamp", x, 0.752, z - q * 0.62, 0.0)
-        l.lamps.push(Glim { at: v3(x, 1.03, z - q * 0.62), lumens: 210.0, kelvin: 3900.0 })
+        l.lamps.push(Glim { at: v3(x, 1.03, z - q * 0.62), lumens: 210.0, kelvin: 4700.0 })
         l.put("chair", x + q * 0.62, 0.0, z, turn)
         l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: x + q * 0.62, y: 0.475, z, yaw: turn })
     } }
@@ -211,7 +212,7 @@ fn furnish_library(mut l: Layout, r: Room, s: Site) {
     for i in 1..bays.to_u64() { if i % 2 == 1 {
         let z = -SKIN - r.deep * i.to_f32() / bays
         l.items.push(Item { set: "chandelier", at: move_to(0.0, s.ceiling(r) - 0.06, z) })
-        l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 1.3, z), lumens: 2100.0, kelvin: 4500.0 })
+        l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 1.3, z), lumens: 2100.0, kelvin: 4800.0 })
     } }
 }
 
@@ -223,6 +224,13 @@ fn picture_of(r: Room, s: Site) -> (f32, f32, f32) {
     (half, 1.25, half * 1.125)
 }
 
+/// How far a heavy curtain stands forward `x` metres along its rod and `down` of the way to its hem: round folds with narrow valleys, no two alike.
+fn drape(x: f32, down: f32) -> f32 {
+    let bend = x * 37.0 + 1.1 * (x * 5.3).sin() + 0.5 * (down * 2.6 + x * 9.0).sin()
+    let fold = 1.0 - 2.0 * (bend * 0.5).sin().abs().pow(1.5)
+    (0.060 + 0.022 * (x * 11.0).sin()) * -fold * (0.75 + 0.35 * down) + 0.006 * (x * 61.0 + down * 9.0).sin()
+}
+
 /// Screen, frame, curtains and the low stage before them.
 fn cinema_art(r: Room, s: Site, d: u64) -> Build {
     let b = Build {}
@@ -230,20 +238,20 @@ fn cinema_art(r: Room, s: Site, d: u64) -> Build {
     let (half, y, high) = picture_of(r, s)
     b.cuboid(R_MAHOGANY, v3(-hw, 0.0, zb), v3(hw, 0.42, zb + 0.9), F_BACK | F_BOTTOM | F_LEFT | F_RIGHT)
     b.cuboid(R_BRASS, v3(-hw, 0.39, zb + 0.9), v3(hw, 0.42, zb + 0.915), F_BACK | F_LEFT | F_RIGHT)
-    b.cuboid(R_BLACK, v3(-half - 0.12, y - 0.12, zb + 0.10), v3(half + 0.12, y + high + 0.12, zb + 0.24), F_BACK)
+    b.cuboid(R_DARK, v3(-half - 0.12, y - 0.12, zb + 0.10), v3(half + 0.12, y + high + 0.12, zb + 0.24), F_BACK)
     b.painted(R_FILM, [v3(-half, y, zb + 0.245), v3(half, y, zb + 0.245), v3(half, y + high, zb + 0.245), v3(-half, y + high, zb + 0.245)], [0.0, 0.0, 1.0, 1.0])
     // Curtains drawn aside, and the short one above.
     let n = std.num.max(64u64 >> d.to_u32(), 16u64)
     let top = y + high + 0.62
     for q in [-1.0f32, 1.0] {
         let (x0, x1) = (if q < 0.0 { -hw + 0.02 } else { half + 0.06 }, if q < 0.0 { -half - 0.06 } else { hw - 0.02 })
-        b.sheet(R_VELVET, n, 3) { u, t => v3(x0 + (x1 - x0) * u, 0.43 + (top - 0.43) * t, zb + 0.46 + 0.055 * (u * (x1 - x0) * 42.0).sin()) }
+        b.sheet(R_VELVET, n * 2, 8) { u, t => v3(x0 + (x1 - x0) * u, 0.43 + (top - 0.43) * t, zb + 0.46 + drape(u * (x1 - x0), 1.0 - t)) }
     }
-    b.sheet(R_VELVET, n * 2, 3) { u, t => v3(-hw + 0.02 + (hw * 2.0 - 0.04) * u, top - 0.48 - 0.10 * (u * 7.0 * std.f32.PI).sin().abs() * (1.0 - t) + 0.58 * t, zb + 0.56 + 0.05 * (u * hw * 84.0).sin()) }
+    b.sheet(R_VELVET, n * 2, 3) { u, t => v3(-hw + 0.02 + (hw * 2.0 - 0.04) * u, top - 0.48 - 0.10 * (u * 7.0 * std.f32.PI).sin().abs() * (1.0 - t) + 0.58 * t, zb + 0.60 + 0.8 * drape(u * hw * 2.0 + 0.3, 0.3)) }
     b.cuboid(R_BRASS, v3(-hw, top + 0.06, zb + 0.50), v3(hw, top + 0.12, zb + 0.64), F_LEFT | F_RIGHT)
     // By day the windows are hung with velvet; to the street a board says what is on.
     for q in openings(s, s.ceiling(r)) { if q.y0 > 0.1 {
-        b.sheet(R_VELVET, n, 1) { u, t => v3(q.x1 + 0.06 - (q.x1 - q.x0 + 0.12) * u, q.y0 - 0.05 + (q.y1 - q.y0 + 0.1) * t, -SKIN - 0.09 + 0.03 * (u * (q.x1 - q.x0) * 40.0).sin()) }
+        b.sheet(R_VELVET, n * 2, 6) { u, t => v3(q.x1 + 0.06 - (q.x1 - q.x0 + 0.12) * u, q.y0 - 0.05 + (q.y1 - q.y0 + 0.1) * t, -SKIN - 0.10 + 0.55 * drape(u * (q.x1 - q.x0), 1.0 - t)) }
         b.quad(R_RUBBER, v3(q.x0 - 0.02, q.y0 - 0.02, -SKIN + 0.01), v3(q.x1 + 0.02, q.y0 - 0.02, -SKIN + 0.01), v3(q.x1 + 0.02, q.y1 + 0.02, -SKIN + 0.01), v3(q.x0 - 0.02, q.y1 + 0.02, -SKIN + 0.01))
         let w = (q.x1 - q.x0) * 0.25
         if q.y0 > 1.0 || w < 0.2 { continue }
@@ -286,9 +294,9 @@ fn furnish_cinema(mut l: Layout, r: Room, s: Site) {
     for i in 0..3 { for q in [-1.0f32, 1.0] {
         let z = zb + 3.0 + (r.deep - 4.0) * i.to_f32() / 2.0
         l.put("sconce", q * (hw - 0.05), 1.95, z, -q * std.f32.HALF_PI)
-        l.lamps.push(Glim { at: v3(q * (hw - 0.26), 2.1, z), lumens: 150.0, kelvin: 3600.0 })
+        l.lamps.push(Glim { at: v3(q * (hw - 0.26), 2.1, z), lumens: 150.0, kelvin: 4400.0 })
     } }
-    l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 0.6, -SKIN - 1.4), lumens: 420.0, kelvin: 3900.0 })
+    l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 0.6, -SKIN - 1.4), lumens: 420.0, kelvin: 4700.0 })
     let _ = half
 }
 

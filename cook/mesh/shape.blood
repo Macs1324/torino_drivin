@@ -148,6 +148,60 @@ pub fn Build.slab(mut b: Build, mat: u16, lo: math.Vec3, hi: math.Vec3, r: f32) 
     b.quad(mat, v3(lo.x + r, lo.y + r, hi.z), v3(hi.x - r, lo.y + r, hi.z), v3(hi.x - r, hi.y - r, hi.z), v3(lo.x + r, hi.y - r, hi.z))
 }
 
+/// A block with every edge rounded by `r` in `k` steps and its faces swollen by `puff` in the middle: a cushion, a mattress, a worn beam.
+pub fn Build.soft_box(mut b: Build, mat: u16, lo: math.Vec3, hi: math.Vec3, r: f32, k: u64, puff: f32) {
+    let part = b.part(mat)
+    let (half, mid) = (hi.sub(lo).scale(0.5), hi.add(lo).scale(0.5))
+    let r = r.min(half.x).min(half.y).min(half.z)
+    let core = half.sub(v3(r, r, r))
+    for f in 0..6u64 {
+        // The face looks along `n`; `s` runs right on it and `t` up.
+        let e: f32 = if f % 2 == 0 { 1.0 } else { -1.0 }
+        let (n, s, t) = if f < 2 { (v3(e, 0.0, 0.0), v3(0.0, 0.0, -e), v3(0.0, 1.0, 0.0)) } else if f < 4 { (v3(0.0, e, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -e)) } else { (v3(0.0, 0.0, e), v3(e, 0.0, 0.0), v3(0.0, 1.0, 0.0)) }
+        let (hs, ht, hn) = (s.dot(half).abs(), t.dot(half).abs(), n.dot(half).abs())
+        let (gs, gt) = (soft_stops(hs, r, k, puff != 0.0), soft_stops(ht, r, k, puff != 0.0))
+        let first = b.parts[part].positions.len().to_u32()
+        for c in gt { for a in gs {
+            let p = n.scale(hn).add(s.scale(a)).add(t.scale(c))
+            let q = v3(p.x.clamp(-core.x, core.x), p.y.clamp(-core.y, core.y), p.z.clamp(-core.z, core.z))
+            let out = p.sub(q).normalize_or_zero()
+            let (u, w) = (1.0 - (a / hs) * (a / hs), 1.0 - (c / ht) * (c / ht))
+            let normal = out.add(s.scale(puff * 4.0 * a / (hs * hs) * u * w * w)).add(t.scale(puff * 4.0 * c / (ht * ht) * w * u * u)).normalize_or_zero()
+            let at = mid.add(q).add(out.scale(r)).add(n.scale(puff * u * u * w * w))
+            b.vertex(part, at, normal, box_uv(at, n))
+        } }
+        let w = gs.len().to_u32()
+        for j in 0..gt.len().to_u32() - 1 { for i in 0..w - 1 {
+            let a = first + j * w + i
+            b.tri(part, a, a + 1, a + w + 1)
+            b.tri(part, a, a + w + 1, a + w)
+        } }
+    }
+}
+
+/// Where the grid of a rounded face has its lines, from -h to h: close together over the edge, so that each step turns by the same angle.
+priv fn soft_stops(h: f32, r: f32, k: u64, swollen: bool) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for j in 0..k { out.push(-h + r * (1.0 - (std.f32.PI * 0.25 * (1.0 - j.to_f32() / k.to_f32())).tan())) }
+    let m: u64 = if swollen { 6 } else { 1 }
+    for j in 0..=m { out.push((h - r) * (2.0 * j.to_f32() / m.to_f32() - 1.0)) }
+    for j in 0..k { out.push(-out[k - 1 - j]) }
+    out
+}
+
+test "a rounded block keeps its size and looks outwards everywhere" {
+    let b = Build {}
+    b.soft_box(R_WALNUT, v3(-1.0, 0.0, -0.5), v3(1.0, 0.6, 0.5), 0.1, 3, 0.0)
+    let (lo, hi) = (v3(9.0, 9.0, 9.0), v3(-9.0, -9.0, -9.0))
+    for i in 0..b.parts[0].positions.len() {
+        let p = b.parts[0].positions[i]
+        lo = v3(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z))
+        hi = v3(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z))
+        assert b.parts[0].normals[i].dot(p.sub(v3(0.0, 0.3, 0.0))) > 0.0
+    }
+    assert lo.distance(v3(-1.0, 0.0, -0.5)) < 0.001 && hi.distance(v3(1.0, 0.6, 0.5)) < 0.001
+}
+
 priv fn soft(a: math.Vec2, c: math.Vec2) -> bool { a.dot(c) > CREASE }
 
 /// Normals at the start and end of every profile segment, joined where the bend is gentle.

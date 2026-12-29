@@ -12,6 +12,41 @@ pub fn main_line(net: Net, stop: u32) -> u16 {
     best
 }
 
+/// How near to `p` the trams of line `number` stop after `stop`, in metres, without a tour of the city first; a great deal when the line does
+/// not come by here.
+pub fn line_gap(net: Net, stop: u32, number: u16, p: math.Vec3) -> f32 {
+    let least: f32 = 1.0e9
+    for line in net.lines {
+        if line.bus || line.number != number { continue }
+        let at = line_place(net, line, net.stops[stop.to_u64()].lane)
+        if at == NONE { continue }
+        let left = 600.0 + 2.5 * flat(net.at(net.stops[stop.to_u64()].lane, net.stops[stop.to_u64()].s).pos, p)
+        for k in 0..line.count {
+            if line.open && at + k >= line.count || left < 0.0 { break }
+            let l = net.lanes[net.line_lanes[(line.at + (at + k) % line.count).to_u64()].to_u64()]
+            for q in l.stop_at..l.stop_at + l.stop_n { if q != stop { least = std.f32.min(least, flat(net.at(net.stops[q.to_u64()].lane, net.stops[q.to_u64()].s).pos, p)) } }
+            left -= l.len
+        }
+    }
+    least
+}
+
+/// The line to take at `stop` for somebody who wants to go to `p`: the one that stops nearest to it, if it brings him nearer at all; else the main one.
+pub fn line_to(net: Net, stop: u32, p: math.Vec3) -> u16 {
+    let best = main_line(net, stop)
+    let here = flat(net.at(net.stops[stop.to_u64()].lane, net.stops[stop.to_u64()].s).pos, p)
+    let least = std.f32.min(line_gap(net, stop, best, p) - 40.0, here * HELPS)
+    for line in net.lines {
+        if line.bus || line.number == best { continue }
+        let d = line_gap(net, stop, line.number, p)
+        if d < least { least = d; best = line.number }
+    }
+    best
+}
+
+/// A tram is worth taking when it leaves at most this share of the way.
+pub const HELPS: f32 = 0.5
+
 /// Seconds until the next tram of line `number` stands at `stop`; a great deal when none is on its way.
 pub fn Traffic.due(t: Traffic, net: Net, stop: u32, number: u16) -> f32 {
     for a in t.arrivals(net, stop) { if a.line == number && a.seconds < 1.0e8 { return a.seconds } }

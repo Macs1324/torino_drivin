@@ -479,8 +479,16 @@ priv fn Rules.make_up(mut r: Rules, w: world.World, id: u8, p: math.Vec3) {
     let author = 20 + ((metres + there) / 11.0).to_u16()
     r.play = Mission {
         id, start: math.Vec2 {}, objectives: list, terms: if id == TAXI { Terms { gentle: true } } else { Terms { damage: 0.1 } }
-        limit_s: 90 + author * 2, author_s: author, pay: 20 + (metres * 0.05).to_u32()
+        limit_s: patience(metres + there), author_s: author, pay: 20 + (metres * 0.05).to_u32()
     }
+}
+
+/// Seconds in which a fare or a parcel is still in time: also for somebody who drives gently and stops at every red light.
+priv fn patience(metres: f32) -> u16 { 120 + (metres / 3.6).to_u16() }
+
+test "a gentle driver through every light brings a fare in time, near and far" {
+    // Across the centre by the rules a car makes 16 km/h.
+    for m in [600.0f32, 2500.0, 6000.0] { assert patience(m).to_f32() > m / (16.0 / 3.6) + 60.0 }
 }
 
 /// Length of the quickest way between two places, or the straight line if there is none.

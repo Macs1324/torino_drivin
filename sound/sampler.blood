@@ -86,3 +86,81 @@ pub fn Voice.play(mut v: Voice, bank: Bank, rate: f32, mut l: Vec<f32>, mut r: V
     }
     if v.ending { v.id = 0 }
 }
+
+/// Seconds that a bed plays before it goes over into another part of itself, and those that the change takes.
+priv const STAY_S: f32 = 7.0
+priv const PASS_S: f32 = 3.0
+
+/// Never so long that a short recording comes round.
+fn stay(long: f32, mut rng: Rng) -> f32 { std.f32.min(STAY_S * (1.0 + rng.unit()), std.f32.max(0.8 * long - PASS_S, PASS_S)) }
+
+/// A loop that never comes round: before its end can be heard twice it goes softly over into another part of the same recording.
+@derive(Copy)
+pub struct Bed { now: Voice = Voice {}, old: Voice = Voice {}, left: f32 = 0.0, pass: f32 = 1.0 }
+
+pub fn Bed.playing(b: Bed) -> bool { b.now.playing() }
+
+/// Once for each block: goes to `gain`, and starts or ends by itself.
+pub fn Bed.control(mut b: Bed, bank: Bank, id: u32, gain: f32, mut rng: Rng) {
+    if !b.now.playing() {
+        if gain <= 0.0005 || !bank.has(id) { return }
+        let c = bank.clip(id)
+        b.now.start(bank, id, if c.looped { rng.unit() * 0.8 * c.frames.to_f32() / RATE } else { 0.0 })
+        b.old.id = 0
+        b.pass = 1.0
+        b.left = stay(c.frames.to_f32() / RATE, mut rng)
+    }
+    if gain < 0.0002 && b.now.gain.v < 0.0002 { b.now.id = 0; b.old.id = 0; return }
+    b.left -= BLOCK_S
+    let long = b.now.clip.frames.to_f32() / RATE
+    if b.left <= 0.0 && b.now.clip.looped && long > 2.0 * PASS_S {
+        // Anywhere but near the place where it plays now.
+        let at = b.now.next.to_f32() / RATE + long * (0.25 + 0.5 * rng.unit())
+        b.old = b.now
+        b.now.start(bank, id, if at >= long { at - long } else { at })
+        b.pass = 0.0
+        b.left = PASS_S + stay(long, mut rng)
+    }
+    b.pass = std.f32.min(b.pass + BLOCK_S / PASS_S, 1.0)
+    let g = gain * b.now.clip.gain
+    b.now.gain.to(g * std.f32.sin(1.5707963 * b.pass))
+    if b.pass >= 1.0 { b.old.id = 0 } else if b.old.playing() { b.old.gain.to(g * std.f32.cos(1.5707963 * b.pass)) }
+}
+
+pub fn Bed.play(mut b: Bed, bank: Bank, mut l: Vec<f32>, mut r: Vec<f32>) {
+    b.now.play(bank, 1.0, mut l, mut r)
+    b.old.play(bank, 1.0, mut l, mut r)
+}
+
+test "a bed never plays the same half minute twice, and keeps its level" {
+    // Eight seconds of noise: played as a loop it would come round five times.
+    let noise = seeded(5)
+    let x: Vec<i16> = []
+    for _ in 0..8 * 48000u32 { x.push((8000.0 * noise.next()).to_i16()) }
+    let w = BankWriter.new()
+    w.add(CLIP_CAFE, 1, x, 1.0, true)
+    let bank = Bank.load(BankWriter.finish(move w))?
+    let b = Bed {}
+    let rng = seeded(9)
+    let out: Vec<f32> = []
+    let least: f32 = 1.0e9
+    let most: f32 = 0.0
+    for k in 0..7500u32 {
+        let l = zeros(BLOCK)
+        let r = zeros(BLOCK)
+        b.control(bank, CLIP_CAFE, 0.5, mut rng)
+        b.play(bank, mut l, mut r)
+        for q in l { out.push(q) }
+        if k % 188 == 187 {
+            let e: f32 = 0.0
+            for q in out[out.len() - 48000..out.len()] { e += q * q }
+            least = std.f32.min(least, e)
+            most = std.f32.max(most, e)
+        }
+    }
+    assert most < 1.35 * least
+    // How like itself it is after one round of the loop.
+    let (same, all) = (0.0f32, 0.0f32)
+    for i in 0..out.len() - 384000 { same += out[i] * out[i + 384000]; all += out[i] * out[i] }
+    assert same.abs() < 0.3 * all
+}

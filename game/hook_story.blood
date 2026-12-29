@@ -362,6 +362,21 @@ fn Sim.at_goal_shop(s: Sim, n: rules.Now) -> bool {
     false
 }
 
+/// Whether `q` has nothing to do with what the story waits for: such offers stand small beside the thing.
+fn Sim.aside(s: Sim, q: contract.Spot) -> bool {
+    if q.id == 0 || q.flags & contract.SPOT_SHUT != 0 || s.life.walker.stance != contract.ON_FOOT || q.id == s.life.spots.wish { return false }
+    let .Some(k) = s.life.story.tale.track else { return false }
+    if s.life.story.tale.goal(s.life.story.book, k, s.moment()).is_none() { return false }
+    match q.kind {
+        // A taxi that has come for the player is no offer any more, nor is what he does aboard.
+        contract.USE_BOARD => q.flags & contract.SPOT_ASIDE != 0
+        contract.USE_RIDE => q.id != R_NEAR && (q.id != R_WAIT || s.goal_far().is_none()) && (q.id != R_CALL || s.goal_far().is_none())
+        contract.USE_CAR | contract.USE_BIKE => s.goal_far().is_none()
+        contract.USE_TALK => q.verb != 0
+        _ => q.room == contract.OUTSIDE
+    }
+}
+
 /// The nearest place at a counter of the room the player is in, 0 for none.
 fn Sim.counter_near(s: Sim) -> u32 {
     let best: u32 = 0
@@ -634,5 +649,40 @@ pub fn Sim.word_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {
     let b = s.life.story.book
     if q.name >= 1000 && (q.name - 1000).to_u64() < b.people.len() { return (w.0, b.text(b.people[(q.name - 1000).to_u64()].name, english).to_owned()) }
     if q.name >= 1500 && q.name < VERB_LOOK && (q.name - 1500).to_u64() < b.shops.len() { return (w.0, b.text(b.shops[(q.name - 1500).to_u64()].name, english).to_owned()) }
+    // The seventh goal of a taxi is a place of the story, called by its name.
+    if q.name == 3027 { let name = s.goal_name(english); if name != "" { return (w.0, move name) } }
+    if q.id == R_TRAM && q.flags & contract.SPOT_ASIDE != 0 { return (w.0, "${w.1}: ${not_to(s.goal_name(english), english)}") }
     w
+}
+
+/// The name of the place to which the open step leads; nothing where it has none.
+fn Sim.goal_name(s: Sim, english: bool) -> str {
+    let b = s.life.story.book
+    let n = s.moment()
+    let .Some(k) = s.life.story.tale.track else { return "" }
+    let .Some(o) = s.life.story.tale.goal(b, k, n) else { return "" }
+    let at: Option<u32> = match o.to {
+        .Spot(i) => .Some(i)
+        .Person(p) => if s.life.story.tale.post(b, p, n) is .Some(q) { .Some(q.spot) } else { .None }
+        _ => .None
+    }
+    if at is .Some(i) { b.text(b.spots[i.to_u64()].name, english).to_owned() } else { "" }
+}
+
+/// That a tram does not go to `place`, with the small word that belongs before its name.
+fn not_to(place: str, english: bool) -> str {
+    // What stands behind a comma is only where it is.
+    let end = place.find(",") catch { _ => place.len() }
+    let name: str = place[0..end]
+    if name == "" { return if english { "goes another way" } else { "va da un'altra parte" } }
+    if english { return "does not go to ${if name.starts_with("The ") { "the ${name[4..]}" } else { name.clone() }}" }
+    for (head, small, cut) in [("Piazza ", "in ", 0u64), ("Via ", "in ", 0), ("Largo ", "in ", 0), ("Casa", "a casa", 4), ("Porta ", "a ", 0), ("Fermata", "alla ", 0), ("Il ", "al ", 3), ("La ", "alla ", 3), ("L'", "all'", 2), ("Le ", "alle ", 3), ("I ", "ai ", 2), ("Gran ", "alla ", 0), ("Mole", "alla ", 0), ("Fontana", "alla ", 0), ("Galleria", "alla ", 0), ("Confetteria", "alla ", 0), ("Gelateria", "alla ", 0), ("Biblioteca", "alla ", 0), ("Aiuola", "all'", 0), ("Erboristeria", "all'", 0), ("Murazzi", "ai ", 0), ("Bancarelle", "alle ", 0), ("Al ", "al ", 3), ("Baratti", "da ", 0), ("Sotto ", "", 0), ("Chi ", "", 0)] {
+        if name.starts_with(head) { return if small == "" { "va da un'altra parte" } else { "non va $small${name[cut..]}" } }
+    }
+    "non va al $name"
+}
+
+test "a tram says in good words where it does not go" {
+    for (place, it) in [("Gran Madre di Dio", "non va alla Gran Madre di Dio"), ("Piazza Statuto", "non va in Piazza Statuto"), ("L'officina di Beppe, Vanchiglia", "non va all'officina di Beppe"), ("Il banco di Idris", "non va al banco di Idris"), ("Caffè Mulassano", "non va al Caffè Mulassano"), ("", "va da un'altra parte")] { assert not_to(place, false) == it }
+    assert not_to("The bank at the Valentino", true) == "does not go to the bank at the Valentino"
 }

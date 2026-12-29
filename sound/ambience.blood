@@ -48,10 +48,10 @@ pub fn bed_levels(zone: u8, minute: f32, w: contract.Weather, covered: f32, insi
     g
 }
 
-pub struct Ambience { beds: Vec<Voice>, gain: [f32; 14], l: Vec<f32>, r: Vec<f32>, lp_l: Lp, lp_r: Lp, hush: Ramp, started: bool, rng: Rng }
+pub struct Ambience { beds: Vec<Bed>, gain: [f32; 14], l: Vec<f32>, r: Vec<f32>, lp_l: Lp, lp_r: Lp, hush: Ramp, started: bool, rng: Rng }
 
 pub fn Ambience.new() -> Ambience {
-    Ambience { beds: Vec.filled(BEDS, Voice {}), gain: [0.0; 14], l: zeros(BLOCK), r: zeros(BLOCK), lp_l: Lp {}, lp_r: Lp {}, hush: Ramp { v: 1.0 }, started: false, rng: seeded(404) }
+    Ambience { beds: Vec.filled(BEDS, Bed {}), gain: [0.0; 14], l: zeros(BLOCK), r: zeros(BLOCK), lp_l: Lp {}, lp_r: Lp {}, hush: Ramp { v: 1.0 }, started: false, rng: seeded(404) }
 }
 
 pub fn Ambience.control(mut a: Ambience, bank: Bank, zone: u8, minute: f32, w: contract.Weather, cover: f32, inside: bool, fountain: f32) {
@@ -63,16 +63,7 @@ pub fn Ambience.control(mut a: Ambience, bank: Bank, zone: u8, minute: f32, w: c
     for i in 0..BEDS {
         let k = if i == 2 || i == 3 { std.f32.max(slow, follow(0.06, BLOCK_S)) } else { slow }
         a.gain[i] += (want[i] - a.gain[i]) * k
-        let id = BED_CLIPS[i]
-        if a.gain[i] > 0.0005 && !a.beds[i].playing() && bank.has(id) {
-            let c = bank.clip(id)
-            let at = if c.looped { a.rng.unit() * 0.8 * c.frames.to_f32() / RATE } else { 0.0 }
-            a.beds[i].start(bank, id, at)
-        }
-        if a.beds[i].playing() {
-            a.beds[i].gain.to(a.gain[i] * a.beds[i].clip.gain)
-            if a.gain[i] < 0.0002 && a.beds[i].gain.v < 0.0002 { a.beds[i].id = 0 }
-        }
+        a.beds[i].control(bank, BED_CLIPS[i], a.gain[i], mut a.rng)
     }
     let dull = if inside { 0.10 } else { mix2(1.0, 0.20, cover) }
     a.lp_l.a += (dull - a.lp_l.a) * follow(0.05, BLOCK_S)
@@ -84,13 +75,13 @@ pub fn Ambience.control(mut a: Ambience, bank: Bank, zone: u8, minute: f32, w: c
 pub fn Ambience.block(mut a: Ambience, bank: Bank, mut out: Bus) {
     clear(mut a.l)
     clear(mut a.r)
-    for i in [0u64, 1, 13] { a.beds[i].play(bank, 1.0, mut a.l, mut a.r) }
+    for i in [0u64, 1, 13] { a.beds[i].play(bank, mut a.l, mut a.r) }
     for i in 0..BLOCK {
         let h = a.hush.next()
         out.l[i] += a.lp_l.step(a.l[i]) * h
         out.r[i] += a.lp_r.step(a.r[i]) * h
     }
-    for i in 2..13u64 { a.beds[i].play(bank, 1.0, mut out.l, mut out.r) }
+    for i in 2..13u64 { a.beds[i].play(bank, mut out.l, mut out.r) }
 }
 
 test "beds follow hour, place and rain" {

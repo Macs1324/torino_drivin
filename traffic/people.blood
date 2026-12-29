@@ -268,7 +268,19 @@ priv fn enter(mut t: Traffic, net: Net, i: u64, n: u32) {
     t.people.oz[i] += before.z - after.z
 }
 
+/// Who is on each crossing. Counted anew in every tick: somebody may also be set down on one, off a tram or from a bench, or be gone from it.
+priv fn count_crossers(mut t: Traffic, net: Net) {
+    for k in 0..t.people.on.len() { t.people.on[k] = 0 }
+    if t.guest != NONE { t.people.on[t.guest.to_u64()] = 1 }
+    for i in 0..t.people.state.len() {
+        if t.people.state[i] == WALK_GONE || t.people.nook[i] != NONE || t.people.mate[i] != NONE { continue }
+        let c = net.crossing[t.people.lane[i].to_u64()]
+        if c != NONE { t.people.on[c.to_u64()] += 1 }
+    }
+}
+
 priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
+    count_crossers(mut t, net)
     for k in 0..t.people.on.len() {
         if t.people.on[k] == 0 {
             if t.people.open[k] < 6.0 && t.people.open[k] > -100.0 {
@@ -416,7 +428,7 @@ priv fn walk(mut t: Traffic, net: Net, f: Focus, i: u64, think: bool) {
     if t.people.met == i.to_u32() && t.people.met_s > 0.0 { t.people.clip[i] = if t.people.met_s > 1.6 { CLIP_GREET } else { CLIP_LISTEN } }
     let gone = if t.people.dir[i] > 0.0 { t.people.s[i] >= net.lanes[t.people.lane[i].to_u64()].len } else { t.people.s[i] <= 0.0 }
     if !gone { return }
-    if here != NONE { t.people.on[here.to_u64()] -= 1 }
+    if here != NONE && t.people.on[here.to_u64()] > 0 { t.people.on[here.to_u64()] -= 1 }
     if t.people.next[i] == NONE { t.people.next[i] = turn_corner(mut t, net, i) }
     let to = t.people.next[i]
     if to == NONE || (net.crossing[to.to_u64()] != NONE && !may_cross(mut t, net, net.crossing[to.to_u64()])) {
