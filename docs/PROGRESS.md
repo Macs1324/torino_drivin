@@ -26,10 +26,10 @@ Reviews, of 100:
 - **After the reviews of wave 7:** the picture no longer stays dark when one walks away from a stop after asking for the tram; the taxi's key calls the taxi beside a stop too; a game that hangs while it exits no longer keeps the GPU lock.
 - **Wave 8** brought work behind a bar, the accordion, rowing on the Po, cinema, barber, Vanchiglia, a tram one can enjoy (68, was 42), damage that shows, and the story led by tram and taxi. By the reviews: guidance 65, first minutes 58, services about 60.
 - **After the reviews of wave 8:** nobody of the street walks inside the walls of a house any more; nine rooms lay up to 25 cm under the paving at their door, so one looked under its edge into the sky; the wall at the house door reaches below ground; thin water jets have no gaps.
-- **Open from those reviews, wave 9 works on them:** the hero is out of the picture for a moment after a door; bodies overlap; the taxi sets one down on the carriageway; the hire cycle of Via Bertola cannot be taken; a crash at 137 km/h does not wreck the car (`tests/run/G/lost`, `arrest`, `tests/run/rides/taxi`, `cycle` fail); people run from cars that drive legally; rooms are too orange; small cobbles shimmer in San Carlo.
+- **Open from those reviews, wave 9 works on them:** the hero is out of the picture for a moment after a door; bodies overlap; the taxi sets one down on the carriageway; the hire cycle of Via Bertola cannot be taken; a crash at 137 km/h does not wreck the car (`tests/run/G/lost`, `arrest`, `tests/run/rides/taxi`, `cycle` fail); rooms are too orange; small cobbles shimmer in San Carlo.
 - **Speed, wave 8:** both gates pass without other programs. At 3440 x 1440 Ultra the long drive has p99 14.8 ms alone; with other programs on the card a third of the frames came late.
-- **New in wave 9:** a city that remembers, the Balon, photography, the Egyptian Museum, more landmarks, Borgo Dora.
-- **Paid files:** 315, all in git with prompts.
+- **Wave 9 adds no features.** Looks, performance and polish only; goal p99 11.5 ms at 3440 x 1440 Ultra. Shelved for later: a city that remembers, the Balon, photography, the Egyptian Museum, more landmarks, Borgo Dora as far as the river.
+- **Paid files:** 322, all in git with prompts.
 
 ## Flicker
 
