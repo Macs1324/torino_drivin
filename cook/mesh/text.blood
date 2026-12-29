@@ -1,4 +1,4 @@
-/// Capital letters as flat strokes, for shop signs and street plates.
+/// Words on signs: flat letters of real type (`letters.blood`), and capitals of a few strokes for boards of diodes.
 namespace cook.mesh
 
 fn strokes(c: u8) -> Vec<Vec<math.Vec2>> {
@@ -21,31 +21,70 @@ fn strokes(c: u8) -> Vec<Vec<math.Vec2>> {
     out
 }
 
-/// Width of a line of capitals `h` high.
-pub fn text_width(s: str, h: f32) -> f32 {
-    let w: f32 = 0.0
-    for i in 0..s.len() { w += advance(s.byte(i)) }
-    (w - 0.22) * h
+/// Room between two letters, for capitals 1 high.
+const TRACK: f32 = 0.05
+
+priv fn type_digit(s: str, i: u64) -> i32 { let c = s.byte(i).to_i32(); if c > 92 { c - 49 } else { c - 48 } }
+priv fn twin(s: str, i: u64) -> i32 { type_digit(s, i) * 64 + type_digit(s, i + 1) }
+
+/// A letter of `face` as `letters.py` packs it. What the table lacks is a space.
+priv fn type_of(face: [str; 95], c: u8) -> view str from { face } { face[if c < 32 || c > 126 { 0 } else { (c - 32).to_u64() }] }
+
+priv fn wide(face: [str; 95], s: str) -> f32 {
+    let w: f32 = 0.0 - TRACK
+    for i in 0..s.len() { w += twin(type_of(face, s.byte(i)), 0).to_f32() / 1000.0 + TRACK }
+    w
 }
 
-priv fn advance(c: u8) -> f32 { if c == 'I' || c == '1' || c == '\'' || c == '.' { 0.42 } else if c == ' ' { 0.5 } else if c == 'M' || c == 'W' { 1.0 } else { 0.84 } }
+/// Width of a line of `text` with capitals `h` high, and of one of `title`.
+pub fn text_width(s: str, h: f32) -> f32 { wide(BOLD, s) * h }
+pub fn title_width(s: str, h: f32) -> f32 { wide(SERIF, s) * h }
 
-/// Writes `s` centred on (x, y) at `z`, capitals `h` high with strokes `w` wide.
-pub fn Build.text(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32, w: f32) {
-    let at = x - text_width(s, h) * 0.5
+/// Writes `s` centred on (x, y) at `z`, capitals `h` high. `w` is how thick its strokes are: above a seventh of `h` it is bold.
+pub fn Build.text(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32, w: f32) { b.words(if w * 7.0 > h { BOLD } else { SANS }, mat, s, x, y, z, h) }
+
+/// The same in Roman capitals, for old shops and inscriptions.
+pub fn Build.title(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32) { b.words(SERIF, mat, s, x, y, z, h) }
+
+priv fn Build.words(mut b: Build, face: [str; 95], mat: u16, s: str, x: f32, y: f32, z: f32, h: f32) {
+    let at = x - wide(face, s) * h * 0.5
+    let k = b.part(mat)
+    let n = v3(0.0, 0.0, 1.0)
     for i in 0..s.len() {
-        let c = s.byte(i)
-        let wide = h * (advance(c) - 0.22)
-        for line in strokes(c) {
-            for k in 0..line.len() - 1 {
-                let p = v2(at + (if c == 'I' { h * 0.1 } else { line[k].x * wide }), y + (line[k].y - 0.5) * h)
-                let q = v2(at + (if c == 'I' { h * 0.1 } else { line[k + 1].x * wide }), y + (line[k + 1].y - 0.5) * h)
-                let e = q.sub(p).normalize_or_zero().scale(w * 0.5)
-                let n = v2(e.y, -e.x)
-                let (a, c2) = (p.sub(e.scale(0.8)), q.add(e.scale(0.8)))
-                b.quad(mat, a.add(n).extend(z), c2.add(n).extend(z), c2.sub(n).extend(z), a.sub(n).extend(z))
-            }
+        let g = type_of(face, s.byte(i))
+        let points = twin(g, 2).to_u64()
+        let first: u32 = 0
+        for p in 0..points {
+            let q = v2((twin(g, 4 + p * 4) - 1000).to_f32() * 0.001 * h, ((twin(g, 6 + p * 4) - 1000).to_f32() * 0.001 - 0.5) * h)
+            let v = b.vertex(k, v3(at + q.x, y + q.y, z), n, q)
+            if p == 0 { first = v }
         }
-        at += advance(c) * h
+        let t = 4 + points * 4
+        while t < g.len() {
+            b.tri(k, first + twin(g, t).to_u32(), first + twin(g, t + 2).to_u32(), first + twin(g, t + 4).to_u32())
+            t += 6
+        }
+        at += (twin(g, 0).to_f32() * 0.001 + TRACK) * h
     }
+}
+
+test "every letter lies on its line, faces the reader and fills part of its room" {
+    for face in 0..3u32 {
+        for c in 33..127u8 {
+            let s = std.text.from_utf8_lossy([c])
+            let b = Build {}
+            if face == 0 { b.title(0, s, 0.0, 0.0, 0.0, 1.0) } else { b.text(0, s, 0.0, 0.0, 0.0, 1.0, if face == 1 { 0.1 } else { 0.2 }) }
+            let p = b.parts[0]
+            let sum: f32 = 0.0
+            for t in 0..p.indices.len() / 3 {
+                let (i, j, l) = (p.positions[p.indices[t * 3].to_u64()], p.positions[p.indices[t * 3 + 1].to_u64()], p.positions[p.indices[t * 3 + 2].to_u64()])
+                let a = j.sub(i).cross(l.sub(i)).z * 0.5
+                assert a >= 0.0
+                sum += a
+            }
+            assert sum > 0.01 && sum < 1.2
+            for q in p.positions { assert q.x.abs() < 1.4 && q.y > -1.0 && q.y < 1.0 }
+        }
+    }
+    assert text_width("AB", 2.0) > 2.0 && title_width("", 1.0) <= 0.0
 }
