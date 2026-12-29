@@ -31,6 +31,13 @@ Reviews, of 100:
 - **Wave 9 adds no features.** Looks, performance and polish only; goal p99 11.5 ms at 3440 x 1440 Ultra. Shelved for later: a city that remembers, the Balon, photography, the Egyptian Museum, more landmarks, Borgo Dora as far as the river.
 - **Paid files:** 322, all in git with prompts.
 
+## Seen in motion, wave 9 (29 December 2026)
+
+- **Lawns** (`lawn` in shaders/material/resolve.slang): the ground between the blades was nearly black in shade while the tips glowed. It takes light like grass now, and a blade starts in its colour.
+- **Streaks behind posts and people when driving** (`close` in shaders/post/taa.slang): the rim that a near thing has just laid bare forgets its past, at more than 0.06 m a frame. The far background hardly moves in the picture, so its own speed says nothing. Single dots remain between the arms of a lamp.
+- **What the bridge drive costs** (full size, one group of models hidden at a time, of 22.2 ms): trees 1.65 ms, hill 0.45, turf, props and roof parts nothing that can be measured. Flat cards at the last level of a tree save 0.3 ms; larger clumps save 0.1 more and change the crowns, so they stay out.
+- Tried without gain: coarser far levels for lemons, geraniums and the hill's woods. A list of what stands in the direction of view misleads; most of it is hidden. Hide it and measure.
+
 ## Flicker
 
 Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh captures/flicker` (about 80 s) guards the first two.
