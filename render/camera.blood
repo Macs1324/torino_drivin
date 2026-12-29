@@ -128,8 +128,15 @@ const COLD_PARTS: u32 = 3
 const AT_ONCE: u32 = 12000
 const NONE: u64 = 5
 
-/// The shadow maps of what stands. The two near ones are drawn at once, in place. A far one is drawn into a spare layer, a part a
-/// frame, and takes the old one's place when it is whole. So the cost of a frame stays even and no half picture is ever seen.
+/// Meshlets above which a near cascade is drawn in parts too. Under trees most of them are leaves that lie over each other in a map
+/// of 12 m: 11 000 took 5 ms in one frame of four.
+const LIGHT: u32 = 3000
+/// Meshlets of one such part.
+const NEAR_STEP: u32 = 4000
+
+/// The shadow maps of what stands. Each is drawn into a spare layer, a part a frame, and takes the old one's place when it is whole.
+/// So the cost of a frame stays even and no half picture is ever seen. The far ones share one queue, the two near ones another, so
+/// that a frame may draw a part of both. A near one with little in it, or one that the view has left, is drawn at once, in place.
 @derive(Copy)
 pub struct Cascades {
     pub held: [Held; 5] = [Held {}; 5]
@@ -147,6 +154,14 @@ pub struct Cascades {
     pub now: u32 = 0
     pub draws: bool = false
     pub into: u32 = 8
+    /// The same for the near cascade that is being drawn in parts.
+    pub beside: Held = Held {}
+    pub near: u64 = 5
+    pub near_part: u32 = 0
+    pub near_parts: u32 = 1
+    pub near_spare: u32 = 9
+    pub near_draws: bool = false
+    pub near_into: u32 = 9
 }
 
 /// Gives every cascade its view for this frame. `cold`: nothing is on screen, so all far cascades within nine frames.
@@ -161,7 +176,11 @@ pub fn Cascades.step(mut c: Cascades, e: Eye, key: math.Vec3, cold: bool) {
     let first: u64 = if want[1] > want[0] && !heavy { 1 } else { 0 }
     for i in 0..(if heavy { 1u64 } else { 2 }) {
         // Two in one picture only if both have run out.
-        if want[i] < 1.0 || i != first && want[i] < 2.0 { continue }
+        if c.load[i] > LIGHT && !cold {
+            // In parts, unless the view leaves the old picture before they would be done.
+            if c.held[i].texel != 0.0 && c.held[i].need(e, key, i) < 0.95 { continue }
+            if c.near == i { c.near = NONE }
+        } else if want[i] < 1.0 || i != first && want[i] < 2.0 { continue }
         c.now |= 1u32 << i.to_u32()
         c.held[i] = Held.new(e, key, i)
     }
@@ -176,12 +195,37 @@ pub fn Cascades.step(mut c: Cascades, e: Eye, key: math.Vec3, cold: bool) {
     } else { c.part += 1 }
     c.draws = c.which != NONE
     c.into = c.spare
+    if c.near != NONE && (cold || c.near == 1 && heavy) { c.near = NONE }
+    if c.near == NONE {
+        let most: f32 = 1.0
+        for i in 0..(if heavy { 1u64 } else { 2 }) {
+            if cold || c.load[i] <= LIGHT || c.now >> i.to_u32() & 1 != 0 { continue }
+            // It asks early, since it takes a few frames.
+            let need = c.held[i].need(e, key, i)
+            let asks = std.f32.max(c.held[i].age.to_f32() / HELD_FOR[i].to_f32(), if need > 0.35 { 1.0 + need } else { 0.0 })
+            if asks >= 1.0 && (c.near == NONE || asks > most) { most = asks; c.near = i }
+        }
+        if c.near != NONE {
+            c.beside = Held.new(e, key, c.near)
+            c.near_part = 0
+            c.near_parts = std.num.clamp((c.load[c.near] + NEAR_STEP - 1) / NEAR_STEP, 1, if c.near == 0 { 3 } else { 2 })
+        }
+    } else { c.near_part += 1; c.beside.age += 1 }
+    c.near_draws = c.near != NONE
+    c.near_into = c.near_spare
 }
 
 /// After the frame's constants are written: a picture that this frame makes whole is the one to read from now on.
 /// It must be called before `views` are taken, since the frame draws it before it reads.
-pub fn Cascades.close(mut c: Cascades) -> Held {
-    let drawn = c.next
+pub fn Cascades.close(mut c: Cascades) -> (Held, Held) {
+    let drawn = (c.next, c.beside)
+    if c.near_draws && c.near_part + 1 == c.near_parts {
+        c.held[c.near] = c.beside
+        let old = c.layer[c.near]
+        c.layer[c.near] = c.near_spare
+        c.near_spare = old
+        c.near = NONE
+    }
     if c.draws && c.part + 1 == c.parts {
         c.held[c.which] = c.next
         let old = c.layer[c.which]
@@ -212,17 +256,41 @@ test "cascades take turns, and none is shown half drawn" {
         let before = c.layer
         c.step(e, key, false)
         // Never a layer that is being read.
-        for i in 0..5u64 { assert !c.draws || c.layer[i] != c.into }
+        for i in 0..5u64 { assert (!c.draws || c.layer[i] != c.into) && (!c.near_draws || c.layer[i] != c.near_into) }
+        assert c.into != c.near_into
         assert !c.draws || c.load[c.which] / c.parts <= SHADOW_STEP
         c.close()
         for i in 0..5u64 {
             if c.layer[i] != before[i] || c.now >> i.to_u32() & 1 != 0 { renewed[i] += 1 }
             for k in 0..i { assert c.layer[i] != c.layer[k] }
-            assert c.layer[i] != c.spare
+            assert c.layer[i] != c.spare && c.layer[i] != c.near_spare
         }
     }
     for i in 0..5u64 { assert renewed[i] >= 4 }
     assert renewed[1] > 20 && renewed[2] > 12
+}
+
+test "a near cascade full of leaves comes in parts, as often as before, and at once when the view has left it" {
+    let c = Cascades {}
+    let at = contract.Camera { vfov: 50.0, pose: contract.Pose { pos: math.Vec3.new(10.0, 2.0, -7.0), rot: math.Quat.IDENTITY } }
+    let key = math.Vec3.new(0.4, 0.7, -0.3).normalize_or_zero()
+    for _ in 0..9u32 { c.step(eye_of(at, 1.78), key, true); c.close() }
+    c.load = [11000, 10000, 90000, 80000, 85000]
+    // 50 km/h.
+    let renewed: [u32; 2] = [0; 2]
+    for _ in 0..240u32 {
+        at.pose.pos.z -= 14.0 / 60.0
+        let e = eye_of(at, 1.78)
+        let before = c.layer
+        c.step(e, key, false)
+        assert c.now == 0
+        c.close()
+        for i in 0..2u64 { if c.layer[i] != before[i] { renewed[i] += 1 }; assert c.held[i].need(e, key, i) < 1.0 && c.held[i].age < 14 }
+    }
+    assert renewed[0] >= 44 && renewed[1] >= 20
+    at.pose.pos.x += 300.0
+    c.step(eye_of(at, 1.78), key, false)
+    assert c.now == 3 && !c.near_draws
 }
 
 test "after the sun has jumped every cascade follows" {

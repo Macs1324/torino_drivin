@@ -113,4 +113,10 @@ void mesh_shadow_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<
     if (i < k.tris) { t[i] = corners(k, i); p[i].id = 0; p[i].material = k.m.counts >> 16; p[i].thin = k.thin; p[i].fade = fade_of(k.f, k.instance); p[i].lot = 0; }
 }
 [shader("fragment")]
-void frag_shadow_cut(VCut v, PCut p) { if (thinned(v.pos.xy, 0, 0, p.fade)) discard; cut(p.material, v.uv, 0.5); }
+void frag_shadow_cut(VCut v, PCut p) {
+    if (thinned(v.pos.xy, 0, 0, p.fade)) discard;
+    GpuMaterial m = pc.f.materials[p.material];
+    // One plain look: a crown lies over itself many times in a near map, and every layer of it asks.
+    if ((m.model & 4096) != 0) v.uv *= m.uv_scale;
+    if ((m.model & 1024) != 0 && m.albedo != 0 && tex2d[NonUniformResourceIndex(m.albedo)].Sample(samplers[WRAP], v.uv).a < ((m.model & 32768) != 0 ? 0.03 : 0.5)) discard;
+}

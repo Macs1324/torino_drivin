@@ -32,6 +32,7 @@ here                   the key would now do what the step asks for
 use                    the key at whatever is within reach
 talk NAME [KEYS]       the key, a picture of the talk, then e for Return and d for Down; without KEYS on to the end
 key K [TIMES]          a key
+walkcar                on foot to the door of the own car, without the key
 tap K                  the same as short as can be, for what is filmed from its first picture
 hold K N               the key held for N ticks
 screen NAME [SHOT]     that screen is open now, and a picture of it
@@ -201,6 +202,10 @@ def step(a):
         wait(60)
     elif w == "money": put(do="world", money=int(r[0]))
     elif w == "sky": put(do="world", minute=int(r[0]), weather=r[1])
+    elif w == "walkcar":
+        put(do="walk", car=True, run=True)
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=20000)
     elif w == "fetch":
         put(do="walk", car=True, run=True)
         wait(1)
@@ -302,7 +307,7 @@ def step(a):
         put(do="foot", near=int(r[0]))
         wait(60)
     elif w == "seen": put(do="assert", that="foot.lost_worst <= 10"); put(do="assert", that="foot.lost_longest <= 41")
-    elif w == "film":
+    elif w == "film" and len(r) > 2:
         for i in range(int(r[1])):
             wait(int(r[2]))
             put(do="shot", name=f"{r[0]}{i}", warmup=0)

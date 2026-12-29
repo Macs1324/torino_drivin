@@ -24,7 +24,7 @@ static const float PI = 3.14159265;
 
 // View 0 is the camera, 1 to 5 are the shadow cascades as they are read, 6 is the cascade whose next picture is being drawn, in
 // parts over some frames. All are relative to the camera's eye.
-static const uint VIEWS = 7;
+static const uint VIEWS = 8;
 static const uint CASCADES = 5;
 struct View {
     float4x4 clip_from_rel;
@@ -44,11 +44,12 @@ static const uint MAX_LATE_MESHLETS = 262144;
 static const uint MAX_SEEN = 131072;
 
 // Of a shadow view: 0 whole and 2 cut-out triangles of what stands, 1 and 3 the same of what moves.
-// What stands goes through view 6, and at once only into the two near cascades. The same numbers are in render/frame.blood.
+// What stands goes through view 6, or 7 for the two near cascades, or into those two at once. The same numbers are in render/frame.blood.
 uint region_cap(uint r) {
     uint v = r / 4, k = r % 4;
     if (v == 0) return k == 0 ? 589824 : k == 1 ? 131072 : k == 2 ? 393216 : 32768;
     if (v == 6) return k == 0 ? 327680 : k == 2 ? 131072 : 0;
+    if (v == 7) return k == 0 ? 131072 : k == 2 ? 32768 : 0;
     if (k == 1 || k == 3) return v > 3 ? 0 : v == 3 ? 65536 : k == 3 ? 32768 : 49152;
     return v > 2 ? 0 : k == 0 ? 131072 : 32768;
 }
@@ -56,6 +57,7 @@ uint region_base(uint r) {
     uint v = r / 4, k = r % 4;
     if (v == 0) return k == 0 ? 0 : k == 1 ? 589824 : k == 2 ? 720896 : 1114112;
     if (v == 6) return k == 0 ? 1769472 : 2097152;
+    if (v == 7) return k == 0 ? 2228224 : 2359296;
     // Each view: 131072 whole, 32768 cut out, 49152 and 32768 that move; the third sees a whole crowded square.
     if (v < 3) return 1146880 + (v - 1) * 245760 + (k == 0 ? 0 : k == 2 ? 131072 : k == 1 ? 163840 : 212992);
     return 1638400 + (k == 3 ? 65536 : 0);

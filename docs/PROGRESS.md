@@ -47,6 +47,45 @@ Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh c
 
 `burst` in scripts keeps its pictures without waiting for the GPU. Test switches: 64 no cones, 128 no occlusion, 256 fixed picture size, 512 a size that jumps.
 
+## Speed, wave 9 (29 December 2026, Intel Arc Pro B60, 3440 x 1440, Ultra)
+
+Full size (`--flags 256`, no scaling), average GPU time in ms, before and after the first half of the work. The last half (sky, near shadows) came later and is not in the table.
+
+| place | before | p99 before | after |
+|---|---:|---:|---:|
+| Mole view | 15.95 | 16.59 | not measured |
+| rainy street | 18.75 | 20.15 | not measured |
+| river | 16.78 | 17.53 | not measured |
+| Stratta front | 15.93 | 17.27 | 15.03 |
+| view 01 | 15.63 | 16.89 | 14.34 |
+| view 17 | 18.38 | 19.11 | not measured |
+| view 18 | 21.24 | 22.54 | 19.45 |
+| Piazza Vittorio | 20.64 | 21.31 | not measured |
+| modern tram, rainy night | 23.07 | | 20.62 |
+
+As played (the picture scales itself), no other game on the card:
+
+| | before | now | goal |
+|---|---:|---:|---:|
+| hero drive, average | 11.4 | 10.9 | |
+| hero drive, p99 | 14.8 | 13.5 | 11.5 |
+| hero drive, first 11 000 frames, p99 | | 11.4 to 12.3 | 11.5 |
+| hero drive, scale of the picture | 0.66 | 0.64 | |
+| places on foot, p99 | 14.3 (long walk) | 10.3 to 12.3 | 11.5 |
+| 4K, six views, p99 | | 11.5 to 13.9 | 13.5 |
+
+**The goal is not met on the drive:** what is over lies beyond Piazza Vittorio, where the scale is at its floor. These "now" numbers are from before the near shadows came in parts; every later drive ran with an animated lock screen on the card (about 2 ms a picture) and is worth nothing as a whole.
+
+- **Tiles sorted by material** are resolved by a shader each, on the compute queue beside the shadows (`shaders/material/sort.slang`, `kinds.slang`).
+- **The sky's light** was summed by one thread, every fourth picture, and all that waits for the sky waited 1 ms with it. Now 64 threads share the same samples.
+- **The nearest shadow map** was drawn whole every fourth picture: up to 5 ms under trees. Now in parts, like the far ones, with one plain look at a leaf's texture. In the worst stretch p95 of the shadows went from 4.3 to 2.9 ms, p99 from 5.3 to 3.5; elsewhere no gain.
+- **Panes of a tram at night** ask for rays only where they show: glass 2.8 to 1.2 ms.
+- **When others take the card** the picture may go 13 % below its floor, by 2 % a step (`yielding_share`).
+- **Start:** the city loads beside the renderer and adds 0.1 to 0.2 s, where it took 2.0 to 2.9 s after it. Most of what is left is `traffic.city` (2.1 s of one core) and the pipelines.
+- **Memory:** no leak in a window (516.0 to 517.8 MB in 76 s). What grew in long mute runs is the sound they keep.
+- **Hitches that are left**, each on a cut: 200 ms behind the loading screen, 73 ms on the first picture of the world, 35 ms when a mission sets the car on its start.
+- **Window** (nest, 60 Hz): p99 of the interval 16.5 ms, input to picture 32 ms (two pictures). At 120 Hz about 67 pictures a second: the card is the limit.
+
 ## 28 December 2026, second machine (Intel Arc Pro B60)
 
 Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, wet dusk 82, night 79 with the floodlights. Before: 61 on nine views.

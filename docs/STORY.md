@@ -95,6 +95,8 @@ More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above th
 - What the open step waits for has the key alone. Anything else within reach is an aside (`Sim.aside`, `SPOT_ASIDE`): small, without the bright line, and named with what it is not for ("Tram 15: non va alla Gran Madre"). Where a story goal and a driving job share a spot, a press serves the story and 0.7 s of holding (`HELD`) the job.
 - A goal is one short line: a verb, whom or what, where. The hour is added only while the person is not there.
 - The door of a house stays open past its hours while the person whom the story leads to is inside (`Sim.goal_room`).
+- At a cafe table the prompt also says how to get up, as in a taxi how to get out. Prompts keep off the small map (`Motion.beside`).
+- A place where something is to be photographed is one from which it is seen (test in `game/story_tests.blood`).
 - From the loading picture the street appears in one slow dissolve (`WAKE_TIME`), without darkness between.
 
 ## Scripts
@@ -109,7 +111,7 @@ More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above th
 
 `tests/run/story/whole/run.sh OUT [FROM [TO]]` plays the main story in one chain, `N.play` after `N.play`: each leg starts from the menu with the save the one before left (`OUT/save.N`). A leg that must wait for an hour sets the clock with `sky`; everything else is done with keys. The driving is the autopilot's.
 
-`play/changes.play` films the changes between states picture by picture and `play/film.py OUTDIR` measures them: dark and still pictures, jumps of light. `play/screens.play` shows every screen; run it at 3440x1440, 2560x1440 and 3840x2160.
+`play/changes.play` and `changes2.play` (cafe, car) film the changes between states picture by picture and `play/film.py OUTDIR` measures them: dark and still pictures, jumps of light. `play/screens.play` shows every screen; run it at 3440x1440, 2560x1440 and 3840x2160.
 
 `play/*.jsonl` are the chapters and side stories played with the keys, walking and driving between the places. RES=1280x720 SECS=150 is enough for each; the long ones may be cut by a loaded machine.
 
