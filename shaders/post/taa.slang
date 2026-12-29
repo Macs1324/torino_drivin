@@ -47,7 +47,8 @@ void taa_turned(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint3 l:
         up += countbits(brighter[l.y + y] >> l.x & 0x3f);
         down += countbits(darker[l.y + y] >> l.x & 0x3f);
     }
-    rw_r[IMG_AO_RAW][id.xy] = smoothstep(0.7, 0.9, max(up, down) / 36.0);
+    // Only those that changed have a say: beside a dark hill half of the points are hill, and the sky about it would keep its old light.
+    rw_r[IMG_AO_RAW][id.xy] = smoothstep(0.7, 0.9, max(up, down) / float(max(up + down, 12)));
 }
 
 // a.x: history to read, a.y: history to write, a.z: the lit picture.
@@ -137,6 +138,8 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // Only where nothing has moved for a while: a walker's past would stay behind him as a ghost. What moves never gets older than 22.
         // The sky has no motion of its own, so a moving eye never counts as rest: every wire would stay in it.
         float still = smoothstep(0.004, 0.001, length(f.eye_step)) * (moves_of(kept) ? 0 : 1) * saturate(1 - speed * 4) * smoothstep(0.08, 0.03, strays) * saturate((h.a - 13) / 8) * smoothstep(0.1, 0.02, change);
+        // A smooth sky has nothing finer than a pixel to keep. At dusk it would hold the light of a minute ago, in blocks with bright rims.
+        if (best == 0) still *= smoothstep(0.02, 0.08, (hi.x - lo.x) / max(mean.x, 1e-5));
         // When the light changes, nearly all places around get brighter, or all darker. Bars before a wall get both. Then the old light has to go,
         // or whoever passes would wipe a patch of the new light into it.
         float turned = 0;
