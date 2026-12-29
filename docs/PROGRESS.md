@@ -38,6 +38,14 @@ Reviews, of 100:
 - **What the bridge drive costs** (full size, one group of models hidden at a time, of 22.2 ms): trees 1.65 ms, hill 0.45, turf, props and roof parts nothing that can be measured. Flat cards at the last level of a tree save 0.3 ms; larger clumps save 0.1 more and change the crowns, so they stay out.
 - Tried without gain: coarser far levels for lemons, geraniums and the hill's woods. A list of what stands in the direction of view misleads; most of it is hidden. Hide it and measure.
 
+### Later the same evening
+- Dusk: pale stepped lines in the clear sky came from the temporal filter, which held old light in blocks of 3 x 3 pixels. A smooth sky keeps no long past now (`post/taa.slang`).
+- People within 60 m stand on the ground under them (`Scenery.people`). Before, whoever was pushed off his way kept its height: 27 cm deep in a tram stop, up to 79 cm above the street.
+- Nobody near the camera stays half transparent: he fades in or out in 0.12 s instead of by distance.
+- Without a coat all twelve people had a jagged jaw over a bare throat, and five had no chin. Heads are cut below the chin now (`face_of` in `tools/gen/people.py`), seated by their chin (`cook_home`), and a rolled collar covers the join (`cook/asset/collar.blood`). Needs `tools/gen/people.py` and `cook-asset actors`.
+- Triangles of light on faces indoors: the test for a roof looked 2.4 m along the flat normal of each triangle. For people it looks straight up (`light/light.slang`).
+- Open: the head of Coat_Female_03 has a white fleck at the temple; see also what STORY reported (marks in walkers' shadows at Piazza Castello, the camera in the taxi door, Idris' two-tone skin, two people in one place at Toni's).
+
 ## Flicker
 
 Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh captures/flicker` (about 80 s) guards the first two.
