@@ -20,7 +20,7 @@ def runs_join_what_is_in_line():
     assert len(r) == 2, r
     long = max(np.hypot(*(b - a)) for a, b, *_ in r)
     assert abs(long - 12) < 1e-6
-    for a, b, foot, top, out in r:
+    for a, b, foot, top, out, rim in r:
         assert foot == 0 and top == 8
         d = (b - a) / np.hypot(*(b - a))
         # The left end comes first seen from outside.
@@ -30,6 +30,15 @@ def runs_join_what_is_in_line():
 def runs_part_at_a_step():
     t = np.array(wall((0, 0), (5, 0), 0, 8) + wall((5, 0), (10, 0), 0, 5), float)
     assert len(hill.wall_runs(t)) == 2
+
+
+def the_rim_falls_with_the_street():
+    t = np.array(wall((0, 0), (5, 0), 0, 8) + wall((5, 0), (12, 0), 0, 8), float)
+    t[:, :, 1] = np.where(t[:, :, 1] > 0, 8 - t[:, :, 0] * .05, 0)
+    (a, b, foot, top, out, rim), = hill.wall_runs(t)
+    assert top == 8
+    left = a[0]
+    for x in (0, 3, 9, 12): assert abs(np.interp(abs(x - left), rim[:, 0], rim[:, 1]) - (8 - x * .05)) < 1e-6, (x, rim)
 
 
 def boxes_follow_an_angle():
@@ -53,4 +62,4 @@ def tiles_look_up():
     assert (np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])[:, 1] > 0).all()
 
 
-for f in (runs_join_what_is_in_line, runs_part_at_a_step, boxes_follow_an_angle, tiles_look_up): f(); print("ok", f.__name__)
+for f in (runs_join_what_is_in_line, runs_part_at_a_step, the_rim_falls_with_the_street, boxes_follow_an_angle, tiles_look_up): f(); print("ok", f.__name__)

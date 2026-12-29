@@ -127,8 +127,8 @@ def shell(mats):
 
 
 def wall_runs(tris):
-    """The upright faces as straight runs (a, b, foot, top, out), a to the left seen from outside."""
-    seg = {}
+    """The upright faces as straight runs (a, b, foot, top, out, rim), a to the left seen from outside; `rim` is the upper edge as metres from a and height."""
+    seg, high = {}, {}
     for p in tris:
         n = np.cross(p[1] - p[0], p[2] - p[0]); l = np.linalg.norm(n)
         if l < 1e-6 or abs(n[1] / l) > .2: continue
@@ -137,6 +137,8 @@ def wall_runs(tris):
         if len(u) != 2: continue
         k = tuple(u); o = seg.get(k, (99.0, -99.0))
         seg[k] = (min(o[0], p[:, 1].min()), max(o[1], p[:, 1].max()), *out)
+        for q in p:
+            e = (k, tuple(np.round(q[[0, 2]] * 8).astype(int))); high[e] = max(high.get(e, -99.0), q[1])
     start = {}
     for (a, b), v in seg.items(): start.setdefault(a, []).append((b, v))
     ends = {k[1] for k in seg}
@@ -144,13 +146,14 @@ def wall_runs(tris):
     for first in sorted(seg, key=lambda k: k[0] in ends):
         if first not in left: continue
         a, b = first; v = list(seg[first]); left.discard(first)
+        rim = [(a, high[first, a]), (b, high[first, b])]
         while True:
             for c, w in start.get(b, []):
                 if (b, c) in left and w[2] * v[2] + w[3] * v[3] > .995 and abs(w[1] - v[1]) < .7: break
             else: break
-            left.discard((b, c)); b = c; v[0], v[1] = min(v[0], w[0]), max(v[1], w[1])
+            left.discard((b, c)); rim += [(b, high[(b, c), b]), (c, high[(b, c), c])]; b = c; v[0], v[1] = min(v[0], w[0]), max(v[1], w[1])
         A, B = np.array(a) / 8, np.array(b) / 8
-        runs.append((A, B, v[0], v[1], np.array(v[2:])))
+        runs.append((A, B, v[0], v[1], np.array(v[2:]), np.array([(np.hypot(*(np.array(p) / 8 - A)), y) for p, y in rim])))
     return runs
 
 
@@ -158,13 +161,17 @@ def banks(r):
     """The Murazzi, the edge of the quays, boats and the rail of the bridge, placed on the city's own walls."""
     m = shell((41, 42))
     things, arches, length = [], 0, 0
-    def put(p, y, out, sx, sy, kind): things.append((p[0], y, p[1], float(np.arctan2(out[0], out[1])), sx, sy, 1, 0, 0, kind, r.integers(1 << 20), 0))
-    for a, b, foot, top, out in wall_runs(m[41]):
+    def put(p, y, out, sx, sy, kind, lean=(0, 0)): things.append((p[0], y, p[1], float(np.arctan2(out[0], out[1])), sx, sy, 1, *lean, kind, r.integers(1 << 20), 0))
+    for a, b, foot, top, out, rim in wall_runs(m[41]):
         long = np.hypot(*(b - a)); mid = (a + b) / 2
         if not (500 < mid[0] < 1000 and 690 < mid[1] < 1300) or out[0] < .3 or long < .5: continue
         d = (b - a) / long
         face = np.array([-d[1], d[0]])
         if face @ out < 0: continue
+        def edge(i, n):
+            """Height in the middle of piece `i` of `n` and the slope: the street falls, and its wall with it."""
+            y0, y1 = (float(np.interp(long * t, rim[:, 0], rim[:, 1])) for t in ((i + .02) / n, (i + .98) / n))
+            return (y0 + y1) / 2, (y1 - y0) / (long / n * .96)
         if top - foot > 4.8 and foot > WATER_Y + .6:
             n = max(1, round(long / 5))
             length += long
@@ -172,12 +179,15 @@ def banks(r):
                 q = a + d * long * (i + .5) / n
                 door = top - foot > 6.5 and long / n > 3.6
                 k = (ARCH if r.random() < .55 else SHUT) if door else BLIND
-                put(q + face * .35, foot - .02, face, long / n / 5, (top - foot + .02) / 8, k); arches += door
+                y, g = edge(i, n)
+                y0 = foot - .02 - abs(g) * long / n / 2
+                put(q + face * .35, y0, face, long / n / 5, max(y - y0, 1) / 8, k, d * g); arches += door
         elif foot < WATER_Y + .3 and .5 < top - WATER_Y < 4.5 and long > 2:
             n = max(1, round(long / 4))
             for i in range(n):
                 q = a + d * long * (i + .5) / n
-                put(q, top, face, long / n / 4, 1, COPING)
+                y, g = edge(i, n)
+                put(q, y, face, long / n / 4, 1, COPING, d * g)
                 if 850 < q[1] < 1240 and r.random() < .3: put(q + face * (1.5 + r.uniform(0, .4)), WATER_Y, (face[1], -face[0]) if r.random() < .5 else (-face[1], face[0]), 1, 1, ROWING)
             if 900 < mid[1] < 1200 and long > 22 and sum(t[9] == BARGE for t in things) < 3: put(mid + face * 3.1, WATER_Y, (d[0], d[1]), 1, 1, BARGE)
     # Two boats never lie in each other.
