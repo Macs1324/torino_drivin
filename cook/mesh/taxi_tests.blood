@@ -13,3 +13,33 @@ test "the cabin of the taxi is whole" { provide { std.sys.SystemStdio } {
         assert bad == 0
     }
 } }
+
+test "shells, sculls and ducks are whole, and all their faces look outwards" { provide { std.sys.SystemStdio } {
+    for i in 0..RIVER_PARTS { for d in 0..4u64 {
+        let b = river_part(i, d)
+        let n: u32 = 0
+        for p in b.parts {
+            n += (p.indices.len() / 3).to_u32()
+            for q in p.positions { assert q.length() < 7.0 }
+            let flat: u32 = 0
+            for k in p.normals { if !(k.length() > 0.5) { flat += 1 } }
+            if flat > 0 { std.sys.Stdio.eprintln("${river_name(i)} $d: $flat normals of material ${p.material}") }
+            assert flat == 0
+        }
+        assert n > 20 && n < 9000
+    } }
+    // The body of a duck: what is above its middle looks up.
+    let up: u32 = 0
+    let down: u32 = 0
+    for p in duck(true, 0).parts { if p.material == M_DUCK_GREY { for k in 0..p.positions.len() { if p.positions[k].y > 0.115 { if p.normals[k].y > 0.0 { up += 1 } else { down += 1 } } } } }
+    std.sys.Stdio.eprintln("$up up, $down down")
+    assert up > 30 && down * 8 < up
+    // The keel looks down into the water, the decks look up.
+    let (keel, deck): (i32, i32) = (0, 0)
+    for p in river_part(0, 0).parts { if p.material == M_BOAT_PAINT { for k in 0..p.positions.len() {
+        if p.positions[k].z.abs() < 2.0 && p.positions[k].y < -0.05 { keel += if p.normals[k].y < 0.0 { 1 } else { -1 } }
+        if p.positions[k].z.abs() > 1.5 && p.positions[k].y > 0.205 && p.positions[k].x.abs() < 0.2 && p.normals[k].y.abs() > 0.8 { deck += if p.normals[k].y > 0.0 { 1 } else { -1 } }
+    } } }
+    std.sys.Stdio.eprintln("keel $keel, deck $deck")
+    assert keel > 20 && deck > 10
+} }

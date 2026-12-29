@@ -4,6 +4,18 @@ namespace game
 const R_TIP: u32 = 0x4200_0000
 const R_GREET: u32 = 0x4200_0100
 
+/// The two flights of the Murazzi, from the street down to the water. They are steeper in the survey than legs can go, so a key takes
+/// them, down or up: where one stands at the top, and at the foot.
+const R_STAIRS: u32 = 0x4200_0200
+const FLIGHTS: [[f32; 4]; 2] = [[748.5, 976.5, 758.8, 979.5], [596.2, 1175.0, 606.4, 1177.0]]
+
+/// Top and foot of both.
+fn flights(w: world.World) -> [math.Vec3; 4] {
+    let out: [math.Vec3; 4] = [math.Vec3 {}; 4]
+    for k in 0..2u64 { for i in 0..2u64 { let (x, z) = (FLIGHTS[k][i * 2], FLIGHTS[k][i * 2 + 1]); out[k * 2 + i] = math.Vec3.new(x, world.ground(w, x, z, 0.0).y, z) } }
+    out
+}
+
 /// Hours in which they play, minutes of the day.
 const PLAYS: [f32; 2] = [570.0, 1320.0]
 
@@ -59,6 +71,10 @@ fn buskers(w: world.World, net: traffic.Net) -> Vec<Busker> {
 /// What a person within reach offers. A coin is given from the side of the case, so the player never hides who plays.
 fn Sim.street_spots(mut s: Sim) {
     let p = s.life.walker.pos
+    for k in 0..4u32 {
+        let (from, to) = (s.life.rides.flights[k.to_u64()], s.life.rides.flights[(k ^ 1).to_u64()])
+        if from.distance(p) < 4.5 { s.life.spots.moving.push(contract.Spot { id: R_STAIRS + k, kind: contract.USE_RIDE, verb: if k % 2 == 0 { 3053 } else { 3054 }, flags: contract.SPOT_ANY_SIDE, reach: 4.0, at: from.add(math.Vec3.new(0.0, 1.1, 0.0)), stand: from, face: walk.heading_of(to.sub(from)), poised: true }) }
+    }
     if plays(s.minute.to_f32()) { for k in 0..s.life.rides.buskers.len() {
         let b = s.life.rides.buskers[k]
         if flat_gap(b.at, p) > 3.5 || s.life.rides.thanks > 0.0 { continue }
@@ -83,6 +99,13 @@ fn Sim.street_spots(mut s: Sim) {
 fn greeting(minute: f32, dice: u32) -> u32 { if dice % 4 == 0 { 3 } else if dice % 4 == 1 { 1 } else if minute >= 1020.0 || minute < 240.0 { 2 } else { 0 } }
 
 fn Sim.street_used(mut s: Sim, q: contract.Spot) {
+    if q.id >= R_STAIRS && q.id < R_STAIRS + 4 {
+        let k = (q.id - R_STAIRS).to_u64()
+        let (from, to) = (s.life.rides.flights[k], s.life.rides.flights[k ^ 1])
+        // The errand of the way itself ends here too.
+        if s.life.walker.pos.distance(to) < 1.0 { s.finish() } else { s.life.walker.pass(to, walk.heading_of(to.sub(from).mul(math.Vec3.new(1.0, 0.0, 1.0))), true) }
+        return
+    }
     if q.id == R_GREET {
         s.traffic.greet(q.arg, s.life.walker.pos)
         s.life.walker.begin(contract.DOING_GREET)

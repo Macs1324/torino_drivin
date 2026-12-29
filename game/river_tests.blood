@@ -1,0 +1,75 @@
+/// The river: tracks on the water, hands on the sculls, places for everybody.
+namespace game
+
+test "shells keep to the water and their hands to the sculls" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    for i in 0..101u32 {
+        let q = stroke_at(i.to_f32() / 100.0)
+        let next = stroke_at(((i + 1) % 100).to_f32() / 100.0)
+        assert (q.seat - next.seat).abs() < 0.03 && (q.swing - next.swing).abs() < 0.08 && (q.dip - next.dip).abs() < 0.05
+        // The arms reach the handles: shoulders are half a metre above the seat and lean with the back.
+        for s in [-1.0f32, 1.0] {
+            let hand = scull_at(q, s, 0.0).transform_point3(math.Vec3.new(-0.73, 0.0, 0.0))
+            let shoulder = math.Vec3.new(0.18 * s, 0.29 + 0.48 * q.bow.cos(), q.seat - 0.48 * q.bow.sin())
+            assert hand.x * s > 0.05
+            assert hand.distance(shoulder) < 0.72
+        }
+    }
+    let .Some((w, net, _)) = test_city()? else { return }
+    for (off, _, _, _) in SHELLS {
+        let last = lap_at(0.0, off)
+        let long = lap(off)
+        let n = long.to_u32()
+        for k in 1..n + 1 {
+            let p = lap_at(k.to_f32() / n.to_f32() * long, off)
+            assert p.distance(last) < 1.6
+            last = p
+            for a in 0..8u32 {
+                let q = p.add(walk.ahead(a.to_f32() * 0.785).scale(5.0))
+                let g = world.ground(w, q.x, q.z, -18.0)
+                if !g.found || g.flags & world.TRI_WATER == 0 { std.sys.Stdio.eprintln("track $off is dry at ${q.x} ${q.z}") }
+                assert g.found && g.flags & world.TRI_WATER != 0
+            }
+        }
+    }
+    let n: [u32; 4] = [0; 4]
+    for q in workers(w, net) { n[q.kind.to_u64()] += 1 }
+    std.sys.Stdio.eprintln("${n[0]} fish, ${n[1]} sell, ${n[2]} buy, ${n[3]} sweep")
+    assert n[0] == 6 && n[1] > 60 && n[2] > 20 && n[3] > 15
+} }
+
+test "the quay is walked on, and nobody walks on the water" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { seed: 5, people: 600 })
+    let v = contract.SimView {}
+    for t in 0..120u32 * 30 {
+        s.step(w, net, if t == 20 { teleport(735.0, 1014.0, 150.0) } else { contract.TickInput {} }, { => 0u64 })
+        if t % 1800 != 1799 { continue }
+        s.publish(net, mut v)
+        let n: u32 = 0
+        let still: u32 = 0
+        let wet: u32 = 0
+        for q in v.people { if q.pose.pos.y < -22.0 && q.pose.pos.z > 960.0 && q.pose.pos.z < 1280.0 { n += 1; if q.vel.length() < 0.2 { still += 1 }; if world.ground(w, q.pose.pos.x, q.pose.pos.z, -15.0).flags & world.TRI_WATER != 0 { wet += 1 } } }
+        std.sys.Stdio.eprintln("${t / 120} s: $n on the quay, $still stand, $wet in the water")
+        assert n > 15 && n < 130 && wet == 0
+    }
+} }
+
+test "a key leads down to the river, and up again" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    for k in 0..2u64 {
+        let (top, foot) = (s.life.rides.flights[k * 2], s.life.rides.flights[k * 2 + 1])
+        assert top.y > -16.0 && foot.y < -22.5 && foot.y > -24.0 && walk.gap(w, top, 1.0, mut walls) > 0.1 && walk.gap(w, foot, 1.0, mut walls) > 0.1
+        s.set_down(w, top.x, top.z, top.y + 0.4, 0.0)
+        for down in [true, false] {
+            for _ in 0..90u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+            assert s.life.reach.id == R_STAIRS + k.to_u32() * 2 + (if down { 0 } else { 1 })
+            s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET | contract.BTN_INTERACT }, { => 0u64 })
+            for _ in 0..360u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+            assert s.life.walker.pos.distance(if down { foot } else { top }) < 0.5 && s.life.walker.stance == contract.ON_FOOT
+            // One is free again.
+            assert s.life.using.kind == contract.USE_NONE
+        }
+    }
+} }

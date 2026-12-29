@@ -994,6 +994,7 @@ priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: 
     crossings_of(mut b, mut f, w, owner, first)
     let walk = Lane { kind: LANE_FOOT, width: 1.4 }
     squares_of(mut b, mut f, w)
+    quay_of(mut b, mut f, w)
     // Corners: joints near each other with nothing but pavement between them.
     let near: Vec<u32> = []
     for i in 0..f.pos.len().to_u32() {
@@ -1087,6 +1088,29 @@ priv fn squares_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
             ties += 1
         }
     } }
+}
+
+/// The promenade of the Murazzi, a few metres from the water: no road runs beside it.
+priv fn quay_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
+    let way = Lane { kind: LANE_FOOT, width: 2.8 }
+    let last = NONE
+    let from = math.Vec3 {}
+    for k in 0..26u32 {
+        let z = 986.0 + k.to_f32() * 11.0
+        // From the middle of the river to its western edge.
+        let x = 790.0 - (z - 1030.0) * 0.76
+        let g = world.ground(w, x, z, -15.0)
+        for _ in 0..400u32 { if g.found && g.flags & world.TRI_WATER == 0 { break }; x -= 0.25; g = world.ground(w, x, z, -15.0) }
+        let p = math.Vec3 { x: x - 4.6, y: 0.0, z }
+        let on = world.ground(w, p.x, p.z, -17.0)
+        p.y = on.y
+        if !on.found || on.flags & (world.TRI_WATER | world.TRI_VEHICLE) != 0 || !clear_of(w, p) { last = NONE; continue }
+        let i = f.node(p)
+        let up = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+        if last != NONE && (from.y - p.y).abs() < 0.5 && world.ray(w, from.add(up), p.add(up)).is_none() { f.way(mut b, way, [from, p], last, i) }
+        last = i
+        from = p
+    }
 }
 
 priv fn paved(g: world.GroundHit) -> bool { g.flags & world.TRI_FOOT != 0 && g.flags & (world.TRI_COVERED | world.TRI_PRIVATE | world.TRI_WATER | world.TRI_STAIRS) == 0 && (g.surface == contract.SURF_SLAB || g.surface == contract.SURF_SETT || g.surface == contract.SURF_ASPHALT) }

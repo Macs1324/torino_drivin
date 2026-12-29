@@ -1,0 +1,166 @@
+/// What lives on the river and in the morning streets: sculling shells with loose sculls, ducks, a fishing rod, a broom, a sweeper's cart.
+/// `game/river.blood` moves them; the places of seat, pins and grips are the same there.
+namespace cook.mesh
+
+pub const RIVER_PARTS: u64 = 9
+pub const M_DRAKE: u16 = 291
+pub const M_DUCK_GREY: u16 = 292
+pub const M_DUCK_BROWN: u16 = 293
+pub const M_DUCK_BREAST: u16 = 294
+pub const M_BEAK: u16 = 295
+pub const M_STRAW: u16 = 296
+pub const M_CART_GREEN: u16 = 297
+
+pub fn river_name(i: u64) -> str { (["ride/shell", "ride/shell_two", "ride/scull", "ride/drake", "ride/duck", "ride/rod", "ride/tackle", "ride/broom", "ride/cart"][i]).clone() }
+
+pub fn river_part(i: u64, d: u64) -> Build {
+    match i {
+        0 => row_boat(7.6, [0.0], d)
+        1 => row_boat(9.8, [-0.75, 0.75], d)
+        2 => scull(d)
+        3 => duck(true, d)
+        4 => duck(false, d)
+        5 => fish_rod(d)
+        6 => fish_tackle(d)
+        7 => sweep_broom(d)
+        _ => sweep_cart(d)
+    }
+}
+
+/// Hull of a shell from stern 0 to bow 1, from rail under the keel to rail; `k` its size.
+priv fn row_hull(len: f32, t: f32, s: f32, k: f32) -> math.Vec3 {
+    let a = (s - 0.5) * std.f32.PI
+    let w = 0.29 * (t * (1.0 - t) * 4.0).max(0.0).pow(0.8).max(0.03) * k
+    v3(a.sin() * w, 0.20 - (0.32 * k) * a.cos().max(0.0).pow(0.8), (t - 0.5) * len * (0.9 + 0.1 * k))
+}
+
+/// A narrow boat of `len` metres. The water is at y = 0, the bow at +z: rowers look back over the stern. `seats` are their places along it.
+priv fn row_boat(len: f32, seats: [f32], d: u64) -> Build {
+    let b = Build {}
+    let (nu, nv): (u64, u64) = ([24u64, 16, 10, 6][d], [10u64, 6, 4, 4][d])
+    b.sheet(M_BOAT_PAINT, nu, nv) { u, v => row_hull(len, u, 1.0 - v, 1.0) }
+    b.sheet(M_BOAT_WOOD, nu, nv) { u, v => row_hull(len, 1.0 - u, 1.0 - v, 0.93) }
+    // Decks before and behind the open part, a little arched.
+    let first = (seats[0] - 0.95) / len + 0.5
+    let last = (seats[seats.len() - 1] + 0.75) / len + 0.5
+    for (from, to) in [(0.0f32, first), (last, 1.0)] {
+        b.sheet(M_BOAT_PAINT, nu / 2, 4) { u, v => let p = row_hull(len, from + (to - from) * u, v, 0.985); v3(p.x, 0.20 + 0.05 * (1.0 - (2.0 * v - 1.0) * (2.0 * v - 1.0)) * (p.x.abs() + 0.2).min(1.0), (from + (to - from) * u - 0.5) * len * 0.998) }
+    }
+    for z in seats {
+        // Slide, stretcher with shoes, and the arms that carry the pins.
+        for s in [-1.0f32, 1.0] { b.cuboid(M_CHROME, v3(s * 0.10 - 0.012, 0.09, z - 0.45), v3(s * 0.10 + 0.012, 0.11, z + 0.42), F_BOTTOM) }
+        b.cuboid(M_BOAT_WOOD, v3(-0.2, 0.0, z - 0.80), v3(0.2, 0.02, z + 0.5), F_BOTTOM)
+        b.xf = move_to(0.0, 0.10, z - 0.76).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.75), math.Vec3 {}))
+        b.cuboid(M_BOAT_WOOD, v3(-0.19, -0.10, -0.012), v3(0.19, 0.20, 0.012), 0)
+        b.xf = math.Transform.IDENTITY
+        for s in [-1.0f32, 1.0] {
+            let pin = v3(s * 0.90, 0.36, z - 0.45)
+            for (dz, y) in [(-0.28f32, 0.20f32), (0.28, 0.20)] { b.tube(M_CHROME, [v3(s * 0.26, y, z - 0.45 + dz), pin], [0.013, 0.013], if d == 0 { 8 } else { 4 }) }
+            if d < 2 { b.tube(M_CHROME, [v3(s * 0.24, 0.10, z - 0.45), pin], [0.010, 0.010], 5); b.cuboid(M_DARK, pin.sub(v3(0.03, 0.02, 0.03)), pin.add(v3(0.03, 0.05, 0.03)), 0) }
+        }
+    }
+    if d < 2 { b.xf = move_to(0.0, 0.17, len * 0.5); b.lathe(M_PLUSH, [v2(0.0, -0.035), v2(0.035, 0.0), v2(0.0, 0.035)], 8, false); b.xf = math.Transform.IDENTITY }
+    b
+}
+
+/// One scull, its pin at the origin: the handle 0.8 m towards -x, the blade 2 m out along +x.
+priv fn scull(d: u64) -> Build {
+    let b = Build {}
+    let n: u64 = [8u64, 6, 4, 3][d]
+    b.tube(M_DARK, [v3(-0.80, 0.0, 0.0), v3(-0.66, 0.0, 0.0)], [0.017, 0.017], n)
+    b.tube(M_BOAT_PAINT, [v3(-0.66, 0.0, 0.0), v3(1.52, 0.0, 0.0)], [0.020, 0.018], n)
+    // The blade, a hollow leaf that stands on edge.
+    let (nu, nv): (u64, u64) = if d < 2 { (6, 3) } else { (2, 1) }
+    for s in [-1.0f32, 1.0] { b.sheet(M_PLUSH, nu, nv) { u, v =>
+        let w = 0.055 + 0.045 * (u * 2.2).min(1.0)
+        let t = if s > 0.0 { v } else { 1.0 - v }
+        v3(1.50 + 0.46 * u, (t - 0.5) * 2.0 * w, 0.03 * u * u + s * 0.004)
+    } }
+    b
+}
+
+/// An egg about `c`, with half axes `r`, its long side along z. `lift` raises its end at +z, like a tail.
+priv fn Build.egg(mut b: Build, mat: u16, c: math.Vec3, r: math.Vec3, from: f32, to: f32, lift: f32, nu: u64, nv: u64) {
+    b.sheet(mat, nu, nv) { u, v =>
+        let t = from + (to - from) * u
+        let a = (0.5 - v) * std.f32.TAU
+        let w = (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)).max(0.002).sqrt()
+        let end = (2.0 * t - 1.0).max(0.0)
+        c.add(v3(a.sin() * w * r.x, -a.cos() * w * r.y + lift * end * end, (2.0 * t - 1.0) * r.z))
+    }
+}
+
+/// A mallard that swims towards -z; the water is at y = 0.
+priv fn duck(he: bool, d: u64) -> Build {
+    let b = Build {}
+    let (nu, nv): (u64, u64) = ([8u64, 5, 3, 3][d], [12u64, 8, 6, 4][d])
+    let (body, breast, back, head) = if he { (M_DUCK_GREY, M_DUCK_BREAST, M_DUCK_GREY, M_DRAKE) } else { (M_DUCK_BROWN, M_DUCK_BROWN, M_DUCK_BREAST, M_DUCK_BROWN) }
+    let (c, r) = (v3(0.0, 0.055, 0.0), v3(0.098, 0.088, 0.235))
+    b.egg(breast, c, r, 0.0, 0.34, 0.07, nu, nv)
+    b.egg(body, c, r, 0.34, 0.80, 0.07, nu, nv)
+    b.egg(if he { M_WING_BAR } else { M_DUCK_BREAST }, c, r, 0.80, 1.0, 0.07, nu, nv)
+    // Folded wings lie on the back.
+    for s in [-1.0f32, 1.0] { b.egg(back, v3(s * 0.062, 0.088, 0.045), v3(0.046, 0.052, 0.175), 0.0, 1.0, 0.045, nu, nv) }
+    b.tube(head, [v3(0.0, 0.085, -0.150), v3(0.0, 0.150, -0.185), v3(0.0, 0.205, -0.190)], [0.050, 0.033, 0.031], nv)
+    if he { b.tube(M_BOAT_PAINT, [v3(0.0, 0.136, -0.180), v3(0.0, 0.148, -0.186)], [0.0375, 0.0365], nv) }
+    b.egg(head, v3(0.0, 0.226, -0.208), v3(0.034, 0.036, 0.054), 0.0, 1.0, 0.0, nu, nv)
+    b.egg(M_BEAK, v3(0.0, 0.214, -0.272), v3(0.017, 0.010, 0.036), 0.0, 1.0, 0.0, 3, 6)
+    b
+}
+
+/// A rod with its line, held at the origin towards -z. The water lies 1.62 m below the hand.
+priv fn fish_rod(d: u64) -> Build {
+    let b = Build {}
+    let n: u64 = [8u64, 6, 4, 3][d]
+    let tip = v3(0.0, 1.75, -3.9)
+    b.tube(M_DARK, [v3(0.0, -0.16, 0.36), v3(0.0, 0.10, -0.24)], [0.016, 0.015], n)
+    b.tube(M_WING_BAR, [v3(0.0, 0.10, -0.24), v3(0.0, 0.98, -2.10), tip], [0.011, 0.007, 0.003], n)
+    if d < 2 {
+        b.xf = move_to(0.0, 0.0, -0.10).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(1.5707964), v3(-0.05, 0.0, 0.0)))
+        b.lathe(M_CHROME, [v2(0.0, -0.03), v2(0.032, -0.025), v2(0.024, 0.0), v2(0.032, 0.025), v2(0.0, 0.03)], 10, false)
+        b.xf = math.Transform.IDENTITY
+    }
+    if d < 3 { b.tube(M_MOQUETTE, [tip, v3(0.0, 0.1, -4.08), v3(0.0, -1.62, -4.15)], [0.0022, 0.0022, 0.0022], 3) }
+    b.xf = move_to(0.0, -1.60, -4.15)
+    b.lathe(M_PLUSH, [v2(0.0, -0.05), v2(0.028, 0.0), v2(0.0, 0.05)], 8, false)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// A bucket and a box of tackle beside whoever fishes.
+priv fn fish_tackle(d: u64) -> Build {
+    let b = Build {}
+    b.lathe(M_CART_GREEN, [v2(0.0, 0.01), v2(0.11, 0.0), v2(0.145, 0.27), v2(0.152, 0.28), v2(0.135, 0.27), v2(0.10, 0.03), v2(0.0, 0.03)], if d == 0 { 20 } else { 10 }, false)
+    b.xf = move_to(0.38, 0.0, 0.06)
+    b.slab(M_VARNISH, v3(-0.17, 0.0, -0.11), v3(0.17, 0.19, 0.11), 0.012)
+    b.xf = math.Transform.IDENTITY
+    if d < 2 { b.tube(M_DARK, [v3(0.30, 0.19, 0.06), v3(0.31, 0.24, 0.06), v3(0.45, 0.24, 0.06), v3(0.46, 0.19, 0.06)], [0.008, 0.008, 0.008, 0.008], 6) }
+    b
+}
+
+/// A street broom, its bristles on the ground at the origin and its stick along +y.
+priv fn sweep_broom(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_VARNISH, [v3(0.0, 0.12, 0.0), v3(0.0, 1.45, 0.0)], [0.014, 0.013], if d == 0 { 8 } else { 5 })
+    b.slab(M_VARNISH, v3(-0.17, 0.11, -0.035), v3(0.17, 0.15, 0.035), 0.008)
+    let n: u64 = if d == 0 { 14 } else { 5 }
+    for i in 0..n { let x = -0.155 + 0.31 * i.to_f32() / (n - 1).to_f32(); let w = 0.155 / (n - 1).to_f32(); b.cuboid(M_STRAW, v3(x * 1.12 - w, -0.01, -0.045), v3(x * 1.12 + w, 0.11, 0.045), F_TOP) }
+    b
+}
+
+/// The two-wheeled cart of a street sweeper: a green bin with a lid, handle at +z.
+priv fn sweep_cart(d: u64) -> Build {
+    let b = Build {}
+    b.slab(M_CART_GREEN, v3(-0.27, 0.16, -0.27), v3(0.27, 0.92, 0.25), 0.03)
+    b.slab(M_WING_BAR, v3(-0.29, 0.93, -0.29), v3(0.29, 0.98, 0.27), 0.018)
+    for s in [-1.0f32, 1.0] {
+        b.xf = move_to(s * 0.31, 0.14, 0.16).mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(1.5707964), math.Vec3 {}))
+        b.lathe(M_WING_BAR, [v2(0.0, -0.025), v2(0.12, -0.025), v2(0.14, 0.0), v2(0.12, 0.025), v2(0.0, 0.025)], if d == 0 { 20 } else { 10 }, false)
+        b.xf = math.Transform.IDENTITY
+        b.tube(M_CHROME, [v3(s * 0.22, 0.84, 0.25), v3(s * 0.22, 1.00, 0.44)], [0.014, 0.014], 6)
+    }
+    b.tube(M_CHROME, [v3(-0.23, 1.00, 0.44), v3(0.23, 1.00, 0.44)], [0.016, 0.016], 8)
+    b.cuboid(M_WING_BAR, v3(-0.2, 0.0, -0.22), v3(0.2, 0.16, -0.17), 0)
+    b.cuboid(M_CHROME, v3(-0.272, 0.60, -0.274), v3(0.272, 0.66, -0.270), F_BACK)
+    b
+}

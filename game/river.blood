@@ -1,0 +1,390 @@
+/// Life by the river and at work in the morning: scullers and ducks on the Po, whoever fishes on the quay, sellers at the market
+/// stands, street sweepers. Who stands is known from the start and is in the way of walkers; the rest is for the eye only and a
+/// function of the clock. Lists have fixed sizes.
+namespace game
+
+const WORK_FISH: u8 = 0
+const WORK_SELL: u8 = 1
+const WORK_BUY: u8 = 2
+const WORK_SWEEP: u8 = 3
+
+/// Somebody who stays at a place while the hour is right.
+@derive(Copy)
+pub struct Worker { kind: u8 = 0, at: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, dice: u32 = 0 }
+
+/// Whether they are there: anglers all day, the market until two, sweepers before the city fills.
+fn on_duty(kind: u8, minute: f32) -> bool {
+    match kind {
+        WORK_FISH => minute >= 390.0 && minute < 1170.0
+        WORK_SELL => minute >= 360.0 && minute < 1170.0
+        WORK_BUY => minute >= 450.0 && minute < 1140.0
+        _ => minute >= 300.0 && minute < 690.0
+    }
+}
+
+/// The west bank of the reach between the bridge and the park: the edge of the quay at `z`, a hand above the water.
+fn quay_at(w: world.World, z: f32) -> Option<math.Vec3> {
+    let x = 790.0 - (z - 1030.0) * 0.76
+    let g = world.ground(w, x, z, -15.0)
+    if !g.found || g.flags & world.TRI_WATER == 0 { return .None }
+    for _ in 0..400u32 {
+        x -= 0.25
+        g = world.ground(w, x, z, -15.0)
+        if g.found && g.flags & world.TRI_WATER == 0 { return .Some(math.Vec3.new(x, g.y, z)) }
+    }
+    .None
+}
+
+/// From the quay at `z` out over the water.
+fn off_quay(w: world.World, z: f32) -> math.Vec3 {
+    let .Some(a) = quay_at(w, z - 6.0) else { return math.Vec3.X }
+    let .Some(b) = quay_at(w, z + 6.0) else { return math.Vec3.X }
+    let d = b.sub(a)
+    math.Vec3.new(d.z, 0.0, -d.x).normalize_or_zero()
+}
+
+const ANGLERS: [f32; 6] = [1001.0, 1019.0, 1066.0, 1112.0, 1121.0, 1151.0]
+/// Side of the squares of the city that may have a sweeper.
+const SWEEP_CELL: f32 = 230.0
+
+fn workers(w: world.World, net: traffic.Net) -> Vec<Worker> {
+    let out: Vec<Worker> = Vec.with_capacity(400)
+    for i in 0..6u64 { if quay_at(w, ANGLERS[i]) is .Some(p) {
+        let n = off_quay(w, ANGLERS[i])
+        let at = p.sub(n.scale(0.7))
+        at.y = world.ground(w, at.x, at.z, p.y + 0.5).y
+        out.push(Worker { kind: WORK_FISH, at, heading: walk.heading_of(n), dice: scramble(i.to_i32(), 5, 3) })
+    } }
+    // Behind every stand one who sells, before every second one who chooses.
+    for p in w.map.street_props {
+        if p.kind != world.PROP_GREENS && p.kind != world.PROP_FLOWERS { continue }
+        let d = math.Vec3.new(-p.yaw.sin(), 0.0, -p.yaw.cos())
+        let mid = math.Vec3.new(p.x, p.y, p.z)
+        let dice = scramble(p.x.to_i32(), p.z.to_i32(), 11)
+        for (kind, on, side) in [(WORK_SELL, -1.35f32, 0.35f32), (WORK_BUY, 1.55, -0.4)] {
+            if kind == WORK_BUY && dice % 2 == 0 { continue }
+            let q = mid.add(d.scale(on)).add(math.Vec3.new(-d.z, 0.0, d.x).scale(side))
+            let g = world.ground(w, q.x, q.z, p.y + 0.6)
+            if !g.found || (g.y - p.y).abs() > 0.4 || g.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || out.len() >= 330 { continue }
+            q.y = g.y
+            out.push(Worker { kind, at: q, heading: walk.heading_of(if on < 0.0 { d } else { d.scale(-1.0) }), dice: dice >> kind.to_u32() })
+        }
+    }
+    // Sweepers where there is room and no way of the walkers.
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    let hits: Vec<traffic.Hit> = Vec.with_capacity(64)
+    let (nx, nz) = ((world.COLS.to_f32() * world.CELL / SWEEP_CELL).to_i32(), (world.ROWS.to_f32() * world.CELL / SWEEP_CELL).to_i32())
+    for z in 0..nz { for x in 0..nx { for k in 0..24u32 {
+        let dice = scramble(x, z, 60 + k)
+        let (px, pz) = (world.MIN_X + (x.to_f32() + unit_of(dice)) * SWEEP_CELL, world.MIN_Z + (z.to_f32() + unit_of(dice >> 9)) * SWEEP_CELL)
+        let .Some(p) = paved(w, px, pz, 1000.0) else { continue }
+        if walk.gap(w, p, 2.0, mut walls) < 0.9 || net.nearest(p, 1.6, traffic.LANE_FOOT, mut hits).is_some() { continue }
+        let near = false
+        for q in w.map.street_props { if (q.x - p.x).abs() < 2.6 && (q.z - p.z).abs() < 2.6 { near = true; break } }
+        if near || out.len() >= 400 { continue }
+        out.push(Worker { kind: WORK_SWEEP, at: p, heading: unit_of(dice >> 5) * std.f32.TAU, dice })
+        break
+    } } }
+    out
+}
+
+/// Whoever works near `p` is in the way of those who walk there, and of the player.
+fn Sim.work_around(mut s: Sim, p: math.Vec3) {
+    let minute = s.minute.to_f32()
+    for q in s.life.rides.workers {
+        if (q.at.x - p.x).abs() > 26.0 || (q.at.z - p.z).abs() > 26.0 || !on_duty(q.kind, minute) { continue }
+        s.obstacles.push(traffic.Obstacle { pos: q.at, dir: walk.ahead(q.heading), vel: math.Vec3.ZERO, half_len: 0.35, half_width: 0.3, walks: true })
+    }
+}
+
+fn Sim.work_beside(mut s: Sim, p: math.Vec3) {
+    let minute = s.minute.to_f32()
+    for q in s.life.rides.workers {
+        if (q.at.x - p.x).abs() > 4.0 || (q.at.z - p.z).abs() > 4.0 || (q.at.y - p.y).abs() > 1.5 || !on_duty(q.kind, minute) || s.life.around.people.len() >= 60 { continue }
+        s.life.around.people.push(walk.Other { pos: q.at, vel: math.Vec3.ZERO })
+    }
+}
+
+// ---- what the eye sees ----
+
+const DUCKS: u64 = 30
+/// Where the ducks keep together: along the quay, metres off it, and how many.
+const RAFTS: [(f32, f32, u64); 5] = [(985.0, 9.0, 7), (1027.0, 7.0, 5), (1058.0, 7.0, 7), (1117.0, 11.0, 6), (1172.0, 7.0, 5)]
+/// Shells: metres of their track off the middle of the river, metres a second, two rowers, and where they start.
+const SHELLS: [(f32, f32, bool, f32); 4] = [(9.0, 2.9, false, 60.0), (17.0, 3.5, true, 420.0), (25.0, 3.1, false, 250.0), (32.0, 3.3, true, 690.0)]
+const CREW: [u64; 6] = [18, 20, 28, 0, 8, 22]
+/// The middle of the reach: a curve from the bridge to the bend.
+const REACH: [[f32; 2]; 3] = [[868.0, 965.0], [748.0, 1070.0], [655.0, 1230.0]]
+const REACH_LONG: f32 = 342.0
+const STROKE_S: f32 = 2.7
+const ROW_ID: u32 = 0x7b20_0b10
+const WORK_ID: u32 = 0x7b10_0000
+
+struct River {
+    shell: [u32; 2] = [0xffff_ffff; 2]
+    scull: u32 = 0xffff_ffff
+    duck: [u32; 2] = [0xffff_ffff; 2]
+    rod: u32 = 0xffff_ffff
+    tackle: u32 = 0xffff_ffff
+    broom: u32 = 0xffff_ffff
+    cart: u32 = 0xffff_ffff
+    idle: [u32; 2] = [0; 2]
+    works: Vec<Worker> = []
+    /// The middle of every raft, and from the quay out.
+    raft: [math.Vec3; 5] = [math.Vec3 {}; 5]
+    raft_out: [math.Vec3; 5] = [math.Vec3 {}; 5]
+    level: f32 = 0.0
+    /// Where everything was in the last picture.
+    old: Vec<math.Transform>
+    seen: Vec<u32>
+    picture: u32 = 1
+}
+
+/// Rows of `old`: shells, sculls, ducks, brooms.
+const OLD_SCULL: u64 = 4
+const OLD_DUCK: u64 = 20
+const OLD_BROOM: u64 = 50
+const OLD_ROWS: u64 = 58
+
+fn River.new() -> River { River { old: Vec.filled(OLD_ROWS, math.Transform {}), seen: Vec.filled(OLD_ROWS, 0u32) } }
+
+fn River.find(mut v: River, g: render.Geo, acts: Repertoire) {
+    v.shell = [g.mesh("ride/shell") ?? NONE, g.mesh("ride/shell_two") ?? NONE]
+    v.scull = g.mesh("ride/scull") ?? NONE
+    v.duck = [g.mesh("ride/drake") ?? NONE, g.mesh("ride/duck") ?? NONE]
+    v.rod = g.mesh("ride/rod") ?? NONE
+    v.tackle = g.mesh("ride/tackle") ?? NONE
+    v.broom = g.mesh("ride/broom") ?? NONE
+    v.cart = g.mesh("ride/cart") ?? NONE
+    v.idle = [acts.pick(0, DO_IDLE, 0), acts.pick(1, DO_IDLE, 0)]
+}
+
+/// What stands still and where the water is, once.
+fn River.settle(mut v: River, w: world.World, q: Rides) {
+    v.works.clear()
+    for k in q.workers { v.works.push(k) }
+    for i in 0..5u64 {
+        let .Some(p) = quay_at(w, RAFTS[i].0) else { continue }
+        let n = off_quay(w, RAFTS[i].0)
+        let at = p.add(n.scale(RAFTS[i].1))
+        at.y = world.ground(w, at.x, at.z, p.y + 1.0).y
+        v.raft[i] = at
+        v.raft_out[i] = n
+        v.level = at.y
+    }
+}
+
+/// One thing that moves, with where it was.
+fn River.put(mut v: River, k: u64, mesh: u32, seed: u32, fade: f32, t: math.Transform, mut r: contract.RenderScene) {
+    if mesh == NONE { return }
+    let known = v.seen[k] + 1 == v.picture
+    r.instances.push(contract.DynInstance { mesh, seed, fade, now: t, prev: if known { v.old[k] } else { t } })
+    v.old[k] = t
+    v.seen[k] = v.picture
+}
+
+/// For a camera of a script: a single shell, a double one, the sweeper nearest to `near`, the raft of ducks nearest to it.
+fn River.model_at(v: River, kind: u32, near: math.Vec3) -> Option<contract.Pose> {
+    if kind < 2 { let t = v.old[kind.to_u64()]; return .Some(contract.Pose { pos: t.translation, rot: math.Quat.from_rotation_y(t.z_axis.x.atan2(t.z_axis.z)) }) }
+    let best: Option<contract.Pose> = .None
+    let least: f32 = 1.0e9
+    if kind == 2 { for q in v.works { if q.kind == WORK_SWEEP && flat_gap(q.at, near) < least { least = flat_gap(q.at, near); best = .Some(contract.Pose { pos: q.at, rot: math.Quat.from_rotation_y(-q.heading) }) } } }
+    if kind == 3 { for q in v.raft { if flat_gap(q, near) < least { least = flat_gap(q, near); best = .Some(contract.Pose { pos: q }) } } }
+    best
+}
+
+fn reach_at(t: f32) -> (math.Vec3, math.Vec3) {
+    let (a, b, c) = (REACH[0], REACH[1], REACH[2])
+    let u = 1.0 - t
+    let p = math.Vec3.new(u * u * a[0] + 2.0 * u * t * b[0] + t * t * c[0], 0.0, u * u * a[1] + 2.0 * u * t * b[1] + t * t * c[1])
+    let d = math.Vec3.new(u * (b[0] - a[0]) + t * (c[0] - b[0]), 0.0, u * (b[1] - a[1]) + t * (c[1] - b[1])).normalize_or_zero()
+    (p, d)
+}
+
+/// Round about the middle at `off` metres: up one side, round, down the other, round.
+fn lap(off: f32) -> f32 { 2.0 * REACH_LONG + std.f32.TAU * off }
+fn lap_at(s: f32, off: f32) -> math.Vec3 {
+    let half = REACH_LONG + std.f32.PI * off
+    let x = s.rem_euclid(2.0 * half)
+    let back = x >= half
+    if back { x -= half }
+    let t = std.f32.min(x / REACH_LONG, 1.0)
+    let (p, d) = reach_at(if back { 1.0 - t } else { t })
+    if back { d = d.scale(-1.0) }
+    // Right of the way, then round its end.
+    let a = std.f32.max(x - REACH_LONG, 0.0) / off
+    p.add(math.Vec3.new(-d.z, 0.0, d.x).scale(off * a.cos())).add(d.scale(off * a.sin()))
+}
+
+/// A moment of the stroke, 0 to 1 from the catch on.
+@derive(Copy)
+struct Stroke { seat: f32 = 0.0, bow: f32 = 0.0, swing: f32 = 0.0, dip: f32 = 0.0, feather: f32 = 0.0 }
+
+fn stroke_at(p: f32) -> Stroke {
+    let drive: f32 = 0.40
+    // 1 at the catch, 0 at the finish.
+    let c = if p < drive { 1.0 - smooth_to(p / drive) } else { smooth_to((p - drive) / (1.0 - drive)) }
+    let wet = smooth_to((p + 0.03) / 0.06) * (1.0 - smooth_to((p - drive + 0.05) / 0.06)) + smooth_to((p - 0.97) / 0.06)
+    Stroke { seat: 0.20 - 0.50 * c, bow: -0.25 + 0.80 * c * (0.6 + 0.4 * c), swing: -0.52 + 1.37 * c, dip: 0.112 + 0.13 * wet, feather: 1.35 * smooth_to((p - drive) / 0.08) * (1.0 - smooth_to((p - 0.86) / 0.10)) }
+}
+
+/// The scull on side `s` (-1 left, 1 right of whoever rows) of a seat at `z`, in the boat.
+fn scull_at(q: Stroke, s: f32, z: f32) -> math.Transform {
+    let turn = if s > 0.0 { -q.swing } else { std.f32.PI + q.swing }
+    math.Transform.from_rotation_translation(math.Quat.from_rotation_y(turn).mul(math.Quat.from_rotation_z(-q.dip)).mul(math.Quat.from_rotation_x(q.feather * s)), math.Vec3.new(0.90 * s, 0.385, z - 0.45))
+}
+
+/// A body that leans and holds something with both hands, on its feet or on a sliding seat.
+fn Scenery.labour(mut c: Scenery, who: u64, id: u32, tint: u32, pose: contract.Pose, b: actors.Bearing, fade: f32, mut r: contract.RenderScene) {
+    let p = c.persons[who]
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    let grip: [math.Transform; 2] = [math.Transform {}; 2]
+    c.clips.bear(b, p.skeleton, mut bones, mut grip)
+    let _ = c.crowd.add_bones(bones, contract.ActorView { id, model: who.to_u16(), pose, tint }, c.person_mesh[who], fade, mut r)
+}
+
+/// Everything of this file for one picture.
+fn Scenery.riverside(mut c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
+    c.river.picture += 1
+    if c.persons.len() < 47 { return }
+    let eye = r.cam.pose.pos
+    let minute = now.time.minute
+    let clock = r.seconds
+    if c.river.level != 0.0 && math.Vec3.new(760.0, c.river.level, 1090.0).distance(eye) < 620.0 {
+        if minute >= 435.0 && minute < 1140.0 { c.scullers(clock, eye, mut r) }
+        c.ducks(clock, eye, mut r)
+    }
+    let shown: u32 = 0
+    for k in 0..c.river.works.len() {
+        let q = c.river.works[k]
+        let far = q.at.distance(eye)
+        if far > 88.0 || shown >= 60 || !on_duty(q.kind, minute) { continue }
+        shown += 1
+        c.at_work(k, q, far, clock, mut r)
+    }
+}
+
+fn Scenery.scullers(mut c: Scenery, clock: f64, eye: math.Vec3, mut r: contract.RenderScene) {
+    let row: u64 = 0
+    for k in 0..4u64 {
+        let (off, v, two, from) = SHELLS[k]
+        let long = lap(off)
+        let p = ((clock / STROKE_S.to_f64() + k.to_f64() * 0.37) % 1.0).to_f32()
+        // The boat runs on best when the blades are out and the crew comes forward.
+        let s = from + ((clock * v.to_f64()) % long.to_f64()).to_f32() - 0.13 * (std.f32.TAU * (p - 0.12)).sin()
+        let at = lap_at(s, off)
+        let d = lap_at(s + 3.0, off).sub(lap_at(s - 3.0, off)).normalize_or_zero()
+        at.y = c.river.level + 0.012 * (clock.to_f32() % 1000.0 * 1.3 + k.to_f32()).sin()
+        let far = at.distance(eye)
+        let fade = actors.fade_at(far, 380.0, 440.0)
+        let seats: [f32; 2] = if two { [-0.75, 0.75] } else { [0.0, 0.0] }
+        let crew: u64 = if two { 2 } else { 1 }
+        // The bow of the model points to +z.
+        let q = stroke_at(p)
+        let turn = math.Quat.from_rotation_y(-walk.heading_of(d.scale(-1.0))).mul(math.Quat.from_rotation_x(-0.012 * q.seat))
+        let boat = math.Transform.from_rotation_translation(turn, at)
+        if fade > 0.0 {
+            c.river.put(k, c.river.shell[if two { 1u64 } else { 0 }], k.to_u32(), fade, boat, mut r)
+            for i in 0..crew {
+                let z = seats[i]
+                let b = actors.Bearing { plant: 1.0, hips_held: 1.0, grips_held: 1.0, bow: q.bow, nod: 0.25 * q.bow }
+                b.layers[0] = actors.Layer { clip: c.river.idle[if c.men[CREW[row + i]] { 1u64 } else { 0 }], phase: 0.0, w: 1.0 }
+                b.hips = math.Vec3.new(0.0, 0.29, q.seat)
+                for a in 0..2u64 {
+                    let side: f32 = if a == 0 { -1.0 } else { 1.0 }
+                    let t = scull_at(q, side, z)
+                    c.river.put(OLD_SCULL + (k * 2 + i) * 2 + a, c.river.scull, 0, fade, boat.mul(t), mut r)
+                    b.feet[a] = actors.Tread { hold: math.Vec3.new(0.10 * side, 0.19, -0.64), held: 1.0 }
+                    let hand = t.transform_point3(math.Vec3.new(-0.73, 0.0, 0.0))
+                    // The left hand passes over the right one.
+                    b.grips[a] = math.Vec3.new(hand.x, hand.y + (if a == 0 { 0.02 } else { -0.01 }), hand.z - z)
+                }
+                c.labour(CREW[row + i], ROW_ID + (row + i).to_u32(), 1201 + (row + i).to_u32() * 77, contract.Pose { pos: boat.transform_point3(math.Vec3.new(0.0, 0.0, z)), rot: turn }, b, fade, mut r)
+            }
+        }
+        row += crew
+    }
+}
+
+fn Scenery.ducks(mut c: Scenery, clock: f64, eye: math.Vec3, mut r: contract.RenderScene) {
+    let t = (clock % 7200.0).to_f32()
+    let n: u64 = 0
+    for f in 0..5u64 {
+        let (mid, out) = (c.river.raft[f], c.river.raft_out[f])
+        let far = mid.distance(eye)
+        for i in 0..RAFTS[f].2 {
+            let k = n + i
+            if far > 130.0 || k >= DUCKS { continue }
+            let h = scramble(k.to_i32(), f.to_i32(), 17)
+            // Slow loops, each its own; the raft drifts along the quay as a whole.
+            let (a, b) = (0.030 + 0.035 * unit_of(h), 0.024 + 0.03 * unit_of(h >> 4))
+            let (p, q) = (unit_of(h >> 7) * 6.28, unit_of(h >> 11) * 6.28)
+            let along = 5.0 * (t * 0.011 + f.to_f32()).sin() + (3.0 + 2.0 * unit_of(h >> 3)) * (t * a + p).sin()
+            let off = 2.2 * (t * b + q).sin()
+            let da = 0.055 * (t * 0.011 + f.to_f32()).cos() + (3.0 + 2.0 * unit_of(h >> 3)) * a * (t * a + p).cos()
+            let db = 2.2 * b * (t * b + q).cos()
+            let side = math.Vec3.new(-out.z, 0.0, out.x)
+            let at = mid.add(side.scale(along)).add(out.scale(off))
+            at.y += 0.006 * (t * 2.1 + p).sin()
+            let d = side.scale(da).add(out.scale(db))
+            // Now and then one looks what is under the water.
+            let dip = smooth_to(((t * 0.09 + q).sin() - 0.93) * 18.0)
+            let turn = math.Quat.from_rotation_y(-walk.heading_of(d) + 0.12 * (t * 0.7 + q).sin()).mul(math.Quat.from_rotation_x(-1.25 * dip + 0.02 * (t * 2.1 + p).cos()))
+            let size = 0.94 + 0.12 * unit_of(h >> 6)
+            c.river.put(OLD_DUCK + k, c.river.duck[if h % 5 < 2 { 0u64 } else { 1 }], k.to_u32(), actors.fade_at(far, 105.0, 128.0), math.Transform.from_rotation_translation(turn, at).mul(math.Transform.from_scale(math.Vec3.splat(size))), mut r)
+        }
+        n += RAFTS[f].2
+    }
+}
+
+/// The broom's foot and its stick, before whoever sweeps, `a` through the stroke.
+fn sweep_at(a: f32) -> (math.Vec3, math.Vec3) {
+    let foot = math.Vec3.new(0.08 + 0.36 * a.sin(), 0.012 + 0.05 * std.f32.max(-a.cos() - 0.3, 0.0), -0.80 - 0.10 * a.cos())
+    (foot, math.Vec3.new(0.15 + 0.07 * a.sin(), 1.26, -0.24).sub(foot).normalize_or_zero())
+}
+
+fn Scenery.at_work(mut c: Scenery, k: u64, q: Worker, far: f32, clock: f64, mut r: contract.RenderScene) {
+    let t = (clock % 3600.0).to_f32()
+    let fade = actors.fade_at(far, 72.0, 86.0)
+    let m = traffic.person_model(q.dice >> 3)
+    let who: u64 = if q.kind == WORK_SWEEP { [42u64, 44, 45][(q.dice % 3).to_u64()] } else if m == 16 { 43 } else { m.to_u64() }
+    let sex: u64 = if c.men[who] { 1 } else { 0 }
+    let id = WORK_ID + (k.to_u32() / 144 << 12) * 3 + 0xb40 + k.to_u32() % 144
+    let turn = math.Quat.from_rotation_y(-q.heading)
+    let here = math.Transform.from_rotation_translation(turn, q.at)
+    if q.kind == WORK_SELL || q.kind == WORK_BUY {
+        let doing = if q.kind == WORK_BUY { DO_LOOK } else if q.dice % 3 == 0 { DO_TALK } else if q.dice % 3 == 1 { DO_IDLE } else { DO_LISTEN }
+        let v = contract.ActorView { id, model: who.to_u16(), pose: contract.Pose { pos: q.at, rot: turn }, tint: q.dice }
+        let act = actors.Act { clip: c.acts.pick(sex, doing, q.dice >> 7), phase: (t / 15.0 + unit_of(q.dice)).fract(), size: 0.96 + 0.08 * unit_of(q.dice >> 5) }
+        let _ = c.crowd.add(c.persons[who], c.clips, act, v, c.person_mesh[who], fade, actors.effort_at(far), mut r)
+        return
+    }
+    let b = actors.Bearing { grips_held: 1.0 }
+    b.layers[0] = actors.Layer { clip: c.river.idle[sex], phase: (t / 16.0 + unit_of(q.dice)).fract(), w: 1.0 }
+    if q.kind == WORK_FISH {
+        // The rod is lifted a little now and then.
+        let lift = 0.05 * smooth_to((t * 0.21 + unit_of(q.dice) * 6.0).sin() * 3.0 - 2.0)
+        let rod = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(lift), math.Vec3.new(0.09, 1.0, -0.33))
+        b.grips = [rod.transform_point3(math.Vec3.new(0.0, 0.10, -0.24)), rod.transform_point3(math.Vec3.new(0.0, -0.01, 0.0))]
+        b.nod = -0.12
+        c.labour(who, id, q.dice, contract.Pose { pos: q.at, rot: turn }, b, fade, mut r)
+        let things = here.mul(math.Transform.from_translation(math.Vec3.new(-0.62, 0.0, 0.12)))
+        let line = here.mul(rod)
+        if c.river.rod != NONE { r.instances.push(contract.DynInstance { mesh: c.river.rod, fade, now: line, prev: line }) }
+        if c.river.tackle != NONE { r.instances.push(contract.DynInstance { mesh: c.river.tackle, fade, now: things, prev: things }) }
+        return
+    }
+    // Two strokes in three seconds, and slowly round.
+    let a = t * 4.2 + unit_of(q.dice >> 2) * 6.0
+    let (foot, up) = sweep_at(a)
+    b.grips = [foot.add(up.scale(0.86)), foot.add(up.scale(1.28))]
+    b.bow = 0.20
+    b.nod = -0.22
+    b.look = 0.12 * a.sin()
+    let round = turn.mul(math.Quat.from_rotation_y(0.7 * (t * 0.05 + unit_of(q.dice)).sin()))
+    let body = math.Transform.from_rotation_translation(round, q.at)
+    c.labour(who, id, q.dice, contract.Pose { pos: q.at, rot: round }, b, fade, mut r)
+    c.river.put(OLD_BROOM + k % 8, c.river.broom, 0, fade, body.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, up), foot)), mut r)
+    let cart = here.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(0.5), math.Vec3.new(1.05, 0.0, 0.35)))
+    if c.river.cart != NONE { r.instances.push(contract.DynInstance { mesh: c.river.cart, fade, now: cart, prev: cart }) }
+}
