@@ -322,7 +322,12 @@ fn Sim.use_spot(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) 
             if s.life.walker.stance == contract.IN_SEAT { return }
             // Before the seat, with the back to it; at a table there is no room for that, and one slips in from the side.
             let front = q.stand.add(walk.ahead(q.face).scale(0.5))
-            if q.arg2 > 0 && q.id >= SPOT_NOOK && q.id < SPOT_TORET { s.life.nook = q.arg2 - 1; s.traffic.keep_nook(s.life.nook, true) }
+            if q.arg2 > 0 && q.id >= SPOT_NOOK && q.id < SPOT_TORET {
+                s.life.nook = q.arg2 - 1
+                s.traffic.keep_nook(s.life.nook, true)
+                // The map knows no table in the street, and it stands right before the chair.
+                if net.nooks[s.life.nook.to_u64()].why == traffic.NOOK_CAFE { front = beside_chair(w, net, s.life.nook, s.life.walker.pos) }
+            }
             if walk.footing(w, front.x, front.z, s.life.walker.pos.y) is .Some(g) {
                 front.y = g.y
                 let walls: Vec<world.Wall> = []
@@ -332,6 +337,24 @@ fn Sim.use_spot(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) 
         }
         _ => if q.poised { s.life.walker.go(q.stand, q.face) } else { s.arrived(w, net) }
     }
+}
+
+/// Where one stands beside the chair of the nook `k` at a table: on the side with more room to the next chair, or on that of `from` when both have it.
+fn beside_chair(w: world.World, net: traffic.Net, k: u32, from: math.Vec3) -> math.Vec3 {
+    let n = net.nooks[k.to_u64()]
+    let best = n.pos
+    let score: f32 = -1.0e9
+    let walls: Vec<world.Wall> = []
+    for side in [-1.0f32, 1.0] {
+        let at = n.pos.add(math.Vec3.new(-n.dir.z, 0.0, n.dir.x).scale(0.58 * side)).sub(n.dir.scale(0.12))
+        let room: f32 = 0.8
+        for i in 0..net.nooks.len() { if i != k.to_u64() { room = std.f32.min(room, flat_gap(net.nooks[i].pos, at)) } }
+        if walk.footing(w, at.x, at.z, n.pos.y) is .Some(g) { at.y = g.y } else { continue }
+        if !walk.fits(w, at, mut walls) { continue }
+        let v = room * 10.0 - flat_gap(at, from)
+        if v > score { score = v; best = at }
+    }
+    best
 }
 
 /// The nearest thing of this kind that is free: where to stand to have it within reach, and the way to face. For scripts.

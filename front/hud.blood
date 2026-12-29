@@ -538,8 +538,9 @@ priv fn within(mut p: Pen, mut m: Motion, s: UiState, q: Within, r: Rect, dev: u
     let (cx, cy) = if floats { (q.x * p.w, q.y * p.h) } else { (r.x + r.w * 0.5, low + h * 0.5) }
     let at = m.beside(q, math.Vec2.new(cx, cy), math.Vec2.new(p.w, p.h), w, h, Rect { x: r.x, y: r.y, w: r.w, h: low + h - r.y }, floats)
     let (x, y) = (at.x, at.y + 10.0 * (1.0 - ease(q.age / 0.18)))
-    // A mark on the thing, but never on somebody.
-    if floats && q.wide == 0.0 {
+    // A mark on the thing, but never on somebody, nor on the small map.
+    let covered = m.shown[SHOW_MAP] * m.streets > 0.1 && cx < r.x + MAP_W && cy > r.bottom() - MAP_H
+    if floats && q.wide == 0.0 && !covered {
         p.disc(cx, cy, 7.0, fade(NOTTE, 0.55))
         p.disc(cx, cy, 4.0, if q.shut { PIETRA } else { CALCE })
     }
@@ -561,7 +562,8 @@ fn Motion.beside(mut m: Motion, q: Within, c: math.Vec2, page: math.Vec2, w: f32
     let y = c.y - h * 0.5
     let places = [
         math.Vec2.new(c.x + wide + gap, y), math.Vec2.new(c.x - wide - gap - w, y), math.Vec2.new(c.x - w * 0.5, c.y + 26.0), math.Vec2.new(right + gap, y), math.Vec2.new(left - gap - w, y)
-        math.Vec2.new(c.x - w * 0.5, std.f32.min(top, y) - h - gap), math.Vec2.new(r.x + (r.w - w) * 0.5, r.bottom() - h), math.Vec2.new(right + gap, r.bottom() - h), math.Vec2.new(left - gap - w, r.bottom() - h),
+        math.Vec2.new(c.x - w * 0.5, std.f32.min(top, y) - h - gap), math.Vec2.new(r.x + (r.w - w) * 0.5, r.bottom() - h), math.Vec2.new(right + gap, r.bottom() - h), math.Vec2.new(left - gap - w, r.bottom() - h)
+        math.Vec2.new(r.x + MAP_W + gap, y),
     ]
     let fresh = m.beside_id != q.id || q.age == 0.0
     let best: u8 = 0
@@ -569,7 +571,7 @@ fn Motion.beside(mut m: Motion, q: Within, c: math.Vec2, page: math.Vec2, w: f32
     let to = math.Vec2.ZERO
     for i in 0..places.len() {
         // Below the thing is its own body if it has one, and there are other places than at a hero who is not there.
-        if (i == 2 && wide > 0.0) || (left > page.x && (i == 3 || i == 4 || i > 6)) { continue }
+        if (i == 2 && wide > 0.0) || (left > page.x && (i == 3 || i == 4 || i == 7 || i == 8)) { continue }
         let a = math.Vec2.new(places[i].x.clamp(r.x, std.f32.max(r.right() - w, r.x)), places[i].y.clamp(r.y, r.bottom() - h))
         let cost = i.to_f32() * 0.02 + a.sub(places[i]).length() / 200.0 + a.add(math.Vec2.new(w * 0.5, h * 0.5)).sub(c).length() / 700.0
         cost += 6.0 * overlap(a.x, a.x + w, left, right) * overlap(a.y, a.y + h, top, q.hero[3] * page.y)
@@ -579,6 +581,8 @@ fn Motion.beside(mut m: Motion, q: Within, c: math.Vec2, page: math.Vec2, w: f32
             cost += 5.0 * overlap(a.x - 6.0, a.x + w + 6.0, x - s * 0.8, x + s * 0.8) * overlap(a.y - 4.0, a.y + h + 4.0, y - s, y + s)
         }
         if wide > 0.0 { cost += 3.0 * overlap(a.x, a.x + w, c.x - wide, c.x + wide) }
+        // The small map lies there already.
+        cost += 6.0 * m.shown[SHOW_MAP] * m.streets * overlap(a.x, a.x + w, r.x, r.x + MAP_W + 8.0) * overlap(a.y, a.y + h, r.bottom() - MAP_H - 8.0, r.bottom())
         if !fresh && i.to_u8() == m.beside_at { cost -= 0.45 }
         if cost < least { least = cost; best = i.to_u8(); to = a }
     }
@@ -611,6 +615,11 @@ test "the words of a prompt keep off the player and off faces" {
     let o = Motion {}
     let b = o.beside(Within { id: 1, floats: true, seen: true }, c, page, 220.0, 50.0, r, true)
     assert (b.x - c.x).abs() < 240.0 && (b.y - c.y).abs() < 80.0
+    // A thing low on the left, where the small map lies: the words stay off it.
+    let e = Motion { streets: 1.0 }
+    e.shown[SHOW_MAP] = 1.0
+    let low = e.beside(Within { id: 2, floats: true, seen: true, hero: [0.36, 0.45, 0.48, 1.1] }, math.Vec2.new(0.06 * page.x, 0.9 * page.y), page, 220.0, 50.0, r, true)
+    assert low.x >= r.x + MAP_W || low.y + 50.0 <= r.bottom() - MAP_H
 }
 
 /// The arch of the map's goal, small, with its foot over the head or the door.

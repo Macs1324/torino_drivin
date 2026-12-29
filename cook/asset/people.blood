@@ -246,33 +246,17 @@ pub fn cook_made(mut g: cook.mesh.Geo, tex: TexIndex, name: str, errors: [f32; 3
 }
 
 /// A generated person at home: the head of `name` on the body of the avatar `donor`, without a coat, and with an apron of
-/// the colour `apron` over the jumper. `skin` is how light the skin is beside the avatar's own.
-pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str, donor: str, skin: f32, apron: Option<u64>, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+/// the colour `apron` over the jumper. `skin` is the colour of the skin over that of the avatar's throat and of its hands.
+pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str, donor: str, skin: [math.Vec3; 2], apron: Option<u64>, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
     let body = body_of("${GLB_DIR}/${donor}.glb", donor)?
     let face = body_of("${MADE_DIR}/${name}.face.glb", name)?
     let neck = body.skeleton.joints[HEAD_JOINT].inverse_bind.inverse().translation
-    let parts: Vec<cook.mesh.RawMesh> = []
-    let bound: Vec<Weight> = []
-    let from: u64 = 0
-    for i in 0..body.parts.len() {
-        let p = body.parts[i].clone()
-        let first = from
-        from += p.positions.len()
-        // The avatar's own hair goes, and its head becomes a throat that ends inside the new one.
-        if body.materials[i].ends_with("_opacity") || body.materials[i].ends_with("_glasses") { continue }
-        let from_part = [first + k for k in 0..p.positions.len()]
-        if body.materials[i].ends_with("_head") { throat(mut p, neck, mut from_part) }
-        let own = avatar_material(mut g, tex, donor, body.materials[i], sets)?
-        let m = g.materials[own.to_u64()]
-        m.params[3] = skin
-        p.material = material_index(mut g, "${name}_home_${i}", m)
-        for k in from_part { bound.push(body.bound[k]) }
-        parts.push(p)
-    }
     // From the rest of the one skeleton to the rest of the other.
     let to: Vec<math.Transform> = [body.skeleton.joints[j].inverse_bind.inverse().mul(face.skeleton.joints[j].inverse_bind) for j in 0..JOINTS]
     let mi = made_material(mut g, made, name)?
-    from = 0
+    let heads: Vec<cook.mesh.RawMesh> = []
+    let held: Vec<Weight> = []
+    let from: u64 = 0
     for i in 0..face.parts.len() {
         let p = face.parts[i].clone()
         p.material = mi
@@ -287,12 +271,38 @@ pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str,
             }
             p.positions[k] = at
             p.normals[k] = n.normalize_or_zero()
-            bound.push(w)
+            held.push(w)
         }
         from += p.positions.len()
         p.make_tangents()
+        heads.push(p)
+    }
+    let parts: Vec<cook.mesh.RawMesh> = []
+    let bound: Vec<Weight> = []
+    from = 0
+    for i in 0..body.parts.len() {
+        let p = body.parts[i].clone()
+        let first = from
+        from += p.positions.len()
+        // The avatar's own hair goes, and its head becomes a throat that ends inside the new one.
+        if body.materials[i].ends_with("_opacity") || body.materials[i].ends_with("_glasses") { continue }
+        let whole = p.positions.len()
+        let from_part = [first + k for k in 0..whole]
+        if body.materials[i].ends_with("_head") { throat(mut p, neck, heads, mut from_part) }
+        let own = avatar_material(mut g, tex, donor, body.materials[i], sets)?
+        let m = g.materials[own.to_u64()]
+        m.params[3] = packed_tint(if body.materials[i].ends_with("_head") { skin[0] } else { skin[1] })
+        p.material = material_index(mut g, "${name}_home_${i}", m)
+        for k in 0..from_part.len() {
+            let w = body.bound[from_part[k]]
+            // The throat has no lids and no jaw.
+            if k >= whole { for q in 0..4u64 { if actors.of_face(w.joint[q].to_u64()) { w.joint[q] = HEAD_JOINT.to_u8() } } }
+            bound.push(w)
+        }
         parts.push(p)
     }
+    for p in heads { parts.push(p.clone()) }
+    for w in held { bound.push(w) }
     if apron is .Some(k) {
         let cloth = apron_of(body.skeleton, parts, bound.clone(), mut bound)
         cloth.material = apron_material(mut g, k)
@@ -309,9 +319,15 @@ pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str,
 }
 const HEAD_JOINT: u64 = 5
 
+/// A tint in one number for `person` in shaders/material/surface.slang: hundredths of red, green and blue, eight bits each.
+priv fn packed_tint(c: math.Vec3) -> f32 {
+    let q = c.scale(100.0)
+    q.x.round().clamp(1.0, 255.0) + q.y.round().clamp(1.0, 255.0) * 256.0 + q.z.round().clamp(1.0, 255.0) * 65536.0
+}
+
 /// Makes a plain column of what an avatar's head part has above the middle of the throat; `neck` is the joint of the head. Each vertex that
-/// this adds is a copy of one that was there: `source` grows by where it comes from.
-priv fn throat(mut p: cook.mesh.RawMesh, neck: math.Vec3, mut source: Vec<u64>) {
+/// this adds is a copy of one that was there: `source` grows by where it comes from. Where `heads`, the new head, is around it, it stays inside.
+priv fn throat(mut p: cook.mesh.RawMesh, neck: math.Vec3, heads: [cook.mesh.RawMesh], mut source: Vec<u64>) {
     let low = neck.y - 0.035
     // The throat there: its middle, half its width and half its depth, and a spot of plain skin at the front of it.
     let (x, z0, z1) = (0.0f32, 1.0e9f32, -1.0e9f32)
@@ -319,7 +335,7 @@ priv fn throat(mut p: cook.mesh.RawMesh, neck: math.Vec3, mut source: Vec<u64>) 
     let (cz, rz) = ((z0 + z1) * 0.5, (z1 - z0) * 0.5)
     let spot = math.Vec2 {}
     let least: f32 = 1.0e9
-    for k in 0..p.positions.len() { let d = p.positions[k].distance(math.Vec3.new(x * 0.5, low - 0.01, cz - rz * 0.85)); if d < least { least = d; spot = p.uvs[k] } }
+    for k in 0..p.positions.len() { if p.positions[k].y >= low { continue }; let d = p.positions[k].distance(math.Vec3.new(x * 0.5, low - 0.01, cz - rz * 0.85)); if d < least { least = d; spot = p.uvs[k] } }
     let tris: Vec<u32> = []
     for t in 0..p.indices.len() / 3 {
         let above = false
@@ -335,7 +351,11 @@ priv fn throat(mut p: cook.mesh.RawMesh, neck: math.Vec3, mut source: Vec<u64>) 
                 let (dx, dz) = (v.x / x, (v.z - c) / rz)
                 let r = dx.hypot(dz).max(1.0e-3)
                 let to = r.min(0.98 - up * 0.6)
-                v = math.Vec3.new(dx / r * to * x, low + up, c + dz / r * to * rz)
+                let axis = math.Vec3.new(0.0, low + up, c)
+                let out = math.Vec3.new(dx / r * to * x, 0.0, dz / r * to * rz)
+                let far = out.length()
+                let room = way(heads, axis, out.scale(1.0 / far.max(1.0e-6))) - INSIDE_M
+                v = axis.add(out.scale((room / far.max(1.0e-6)).clamp(0.0, 1.0)))
                 n = math.Vec3.new(dx / r, 0.0, dz / r)
             }
             tris.push(p.positions.len().to_u32())
@@ -347,6 +367,31 @@ priv fn throat(mut p: cook.mesh.RawMesh, neck: math.Vec3, mut source: Vec<u64>) 
     }
     p.indices = tris
     p.make_tangents()
+}
+
+/// Metres that the throat keeps from the skin of the head around it.
+const INSIDE_M: f32 = 0.008
+
+/// How far it is from `o` along the unit vector `d` to the first triangle of `heads`; very far where there is none.
+priv fn way(heads: [cook.mesh.RawMesh], o: math.Vec3, d: math.Vec3) -> f32 {
+    let best: f32 = 1.0e9
+    for p in heads {
+        for t in 0..p.indices.len() / 3 {
+            let a = p.positions[p.indices[t * 3].to_u64()]
+            let e = p.positions[p.indices[t * 3 + 1].to_u64()].sub(a)
+            let f = p.positions[p.indices[t * 3 + 2].to_u64()].sub(a)
+            let h = d.cross(f)
+            let k = e.dot(h)
+            if k.abs() < 1.0e-12 { continue }
+            let s = o.sub(a)
+            let u = s.dot(h) / k
+            let q = s.cross(e)
+            let v = d.dot(q) / k
+            let far = f.dot(q) / k
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.0 { best = best.min(far) }
+        }
+    }
+    best
 }
 
 /// Folds source joints into kept ones and rounds the weights so they add up to 255.
@@ -431,4 +476,44 @@ pub fn cook_clip(mut c: actors.Clips, name: str, file: str) needs { std.sys.Fs }
     }
     let rest = frames(glb, Pose {}, joint_of)?
     c.clips.push(actors.Clip { name: name.clone(), first, frames: n, speed: if walks { gone / end } else { 0.0 }, pelvis: rest[0].translation.y })
+}
+
+/// A tube without lids, for the test.
+priv fn ring(r: f32, y0: f32, y1: f32) -> cook.mesh.RawMesh {
+    let m = cook.mesh.RawMesh {}
+    for i in 0..33u64 {
+        let y = y0 + (y1 - y0) * i.to_f32() / 32.0
+        for k in 0..24u64 {
+            let a = k.to_f32() * std.f32.TAU / 24.0
+            m.positions.push(math.Vec3.new(r * a.cos(), y, r * a.sin()))
+            m.normals.push(math.Vec3.new(a.cos(), 0.0, a.sin()))
+            m.uvs.push(math.Vec2 {})
+            if i == 32 { continue }
+            let (p, q) = ((i * 24 + k).to_u32(), (i * 24 + (k + 1) % 24).to_u32())
+            for v in [p, q, p + 24, q, q + 24, p + 24] { m.indices.push(v) }
+        }
+    }
+    m
+}
+
+test "a tint keeps its three colours in one number" {
+    let n = packed_tint(math.Vec3.new(0.98, 1.0, 1.42)).to_u32()
+    assert n & 255 == 98 && n >> 8 & 255 == 100 && n >> 16 == 142
+}
+
+test "the throat stays inside a narrow face, and keeps its width below it" {
+    // A stout tube from 1.40 to 1.60 m, and round its upper part a face of half that width that begins at 1.52 m.
+    let tube = ring(0.08, 1.40, 1.60)
+    let face = ring(0.05, 1.52, 1.75)
+    let source = [k for k in 0..tube.positions.len()]
+    throat(mut tube, math.Vec3.new(0.0, 1.50, 0.0), [face], mut source)
+    assert source.len() == tube.positions.len()
+    let (inside, below) = (0.0f32, 0.0f32)
+    for i in tube.indices {
+        let v = tube.positions[i.to_u64()]
+        let r = v.x.hypot(v.z)
+        if v.y > 1.53 { inside = inside.max(r) } else if v.y < 1.46 { below = below.max(r) }
+    }
+    assert inside < 0.046
+    assert below > 0.079
 }

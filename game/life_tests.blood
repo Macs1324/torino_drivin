@@ -151,7 +151,7 @@ test "cars stop and hoot for somebody in the road, and nobody is run over at a s
 test "every free chair and bench can be taken and left again" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
     let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
-    let (tried, sat, up) = (0u32, 0u32, 0u32)
+    let (tried, sat, up, into) = (0u32, 0u32, 0u32, 0u32)
     let seats: Vec<u64> = []
     for k in 0..net.nooks.len() { if net.nooks[k].why == traffic.NOOK_SIT || net.nooks[k].why == traffic.NOOK_CAFE { seats.push(k) } }
     let k: u64 = 0
@@ -166,6 +166,7 @@ test "every free chair and bench can be taken and left again" { provide { std.sy
         if q.kind != contract.USE_SIT { std.sys.Stdio.eprintln("no offer at ${n.pos.x} ${n.pos.z} why ${n.why}, stands ${flat_gap(p, n.pos)} m away, reach ${q.kind}"); continue }
         use_it(mut s, w, net, 700)
         if s.life.walker.stance == contract.IN_SEAT { sat += 1 } else { std.sys.Stdio.eprintln("stands at ${n.pos.x} ${n.pos.z} why ${n.why}, stance ${s.life.walker.stance}"); continue }
+        let chair = if n.why == traffic.NOOK_CAFE { net.nooks[s.life.nook.to_u64()] } else { n }
         // At a table in the street the key first brings a coffee, and gets one up when it is drunk.
         if n.why == traffic.NOOK_CAFE {
             s.rules.save.money = 5
@@ -173,11 +174,13 @@ test "every free chair and bench can be taken and left again" { provide { std.sy
             assert s.rules.save.money == 4
         }
         use_it(mut s, w, net, 400)
+        // Beside the chair, not in the table before it.
+        if n.why == traffic.NOOK_CAFE { let d = s.life.walker.pos.sub(chair.pos); let ahead = d.x * chair.dir.x + d.z * chair.dir.z; if ahead > 0.2 { std.sys.Stdio.eprintln("ahead $ahead of the chair at ${n.pos.x} ${n.pos.z}"); into += 1 } }
         let walls: Vec<world.Wall> = []
         if s.life.walker.stance == contract.ON_FOOT && walk.fits(w, s.life.walker.pos, mut walls) { up += 1 } else { std.sys.Stdio.eprintln("cannot leave ${n.pos.x} ${n.pos.z}, stance ${s.life.walker.stance}") }
     }
     std.sys.Stdio.eprintln("of ${seats.len()} seats $tried tried, $sat taken, $up left again")
-    assert tried > 40 && sat * 100 >= tried * 95 && up == sat
+    assert tried > 40 && sat * 100 >= tried * 95 && up == sat && into == 0
 } }
 
 test "another car is brought round, the first stays, and either can be taken; a save keeps both" { provide { std.sys.SystemFs, std.sys.SystemStdio } {

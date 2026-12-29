@@ -169,4 +169,6 @@ Facts: `foot.lost` now, `foot.lost_worst` the longest run within 2.5 s of a door
 
 ## Scripts that play it
 
-`tests/run/story/play/make.py FILE.play > FILE.jsonl`, then `build/gpu.sh`. In `tests/run/foot`: `doors`, `uses`, `talk`, `rain`, `bed`, `calm` (then `calm.py OUTDIR`: the camera's jerks, fails at a jump) and `moments.jsonl`.
+`tests/run/story/play/make.py FILE.play > FILE.jsonl`, then `build/gpu.sh`. In `tests/run/foot`: `doors`, `uses`, `talk`, `rain`, `bed`, `calm` (then `calm.py OUTDIR`: the camera's jerks, fails at a jump), and as they are `moments.jsonl` (barber, cinema, repair), `behind.jsonl`, `market.jsonl`, `cycle.jsonl`, `tram.jsonl`. `seen` or its two asserts fail when the player was out of the picture for more than ten frames after a change, or 41 at any time.
+
+Two things the map does not know are told to the feet and the lens: the table before a chair of a café in the street (`beside_chair`: one sits down and gets up at its side) and the awnings of the market hall (`CityProbe.lid`: the lens stays below them).

@@ -24,8 +24,9 @@ from texlib import blur, chain, colour_mips, lin, normal_arm_mips, save, to8
 OUT = os.path.join(ROOT, "build/people")
 texlib.OUT = os.path.join(OUT, "tex")
 TRIANGLES = 30000
-# Without the coat: the avatar whose clothes one has on at home, and how light its skin is.
-HOME = {False: ("Male_Adult_02", .31), True: ("Female_Adult_14", .27)}
+# Without the coat: the avatar whose clothes one has on at home, and the colour of its throat and of its hands.
+HOME = {False: ("Male_Adult_02", (.465, .264, .156), (.610, .309, .223)), True: ("Female_Adult_14", (.432, .205, .106), (.610, .301, .191))}
+LUMA = np.array([.2126, .7152, .0722], np.float32)
 SIDES = ("L", "R")
 FINGERS = [f"Finger{k}{e}" for k in range(5) for e in ("", "1", "2")]
 CHAIN = ["Clavicle", "UpperArm", "Forearm", "Hand", *FINGERS, "Thigh", "Calf", "Foot", "Toe0"]
@@ -724,12 +725,22 @@ def person(row):
             keep = face_of({**g, "p": P}, W1, G, kind, "long" in wears or "bob" in wears)
             used, new = np.unique(keep, return_inverse=True)
             write(path.replace(".glb", ".face.glb"), P[used], g["n"][used], g["uv"][used], new.reshape(-1, 3), W1[used], G)
-            flesh = lin(np.asarray(q["col"].convert("RGB").resize((1024, 1024), Image.LANCZOS)))[kind == 0] @ np.array([.2126, .7152, .0722], np.float32)
-            light = float(np.median(flesh))
+            # How light: all bare skin. What hue: cheeks and jaw, for the painter made hands redder.
+            y, x = ((g["uv"][used][:, k] * 1024).astype(int).clip(0, 1023) for k in (1, 0))
+            low = p[:, 1].max() - P[used][:, 1]
+            jaw = (kind[y, x] == 0) & (low > .14) & (low < .25) & (np.abs(P[used][:, 0]) > .025) & (P[used][:, 2] < G["Head"][2, 3] + .02)
+            rgb = lin(np.asarray(q["col"].convert("RGB").resize((1024, 1024), Image.LANCZOS)))
+            tone = float(np.median(rgb[kind == 0] @ LUMA)), np.median(rgb[y[jaw], x[jaw]], 0)
         note += f" {len(g['t'])}"
     os.remove(full)
     print(f"{name}: hem {hem:.2f} hip {at['Pelvis'][1]:.2f}; triangles{note}; errors {[round(e * 1000, 1) for e in errors]} mm", flush=True)
-    return name, errors, light
+    return name, errors, tone
+
+
+def over(light, hue, own):
+    """What makes skin of the colour `own` as light as `light`, and half way to the hue of `hue`: a throat is less rosy than a face."""
+    k = np.sqrt(hue / own)
+    return k * light / (own * k @ LUMA)
 
 
 def main():
@@ -741,9 +752,12 @@ def main():
     if not want:
         with open(os.path.join(OUT, "levels.tsv"), "w") as f:
             f.write("person\tlod1\tlod2\tlod3\n" + "".join("\t".join([n, *(f"{v:.4f}" for v in e)]) + "\n" for n, e, _ in done))
-        # The same people at home: whose body they have there, and how light their skin is beside its own.
+        # The same people at home: whose body they have there, and the colour of their skin over that of its throat and of its hands.
         with open(os.path.join(OUT, "homes.tsv"), "w") as f:
-            f.write("person\tdonor\tskin\n" + "".join(f"{n}\t{HOME['Female' in n][0]}\t{s / HOME['Female' in n][1]:.3f}\n" for n, _, s in done))
+            f.write("person\tdonor\tneck_r\tneck_g\tneck_b\thand_r\thand_g\thand_b\n")
+            for n, _, s in done:
+                donor_, *own = HOME["Female" in n]
+                f.write("\t".join([n, donor_, *(f"{v:.3f}" for o in own for v in over(*s, np.array(o)))]) + "\n")
 
 
 if __name__ == "__main__":

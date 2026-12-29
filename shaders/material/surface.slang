@@ -14,6 +14,8 @@ static const float3 WORN[16] = {
     float3(0.060, 0.105, 0.19), float3(0.15, 0.022, 0.025), float3(0.025, 0.030, 0.034), float3(0.42, 0.36, 0.27), float3(0.018, 0.055, 0.060), float3(0.28, 0.10, 0.045), float3(0.24, 0.30, 0.38), float3(0.033, 0.030, 0.030) };
 // What a barber left, by number: black, chestnut, fair, copper, silver. It is in the seed of who has been there (`with_cut` in game/hook_places.blood).
 static const float3 CUT[5] = { float3(0.010, 0.009, 0.010), float3(0.070, 0.036, 0.018), float3(0.27, 0.175, 0.080), float3(0.105, 0.036, 0.015), float3(0.36, 0.36, 0.37) };
+// The skin of a body under another's face: hundredths of red, green and blue, see `packed_tint` in cook/asset/people.blood.
+float3 tint(float packed) { uint n = uint(packed); return n == 0 ? float3(1) : float3(n & 255, n >> 8 & 255, n >> 16) / 100; }
 void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     uint cut = seed >> 16 == 0x4a17 ? min(seed >> 8 & 255, 5u) : 0;
     if (seed >> 16 == 0x4a17) seed &= 255;
@@ -44,7 +46,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             r.base = lerp(r.base, other, worn * (1 - above));
         }
         r.rough = lerp(0.5, 0.86, worn);
-        if (worn < 0.5) { r.model = 7; r.base *= m.params[3] > 0 ? m.params[3] : 1; }
+        if (worn < 0.5) { r.model = 7; r.base *= tint(m.params[3]); }
     } else {
         float hair = kind == 10 ? 1 : cloth;
         if (m.params[2] > 0) {
@@ -53,10 +55,10 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             r.base = lerp(r.base, tone, hair);
         }
         r.rough = lerp(0.52, 0.70, hair);
-        if (hair < 0.5) { r.model = 7; r.base *= m.params[3] > 0 ? m.params[3] : 1; }
+        if (hair < 0.5) { r.model = 7; r.base *= tint(m.params[3]); }
     }
-    // No two skins are alike.
-    if (r.model == 7) r.base *= kind == 11 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);
+    // No two skins are alike, but neck and hands are those of the face.
+    if (r.model == 7) r.base *= kind == 11 || m.params[3] > 0 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);
     // In a cab the light comes through panes on every side. There the wrap about an ear or a hand has no dark side to end on and glows red.
     if (r.model == 7 && kind == 11 && m.params[3] > 0) { r.model = 0; r.base = lerp(luma(r.base), r.base, 0.65) * 0.85; }
 }

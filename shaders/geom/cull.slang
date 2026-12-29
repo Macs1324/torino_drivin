@@ -132,8 +132,8 @@ void test_instance(FrameData* f, uint view, uint phase, uint instance) {
             if (!first) {
                 uint at;
                 InterlockedAdd(f.cull.late_count, 1, at);
-                if (at < MAX_LATE) f.late[at] = instance;
-                return;
+                // Where the list is full it is drawn untested: that costs a little, and nothing goes missing.
+                if (at < MAX_LATE) { f.late[at] = instance; return; }
             }
         }
         if (phase == 1 && !unhidden(f, c, r, false)) return;
