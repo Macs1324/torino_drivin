@@ -334,3 +334,17 @@ test "near each other no face comes twice while there are others, and those of t
     // Fifteen or so faces are left, of which those in coats count three times.
     assert twice <= 4
 }
+
+priv fn car(z: f32, v: f32) -> Obstacle { let east = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }; Obstacle { pos: at(100.0, z), dir: east, vel: east.scale(v) } }
+
+test "a car in its lane at the pace of its street frightens nobody, a faster one or one beside its lane does" {
+    let b = NetBuilder {}
+    b.lane(Lane { speed: 13.9 }, [at(0.0, 0.0), at(300.0, 0.0)])
+    b.lane(Lane { speed: 8.3 }, [at(0.0, 40.0), at(300.0, 40.0)])
+    let net = b.finish()
+    let t = Traffic.new(net, 5, 8, 0, 0)
+    assert t.wildness(net, car(0.0, 14.0)) == 0.0 && t.wildness(net, car(1.0, 16.5)) == 0.0
+    assert t.wildness(net, car(0.0, 18.0)) == 1.0 && t.wildness(net, car(40.0, 14.0)) == 1.0
+    assert t.wildness(net, car(6.0, 9.0)) == 1.0 && t.wildness(net, car(6.0, 3.0)) == 0.0
+    assert t.wildness(net, Obstacle { skids: true, ..car(0.0, 9.0) }) == 1.0
+}

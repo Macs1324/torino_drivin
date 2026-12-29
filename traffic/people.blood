@@ -325,13 +325,18 @@ fn Traffic.flight(t: Traffic, i: u64, dir: math.Vec3) -> math.Vec3 {
 fn Traffic.wildness(mut t: Traffic, net: Net, o: Obstacle) -> f32 {
     let v = o.vel.x.hypot(o.vel.z)
     if o.walks || v < 3.5 { return 0.0 }
-    if o.skids || v > 13.5 { return 1.0 }
+    if o.skids { return 1.0 }
     if v < 5.0 { return 0.0 }
     let hits = std.mem.take(mut t.hits)
     let on = net.nearest(o.pos, 2.4, LANE_CAR, mut hits)
     t.hits = hits
-    if on is .Some(_) { 0.0 } else { 1.0 }
+    // In its lane the lane's own limit counts, with the few km/h that everybody takes.
+    if on is .Some(h) { if v <= net.lanes[h.lane.to_u64()].speed + OVER { return 0.0 } }
+    1.0
 }
+
+/// Metres a second above the limit that people take for haste, not for danger.
+const OVER: f32 = 3.0
 
 /// Whether somebody stops for a wild car that is not close, to see where it goes.
 priv fn Traffic.stares(t: Traffic, i: u64) -> bool { t.people.alarm[i] > 0.0 && t.people.fear[i] <= 2 && (t.people.fear[i] == 2 || t.people.nook[i] != NONE) && t.people.look[i] % 3 != 0 }
