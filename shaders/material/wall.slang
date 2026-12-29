@@ -35,9 +35,14 @@ Stand stand_at(FrameData* f, float3 at, float3 n, float y) {
     return s;
 }
 
-// `w` and its derivatives: metres along the wall and up. `y` is the height in the model, for where no ground shows.
-void weather(FrameData* f, uint kind, inout Surface r, float3 at, float3 n, float y, float2 sx, float2 sy, float bottom, float2 slab = 0) {
-    float2 out_ = normalize(n.xz + float2(1e-5, 0)), w = float2(at.x * out_.y - at.z * out_.x, at.y);
+// `w` and its derivatives: metres along the wall and up. On a wall that is round (`turn` from 0 to 1, by chance) they are measured along the nearest of
+// sixteen fixed directions: along its own, the marks would race past, since the world's origin is hundreds of metres away. `y` is the height in the model, for where no ground shows.
+void weather(FrameData* f, uint kind, inout Surface r, float3 at, float3 n, float y, float2 sx, float2 sy, float bottom, float2 slab = 0, float turn = -1) {
+    float2 out_ = normalize(n.xz + float2(1e-5, 0));
+    if (turn >= 0) { float a = floor(atan2(out_.y, out_.x) * (8 / PI) + 0.5 + (turn - 0.5) * 0.45) * (PI / 8); out_ = float2(cos(a), sin(a)); }
+    float2 w = float2(at.x * out_.y - at.z * out_.x, at.y);
+    // Treads and tops look nowhere: there the map itself is the measure.
+    if (n.y > 0.75) w = at.xz;
     float grey = luma(r.base), texel = max(length(sx), length(sy));
     #define WEAR(sizex, sizey, o) wear(f, w / float2(sizex, sizey) + o, sx / float2(sizex, sizey), sy / float2(sizex, sizey))
     float4 big = WEAR(23.0, 17.0, 0.13);

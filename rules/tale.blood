@@ -535,17 +535,23 @@ priv fn Tale.deliver(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32) {
 /// The minute from which person `p` is somewhere again, for whom nobody would find now.
 pub fn Tale.back_at(t: Tale, b: Book, p: u32, n: Now) -> Option<u32> {
     if t.post(b, p, n).is_some() { return .None }
+    let .Some(q) = t.next_post(b, p, n) else { return .None }
+    .Some(q.from.to_u32())
+}
+
+/// The place where person `p` is found next, of those that hold but for the hour.
+priv fn Tale.next_post(t: Tale, b: Book, p: u32, n: Now) -> Option<Post> {
     let l = b.people[p.to_u64()].posts
     let wait: i32 = 9999
-    let from: u32 = 0
+    let next: Option<Post> = .None
     for i in l.at..l.at + l.n {
         let q = b.posts[i.to_u64()]
         if !t.holds(b, q.cond, n) { continue }
         let d = q.from.to_i32() - n.minute.to_i32()
         if d < 0 { d += 1440 }
-        if d < wait { wait = d; from = q.from.to_u32() }
+        if d < wait { wait = d; next = .Some(q) }
     }
-    if wait == 9999 { .None } else { .Some(from) }
+    next
 }
 
 /// The next step of quest `q` with the target that counts now: of several that are open, the nearest.
@@ -575,7 +581,7 @@ priv fn Tale.place(t: Tale, b: Book, to: Aim, n: Now) -> Option<math.Vec2> {
         .Parcel => if t.parcel.on { .Some(math.Vec2 { x: b.spots[t.parcel.door.to_u64()].x, y: b.spots[t.parcel.door.to_u64()].z }) } else { .None }
         .Person(p) => {
             // Somebody who is not there now is marked where he will be.
-            let at = t.post(b, p, n) ?? {
+            let at = t.post(b, p, n) ?? t.next_post(b, p, n) ?? {
                 let l = b.people[p.to_u64()].posts
                 if l.n == 0 { return .None }
                 b.posts[l.at.to_u64()]

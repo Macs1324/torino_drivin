@@ -281,6 +281,7 @@ void resolve(uint3 id: SV_DispatchThreadID) {
     // A crown's leaves have no back: both sides take the ball's normal.
     bool back = both && !(crown && (mat.model & 255) == 3) && dot(cross(pb - pa, pc_ - pa), to_eye) < 0;
     Sight see = {};
+    see.bent = min(dot(na, nb), dot(nb, nc)) < 0.9992 * dot(na, na);
     if ((mat.model & 255) == 2) {
         see.dx = (pa * k.dx.x + pb * k.dx.y + pc_ * k.dx.z) * sharpen;
         see.dy = (pa * k.dy.x + pb * k.dy.y + pc_ * k.dy.z) * sharpen;

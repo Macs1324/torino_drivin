@@ -59,6 +59,8 @@ def step(a):
         put(do="story", quest=r[0], step=int(r[1]))
         wait(60)
     elif w == "go":
+        # A pilot left on would take the keys.
+        put(do="autopilot", file="")
         for run in ("run" in r, False):
             put(do="walk", goal=True, run=run)
             wait(1)
@@ -123,7 +125,7 @@ def step(a):
             put(do="shot", name=f"{r[1] if len(r) > 1 else 'drive'}{i + 1}", warmup=6)
             put(do="dump", name=f"way{i + 1}")
             put(do="wait", until="autopilot.left < 12", timeout_ticks=60000)
-            wait(900)
+            wait(400)
             put(do="dump", name=f"at{i + 1}")
     elif w == "brief":
         put(do="wait", until="ui.screen == Brief", timeout_ticks=1200)

@@ -27,7 +27,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
         } else if (cloth > 0.5) r.base *= lerp(1, 0.7 + 0.6 * dice, 0.8);
         else if (cloth > 0.17 && cut > 0) {
             // The picture calls a little of brow and collar hair as well: what is skin by its colour, or bluish as the lining, keeps it.
-            float skin = saturate((light - 0.09) * 14) * saturate((r.base.r / max(r.base.b, 0.004) - 1.7) * 2.5), lining = saturate((r.base.b * 1.06 - r.base.r) * 60);
+            float skin = saturate((light - 0.05) * 25) * saturate((r.base.r / max(r.base.b, 0.004) - 1.7 + 0.5 * saturate((light - 0.10) * 10)) * 2.5), lining = saturate((r.base.b * 1.06 - r.base.r) * 60);
             r.base = lerp(CUT[cut - 1] * clamp(pow(light / 0.05, 0.6), 0.45, 1.9), r.base, max(skin, lining));
         }
         else if (cloth > 0.17) r.base *= (h >> 18 & 3) == 0 ? float3(0.55, 0.52, 0.50) : lerp(float3(0.85, 0.82, 0.8), float3(1.25, 1.12, 1.0), dice);
@@ -257,7 +257,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         bool cut = (kind == STONE || kind == POLISHED) && m.params[3] > 0;
         // Veins of cut stone are fainter than the picture of one polished tile.
         if (cut) r.base = lerp(tint.rgb, r.base, 0.42);
-        weather(f, kind, r, place, n, local.y, float2(wide, 0), float2(0, wide), bottom, cut ? float2(m.params[2], m.params[3]) : 0);
+        weather(f, kind, r, place, n, local.y, float2(wide, 0), float2(0, wide), bottom, cut ? float2(m.params[2], m.params[3]) : 0, see.bent ? ign(float2(pixel) + 17, f.frame) : -1);
     }
     if (r.model == 1) paint(f, r, it, local, hurt, t, b, saturate(dot(n, to_eye)));
     bool gone = false;

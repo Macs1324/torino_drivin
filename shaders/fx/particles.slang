@@ -7,7 +7,7 @@
 //# pipe trails vert=trail_vert frag=trail_frag color=RGBA16F depth=D32F test=GREATER_EQUAL blend=PREMULTIPLIED
 
 static const uint PARTICLES = 16384;
-static const uint SMOKE = 0, SPRAY = 1, DUST = 2, SPARK = 3, LEAF = 4, EXHAUST = 5, STEAM = 6;
+static const uint SMOKE = 0, SPRAY = 1, DUST = 2, SPARK = 3, LEAF = 4, EXHAUST = 5, STEAM = 6, WATER = 7;
 static const float2 CORNER[6] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(-1, 1), float2(1, -1), float2(1, 1) };
 float dice(uint seed, uint k) { return (hash(seed * 31 + k * 7919) & 0xffff) / 65535.0; }
 float3 dice3(uint seed, uint k) { return float3(dice(seed, k), dice(seed, k + 1), dice(seed, k + 2)) * 2 - 1; }
@@ -20,6 +20,8 @@ void particle_step(uint3 id: SV_DispatchThreadID) {
     if (pc.a.x != 0) { p.life = 0; p.age = 0; return; }
     for (uint i = 0; i < q.spawn_count; i++) {
         Spawn s = q.spawns[i];
+        float given = (s.kind >> 16) * 0.001;
+        s.kind &= 0xffff;
         uint k = (id.x - s.first) % PARTICLES;
         if (k >= s.count) continue;
         uint seed = hash(id.x + f.frame * PARTICLES);
@@ -33,6 +35,14 @@ void particle_step(uint3 id: SV_DispatchThreadID) {
         p.age = 0;
         p.life = life * (0.6 + 0.8 * dice(seed, 12));
         p.size = s.size * (0.7 + 0.6 * dice(seed, 13));
+        if (s.kind == WATER) {
+            // A jet holds together: its drops differ by a few hundredths and spread as they go.
+            float late = f.dt * dice(seed, 11);
+            p.vel = s.vel * (0.985 + 0.03 * dice(seed, 9)) + v * 0.05;
+            p.pos = s.pos + r * s.size * 0.6 + p.vel * late;
+            p.vel.y -= 9.8 * late;
+            p.life = given * (0.98 + 0.04 * dice(seed, 12));
+        }
         p.kind = s.kind;
         p.seed = seed;
         p.spin = dice(seed, 14) * 6.28;
@@ -42,6 +52,16 @@ void particle_step(uint3 id: SV_DispatchThreadID) {
     float dt = f.dt;
     p.age += dt;
     uint kind = p.kind;
+    if (kind == WATER) {
+        p.pos += p.vel * dt - float3(0, 4.9 * dt * dt, 0);
+        p.vel.y -= 9.8 * dt;
+        // Where it strikes, some of it jumps up as fine spray.
+        if (p.age >= p.life && dice(p.seed, 15) < 0.22) {
+            p.kind = SPRAY; p.age = 0; p.life = 0.35 + 0.25 * dice(p.seed, 16); p.size *= 2.2;
+            p.vel = dice3(p.seed, 17) * float3(0.5, 0.3, 0.5) + float3(0, 0.9, 0);
+        }
+        return;
+    }
     float3 wind = float3(q.wind.x, 0, q.wind.y) * 0.45;
     float drag = kind == SPARK ? 0.6 : kind == SPRAY ? 2.2 : kind == LEAF ? 2.4 : 1.7, fall = kind == SPARK ? -9.8 : kind == SPRAY ? -3.2 : kind == LEAF ? -1.9 : kind == DUST ? -0.15 : kind == STEAM ? 0.10 : 0.35;
     // A cup steams in a room, where no wind goes: a wisp of a hand's height that wavers.
@@ -107,6 +127,14 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         x = side; y = normalize(v + 1e-6);
         at += y * c.y * (length(v) * 0.006 + size) + x * c.x * max(size * 0.25, z / (f.focal_y * f.size.y) * 1.2);
         o.colour = float4(float3(1, 0.42 - 0.25 * t, 0.10 * (1 - t)) * 60000 * (1 - t) * (1 - t), 0);
+    } else if (p.kind == WATER) {
+        // As long as the shutter is open, never thinner than a pixel, and then the paler.
+        float3 v = p.vel - f.eye_step / max(f.dt, 1e-3), along = normalize(v + 1e-6), side = normalize(cross(along, at) + 1e-6);
+        float wide = max(size, z / (f.focal_y * f.size.y) * 1.2);
+        float3 l = mist_light(f, at, 1) * 2.4 + sky_light(normalize(float3(at.x, abs(at.y) + 2, at.z)), f.sun_dir) * 0.8;
+        o.colour = float4(l, 0.55 * size / wide * saturate((1 - t) * 20) * saturate((z - 0.3) / 0.7));
+        at += along * c.y * (length(v) * 0.011 + size) + side * c.x * wide;
+        size = wide;
     } else if (p.kind == LEAF) {
         float a = p.spin + p.age * 4, b = p.spin * 1.7 + p.age * 5.3;
         x = float3(cos(a), sin(b) * 0.5, sin(a)); y = normalize(cross(x, float3(sin(b), 1, cos(b))));
@@ -143,6 +171,7 @@ float4 particle_frag(V v): SV_Target {
     float r = dot(v.uv, v.uv), a = v.colour.a * behind(v, f);
     if (v.kind == SPARK) return float4(min(v.colour.rgb * saturate(1 - abs(v.uv.x)) * saturate(1 - v.uv.y * v.uv.y) * step(0.01, behind(v, f)), 60000), 0);
     if (v.kind == LEAF) { float w = abs(v.uv.y) + v.uv.x * v.uv.x * 0.9 + 0.12 * sin(v.uv.x * 14); if (w > 0.85) discard; a = v.colour.a * step(0.01, a); return float4(v.colour.rgb * a, a); }
+    if (v.kind == WATER) { a = v.colour.a * step(0.01, behind(v, f)) * (1 - v.uv.x * v.uv.x) * (1 - v.uv.y * v.uv.y); return float4(v.colour.rgb * a, a); }
     if (r > 1) discard;
     float n = tex3d[FX_NOISE].SampleLevel(samplers[WRAP], float3(v.uv * 0.16, v.depth.x * 0.03 + v.colour.a), 0).r;
     a *= (1 - r) * (1 - r) * saturate(0.35 + 1.5 * n);

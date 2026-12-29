@@ -1,0 +1,85 @@
+/// The moving water of the city's fountains: every jet is a source of drops (`EMIT_WATER`) while one stands near. The basins are cooked
+/// (`angelica` and `jets` in cook/mesh/land.blood, `fountain` in cook/mesh/prop.blood); from further away their coarse levels show still jets.
+namespace game
+
+/// Where the drops begin to thin out, and where there are none.
+const WATER_FULL: f32 = 38.0
+const WATER_SEEN: f32 = 62.0
+/// The renderer takes 128 sources a picture.
+const JETS_MOST: u64 = 100
+
+/// One jet in the world; `life` is how long its drops fall.
+@derive(Copy)
+struct Jet { at: math.Vec3, vel: math.Vec3, life: f32, rate: f32, size: f32 }
+
+struct Fountain { at: math.Vec3, jets: Vec<Jet> = [] }
+
+/// A jet from `at` with `vel` that ends `drop` metres lower.
+fn jet(at: math.Vec3, vel: math.Vec3, drop: f32, rate: f32, size: f32) -> Jet {
+    Jet { at, vel, life: (vel.y + (vel.y * vel.y + 19.6 * drop).max(0.0).sqrt()) / 9.8, rate, size }
+}
+
+fn round(a: f32) -> math.Vec3 { let (s, c) = a.sin_cos(); math.Vec3.new(c, 0.0, -s) }
+
+fn Fountain.turned(mut f: Fountain, yaw: f32) {
+    let q = math.Quat.from_rotation_y(yaw)
+    for i in 0..f.jets.len() { let j = f.jets[i]; f.jets[i] = Jet { at: f.at.add(q.mul_vec3(j.at)), vel: q.mul_vec3(j.vel), ..j } }
+}
+
+/// The same places as `Placer.monuments` and `Placer.furniture` have.
+fn fountains(w: world.World) -> Vec<Fountain> {
+    let out: Vec<Fountain> = []
+    let up = math.Vec3.Y
+    for p in w.map.props {
+        if p.kind != world.PROP_FOUNTAIN && p.kind != world.PROP_MONUMENT { continue }
+        let f = Fountain { at: math.Vec3.new(p.x, p.y, p.z) }
+        let angelica = math.Vec3.new(p.x + 593.0, 0.0, p.z - 157.2).length() < 7.0
+        if angelica {
+            if p.kind != world.PROP_MONUMENT { continue }
+            f.at = math.Vec3.new(-593.0, p.y + 0.10, 157.2)
+            for i in 0..18u32 { let e = round((i.to_f32() + 0.5) * std.f32.TAU / 18.0); f.jets.push(jet(e.scale(6.05).add(up.scale(0.86)), e.scale(-2.75).add(up.scale(4.75)), 0.06, 85.0, 0.011)) }
+            // What the two giants pour runs over the edge of their rocks in a sheet.
+            for x in [-2.75f32, 2.75] { for i in 0..11u32 {
+                // Uneven, as over a broken edge: strands of all widths, some nearer to each other than others.
+                let (h, k) = ((i.to_f32() * 2.399 + x).sin(), (i.to_f32() * 5.13 + x * 1.7).sin())
+                let o = i.to_f32() * 0.115 - 0.575 + 0.05 * h
+                f.jets.push(jet(math.Vec3.new(x * 0.90 + o, 3.64 + 0.03 * k, -2.98), math.Vec3.new(o * 0.18 + 0.05 * k, 0.12 + 0.12 * h, 0.55 + 0.12 * k), 2.84, 80.0 + 45.0 * h, 0.014 + 0.007 * k))
+            } }
+            f.turned(154.5 * std.f32.PI / 180.0)
+        } else if p.kind != world.PROP_FOUNTAIN { continue }
+        else if math.Vec3.new(p.x + 6.9, 0.0, p.z + 2.0).length() < 16.0 {
+            // Level with the paving before Palazzo Madama.
+            f.jets.push(jet(up.scale(0.03), up.scale(6.0), 0.0, 130.0, 0.016))
+            for i in 1..7u32 { f.jets.push(jet(round(i.to_f32() * std.f32.TAU / 6.0).scale(1.15).add(up.scale(0.03)), up.scale(4.6), 0.0, 90.0, 0.012)) }
+            f.turned(0.0)
+        } else {
+            f.jets.push(jet(up.scale(2.36), up.scale(2.6), 0.4, 70.0, 0.010))
+            for i in 0..14u32 { let e = round(i.to_f32() * std.f32.TAU / 14.0); f.jets.push(jet(e.scale(1.2).add(up.scale(1.96)), e.scale(0.75), 1.5, 50.0, 0.009)) }
+            f.turned(0.0)
+        }
+        out.push(f)
+    }
+    out
+}
+
+fn Scenery.fountains(c: Scenery, mut r: contract.RenderScene) {
+    let eye = r.cam.pose.pos
+    let n: u64 = 0
+    for f in c.water {
+        let far = f.at.distance(eye)
+        if far > WATER_SEEN { continue }
+        let share = ((WATER_SEEN - far) / (WATER_SEEN - WATER_FULL)).min(1.0)
+        for j in f.jets {
+            if n >= JETS_MOST { return }
+            r.emitters.push(contract.Emitter { kind: contract.EMIT_WATER, pos: j.at, vel: j.vel, rate: j.rate * share, size: j.size, life: j.life })
+            n += 1
+        }
+    }
+}
+
+test "a drop falls as long as its jet is high" {
+    let j = jet(math.Vec3 {}, math.Vec3.new(0.0, 4.9, 0.0), 0.0, 1.0, 0.01)
+    assert (j.life - 1.0).abs() < 1.0e-4
+    let k = jet(math.Vec3 {}, math.Vec3 {}, 4.9, 1.0, 0.01)
+    assert (k.life - 1.0).abs() < 1.0e-4
+}

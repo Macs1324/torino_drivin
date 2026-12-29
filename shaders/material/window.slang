@@ -6,7 +6,7 @@
 
 // How a pixel looks at a surface: its width and height there and the distance in metres, the surface's metres a uv, and the 16
 // bits of the first corner's tangent.
-struct Sight { float3 dx, dy; float away; float2 unit; uint bits; };
+struct Sight { float3 dx, dy; float away; float2 unit; uint bits; bool bent; };
 
 // As in cook/mesh/street.blood.
 uint dice(uint seed, uint a, uint b) {

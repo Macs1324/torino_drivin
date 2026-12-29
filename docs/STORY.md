@@ -115,7 +115,15 @@ More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above th
 | Cat, arcades, diggings | 7, 4, 7 min | 4 min |
 | Letter, flowers, lamps, tourists | 5, 1, 5, 2 min | 3 min |
 | Parcels on foot | 5 min each | 2.5 min |
-| The eight cafés | 15 min for six, on foot; the last two were not played | 1.4 km to the seventh: take a tram or a taxi |
+| The eight cafés | 15 min for six, on foot; the last two were played one by one | 1.4 km to the seventh: take a tram or a taxi |
+
+While an autopilot is on it takes the keys: `go` switches it off, so a talk after a drive needs a `go` before it.
+
+## Open
+
+- Never played to the end: the taxi job from the map (the passenger gets in, the way to his address is longer than one run), all twelve toret and all eight photographs of `vetrina` in one go (seven and three were), the trials "Arco nord" and "Dal fiume ai corsi".
+- Each stage was played on its own with `quest NAME STEP` set at its start, not the whole story in one sitting.
+- In a talk the player's back hides part of whom he meets (Pepino, Ermete).
 
 ## The last night
 
