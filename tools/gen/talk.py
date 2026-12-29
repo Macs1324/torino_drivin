@@ -68,6 +68,9 @@ def main():
         lines = [t.strip() for t in recipes[key]["input"]["prompt"].split("[long pause]")]
         b = subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(ROOT, "data/raw", key), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"], check=True, stdout=subprocess.PIPE).stdout
         x = np.frombuffer(b, "<f4").astype(np.float64)
+        # "mute" in the recipe: seconds from and to of a word that the model made up.
+        for f, t in recipes[key].get("mute", []):
+            x[int(f * RATE):int(t * RATE)] = 0
         marks, cost = cuts(x, lines)
         for t, (a, b) in zip(lines, marks):
             a, b = max(0, a * HOP - 960), min(len(x), b * HOP + 2400)

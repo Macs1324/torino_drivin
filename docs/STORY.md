@@ -104,6 +104,7 @@ More for a spot: `y N` (its floor, for rooms), `snap 0` (exactly there), `turn D
 | Cat, arcades, diggings | 7, 4, 7 min | 4 min |
 | Letter, flowers, lamps, tourists | 5, 1, 5, 2 min | 3 min |
 | Parcels on foot | 5 min each | 2.5 min |
+| The eight cafés | 15 min for six, on foot; the last two were not played | 1.4 km to the seventh: take a tram or a taxi |
 
 ## The last night
 

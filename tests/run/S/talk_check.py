@@ -63,10 +63,15 @@ with tempfile.TemporaryDirectory() as d:
         f = f"{d}/{r[0]}.wav"
         subprocess.run(["ffmpeg", "-v", "error", "-i", f"{LIFE}/cut/{r[0]}.wav", "-af", "adelay=300,apad=pad_dur=0.4", "-ar", "16000", f], check=True)
         files.append(f)
-    subprocess.run(["whisper-cli", "-m", sys.argv[1], "-l", "it", "-t", "4", "-np", "-nt", "-otxt", "-ac", "800", *files], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ | {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "4"})
+    text = lambda f: " ".join(open(f + ".txt").read().split())
+    # The short window is quick; now and then the model goes round in circles in it, and hears well in the full one.
+    for ac in ("800", "0"):
+        some = [f for r, f in zip(rows, files) if ac == "800" or len(r[3]) > 40 and likeness(r[3], text(f)) < 0.72]
+        if not some: continue
+        subprocess.run(["whisper-cli", "-m", sys.argv[1], "-l", "it", "-t", "4", "-np", "-nt", "-otxt", "-ac", ac, *some], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ | {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "4"})
     bad = 0
     for r, f in zip(rows, files):
-        heard = " ".join(open(f + ".txt").read().split())
+        heard = text(f)
         like = likeness(r[3], heard)
         kept[r[0]] = f"{r[0]}\t{like:.2f}\t{heard}\n"
         if like < 0.85:
