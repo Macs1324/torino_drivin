@@ -139,10 +139,13 @@ float local_base(FrameData* f, float2 uv, float l) {
 // roofs and wires took now the white of the sky and now that of the wall, and stood in steps and dots.
 float sky_about(FrameData* f, float2 uv) {
     Texture2D<float4> t = tex2d[IMG_DEPTH];
-    float2 px = 1.0 / f.size, at = min(uv, 1 - 0.5 * px) + f.jitter * px;
+    // The picture may fill only a part of its texture.
+    float2 room;
+    t.GetDimensions(room.x, room.y);
+    float2 at = uv * f.size + f.jitter;
     float n = 0;
     for (uint i = 0; i < 4; i++) {
-        float4 g = t.GatherRed(samplers[CLAMP], at + (float2(i & 1, i >> 1) * 2 - 1) * px);
+        float4 g = t.GatherRed(samplers[CLAMP], clamp(at + float2(i & 1, i >> 1) * 2 - 1, 1, f.size - 1) / room);
         n += dot(float4(g == 0), 1);
     }
     return n / 16;
