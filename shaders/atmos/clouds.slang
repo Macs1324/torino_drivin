@@ -224,11 +224,12 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
     }
     // The dome ends in the haze.
     float low_fade = smoothstep(0.0, 0.035, d.y);
-    float4 now = float4(min(sum * low_fade, 60000), lerp(1, through, low_fade));
+    float4 now = float4(min(sum * low_fade / hour_light(), 60000), lerp(1, through, low_fade));
     if (pc.a.y == 0) {
+        // Around sunset and sunrise every minute has its own light: there the memory is short.
         float3 was = d + q.cloud_step / 1000 / (weight > 0 ? max(depth / weight, 1) : 9);
         float2 old = float2(frac(atan2(was.z, was.x) / (2 * PI)), sqrt(saturate(asin(saturate(normalize(was).y)) / (PI / 2))));
-        now = lerp(tex2d[NonUniformResourceIndex(FX_CLOUD + q.cloud_b)].SampleLevel(samplers[WRAP_U], old, 0), now, 0.3);
+        now = lerp(tex2d[NonUniformResourceIndex(FX_CLOUD + q.cloud_b)].SampleLevel(samplers[WRAP_U], old, 0), now, 0.3 + 0.45 * smoothstep(0.12, 0.04, abs(f.sun_dir.y + 0.02)));
     }
     rw2d[FX_CLOUD + q.cloud_new][at] = now;
 }
