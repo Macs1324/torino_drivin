@@ -5,7 +5,7 @@ namespace game
 const PARKED_FAR: f32 = 250.0
 
 @derive(Copy)
-struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0, foot: f32 = 0.0 }
+struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0, foot: f32 = 0.0, near: f32 = 1.0 }
 
 @derive(Copy)
 struct Held { id: u32 = 0, turn: u32 = 0, at: math.Transform = math.Transform {} }
@@ -389,7 +389,13 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let near = math.Vec3.new(to.x, std.f32.max(std.f32.max(to.y, -1.8 - to.y), 0.0), to.z).length()
         // In a tram and in a cafe people are close, and stay.
         let least: f32 = if (q.id & 0xffff) >= traffic.RIDERS_FROM { 0.42 } else if q.id >> 24 == GUEST_ID >> 24 { 0.7 } else { std.f32.max(c.clear_to, 1.5) }
-        let fade = c.reach.fade(far) * ((near - least) * 8.0).clamp(0.0, 1.0)
+        let seat = (q.id & 0xffff).to_u64() % c.gaits.len()
+        let known = c.gaits[seat].id == q.id && !c.fresh && !r.cam.cut
+        // Gone or there, with a hand's breadth between: who keeps pace with the camera would otherwise stay half seen.
+        let clear = near > least + (if known && c.gaits[seat].near >= 0.5 { 0.0 } else { 0.15 })
+        let step = if known { r.dt / 0.12 } else { 1.0 }
+        c.gaits[seat].near = (c.gaits[seat].near + (if clear { step } else { -step })).clamp(0.0, 1.0)
+        let fade = c.reach.fade(far) * c.gaits[seat].near
         // Nothing of somebody well behind the camera is seen, not even a shadow.
         if fade <= 0.0 || (far > 25.0 && to.dot(ahead) < -0.15 * far) { continue }
         let s = Seen { far, fade, now: j.to_u32() }
@@ -450,7 +456,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
             }
         }
         let known = g.id == q.id
-        if g.id != q.id { g = Gait { id: q.id, phase: q.phase, clip, from: clip, mix: 1.0, age: if c.fresh { 1.0 } else { 0.0 } } }
+        if g.id != q.id { g = Gait { id: q.id, near: g.near, phase: q.phase, clip, from: clip, mix: 1.0, age: if c.fresh { 1.0 } else { 0.0 } } }
         if g.clip != clip { g = Gait { from: g.clip, from_phase: g.phase, clip, phase: if doing == DO_WALK || doing == DO_RUN { g.phase } else { q.phase }, mix: 0.0, ..g } }
         g.wet = up
         // The simulation knows the height of the way, not of the kerb somebody was pushed onto: near by the feet find the ground themselves.
