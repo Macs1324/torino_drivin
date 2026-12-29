@@ -370,7 +370,7 @@ fn Sim.aside(s: Sim, q: contract.Spot) -> bool {
     match q.kind {
         // A taxi that has come for the player is no offer any more, nor is what he does aboard.
         contract.USE_BOARD => q.flags & contract.SPOT_ASIDE != 0
-        contract.USE_RIDE => q.id != R_NEAR && (q.id != R_WAIT || s.goal_far().is_none()) && (q.id != R_CALL || s.goal_far().is_none())
+        contract.USE_RIDE => q.flags & contract.SPOT_ASIDE != 0 || q.id != R_NEAR && (q.id != R_WAIT || s.goal_far().is_none()) && (q.id != R_CALL || s.goal_far().is_none())
         contract.USE_CAR | contract.USE_BIKE => s.goal_far().is_none()
         contract.USE_TALK => q.verb != 0
         _ => q.room == contract.OUTSIDE
@@ -576,7 +576,7 @@ fn Story.won(mut x: Story, mission: u8) {
 fn Story.carries_lamp(x: Story) -> bool { let k = x.tale.of(x.book, "q.monte"); k >= 3 && k <= 6 }
 
 /// The people of the stories among those of the streets.
-fn Story.views(x: Story, me: math.Vec3, tick: u32, dark: bool, wet: bool, mut out: Vec<contract.ActorView>) {
+fn Story.views(x: Story, his: u16, me: math.Vec3, tick: u32, dark: bool, wet: bool, mut out: Vec<contract.ActorView>) {
     for k in 0..x.folk.len() {
         let f = x.folk[k]
         if !f.on || f.thing { continue }
@@ -587,7 +587,7 @@ fn Story.views(x: Story, me: math.Vec3, tick: u32, dark: bool, wet: bool, mut ou
         if f.wave && !on && far > 2.5 && far < WAVES && tick / 480 % 2 == 0 { clip = traffic.CLIP_GREET }
         // Out in the rain they have an umbrella like everybody else.
         let rained = wet && f.room == contract.OUTSIDE && !f.dry
-        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip: clip | (if rained { traffic.CLIP_WET } else { 0 }) | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: if x.book.people[k].coat > 0 { x.book.people[k].coat } else { 0x3b17u32 + k.to_u32() * 0x2f5 } })
+        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: not_his(x.book.people[k].look, his), clip: clip | (if rained { traffic.CLIP_WET } else { 0 }) | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: if x.book.people[k].coat > 0 { x.book.people[k].coat } else { 0x3b17u32 + k.to_u32() * 0x2f5 } })
     }
 }
 
@@ -661,6 +661,8 @@ pub fn Sim.word_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {
     // In a taxi the hands choose while the key goes: the name comes first, what else can be done after it.
     if q.verb == 3010 { return (w.0, "${w.1}  \u{b7}  ${if english { "A, D another place, S gets out" } else { "A, D altra meta, S scendi" }}") }
     if q.verb == 3017 { return (w.0, "${w.1}  \u{b7}  ${if english { "S gets out here" } else { "S scendi qui" }}") }
+    // At a table the key orders, so the way out of the chair is said beside it.
+    if q.kind == contract.USE_ORDER && q.flags & contract.SPOT_SEATED != 0 { return (w.0, "${w.1}  \u{b7}  ${if english { "S gets up" } else { "S alzati" }}") }
     w
 }
 

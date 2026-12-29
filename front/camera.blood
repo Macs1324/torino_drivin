@@ -62,6 +62,9 @@ pub struct Rig {
     priv knock: f32 = 0.0
     priv rough: f32 = 0.0
     priv clock: f32 = 0.0
+    /// How high the roof is, over the ground, of whoever has driven up under the lens; the game says so. And how far the lens has gone up for it.
+    pub roof: f32 = 0.0
+    raise: f32 = 0.0
 }
 
 pub fn Rig.new() -> Rig { Rig {} }
@@ -153,6 +156,7 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
         r.accel = 0.0
         r.side = 0.0
         r.low = 0.0
+        r.raise = 0.0
         r.fresh = false
     }
     let target = r.heading.x + angle_between(r.heading.x, want)
@@ -260,6 +264,10 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
     // Close up it looks down over the roof.
     let over_roof = 1.1 * smooth(ARM_SHORT + 0.6, ARM_LEAST, arm * r.arm)
     let eye = place.add(math.Vec3.new(0.0, high - 1.0 + over_roof + std.f32.max(lift, -0.9), 0.0))
+    // Over the roof of the car that waits behind, not through it.
+    let need = if r.roof > 0.0 { std.f32.max(r.roof + 0.9 - (eye.y - r.ground.x), 0.0) * (1.0 - smooth(3.5, 7.0, flat)) } else { 0.0 }
+    r.raise += (need - r.raise) * decay(dt, if need > r.raise { 0.28 } else { 0.7 })
+    eye.y += r.raise
     if inside { eye.y = std.f32.min(eye.y, vault - 0.4) }
     eye.y = std.f32.max(eye.y, floor + 0.35)
     // Pull in at once when a wall is in the way and ease out again.
@@ -332,4 +340,24 @@ pub fn garage_camera(car: math.Vec3, g: Garage, aspect: f32) -> contract.Camera 
 pub fn title_camera(from: contract.Pose, to: contract.Pose, vfov: f32, seconds: f32, still: bool) -> contract.Camera {
     let t = if still { 0.5 } else { 0.5 - 0.5 * (seconds / 20.0 * std.f32.PI).cos() }
     contract.Camera { pose: contract.Pose { pos: from.pos.lerp(to.pos, t), rot: from.rot.slerp(to.rot, t) }, vfov }
+}
+
+test "a car that stops close behind goes under the lens, not into it" {
+    let r = Rig.new()
+    let w = Open {}
+    let v = contract.VehicleView { id: 1 }
+    let set = Settings.new()
+    let c = camera_step(mut r, mut w, v, v, 1.0, Look {}, set, 1.0 / 60.0)
+    let low = c.pose.pos.y
+    r.roof = 2.3
+    let was = low
+    for _ in 0..180u32 {
+        c = camera_step(mut r, mut w, v, v, 1.0, Look {}, set, 1.0 / 60.0)
+        assert c.pose.pos.y - was < 0.09
+        was = c.pose.pos.y
+    }
+    assert was > 2.3 + 0.75 && low < 2.9
+    r.roof = 0.0
+    for _ in 0..400u32 { c = camera_step(mut r, mut w, v, v, 1.0, Look {}, set, 1.0 / 60.0) }
+    assert (c.pose.pos.y - low).abs() < 0.05
 }

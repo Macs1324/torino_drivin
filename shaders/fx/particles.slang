@@ -297,6 +297,6 @@ T trail_vert(uint i: SV_VulkanVertexID) {
 }
 [shader("fragment")]
 float4 trail_frag(T v): SV_Target {
-    float tread = 0.75 + 0.25 * cos(v.uv.x * 14), grit = 0.7 + 0.6 * blobs(float2(v.uv.x * 5, v.uv.y * 24));
+    float tread = 0.75 + 0.25 * cos(v.uv.x * 14), grit = 0.7 + 0.6 * far_blobs(float2(v.uv.x * 5, v.uv.y * 24));
     return float4(0, 0, 0, saturate(v.strength * 0.62 * tread * grit * smoothstep(1, 0.8, abs(v.uv.x)) * (1 - 0.6 * pc.f.wet)));
 }

@@ -17,7 +17,7 @@ test "every place of the stories has ground to stand on, near where the text say
         worst = std.num.max(worst, (std.sys.Clock.now() - t) / 1000)
         if place_by(w, net, q.x, q.z, b.manned(i.to_u32())) is .Some(p) {
             let d = (p.x - q.x).hypot(p.z - q.z)
-            if q.y is .Some(_) { continue }
+            if q.y is .Some(_) || !q.snap { continue }
             // A door has to be within the distance that counts as being there.
             if d > std.f32.max(q.r * 0.8, 4.0) { bad.push("place $i ${b.text(q.name, true)} at ${q.x} ${q.z}: $d m off, ground at ${p.x} ${p.z}\n") }
         } else { bad.push("place $i ${b.text(q.name, true)} at ${q.x} ${q.z}: nowhere\n") }
@@ -298,4 +298,25 @@ test "whom the story leads to is not behind a locked door" { provide { std.sys.S
     assert room != contract.OUTSIDE
     let door = s.life.spots.find(contract.SPOT_PLACES + room.to_u32() * ROOM_IDS + ID_OUTER) ?? contract.Spot { flags: contract.SPOT_SHUT }
     assert door.flags & contract.SPOT_SHUT == 0
+} }
+
+test "what the story wants photographed is seen from where it leads" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let b = rules.Book.torino()
+    let n: u32 = 0
+    for (name, thing) in [("vista1", "photo.cavallo"), ("vista2", "photo.carignano"), ("vista3", "photo.mole")] {
+        let spot = b.spots[(b.find("spot", name) ?? 0).to_u64()]
+        for s in b.sights {
+            if b.facts[s.fact.to_u64()] != thing { continue }
+            assert (s.x - spot.x).hypot(s.z - spot.z) < s.r
+            let eye = math.Vec3.new(spot.x, world.ground(w, spot.x, spot.z, 1000.0).y + 1.7, spot.z)
+            let far = (s.at.x - eye.x).hypot(s.at.z - eye.z)
+            std.sys.Stdio.eprintln("$name: eye at ${eye.y}, thing $far m off, first met after ${world.ray(w, eye, s.at) ?? 1.0} of the way")
+            // What is met first is the thing itself.
+            let q = world.ray(w, eye, s.at) ?? 1.0
+            assert far * (1.0 - q) < 30.0
+            n += 1
+        }
+    }
+    assert n == 3
 } }

@@ -191,7 +191,6 @@ fn Renderer.light_around(mut r: Renderer) {
     if r.history { for i in [old, IMG_GI_OLD, IMG_GI_OLD2] { r.g.image(i, CS) } }
     for i in [now, IMG_GI_A, IMG_GI_A2, IMG_AO] { r.g.image(i, WRITE) }
     r.g.dispatch(p.blend, 0, [now, old, 0, 0], x, y, 1)
-    r.g.dispatch(r.p.ao_blur, 0, [0, 0, 0, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1)
     // The first round is also what the next frame starts from.
     r.g.image(now, CS)
     for (gap, from, to) in [(1u32, IMG_GI_A, IMG_GI_OLD), (2, IMG_GI_OLD, IMG_GI_A), (4, IMG_GI_A, IMG_GI_B), (8, IMG_GI_B, IMG_GI_A), (3, IMG_GI_A, IMG_GI_B)] {
@@ -200,6 +199,8 @@ fn Renderer.light_around(mut r: Renderer) {
         r.g.image(to, WRITE)
         r.g.image(to + 1, WRITE)
         r.g.dispatch(p.clean, 0, [gap, from, to, now], x, y, 1)
+        // Beside the first of them, for it needs the same.
+        if gap == 1 { r.g.dispatch(r.p.ao_blur, 0, [now, 0, 0, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1) }
     }
     r.g.end()
 

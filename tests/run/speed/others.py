@@ -6,7 +6,12 @@ import os, re, signal, sys, time
 
 out, game = open(sys.argv[1], "w"), os.fsencode(sys.argv[2])
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-BUSY, CLOCK, CLIENT = (re.compile(rb"drm-" + x + rb":\s*(\d+)") for x in (rb"cycles-rcs", rb"total-cycles-rcs", rb"client-id"))
+BUSY, CLOCK, CLIENT, COMPUTE = (re.compile(rb"drm-" + x + rb":\s*(\d+)") for x in (rb"cycles-rcs", rb"total-cycles-rcs", rb"client-id", rb"cycles-ccs"))
+
+def busy_of(text):
+    """Cycles on the queue for pictures and on the one for bare computing, which hold the same cores; None without a counter."""
+    m, c = BUSY.search(text), COMPUTE.search(text)
+    return m and int(m[1]) + (int(c[1]) if c else 0)
 
 SLICE = 19_200_000 // 20 # 50 ms of the card's clock
 
@@ -26,8 +31,8 @@ def clients(old):
                 if not os.readlink(f"/proc/{pid}/fd/{n}").startswith("/dev/dri/render"): continue
                 f = open(f"/proc/{pid}/fdinfo/{n}", "rb", buffering=0)
                 m = CLIENT.search(text := f.read())
-                if not m or not BUSY.search(text) or not CLOCK.search(text) or m[1] in found: f.close(); continue
-                found[m[1]] = old.get(m[1]) or Client(f, BUSY.search(text)[1], CLOCK.search(text)[1])
+                if not m or busy_of(text) is None or not CLOCK.search(text) or m[1] in found: f.close(); continue
+                found[m[1]] = old.get(m[1]) or Client(f, busy_of(text), CLOCK.search(text)[1])
         except OSError: continue
     return found
 
@@ -41,9 +46,9 @@ while True:
         if c.still > 200 and turn % 50: continue
         try: c.file.seek(0); text = c.file.read()
         except OSError: known.pop(k); continue
-        busy, now = BUSY.search(text), CLOCK.search(text)
-        if not busy or not now: known.pop(k); continue
-        n, now = int(busy[1]), int(now[1])
+        busy, now = busy_of(text), CLOCK.search(text)
+        if busy is None or not now: known.pop(k); continue
+        n, now = busy, int(now[1])
         # Now and then the kernel gives a number that is off by minutes, and the right one again at the next look. A slice is counted when it
         # ends, so a true step may be longer than the time since the last look, but not by SLICE. After many odd ones the program is another.
         if not 0 <= n - c.busy <= now - c.clock + SLICE:

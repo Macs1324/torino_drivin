@@ -60,6 +60,9 @@ pub struct Stroll {
     priv lean: f32 = 0.0
     /// Where a lens with a wall behind it turns to.
     priv seek: f32 = 0.0
+    /// How fast that turn goes, and the one for somebody met, radians a second.
+    sought_by: f32 = 0.0
+    leaning: f32 = 0.0
     priv seek_s: f32 = 0.0
     priv sought: bool = false
 }
@@ -143,7 +146,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     if !eyes && r.rest > wait && speed > 0.7 {
         // Round behind the walker, but never against somebody who walks towards the lens.
         let off = angle_between(r.yaw, body)
-        let pull = off.sin() * (if off.cos() < -0.5 { 0.25f32 } else { 1.0f32 })
+        let pull = off.sin() * (0.25 + 0.75 * smooth(-0.7, -0.3, off.cos()))
         r.yaw += pull * (if mouse && !cycles { 0.55f32 } else { 1.05f32 }) * std.f32.min(speed / 1.6, 1.8) * smooth(wait, wait + 1.2, r.rest) * dt
         r.pitch += (-0.15 - r.pitch) * decay(dt, 1.6)
     }
@@ -212,7 +215,8 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         let far = dx.hypot(dz)
         if far > 0.3 { lean = lean_for(angle_between(r.yaw, dx.atan2(-dz)), r.hand) * (1.0 - smooth(4.5, 6.5, far)) }
     }
-    r.lean += (lean - r.lean) * (if cut { 1.0 } else { decay(dt, 0.45) })
+    // As softly begun as ended, also when the other passes to the other side.
+    if cut { r.lean = lean; r.leaning = 0.0 } else { r.leaning += ((lean - r.lean) / 0.45 - r.leaning) * decay(dt, 0.11); r.lean += r.leaning * dt }
     let view = r.yaw + r.lean
     let dir = math.Vec3.new(view.sin() * r.pitch.cos(), r.pitch.sin(), -view.cos() * r.pitch.cos())
     let right = math.Vec3.new(view.cos(), 0.0, view.sin())
@@ -245,7 +249,14 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
             if cut && r.seek != 0.0 && !r.sought { r.yaw = view + r.seek; r.seek = 0.0; return stroll_again(mut r, mut w, a, b, eye, alpha, set, mouse, dt) }
         }
     }
-    if r.seek != 0.0 && r.rest > 0.6 && !placed { let by = r.seek * decay(dt, 0.5); r.yaw += by; r.seek -= by }
+    if r.seek != 0.0 && r.rest > 0.6 && !placed {
+        // It starts to turn as softly as it ends.
+        r.sought_by += (r.seek / 0.5 - r.sought_by) * decay(dt, 0.125)
+        let by = r.sought_by * dt
+        r.yaw += by
+        r.seek -= by
+        if r.seek.abs() < 0.0005 && r.sought_by.abs() < 0.001 { r.seek = 0.0 }
+    } else { r.sought_by = 0.0 }
     // No room behind: close beside the ear, never through the back of the head.
     r.tight += ((if placed { 0.0f32 } else { 1.0 - smooth(0.75, 1.5, std.f32.min(r.arm, r.pier) * r.back) }) - r.tight) * (if cut { 0.0 } else { decay(dt, 0.2) })
     r.side += ((if placed { shot.side } else { (if speed > 2.6 { 0.24f32 } else { 0.40f32 + 0.16 * r.tight }) * r.hand }) - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })

@@ -84,3 +84,7 @@ Stands are laid outward from the middle of the city, up to 240 cycles. Every cyc
 `game/fittings.blood` draws what moves on the player's car: wipers that run while it rains and end their sweep when it stops, the rim that turns with the wheels, two dials with pointers and the inner mirror. The meshes are `ride/wiper`, `needle`, `dials`, `inner_mirror` (`cook/mesh/dash.blood`) and `pulce_steering`. The tint of the car's glass carries the place of the sweep, so `wiped` in `shaders/material/car.slang` keeps the swept part clear; its numbers are those of `fittings.blood`. The two wipers of the source model are dropped in `carfix.tsv`.
 `cook/asset/round.blood` splits the edges of tyres, rims, arches and the steering rim along their circles.
 At the kerb no car stands beside one of its own shape (`like_a_neighbour` in `traffic/cars.blood`).
+
+## Cars at crossings
+
+A driver waits for whoever is in his own lane or will be within 3.4 s (`Traffic.walked`), not until the whole crossing is empty, and does not roll onto a crossing that a standing queue would keep him on. Where the stripes lie before a light, the stop line moves back behind them (`fill_holds`). Before stepping out, people look for a car that cannot stop even while others are still crossing. Parked cars are turned from traffic's models into shapes of the cast in `Scenery.compose`; without that the taxis of a rank are drawn as something else.

@@ -18,6 +18,8 @@ fn Renderer.record(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList
         r.g.batch(b.queue, b.wait_a, b.wait_b)
         if b.groups & core.GROUP_SKY != 0 { r.sky(s); r.light_world() }
         if b.groups & core.GROUP_GEOMETRY != 0 { r.geometry(s, at) }
+        if b.groups & core.GROUP_SHADOW != 0 { r.shadows(at) }
+        if b.groups & core.GROUP_SURFACE != 0 && r.cold == 0 { r.surface() }
         if b.groups & core.GROUP_SHADE != 0 && r.cold == 0 { r.shading() }
         if b.groups & core.GROUP_POST != 0 { if r.cold == 0 { r.post(s, ui, at) }; r.finish() }
     }
@@ -101,7 +103,7 @@ fn Renderer.geometry(mut r: Renderer, s: contract.RenderScene, at: Ring) {
     r.g.dispatch_indirect(p.cull_meshlets, 0, [0, 0, 0, 0], BUF_ARGS, 0)
     r.args(1)
     r.g.end()
-    if r.cold != 0 { r.shadows(at); return }
+    if r.cold != 0 { return }
 
     r.visible(SCOPE_VIS1, 0)
 
@@ -127,8 +129,11 @@ fn Renderer.geometry(mut r: Renderer, s: contract.RenderScene, at: Ring) {
     r.visible(SCOPE_VIS2, 1)
     r.g.begin(SCOPE_PYRAMID)
     r.depth_pyramid()
+    // Only this queue can turn a target into a texture.
+    r.g.image(IMG_VIS, CS)
+    r.g.buffer(BUF_VISIBLE, READ)
+    r.g.dispatch(0, 0, [], 0, 0, 0)
     r.g.end()
-    r.shadows(at)
 }
 
 fn Renderer.shadows(mut r: Renderer, at: Ring) {
@@ -183,20 +188,34 @@ fn Renderer.depth_pyramid(mut r: Renderer) {
     }
 }
 
-fn Renderer.shading(mut r: Renderer) {
+/// Runs beside the shadows, so it may touch nothing of theirs.
+fn Renderer.surface(mut r: Renderer) {
     let p = r.p
     let x = tiles(r.size.0, 8)
     let y = tiles(r.size.1, 8)
-    r.g.begin(SCOPE_RESOLVE)
+    // Which materials each tile shows, so that most tiles get by with a small program.
+    r.g.begin(SCOPE_SORT)
+    r.g.fill(BUF_TILES, 0, TILE_LISTS.to_u32() * 4, 0)
+    r.g.fill(BUF_TILE_ARGS, 0, TILE_LISTS.to_u32() * 12, 0)
     r.g.image(IMG_VIS, CS)
+    r.g.buffer(BUF_TILES, BOTH)
+    r.g.buffer(BUF_TILE_ARGS, BOTH)
+    r.g.dispatch(p.sort, r.at.tiles, [(r.at.tile_args & 0xffff_ffff).to_u32(), (r.at.tile_args >> 32).to_u32(), r.tile_room(), 0], x, y, 1)
+    r.g.end()
+    r.g.begin(SCOPE_RESOLVE)
+    r.g.buffer(BUF_TILES, READ)
     r.g.buffer(BUF_COVER, READ)
-    r.g.image(FX_NOISE, CS)
+    for i in [FX_NOISE, FX_SPECKS] { r.g.image(i, CS) }
     // What lies under paint and iron.
     r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
     for i in [IMG_GB0, IMG_GB1, IMG_GB2, IMG_MOTION] { r.g.image(i, WRITE) }
-    r.g.dispatch(p.resolve, 0, [0, 0, 0, 0], x, y, 1)
+    for i in 0..TILE_LISTS { r.g.dispatch_indirect(p.resolve[i], r.at.tiles, [0, 0, r.tile_room(), i.to_u32()], BUF_TILE_ARGS, i * 12) }
     r.g.end()
 
+}
+
+fn Renderer.shading(mut r: Renderer) {
+    let p = r.p
     r.light_around()
 
     r.fog()
@@ -209,7 +228,9 @@ fn Renderer.shading(mut r: Renderer) {
     let picture = IMG_HISTORY + 1 - (r.number & 1)
     if r.history { r.g.image(picture, CS) }
     r.g.image(IMG_LIT, WRITE)
-    r.g.dispatch(p.shade, 0, [if r.history { picture } else { 0 }, 0, 0, 0], x, y, 1)
+    r.g.buffer(BUF_TILES, READ)
+    // The sky, what is water or a wire, and all else.
+    for i in 0..TILE_LISTS { r.g.dispatch_indirect(if i == 0 { p.shade_sky } else if i == 5 || i == 7 { p.shade } else { p.shade_land }, r.at.tiles, [if r.history { picture } else { 0 }, 0, r.tile_room(), i.to_u32()], BUF_TILE_ARGS, i * 12) }
     r.g.end()
 
     r.truth()

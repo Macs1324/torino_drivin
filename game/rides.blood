@@ -432,7 +432,7 @@ fn Sim.rides_spots(mut s: Sim, net: traffic.Net) {
             let last = contract.SPOT_ANY_SIDE | contract.SPOT_LAST
             if s.life.rides.skip <= 0.0 {
                 if s.life.rides.called && !s.traffic.fare.arrived { s.life.spots.moving.push(contract.Spot { id: R_NEAR, kind: contract.USE_RIDE, verb: 3014, name: 3200 + std.num.clamp((s.traffic.fare_left(net) / 10.0).to_i32(), 1, 99).to_u16(), flags: last, reach: 2.2, at: front }) } else if s.life.rides.waits != 0xffff_ffff && s.life.rides.due > 12.0 && s.life.rides.due < 1.0e8 {
-                    s.life.spots.moving.push(contract.Spot { id: R_WAIT, kind: contract.USE_RIDE, verb: 3030, name: 3400 + (s.life.rides.line - 13) * 100 + std.num.clamp((s.life.rides.due / 60.0).round().to_i32(), 0, 99).to_u16(), flags: last, reach: 2.2, at: front })
+                    s.life.spots.moving.push(contract.Spot { id: R_WAIT, kind: contract.USE_RIDE, verb: 3030, name: 3400 + (s.life.rides.line - 13) * 100 + std.num.clamp((s.life.rides.due / 60.0).round().to_i32(), 0, 99).to_u16(), flags: last | (if s.helpful(net, s.life.rides.line) { 0 } else { contract.SPOT_ASIDE }), reach: 2.2, at: front })
                 }
             }
             s.cycle_spots(net)
@@ -448,7 +448,11 @@ fn Sim.rides_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot
     let p = s.life.walker.pos
     match q.id {
         R_TRAM => s.board_tram(net, 0.8)
-        SPOT_MEND => { let _ = s.rules.obey(w, p, rules.DO_REPAIR, rules.mend_price(s.hurt(), true).to_i32(), 0, mut s.asked) }
+        SPOT_MEND => {
+            let had = s.rules.save.money
+            s.rules.obey(w, p, rules.DO_REPAIR, rules.mend_price(s.hurt(), true).to_i32(), 0, mut s.asked)
+            if s.rules.save.money < had { let _ = s.mend_moment(w) }
+        }
         R_STAMP => { s.life.rides.stamped = true; s.ride_event(contract.EVT_STAMP, 1, q.at, 1.0) }
         R_ASK => { s.life.rides.asked = true; s.ride_event(contract.EVT_GONG, 1, q.at, 1.0) }
         R_SEAT => if q.arg > 0 && s.traffic.take_place(s.life.rides.id, (q.arg - 1).to_u64()) { s.life.rides.bound = q.arg }

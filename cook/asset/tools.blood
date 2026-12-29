@@ -1,0 +1,194 @@
+/// Tools of the services: what a barber and a mechanic hold, a tray, a newspaper, and for each car one can own an open bonnet with what is
+/// under it. The hand is at the origin of a tool.
+namespace cook.asset
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { cook.mesh.v3(x, y, z) }
+
+priv fn steel_of(mut g: cook.mesh.Geo) -> u16 { material_index(mut g, "tool_steel", plain([0.62, 0.62, 0.63], 0.24, 1.0, 0)) }
+
+pub fn cook_tools(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
+    let steel = steel_of(mut g)
+    let dark = material_index(mut g, "thing_dark", plain([0.018, 0.017, 0.016], 0.4, 0.0, 0))
+    let horn = material_index(mut g, "tool_horn", plain([0.10, 0.045, 0.018], 0.28, 0.0, 0))
+    let paper = material_index(mut g, "tool_paper", plain([0.60, 0.575, 0.52], 0.9, 0.0, cook.mesh.MODEL_TWO_SIDED))
+    let ink = material_index(mut g, "tool_ink", plain([0.055, 0.053, 0.055], 0.9, 0.0, cook.mesh.MODEL_TWO_SIDED))
+    let grey = material_index(mut g, "tool_photo", plain([0.20, 0.195, 0.19], 0.8, 0.0, cook.mesh.MODEL_TWO_SIDED))
+
+    // A comb along -z, teeth down.
+    let b = cook.mesh.Build {}
+    b.cuboid(horn, vec(-0.0015, -0.004, -0.13), vec(0.0015, 0.005, 0.05), 0)
+    for k in 0..34u64 { let z = -0.128 + k.to_f32() * 0.0037; b.cuboid(horn, vec(-0.001, -0.022, z), vec(0.001, -0.003, z + 0.0018), cook.mesh.F_TOP) }
+    let _ = g.add("tool_comb", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // Scissors, a little open: two blades that cross at the screw.
+    b = cook.mesh.Build {}
+    for s in [-1.0f32, 1.0] {
+        b.tube(steel, [vec(s * 0.004, 0.0, -0.045), vec(-s * 0.006, 0.0, -0.10), vec(-s * 0.013, 0.0, -0.155)], [0.0040, 0.0032, 0.0006], 6)
+        let ring: Vec<math.Vec3> = [vec(s * (0.024 + 0.012 * (k.to_f32() / 12.0 * TAU).cos()), 0.0, 0.012 + 0.016 * (k.to_f32() / 12.0 * TAU).sin()) for k in 0..13u64]
+        b.tube(steel, ring, [0.0024], 6)
+        b.tube(steel, [vec(s * 0.022, 0.0, -0.003), vec(s * 0.004, 0.0, -0.045)], [0.0028], 6)
+    }
+    b.tube(steel, [vec(0.0, -0.005, -0.068), vec(0.0, 0.005, -0.068)], [0.005], 10)
+    let _ = g.add("tool_scissors", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // An open spanner.
+    b = cook.mesh.Build {}
+    b.cuboid(steel, vec(-0.008, -0.003, -0.16), vec(0.008, 0.003, 0.06), 0)
+    for (z, s) in [(-0.165f32, 1.0f32), (0.065, 0.8)] {
+        let arc: Vec<math.Vec3> = [vec(0.016 * s * (0.6 + k.to_f32() / 10.0 * 5.1).sin(), 0.0, z - 0.016 * s * (if z < 0.0 { 1.0f32 } else { -1.0 }) * (0.6 + k.to_f32() / 10.0 * 5.1).cos()) for k in 0..11u64]
+        b.tube(steel, arc, [0.0065 * s], 6)
+    }
+    let _ = g.add("tool_spanner", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // A round tray, held from below.
+    b = cook.mesh.Build {}
+    b.lathe(steel, [math.Vec2.new(0.0, 0.0), math.Vec2.new(0.165, 0.0), math.Vec2.new(0.178, 0.006), math.Vec2.new(0.186, 0.017), math.Vec2.new(0.182, 0.018), math.Vec2.new(0.172, 0.009), math.Vec2.new(0.160, 0.004), math.Vec2.new(0.0, 0.004)], 40, false)
+    let _ = g.add("tool_tray", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // A paper open in two hands, 0.6 m wide, and the same folded on a table. The reader is at +z.
+    b = cook.mesh.Build {}
+    for s in [-1.0f32, 1.0] {
+        for z in [0.0f32, -0.0025] {
+            b.sheet(paper, 14, 10) { p, t => on_page(s, p, -0.20 + 0.40 * t, z) }
+        }
+        columns(mut b, ink, grey, s, 0.0012)
+        columns(mut b, ink, grey, s, -0.0037)
+    }
+    let _ = g.add("tool_paper_open", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+    b = cook.mesh.Build {}
+    for k in 0..5u64 { let e = k.to_f32() * 0.0012; b.cuboid(paper, vec(-0.15 + e * 0.6, 0.0024 * k.to_f32(), -0.105 + e), vec(0.15 - e, 0.0024 * k.to_f32() + 0.0019, 0.105 - e * 0.5), 0) }
+    b.xf = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI), vec(0.0, 0.0126, 0.0))
+    b.text(ink, "LA GAZZETTA", -0.128, 0.076, 0.0, 0.022, 0.004)
+    b.quad(ink, vec(-0.13, 0.068, 0.0), vec(0.13, 0.068, 0.0), vec(0.13, 0.0695, 0.0), vec(-0.13, 0.0695, 0.0))
+    b.quad(grey, vec(-0.13, -0.03, 0.0), vec(0.0, -0.03, 0.0), vec(0.0, 0.058, 0.0), vec(-0.13, 0.058, 0.0))
+    for k in 0..22u64 { let y = 0.054 - k.to_f32() * 0.0068; for c in 0..2u64 { let x = 0.012 + c.to_f32() * 0.062; if k > 12 { b.quad(ink, vec(x - 0.142, y, 0.0), vec(x - 0.142 + 0.054, y, 0.0), vec(x - 0.142 + 0.054, y + 0.0022, 0.0), vec(x - 0.142, y + 0.0022, 0.0)) }; b.quad(ink, vec(x, y, 0.0), vec(x + 0.054 - 0.02 * ((k * 7 + c * 3) % 5 / 4).to_f32(), y, 0.0), vec(x + 0.054 - 0.02 * ((k * 7 + c * 3) % 5 / 4).to_f32(), y + 0.0022, 0.0), vec(x, y + 0.0022, 0.0)) } }
+    let _ = g.add("tool_paper", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+}
+
+/// How far a page leans back between the fold and the hand.
+priv fn leaf(p: f32) -> f32 { 0.055 * p * p - 0.02 * p + 0.006 * (p * 9.0).sin() * p }
+
+priv fn on_page(s: f32, p: f32, y: f32, off: f32) -> math.Vec3 { vec(s * 0.2955 * p, y + 0.004 * (p * 7.0).sin(), leaf(p) + off) }
+
+/// Headline, picture and columns of a page of the open paper, on both its faces.
+priv fn columns(mut b: cook.mesh.Build, ink: u16, grey: u16, s: f32, off: f32) {
+    for k in 0..40u64 {
+        let y = 0.10 - k.to_f32() * 0.0072
+        for c in 0..4u64 {
+            // The picture takes the middle columns of one page.
+            let picture = s > 0.0 && (c == 1 || c == 2) && k < 17
+            if picture && !(k == 16 && c == 1) { continue }
+            let (p0, p1) = (0.05 + c.to_f32() * 0.235, if picture { 0.50 } else { 0.05 + c.to_f32() * 0.235 + 0.205 - 0.07 * ((k * 5 + c * 3) % 7 / 6).to_f32() })
+            let (y0, y1) = if picture { (y, 0.10f32) } else { (y, y + 0.0030) }
+            strip(mut b, if picture { grey } else { ink }, [on_page(s, p0, y0, off), on_page(s, p1, y0, off), on_page(s, p1, y1, off), on_page(s, p0, y1, off)], s < 0.0)
+        }
+    }
+    for (p0, p1, y0, y1) in [(0.05f32, 0.93f32, 0.135f32, 0.160f32), (0.05, 0.62, 0.113, 0.124)] {
+        for k in 0..12u64 {
+            let (a, e) = (p0 + (p1 - p0) * k.to_f32() / 12.0, p0 + (p1 - p0) * (k.to_f32() + 0.74) / 12.0)
+            strip(mut b, ink, [on_page(s, a, y0, off), on_page(s, e, y0, off), on_page(s, e, y1, off), on_page(s, a, y1, off)], s < 0.0)
+        }
+    }
+}
+
+priv fn strip(mut b: cook.mesh.Build, m: u16, p: [math.Vec3; 4], turned: bool) { if turned { b.quad(m, p[1], p[0], p[3], p[2]) } else { b.quad(m, p[0], p[1], p[2], p[3]) } }
+
+const LID_X: u64 = 20
+const LID_Z: u64 = 18
+
+/// The top of a body before the windscreen: `high` over a grid of `half` to both sides and from `z0` to `z1`.
+struct Lid { half: f32, z0: f32, z1: f32, high: Vec<f32>, hinge: math.Vec3 }
+
+priv fn Lid.at(l: Lid, x: f32, z: f32) -> f32 {
+    let i = ((x + l.half) / (2.0 * l.half) * LID_X.to_f32()).clamp(0.0, LID_X.to_f32() - 0.001)
+    let j = ((z - l.z0) / (l.z1 - l.z0) * LID_Z.to_f32()).clamp(0.0, LID_Z.to_f32() - 0.001)
+    let (a, b) = (i.to_u64(), j.to_u64())
+    let (u, w) = (i.fract(), j.fract())
+    let n = LID_X + 1
+    (l.high[b * n + a] * (1.0 - u) + l.high[b * n + a + 1] * u) * (1.0 - w) + (l.high[(b + 1) * n + a] * (1.0 - u) + l.high[(b + 1) * n + a + 1] * u) * w
+}
+
+/// A point of the lid from the hinge: `s` from left to right, `t` from the hinge to the nose.
+priv fn Lid.place(l: Lid, s: f32, t: f32) -> math.Vec3 {
+    let (x, z) = (-l.half + 2.0 * l.half * s, l.z1 - (l.z1 - l.z0) * t)
+    vec(x, l.at(x, z) - l.hinge.y, z - l.hinge.z)
+}
+
+/// The same on the floor of the bay.
+priv fn Lid.on(l: Lid, s: f32, t: f32) -> math.Vec3 { l.place(s, t).add(vec(0.0, 0.006, 0.0)) }
+
+/// The bonnet of a car, hinged at its rear edge, and what is under it. The body of a car is one shell without an engine: the bay lies a
+/// finger's breadth over the shut bonnet, and the raised lid is a copy of it. `parts` are the body, `glass` where the windscreen begins.
+/// Both meshes are in the frame of the hinge; returns its place.
+pub fn bonnet(mut g: cook.mesh.Geo, name: str, parts: [cook.mesh.RawMesh], glass: f32, d: CarDims) -> math.Vec3 needs { cook.mesh.Meshopt } {
+    let half = d.width * 0.5 * 0.70
+    let (z0, z1) = (d.nose + 0.20, glass - 0.06)
+    // The top of the body over a grid, from its triangles.
+    let high: Vec<f32> = Vec.filled((LID_X + 1) * (LID_Z + 1), -1.0)
+    for p in parts { for t in 0..p.indices.len() / 3 {
+        let q = [p.positions[p.indices[t * 3 + k].to_u64()] for k in 0..3u64]
+        let lo = q[0].min(q[1]).min(q[2])
+        let hi = q[0].max(q[1]).max(q[2])
+        if hi.z < z0 || lo.z > z1 || hi.x < -half || lo.x > half { continue }
+        for j in 0..LID_Z + 1 { for i in 0..LID_X + 1 {
+            let (x, z) = (-half + 2.0 * half * i.to_f32() / LID_X.to_f32(), z0 + (z1 - z0) * j.to_f32() / LID_Z.to_f32())
+            if x < lo.x - 0.001 || x > hi.x + 0.001 || z < lo.z - 0.001 || z > hi.z + 0.001 { continue }
+            let det = (q[1].z - q[2].z) * (q[0].x - q[2].x) + (q[2].x - q[1].x) * (q[0].z - q[2].z)
+            if det.abs() < 1.0e-9 { continue }
+            let a = ((q[1].z - q[2].z) * (x - q[2].x) + (q[2].x - q[1].x) * (z - q[2].z)) / det
+            let c = ((q[2].z - q[0].z) * (x - q[2].x) + (q[0].x - q[2].x) * (z - q[2].z)) / det
+            if a < -0.01 || c < -0.01 || a + c > 1.01 { continue }
+            let y = a * q[0].y + c * q[1].y + (1.0 - a - c) * q[2].y
+            let k = j * (LID_X + 1) + i
+            high[k] = high[k].max(y)
+        } }
+    } }
+    let hinge = math.Vec3.new(0.0, high[LID_Z * (LID_X + 1) + LID_X / 2], z1)
+    let lid = Lid { half, z0, z1, high, hinge }
+    let paint = material_index(mut g, "car_paint", plain([1.0, 1.0, 1.0], 0.28, 0.0, cook.mesh.MODEL_CAR_PAINT | cook.mesh.MODEL_TINT))
+    let liner = material_index(mut g, "bay_liner", plain([0.030, 0.030, 0.032], 0.95, 0.0, 0))
+    let steel = steel_of(mut g)
+    let iron = material_index(mut g, "bay_iron", plain([0.11, 0.105, 0.10], 0.55, 0.8, 0))
+    let dark = material_index(mut g, "bay_black", plain([0.020, 0.020, 0.022], 0.42, 0.0, 0))
+    let red = material_index(mut g, "bay_red", plain([0.30, 0.03, 0.02], 0.45, 0.0, 0))
+    let tank = material_index(mut g, "bay_tank", plain([0.62, 0.62, 0.55], 0.4, 0.0, 0))
+    let b = cook.mesh.Build {}
+    b.sheet(paint, LID_X, LID_Z) { s, t => lid.place(s, t).add(vec(0.0, 0.012, 0.0)) }
+    // The lining, with two stiffening ribs, seen when it is up.
+    b.sheet(liner, LID_X, LID_Z) { s, t => lid.place(1.0 - s, t).add(vec(0.0, -0.010, 0.0)) }
+    for x in [-0.55f32, 0.0, 0.55] { b.tube(liner, [lid.place(0.5 + x * 0.42, 0.06).add(vec(0.0, -0.016, 0.0)), lid.place(0.5 + x * 0.36, 0.5).add(vec(0.0, -0.018, 0.0)), lid.place(0.5 + x * 0.26, 0.94).add(vec(0.0, -0.016, 0.0))], [0.013], 6) }
+    let rim: Vec<math.Vec3> = [lid.place(s, t).add(vec(0.0, 0.001, 0.0)) for (s, t) in [(0.0f32, 0.0f32), (0.0, 0.25), (0.0, 0.5), (0.0, 0.75), (0.0, 1.0), (0.25, 1.0), (0.5, 1.0), (0.75, 1.0), (1.0, 1.0), (1.0, 0.75), (1.0, 0.5), (1.0, 0.25), (1.0, 0.0)]]
+    b.tube(paint, rim, [0.011], 6)
+    let _ = g.add("bonnet_$name", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+
+    // The bay: a dark floor, and on it engine, filter, battery, tanks and hoses, all low.
+    b = cook.mesh.Build {}
+    b.sheet(dark, LID_X, LID_Z) { s, t => lid.place(0.05 + 0.90 * s, 0.05 + 0.88 * t).add(vec(0.0, 0.006, 0.0)) }
+    // The rocker cover with its bolts and the oil cap.
+    let e = lid.on(0.5, 0.50)
+    b.slab_up(iron, vec(e.x - 0.23, e.y - 0.05, e.z - 0.14), vec(e.x + 0.23, e.y + 0.050, e.z + 0.10), 0.016)
+    for k in 0..7u64 { b.cuboid(steel, vec(e.x - 0.205 + k.to_f32() * 0.064, e.y + 0.050, e.z - 0.11), vec(e.x - 0.190 + k.to_f32() * 0.064, e.y + 0.058, e.z + 0.07), cook.mesh.F_BOTTOM) }
+    b.turn_at(dark, e.x + 0.12, e.y + 0.05, e.z - 0.02, [math.Vec2.new(0.034, 0.0), math.Vec2.new(0.034, 0.018), math.Vec2.new(0.028, 0.024), math.Vec2.new(0.0, 0.024)], 14)
+    for k in 0..4u64 { let x = e.x - 0.17 + k.to_f32() * 0.105; b.tube(red, [vec(x, e.y + 0.052, e.z + 0.05), vec(x + 0.01, e.y + 0.085, e.z + 0.11), vec(x + 0.05, e.y + 0.06, e.z + 0.19)], [0.0055], 6) }
+    // The round filter and its trunk.
+    let f = lid.on(0.27, 0.34)
+    b.turn_at(steel, f.x, f.y - 0.02, f.z, [math.Vec2.new(0.115, 0.0), math.Vec2.new(0.115, 0.055), math.Vec2.new(0.105, 0.066), math.Vec2.new(0.0, 0.066)], 28)
+    b.turn_at(steel, f.x, f.y + 0.046, f.z, [math.Vec2.new(0.014, 0.0), math.Vec2.new(0.014, 0.014), math.Vec2.new(0.0, 0.014)], 6)
+    b.tube(dark, [vec(f.x + 0.06, f.y + 0.03, f.z - 0.08), vec(f.x + 0.09, f.y + 0.045, f.z - 0.18), lid.on(0.36, 0.80).add(vec(0.0, 0.03, 0.0))], [0.030], 12)
+    // Battery, washer tank, brake fluid.
+    let a = lid.on(0.80, 0.30)
+    b.slab_up(dark, vec(a.x - 0.10, a.y - 0.04, a.z - 0.07), vec(a.x + 0.10, a.y + 0.062, a.z + 0.07), 0.006)
+    for (x, m) in [(-0.07f32, red), (0.07, steel)] { b.turn_at(m, a.x + x, a.y + 0.062, a.z + 0.03, [math.Vec2.new(0.012, 0.0), math.Vec2.new(0.010, 0.018), math.Vec2.new(0.0, 0.018)], 10) }
+    let w = lid.on(0.83, 0.68)
+    b.slab_up(tank, vec(w.x - 0.06, w.y - 0.04, w.z - 0.09), vec(w.x + 0.06, w.y + 0.040, w.z + 0.09), 0.012)
+    b.turn_at(dark, w.x, w.y + 0.04, w.z + 0.04, [math.Vec2.new(0.024, 0.0), math.Vec2.new(0.024, 0.014), math.Vec2.new(0.0, 0.016)], 12)
+    // The radiator across the front, and hoses to it.
+    let r0 = lid.on(0.20, 0.90)
+    let r1 = lid.on(0.80, 0.90)
+    b.tube(iron, [r0, lid.on(0.5, 0.90), r1], [0.028], 8)
+    b.tube(dark, [vec(e.x + 0.20, e.y + 0.02, e.z - 0.10), lid.on(0.72, 0.70).add(vec(0.0, 0.035, 0.0)), lid.on(0.70, 0.89).add(vec(0.0, 0.02, 0.0))], [0.019], 8)
+    b.tube(dark, [vec(e.x - 0.20, e.y + 0.0, e.z + 0.06), lid.on(0.16, 0.55).add(vec(0.0, 0.03, 0.0)), lid.on(0.15, 0.14).add(vec(0.0, 0.02, 0.0))], [0.013], 8)
+    b.tube(red, [vec(a.x - 0.07, a.y + 0.078, a.z + 0.03), vec(a.x - 0.13, a.y + 0.07, a.z - 0.05), vec(e.x + 0.16, e.y + 0.05, e.z + 0.10)], [0.006], 6)
+    let _ = g.add("bay_$name", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+    hinge
+}

@@ -18,8 +18,16 @@ struct Surface {
 
 // ---- Rain ----
 
-// Smooth value noise, 0 to 1.
+// Smooth value noise, 0 to 1. The numbers come from a picture of 256 x 256: to roll all four took a hundred instructions, and a wet wall asks
+// sixteen times.
 float blobs(float2 p) {
+    float2 i = floor(p), t = p - i;
+    t = t * t * (3 - 2 * t);
+    float4 h = tex2d[FX_SPECKS].GatherRed(samplers[WRAP], (i + 1) / 256);
+    return lerp(lerp(h.w, h.z, t.x), lerp(h.x, h.y, t.x), t.y);
+}
+// The same from numbers rolled here, without end, for what is seen as a whole from afar.
+float far_blobs(float2 p) {
     float2 i = floor(p), t = p - i;
     t = t * t * (3 - 2 * t);
     float4 h;

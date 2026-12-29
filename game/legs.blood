@@ -122,31 +122,47 @@ fn Game.line_to(mut g: Game, to: math.Vec2, gap: f32, mut out: Vec<math.Vec2>) {
     corners(way, 0, me, to, gap, mut out)
 }
 
-/// Where a taxi can be hailed: on `line` before its end, or else the nearest pavement round about. False when there is none.
-fn Game.to_kerb(mut g: Game, line: [math.Vec2], mut out: Vec<math.Vec2>) -> bool {
+/// Whether the key has nothing else to do for somebody who stands at `p`.
+fn Sim.nothing_at(s: Sim, p: math.Vec3) -> bool {
+    for q in s.life.spots.fixed { if q.kind != contract.USE_NONE && flat_gap(q.at, p) < std.f32.min(q.reach, 1.8) + 0.4 { return false } }
+    for q in s.life.spots.moving { if q.kind == contract.USE_TALK && flat_gap(q.at, p) < q.reach + 0.8 { return false } }
+    true
+}
+
+/// The way along `line` to the first place within `most` metres where a taxi can be hailed. False when there is none.
+fn Game.kerb_along(mut g: Game, line: [math.Vec2], most: f32, mut out: Vec<math.Vec2>) -> bool {
     let me = g.town.sim.person_pos()
     let from = math.Vec2.new(me.x, me.z)
-    // Not far along: one who is off to the other end of town takes the kerb round the corner.
     let gone: f32 = 0.0
+    out.clear()
     for p in line {
-        if gone > 120.0 { break }
+        if gone > most { break }
         gone += p.sub(from).length()
         let n = std.num.max((p.sub(from).length() / 2.0).ceil().to_u32(), 1)
         for k in 0..n + 1 {
             let q = from.lerp(p, k.to_f32() / n.to_f32())
-            if g.town.sim.can_hail(g.town.net, math.Vec3.new(q.x, me.y, q.y)) { out.push(q); return true }
+            let at = math.Vec3.new(q.x, me.y, q.y)
+            if g.town.sim.can_hail(g.town.net, at) && g.town.sim.nothing_at(at) { out.push(q); return true }
         }
         out.push(p)
         from = p
     }
-    for ring in 1..50u32 { for k in 0..24u32 {
+    out.clear()
+    false
+}
+
+/// Where a taxi can be hailed: close by on `line`, or else the nearest pavement round about, or else as far along as it takes. False when there is none.
+fn Game.to_kerb(mut g: Game, line: [math.Vec2], mut out: Vec<math.Vec2>) -> bool {
+    if g.kerb_along(line, 120.0, mut out) { return true }
+    let me = g.town.sim.person_pos()
+    for free in [true, false] { for ring in 1..50u32 { for k in 0..24u32 {
         let q = me.add(walk.ahead(k.to_f32() * 0.2617994).scale(ring.to_f32() * 4.0))
-        if !g.town.sim.can_hail(g.town.net, q) || walk.footing(g.town.probe.city, q.x, q.z, me.y + 1.5).is_none() { continue }
+        if !g.town.sim.can_hail(g.town.net, q) || (free && !g.town.sim.nothing_at(q)) || walk.footing(g.town.probe.city, q.x, q.z, me.y + 1.5).is_none() { continue }
         out.clear()
         g.line_to(math.Vec2.new(q.x, q.z), 0.0, mut out)
         return true
-    } }
-    false
+    } } }
+    g.kerb_along(line, 2000.0, mut out)
 }
 
 /// The corners of a way, some metres apart, and at last `end` less `gap`.
@@ -318,14 +334,7 @@ fn Game.keep_off(g: Game, mut r: front.Within) {
 }
 
 /// From the world to the picture: the place, and how many heights of the picture a metre has there. None behind the lens.
-fn Game.project(g: Game, at: math.Vec3) -> Option<(math.Vec2, f32)> {
-    let c = g.cam
-    let p = c.pose.rot.conjugate().mul_vec3(at.sub(c.pose.pos))
-    if p.z > -0.2 { return .None }
-    let k = 0.5 / (c.vfov * 0.5 * 0.017453292).tan() / -p.z
-    let aspect = g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0)
-    .Some((math.Vec2.new(0.5 + p.x * k / aspect, 0.5 - p.y * k), k))
-}
+fn Game.project(g: Game, at: math.Vec3) -> Option<(math.Vec2, f32)> { front.project(g.cam, g.aspect(), at) }
 
 /// From the world to the picture, both sides from 0 to 1; none for what falls beside the lens.
 fn Game.on_picture(g: Game, at: math.Vec3) -> Option<math.Vec2> {
@@ -357,9 +366,11 @@ fn Game.foot_facts(g: Game, mut out: Vec<Fact>) {
     let gd = world.ground(g.town.probe.city, q.pos.x, q.pos.z, q.pos.y)
     for (n, x) in [
         ("foot.stance", q.stance.to_f32()), ("foot.x", q.pos.x), ("foot.y", q.pos.y), ("foot.z", q.pos.z), ("foot.heading", q.heading * 57.29578), ("foot.speed", q.vel.x.hypot(q.vel.z)), ("foot.gait", q.gait.to_f32()), ("foot.metres", q.gone)
-        ("foot.room", q.room.to_f32()), ("foot.reach", l.reach.id.to_f32()), ("foot.kind", l.reach.kind.to_f32()), ("foot.using", l.using.kind.to_f32()), ("foot.doing", q.doing.to_f32()), ("foot.over_ground", q.pos.y - gd.y), ("foot.model", q.model.to_f32())
-        ("foot.stuck", g.legs.worst), ("foot.missed", g.legs.missed.to_f32()), ("foot.left", g.legs.goals.len().to_f32()), ("foot.car_m", flat_gap(q.pos, g.town.sim.cars[0].position())), ("foot.rooms", l.rooms.len().to_f32()), ("foot.spots", l.spots.fixed.len().to_f32())
+        ("foot.room", q.room.to_f32()), ("foot.reach", l.reach.id.to_f32()), ("foot.kind", l.reach.kind.to_f32()), ("foot.verb", l.reach.verb.to_f32()), ("foot.using", l.using.kind.to_f32()), ("foot.doing", q.doing.to_f32()), ("foot.over_ground", q.pos.y - gd.y), ("foot.model", q.model.to_f32())
+        ("foot.slip", g.scenery.figure.slip), ("foot.stuck", g.legs.worst), ("foot.missed", g.legs.missed.to_f32()), ("foot.left", g.legs.goals.len().to_f32()), ("foot.car_m", flat_gap(q.pos, g.town.sim.cars[0].position())), ("foot.rooms", l.rooms.len().to_f32()), ("foot.spots", l.spots.fixed.len().to_f32())
     ] { out.push(Fact { name: n.clone(), value: real(x) }) }
+    // How long he is missing from the picture now, and at most since a script last asked.
+    for (n, x) in [("foot.lost", g.framing.lost), ("foot.lost_worst", g.framing.worst), ("foot.lost_longest", g.framing.longest), ("foot.hunts", g.framing.hunts)] { out.push(Fact { name: n.clone(), value: "$x" }) }
     out.push(Fact { name: "foot.drives", value: "${g.town.sim.drives()}" })
     out.push(Fact { name: "foot.busy", value: "${g.legs.on || !(q.errand is .None) || !(l.door.stage is .None)}" })
     out.push(Fact { name: "foot.there", value: "${l.there}" })

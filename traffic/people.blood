@@ -22,6 +22,8 @@ pub const CLIP_WET: u16 = 0x100
 pub const CLIP_HEED: u16 = 0x1000
 /// Added to a clip: this one carries a lit lantern.
 pub const CLIP_LAMP: u16 = 0x800
+/// Works behind a counter in an apron.
+pub const CLIP_APRON: u16 = 0x2000
 /// A run, out of somebody's way.
 pub const CLIP_DODGE: u16 = 2
 pub const CLIP_LOOK: u16 = 3
@@ -161,6 +163,27 @@ pub fn person_model(look: u32) -> u16 {
 }
 
 /// Which half of the clips fits a person.
+/// The colour of the coat in the shader (`person` in shaders/material/surface.slang) for the seed `tint`; 16 is the picture's own.
+fn coat_of(tint: u32) -> u32 {
+    let h = seed_hash(tint.wrapping_mul(7).wrapping_add(5))
+    if (h >> 16) % 5 < 4 { h >> 20 & 15 } else { 16 }
+}
+
+/// Whether two people look the same from a few steps off: one face, and a coat of nearly the same colour.
+pub fn same_look(a: u16, tint_a: u32, b: u16, tint_b: u32) -> bool { a == b && COAT_KIND[coat_of(tint_a).to_u64()] == COAT_KIND[coat_of(tint_b).to_u64()] }
+
+/// `hash` of the shaders.
+fn seed_hash(x0: u32) -> u32 {
+    let x = x0 ^ x0 >> 16
+    x = x.wrapping_mul(0x7feb_352d)
+    x ^= x >> 15
+    x = x.wrapping_mul(0x846c_a68b)
+    x ^ x >> 16
+}
+
+/// The colours of coats, those alike under one number.
+const COAT_KIND: [u8; 17] = [0, 0, 1, 2, 3, 4, 5, 5, 6, 7, 0, 4, 6, 8, 2, 0, 9]
+
 pub fn is_woman(model: u16) -> bool { (model >= 6 && model <= 12) || model == 15 || (model >= 27 && model <= 40) }
 
 pub fn Traffic.person_at(t: Traffic, net: Net, i: u64) -> Spot {
@@ -330,10 +353,13 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         let aside = if t.people.nook[i] == NONE && t.people.state[i] != WALK_DODGE { keep_apart(mut t, net, i, obstacles) } else { 0.0 }
         if (t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY) || t.people.state[i] == WALK_WAIT { make_way(mut t, net, i, obstacles) }
         dodge(mut t, net, i, obstacles, clock, mut ev)
+        part(mut t, net, i)
         if t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { keep_out(mut t, net, i) }
         let p = t.person_at(net, i)
         t.people.px[i] = p.pos.x
         t.people.pz[i] = p.pos.z
+        // Now and then: whoever nobody sees puts on another coat if his double has come near.
+        if (clock.tick + i.to_u32() * 7) % 120 == 0 && !watched(f, p.pos, false) && t.doubled(i) { stand_out(mut t, i) }
         // Face where the feet go, or where the place says.
         let scared = t.people.state[i] == WALK_DODGE
         let go = t.flight(i, p.dir)
@@ -595,6 +621,51 @@ priv fn keep_apart(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) -> f
     std.f32.clamp(by / DT * 0.5, -0.6, 0.6)
 }
 
+/// Bodies this far apart touch.
+const TOUCH: f32 = 0.52
+
+/// The last word after every step: two bodies that touch go apart, whoever they are. Those who have a place keep it, the others go round.
+priv fn part(mut t: Traffic, net: Net, i: u64) {
+    if t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY { return }
+    let p = t.person_at(net, i).pos
+    let (mx, mz) = (0.0f32, 0.0f32)
+    let (cx, cz) = place_of(p.x, p.z)
+    for q in 0..9u32 {
+        let who = t.people.square[((cz + q / 3 + SQUARES - 1) % SQUARES * SQUARES + (cx + q % 3 + SQUARES - 1) % SQUARES).to_u64()]
+        while who != NONE {
+            let k = who.to_u64()
+            who = t.people.beside[k]
+            if k == i || t.people.state[k] == WALK_GONE { continue }
+            let (x, z) = (p.x - t.people.px[k], p.z - t.people.pz[k])
+            let far = x.hypot(z)
+            if far >= TOUCH { continue }
+            // Straight away from him, and a little to the right, so that two who meet head on do not stop each other.
+            let (nx, nz) = if far > 0.02 { (x / far, z / far) } else if i > k { (1.0f32, 0.0f32) } else { (-1.0f32, 0.0f32) }
+            mx += (nx - nz * 0.35) * (TOUCH - far)
+            mz += (nz + nx * 0.35) * (TOUCH - far)
+        }
+    }
+    let far = mx.hypot(mz)
+    if far < 0.001 { return }
+    // Offsets fade at 1.1 m/s: this is as much faster as somebody steps aside.
+    let by = std.f32.min(far, (2.4 + 6.0 * far) * DT) / far
+    t.people.ox[i] += mx * by
+    t.people.oz[i] += mz * by
+}
+
+/// Whether somebody stands within `far` of `p`.
+priv fn Traffic.body_at(t: Traffic, p: math.Vec3, far: f32) -> bool {
+    for k in 0..t.people.state.len() {
+        if t.people.state[k] == WALK_GONE { continue }
+        let (x, z) = (t.people.px[k] - p.x, t.people.pz[k] - p.z)
+        if x * x + z * z < far * far { return true }
+    }
+    false
+}
+
+/// Nobody comes into being nearer to another than this.
+const ELBOWS: f32 = 0.75
+
 /// Whoever stands about takes a step aside for the player who comes his way, and a step back once he is past.
 priv fn make_way(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) {
     if t.people.nook[i] != NONE { let why = net.nooks[t.people.nook[i].to_u64()].why; if why == NOOK_SIT || why == NOOK_CAFE { return } }
@@ -645,7 +716,7 @@ priv fn walk_beside(mut t: Traffic, net: Net, i: u64) {
     t.people.lane[i] = t.people.lane[m]
     t.people.dir[i] = t.people.dir[m]
     t.people.s[i] = t.people.s[m]
-    let k = t.people.side[m] + (if t.people.side[m] > 0.0 { -0.68f32 } else { 0.68 })
+    let k = t.people.side[m] + (if t.people.side[m] > 0.0 { -0.74f32 } else { 0.74 })
     if l.width < 1.6 { k = t.people.side[m] + (if t.people.side[m] > 0.0 { -ROOM } else { ROOM }) }
     if new {
         t.people.side[i] = k
@@ -929,9 +1000,12 @@ priv fn set_off(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anywhe
     // Most keep to the right.
     let k = t.rng.unit_f32() * 0.42
     if t.rng.below(5) == 0 { k = -k * 0.6 }
+    let start = std.f32.clamp(h.s, 0.7, std.f32.max(l.len - 0.7, 0.7))
+    let spot = net.at(h.lane, start)
+    if t.body_at(math.Vec3 { x: spot.pos.x - spot.dir.z * k * dir * l.width, y: 0.0, z: spot.pos.z + spot.dir.x * k * dir * l.width }, 1.5) { return 0 }
     new_person(mut t, i)
     t.people.lane[i] = h.lane
-    t.people.s[i] = std.f32.clamp(h.s, 0.7, std.f32.max(l.len - 0.7, 0.7))
+    t.people.s[i] = start
     t.people.dir[i] = dir
     t.people.side[i] = k * dir * l.width
     t.people.lean[i] = t.people.side[i]
@@ -949,7 +1023,7 @@ priv fn set_off(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anywhe
     t.people.lane[j] = h.lane
     t.people.s[j] = t.people.s[i]
     t.people.dir[j] = dir
-    t.people.side[j] = t.people.side[i] + (if t.people.side[i] > 0.0 { -0.68f32 } else { 0.68 })
+    t.people.side[j] = t.people.side[i] + (if t.people.side[i] > 0.0 { -0.74f32 } else { 0.74 })
     t.people.mate[j] = i.to_u32()
     t.people.pace[i] = std.f32.min(t.people.pace[i], 1.2)
     t.people.state[j] = WALK_ON
@@ -999,29 +1073,48 @@ priv fn Traffic.company(t: Traffic, p: math.Vec3) -> u32 {
     n
 }
 
-/// How far around somebody new the others are counted, so that no face comes twice while there are others left.
+/// How far around somebody the others are counted, so that no face comes twice while there are others left; and how far nobody has a double.
 const ALIKE: f32 = 32.0
+const DOUBLE: f32 = 70.0
+
+/// Whether somebody near looks just like `i`.
+priv fn Traffic.doubled(t: Traffic, i: u64) -> bool {
+    let m = person_model(t.people.look[i])
+    for k in 0..t.people.state.len() {
+        if k == i || t.people.state[k] == WALK_GONE || !t.person_by(k, math.Vec3 { x: t.people.px[i], y: 0.0, z: t.people.pz[i] }, DOUBLE) { continue }
+        if same_look(person_model(t.people.look[k]), t.people.look[k] >> 8, m, t.people.look[i] >> 8) { return true }
+    }
+    false
+}
 
 /// The look that is seen least around here. Those with a name have their faces to themselves.
 priv fn stand_out(mut t: Traffic, i: u64) {
     let seen: [f32; 64] = [0.0; 64]
     let slots: [f32; 64] = [0.0; 64]
+    // The kinds of coat that each face wears around here.
+    let worn: [u32; 64] = [0; 64]
     for m in CROWD_OF { slots[m.to_u64()] += 1.0 }
     for k in 0..t.people.state.len() {
         if k == i || t.people.state[k] == WALK_GONE { continue }
         let far = (t.people.px[k] - t.people.px[i]).hypot(t.people.pz[k] - t.people.pz[i])
+        if far >= DOUBLE { continue }
+        let m = person_model(t.people.look[k]).to_u64() % 64
+        let coat = 1u32 << COAT_KIND[coat_of(t.people.look[k] >> 8).to_u64()].to_u32()
+        worn[m] |= coat
         // Side by side it shows most.
-        if far < ALIKE { seen[person_model(t.people.look[k]).to_u64() % 64] += if far < 9.0 { 4.0 } else { 1.0 } }
+        if far < ALIKE { seen[m] += if far < 9.0 { 4.0 } else { 1.0 } }
     }
     for m in t.people.cast { if m.to_u64() < 64 { seen[m.to_u64()] += 1000.0 } }
     let look = t.people.look[i]
     let least: f32 = 1.0e9
-    for _ in 0..40u32 {
+    for _ in 0..160u32 {
         let m = person_model(look).to_u64() % 64
-        let much = seen[m] / std.f32.max(slots[m], 1.0)
+        let coat = 1u32 << COAT_KIND[coat_of(look >> 8).to_u64()].to_u32()
+        let twin: f32 = if worn[m] & coat != 0 { 50.0 } else { 0.0 }
+        let much = seen[m] / std.f32.max(slots[m], 1.0) + twin
         if much < least { least = much; t.people.look[i] = look }
         if much == 0.0 { return }
-        look = look.wrapping_mul(1103515245).wrapping_add(12345) >> 1
+        look = seed_hash(look.wrapping_add(0x9e37_79b9))
     }
 }
 
@@ -1092,7 +1185,10 @@ priv fn take_nook(mut t: Traffic, net: Net, f: Focus, i: u64, clock: Clock, anyw
         }
         if off.is_none() { return 0 }
     }
+    let from = off ?? q.pos
+    if t.body_at(q.pos, ELBOWS) || t.body_at(from, ELBOWS) { return 0 }
     if q.why == NOOK_TALK {
+        for j in q.with.to_u64()..std.num.min(q.with.to_u64() + 3, net.nooks.len()) { if net.nooks[j].with == q.with && net.nooks[j].why == NOOK_TALK && t.body_at(net.nooks[j].pos, ELBOWS) { return 0 } }
         return meet_up(mut t, net, i, q.with, clock)
     }
     new_person(mut t, i)

@@ -25,6 +25,7 @@ float open_sky(FrameData* f, float3 at, bool light = false) {
 static const uint FX_CLOUD = 100;       // 100 to 102: finished or growing pictures of the cloud dome
 static const uint FX_NOISE = 103;
 static const uint FX_CLOUD_SHADOW = 104;
+static const uint FX_SPECKS = 113;      // plain dice, for `blobs`
 static const uint FX_FOG = 105;         // 105 and 106 take turns
 static const uint FX_FOG_SUM = 107;
 static const uint FX_BLUR = 108;

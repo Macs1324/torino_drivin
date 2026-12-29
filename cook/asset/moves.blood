@@ -7,9 +7,9 @@ const MOVES_DIR: str = "build/moves"
 const MOVES_REST: str = "m_walk_neutral"
 
 /// Game name, source file, and whether it loops. One that does not keeps the way its hips go.
-const MOVES: [(str, str, bool); 15] = [
+const MOVES: [(str, str, bool); 14] = [
     ("m_jog", "jog", true), ("m_sprint", "sprint", true), ("f_jog", "run-female", true), ("m_sitdown", "sitting-enter", false), ("m_getup", "sitting-exit", false)
-    ("m_door", "open-door", false), ("m_turnl", "turn-left-90", false), ("m_turnr", "turn-right-90", false), ("m_drive", "driving", true), ("m_greet", "greeting", true)
+    ("m_door", "open-door", false), ("m_turnl", "turn-left-90", false), ("m_turnr", "turn-right-90", false), ("m_drive", "driving", true)
     ("m_arms", "idle-foldarms", true), ("m_fall", "death-a", false), ("m_hit", "hit-knockback", false), ("m_sittalk", "sitting-talking", true), ("m_stand", "idle-subtle", true),
 ]
 
@@ -110,5 +110,88 @@ pub fn cook_moves(mut c: actors.Clips) needs { std.sys.Fs } fails { std.sys.IoEr
         }
         let speed = if loops && sole_n > 3.0 && sole / sole_n > 0.6 { sole / sole_n } else { 0.0 }
         c.clips.push(actors.Clip { name: name.clone(), first, frames: n, speed, pelvis: still[0].translation.y })
+    }
+    wave(mut c, up, rest)?
+    for n in ["m_umbrella", "m_umbrella_1", "f_umbrella", "f_umbrella_1"] { shelter(mut c, up, rest, n)? }
+}
+
+/// Frames of a wave.
+const WAVE: u64 = 72
+
+/// The turn of bone `j` that has it point along `to`.
+priv fn laid(rest: [math.Transform], j: u64, to: math.Vec3) -> math.Quat { math.Quat.from_rotation_arc(rest[j + 1].translation.sub(rest[j].translation).normalize_or_zero(), to).mul(frame_quat(rest[j])) }
+
+/// A hand raised to somebody in the street: he stands as in `m_stand`, the elbow stays by the ribs, the palm is open and the forearm sways.
+/// The library's own greeting has one hand on the hip and the other as stiff as a soldier's.
+priv fn wave(mut c: actors.Clips, up: [i32], rest: [math.Transform]) fails { Broken } {
+    let .Some(k) = c.find("m_stand") else { fail Broken { why: "no m_stand" } }
+    let from = c.clips[k.to_u64()]
+    let (start, stay, pelvis) = (from.first.to_u64(), from.frames.to_u64() - 1, from.pelvis)
+    let first = c.root.len().to_u32()
+    // The right hand at rest: along the fingers, and out of the palm.
+    let along = rest[39].translation.sub(rest[32].translation).normalize_or_zero()
+    let across = rest[45].translation.sub(rest[36].translation).normalize_or_zero()
+    let palm = along.cross(across).normalize_or_zero()
+    for f in 0..=WAVE {
+        let t = (f % WAVE).to_f32() / WAVE.to_f32() * std.f32.TAU
+        let at = start + (f % WAVE) * stay / WAVE
+        c.root.push(c.root[at])
+        let world: Vec<math.Quat> = []
+        for j in 0..JOINTS {
+            let q = actors.unquant(c.rot[at * JOINTS + j])
+            world.push(if up[j] < 0 { q } else { world[up[j].to_u64()].mul(q) })
+        }
+        let sway = (t * 3.0).sin()
+        let arm = math.Vec3.new(0.30, -0.90, -0.30).normalize_or_zero()
+        let fore = math.Vec3.new(0.30 + 0.13 * sway, 0.86, -0.42).normalize_or_zero()
+        let hand = math.Vec3.new(0.12 + 0.24 * (t * 3.0 - 0.5).sin(), 0.96, -0.16).normalize_or_zero()
+        world[30] = laid(rest, 30, arm)
+        world[31] = laid(rest, 31, fore)
+        // The hand: first its length, then round it until the palm looks ahead.
+        let turn = math.Quat.from_rotation_arc(along, hand)
+        let n = turn.mul_vec3(palm)
+        let ahead = math.Vec3.new(0.0, 0.0, -1.0)
+        let flat = ahead.sub(hand.scale(ahead.dot(hand))).normalize_or_zero()
+        let angle = n.cross(flat).dot(hand).atan2(n.dot(flat))
+        let whole = math.Quat.from_axis_angle(hand, angle).mul(turn)
+        for j in 32..48u64 { world[j] = whole.mul(frame_quat(rest[j])) }
+        // The forearm takes half of the twist, so that no wrist is wrung.
+        world[31] = math.Quat.from_axis_angle(fore, angle * 0.5).mul(world[31])
+        for j in 0..JOINTS { c.rot.push(actors.quant(if up[j] < 0 { world[j] } else { world[up[j].to_u64()].conjugate().mul(world[j]) })) }
+    }
+    c.clips.push(actors.Clip { name: "m_greet", first, frames: WAVE.to_u32() + 1, speed: 0.0, pelvis })
+}
+
+/// An umbrella is held up: elbow by the ribs, forearm ahead and up, the fist upright before the shoulder. In the library's recordings the arm
+/// hangs and the open umbrella would stand on the hip; breath, stance and fingers stay theirs.
+priv fn shelter(mut c: actors.Clips, up: [i32], rest: [math.Transform], name: str) fails { Broken } {
+    let .Some(k) = c.find(name) else { fail Broken { why: "no $name" } }
+    let from = c.clips[k.to_u64()]
+    let along = rest[39].translation.sub(rest[32].translation).normalize_or_zero()
+    let across = rest[45].translation.sub(rest[36].translation).normalize_or_zero()
+    let palm = along.cross(across).normalize_or_zero()
+    let arm = math.Vec3.new(0.20, -0.95, -0.24).normalize_or_zero()
+    let hand = math.Vec3.new(-0.12, 0.10, -1.0).normalize_or_zero()
+    let turn = math.Quat.from_rotation_arc(along, hand)
+    let n = turn.mul_vec3(palm)
+    // The palm looks to the other hand.
+    let inward = math.Vec3.new(-1.0, 0.0, 0.0)
+    let flat = inward.sub(hand.scale(inward.dot(hand))).normalize_or_zero()
+    let angle = n.cross(flat).dot(hand).atan2(n.dot(flat))
+    let frames = from.frames.to_u64()
+    for f in 0..frames {
+        let at = (from.first.to_u64() + f) * JOINTS
+        let t = f.to_f32() / std.num.max(frames - 1, 1u64).to_f32() * std.f32.TAU
+        let world: Vec<math.Quat> = []
+        for j in 0..33u64 {
+            let q = actors.unquant(c.rot[at + j])
+            world.push(if up[j] < 0 { q } else { world[up[j].to_u64()].mul(q) })
+        }
+        // It is heavy enough to sink a little and be put right again; whole waves, so that the loop closes.
+        let fore = math.Vec3.new(-0.16, 0.70 + 0.03 * (t * 5.0).sin(), -0.72 + 0.02 * (t * 7.0).cos()).normalize_or_zero()
+        world[30] = laid(rest, 30, arm)
+        world[31] = math.Quat.from_axis_angle(fore, angle * 0.5).mul(laid(rest, 31, fore))
+        world[32] = math.Quat.from_axis_angle(hand, angle).mul(turn).mul(frame_quat(rest[32]))
+        for j in 30..33u64 { c.rot[at + j] = actors.quant(world[up[j].to_u64()].conjugate().mul(world[j])) }
     }
 }

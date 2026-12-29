@@ -17,12 +17,16 @@ const BUF_CAPTURE: u32 = 18
 const BUF_STATS_ODD: u32 = 19
 const BUF_SEEN: u32 = 21
 const BUF_FILM: u32 = 22
+/// The picture's tiles by what they show, and how many groups each list is: shaders/material/kinds.slang.
+const BUF_TILES: u32 = 23
+const BUF_TILE_ARGS: u32 = 24
+const TILE_LISTS: u64 = 8
 
 // Must match shaders/shared/frame.slang.
 const VIEWS: u32 = 7
 const REGIONS: u32 = 28
 const MAX_WORK: u64 = 786432
-const MAX_LATE: u64 = 262144
+const MAX_LATE: u64 = 524288
 const MAX_LATE_MESHLETS: u64 = 262144
 const MAX_SEEN: u64 = 131072
 const MAX_VISIBLE: u64 = 2228224
@@ -77,10 +81,12 @@ pub struct Renderer {
     /// Output and render size.
     pub out: (u32, u32)
     pub size: (u32, u32)
+    /// Size of the window as the last frame found it.
+    window: (u32, u32)
     pub scale: f32
     /// The render size follows the GPU's time: `size` is `share` of `full`, never under `least_share` of it.
     pub dynamic: bool = true
-    pub target_ms: f32 = 12.4
+    pub target_ms: f32 = 11.2
     pub share: f32 = 1.0
     pub full: (u32, u32)
     /// Share of the detail, 1 to `LEAST_EASE`: it gives way when the picture is as small as it may get and still takes too long.
@@ -151,19 +157,19 @@ struct Slots {
     cull_cells: u32, cull_seen: u32, cull_late: u32, cull_meshlets: u32, cull_late_meshlets: u32, cull_args: u32, pyramid: u32
     vis: u32, vis_both: u32, vis_cut: u32, shadow: u32, shadow_cut: u32
     sky_transmit: u32, sky_multi: u32, sky_view: u32, sky_aerial: u32, sky_state: u32, sky_spec: u32
-    resolve: u32, ao: u32, ao_blur: u32, shade: u32, glass: u32, taa: u32, taa_turned: u32, meter: u32, expose: u32
+    sort: u32, resolve: [u32; 8], ao: u32, ao_blur: u32, shade_sky: u32, shade_land: u32, shade: u32, glass: u32, taa: u32, taa_turned: u32, meter: u32, expose: u32
     bloom_down: u32, bloom_up: u32, tone_table: u32, final: u32, debug: u32, ui: u32
 }
 
 @derive(Copy)
-struct Addresses { extras: u64, seen: u64, work: u64, late: u64, late_small: u64, visible: u64, cull: u64, args: u64, exposure: u64, sky: u64 }
+struct Addresses { extras: u64, seen: u64, work: u64, late: u64, late_small: u64, visible: u64, cull: u64, args: u64, exposure: u64, sky: u64, tiles: u64 = 0, tile_args: u64 }
 
 fn slots(p: core.Pipelines) -> Slots fails { core.Failed } {
     Slots {
         cull_cells: p.slot("cull_cells")?, cull_seen: p.slot("cull_seen")?, cull_late: p.slot("cull_late")?, cull_meshlets: p.slot("cull_meshlets")?, cull_late_meshlets: p.slot("cull_late_meshlets")?, cull_args: p.slot("cull_args")?, pyramid: p.slot("pyramid")?
         vis: p.slot("vis")?, vis_both: p.slot("vis_both")?, vis_cut: p.slot("vis_cut")?, shadow: p.slot("shadow")?, shadow_cut: p.slot("shadow_cut")?
         sky_transmit: p.slot("sky_transmit")?, sky_multi: p.slot("sky_multi")?, sky_view: p.slot("sky_view")?, sky_aerial: p.slot("sky_aerial")?, sky_state: p.slot("sky_state")?, sky_spec: p.slot("sky_spec")?
-        resolve: p.slot("resolve")?, ao: p.slot("ao")?, ao_blur: p.slot("ao_blur")?, shade: p.slot("shade")?, glass: p.slot("glass")?, taa: p.slot("taa")?, taa_turned: p.slot("taa_turned")?, meter: p.slot("meter")?, expose: p.slot("expose")?
+        sort: p.slot("sort")?, resolve: [p.slot("resolve_sky")?, p.slot("resolve_wall")?, p.slot("resolve_ground")?, p.slot("resolve_window")?, p.slot("resolve_green")?, p.slot("resolve_water")?, p.slot("resolve_thing")?, p.slot("resolve")?], ao: p.slot("ao")?, ao_blur: p.slot("ao_blur")?, shade_sky: p.slot("shade_sky")?, shade_land: p.slot("shade_land")?, shade: p.slot("shade")?, glass: p.slot("glass")?, taa: p.slot("taa")?, taa_turned: p.slot("taa_turned")?, meter: p.slot("meter")?, expose: p.slot("expose")?
         bloom_down: p.slot("bloom_down")?, bloom_up: p.slot("bloom_up")?, tone_table: p.slot("tone_table")?, final: p.slot("final")?, debug: p.slot("debug")?, ui: p.slot("ui")?
     }
 }
@@ -201,6 +207,7 @@ pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Nativ
         args: core.make_buffer(BUF_ARGS, ARGS_BYTES, 0, "args")?
         exposure: core.make_buffer(BUF_EXPOSURE, EXPOSURE_BYTES, 0, "exposure")?
         sky: core.make_buffer(BUF_SKY, SKY_BYTES, 0, "sky")?
+        tile_args: core.make_buffer(BUF_TILE_ARGS, TILE_LISTS * 12, 0, "tile groups")?
     }
     for b in [BUF_STATS, BUF_STATS_ODD] { core.make_buffer(b, CULL_BYTES + 16, native.BUFFER_READBACK, "stats")? }
     // A first exposure to light the first frame with.
@@ -223,7 +230,7 @@ pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Nativ
     core.make_image(IMG_TONE, gpuabi.ImageDesc { format: half, width: 48, height: 48, depth: 48, usage: both, flags: native.IMAGE_VOLUME }, "tone table")?
     core.make_image(IMG_SHADOW, gpuabi.ImageDesc { format: gpuabi.FMT_D16, width: 2048, height: 2048, layers: 9, usage: native.IMAGE_SAMPLED | native.IMAGE_DEPTH }, "cascades")?
     let r = Renderer {
-        geo, stats: Stats {}, out: (0, 0), size: (0, 0), full: (0, 0), scale: o.scale, frames: f, hazards: [], g, oracle: core.Oracle.new(), check: o.check, async: o.async, packs: [o.textures.clone(), o.more.clone()], retire: core.Retire.new(), pipes, p, fx, light, at
+        geo, stats: Stats {}, out: (0, 0), window: (0, 0), size: (0, 0), full: (0, 0), scale: o.scale, frames: f, hazards: [], g, oracle: core.Oracle.new(), check: o.check, async: o.async, packs: [o.textures.clone(), o.more.clone()], retire: core.Retire.new(), pipes, p, fx, light, at
         ring: std.bytes.Bytes.with_capacity(8388608), last_eye: Eye {}, jitter: (0.0, 0.0), near_lights: Vec.with_capacity(MAX_LIGHTS), river_lights: Vec.with_capacity(RIVER_LIGHTS), rows: Vec.filled(256, gpuabi.GpuTiming {})
     }
     r.settle()?
@@ -254,10 +261,9 @@ pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.
         for i in [IMG_VIS, IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_MOTION, IMG_LIT, IMG_AO, IMG_AO_RAW, IMG_HISTORY, IMG_HISTORY + 1, IMG_FINAL, IMG_BLOOM, IMG_PYRAMID, FX_BLUR, FX_TILES, FX_LENS, FX_LOCAL, FX_LOCAL + 1] { r.drop_image(i) }
         for (i, _) in HALF_IMAGES { r.drop_image(i) }
         for i in [IMG_TRUTH, IMG_MIRROR, IMG_MIRROR_OLD] { r.drop_image(i) }
-        r.retire.push(r.frames, gpuabi.KIND_BUFFER, BUF_CAPTURE)
-        r.g.forget(gpuabi.KIND_BUFFER, BUF_CAPTURE)
+        for b in [BUF_CAPTURE, BUF_TILES] { r.retire.push(r.frames, gpuabi.KIND_BUFFER, b); r.g.forget(gpuabi.KIND_BUFFER, b) }
         core.drain(mut r.frames)?
-        r.oracle.forget(gpuabi.KIND_BUFFER, BUF_CAPTURE)
+        for b in [BUF_CAPTURE, BUF_TILES] { r.oracle.forget(gpuabi.KIND_BUFFER, b) }
         r.retire.collect(r.frames) { kind, slot => core.must(native.Native.destroy(kind, slot), "destroy")? }?
     }
     r.out = (width, height)
@@ -269,12 +275,12 @@ pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.
     let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
     let half = gpuabi.FMT_RGBA16F
     let t = gpuabi.ImageDesc { width: w, height: h, usage: both }
-    core.make_image(IMG_VIS, gpuabi.ImageDesc { format: gpuabi.FMT_R32U, usage: native.IMAGE_SAMPLED | native.IMAGE_COLOR, ..t }, "visibility")?
+    core.make_image(IMG_VIS, gpuabi.ImageDesc { format: gpuabi.FMT_R32U, usage: native.IMAGE_SAMPLED | native.IMAGE_COLOR, flags: native.IMAGE_ASYNC, ..t }, "visibility")?
     core.make_image(IMG_DEPTH, gpuabi.ImageDesc { format: gpuabi.FMT_D32F, usage: native.IMAGE_SAMPLED | native.IMAGE_DEPTH, ..t }, "depth")?
-    core.make_image(IMG_GB0, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, ..t }, "gb0")?
-    core.make_image(IMG_GB1, gpuabi.ImageDesc { format: gpuabi.FMT_R32U, ..t }, "gb1")?
-    core.make_image(IMG_GB2, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, ..t }, "gb2")?
-    core.make_image(IMG_MOTION, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, ..t }, "motion")?
+    core.make_image(IMG_GB0, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, flags: native.IMAGE_ASYNC, ..t }, "gb0")?
+    core.make_image(IMG_GB1, gpuabi.ImageDesc { format: gpuabi.FMT_R32U, flags: native.IMAGE_ASYNC, ..t }, "gb1")?
+    core.make_image(IMG_GB2, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, flags: native.IMAGE_ASYNC, ..t }, "gb2")?
+    core.make_image(IMG_MOTION, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, flags: native.IMAGE_ASYNC, ..t }, "motion")?
     core.make_image(IMG_LIT, gpuabi.ImageDesc { format: half, usage: both | native.IMAGE_COLOR, ..t }, "lit")?
     core.make_image(IMG_AO, gpuabi.ImageDesc { format: gpuabi.FMT_R8, ..t }, "ao")?
     core.make_image(IMG_AO_RAW, gpuabi.ImageDesc { format: gpuabi.FMT_R8, width: half_size(r.size).0, height: half_size(r.size).1, usage: both }, "ao raw")?
@@ -287,6 +293,7 @@ pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.
     core.make_image(IMG_PYRAMID, gpuabi.ImageDesc { format: gpuabi.FMT_R32F, width: pw, height: ph, mips: levels(pw, ph), usage: native.IMAGE_STORAGE }, "pyramid")?
     effects_resize(width, height, r.size)?
     core.make_buffer(BUF_CAPTURE, width.to_u64() * height.to_u64() * 4, native.BUFFER_READBACK, "capture")?
+    r.at.tiles = core.make_buffer(BUF_TILES, TILE_LISTS * 4 * (1 + r.tile_room().to_u64()), 0, "tiles")?
     make_light_images(r.size)?
     // A large picture starts small and grows: a guess too high costs slow frames, one too low nobody sees.
     if r.dynamic { r.set_share(least_share(0.8, r.full)) }
@@ -295,6 +302,9 @@ pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.
     r.captured = false
     r.final_ready = false
 }
+
+/// Tiles of 8 x 8 pixels in the largest picture: each list can hold them all.
+fn Renderer.tile_room(r: Renderer) -> u32 { tiles(r.full.0, 8) * tiles(r.full.1, 8) }
 
 /// A power of two at least half the render size, so that halving stays exact.
 fn Renderer.pyramid_size(r: Renderer) -> (u32, u32) { (power_of_two((r.size.0 + 1) / 2), power_of_two((r.size.1 + 1) / 2)) }
@@ -360,10 +370,13 @@ pub fn Renderer.load_picture(mut r: Renderer, n: u32, name: str) -> Option<(u32,
 
 /// Opens a frame. `.None`: nothing can be drawn now; poll the window and call again.
 pub fn Renderer.begin(mut r: Renderer) -> Option<gpuabi.FrameInfo> needs { native.Native } fails { core.Failed } {
+    if r.window.0 != 0 { r.resize(r.window.0, r.window.1)? }
     let info = gpuabi.FrameInfo {}
     let code = core.try_begin(mut r.frames, mut info)?
     if code == native.RESIZED && info.width != 0 && info.height != 0 { r.resize(info.width, info.height)? }
     if code != native.OK { return .None }
+    // A window that found its size while things loaded told it to a frame of the loader: this frame is stretched, the next one fits.
+    if info.width != 0 && info.height != 0 { r.window = (info.width, info.height) }
     r.read_stats()?
     .Some(info)
 }
@@ -373,10 +386,14 @@ fn Renderer.read_stats(mut r: Renderer) needs { native.Native } fails { core.Fai
     if n == 0 { return }
     r.stats.frame = native.Native.timings_frame()
     r.stats.gpu = [0.0; 32]
+    r.stats.from = [0.0; 32]
+    for i in 0..n { let t = r.rows[i]; if t.scope == native.SCOPE_FRAME && t.queue == gpuabi.QUEUE_GRAPHICS { r.stats.total = (t.end_ns - t.begin_ns).to_f32() * 0.000001; r.stats.begin_ns = t.begin_ns } }
     for i in 0..n {
         let t = r.rows[i]
-        let ms = (t.end_ns - t.begin_ns).to_f32() * 0.000001
-        if t.scope == native.SCOPE_FRAME { if t.queue == gpuabi.QUEUE_GRAPHICS { r.stats.total = ms; r.stats.begin_ns = t.begin_ns } } else { if t.scope.to_u64() < SCOPE_COUNT { r.stats.gpu[t.scope.to_u64()] += ms } }
+        let k = t.scope.to_u64()
+        if t.scope == native.SCOPE_FRAME || k >= SCOPE_COUNT { continue }
+        if r.stats.gpu[k] == 0.0 { r.stats.from[k] = (t.begin_ns.to_i64() - r.stats.begin_ns.to_i64()).to_f32() * 0.000001 }
+        r.stats.gpu[k] += (t.end_ns - t.begin_ns).to_f32() * 0.000001
     }
     // The counters of the slot that is free again.
     let b: [u8; 264] = [0; 264]

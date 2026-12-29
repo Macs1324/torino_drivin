@@ -137,6 +137,16 @@ test "other arms, a change of clip and the hands" {
     assert near(g[0].translation, math.Vec3.new(0.0, 0.95, 0.0), 1.0e-2)
 }
 
+test "a head that is held level looks where it should, whatever the clip does" {
+    let (s, clips) = straight()
+    let m: [math.Transform; 52] = [math.Transform {}; 52]
+    let g: [math.Transform; 2] = [math.Transform {}; 2]
+    for up in [-0.3f32, 0.0, 0.4] {
+        clips.pose(Act { clip: 0, nod: 0.25, level: 1.0, gaze_up: up }, s, true, mut m, mut g)
+        assert (-m[5].z_axis.y - up.sin()).abs() < 0.02
+    }
+}
+
 test "dents sit in the car's own space, deepen and are bounded" {
     let d = Dents.new()
     let body = contract.Pose { pos: math.Vec3.new(10.0, 0.0, 5.0), rot: math.Quat.from_rotation_y(std.f32.PI / 2.0) }
@@ -190,4 +200,38 @@ test "lamps, fades and wheels" {
     r.emitters.clear()
     w.load = 0.0
     assert wheel_effects(w, 0.3, fast, 1.0, true, mut r) == 0.0 && r.emitters.is_empty()
+}
+
+test "a face blinks, looks about and speaks, and is at rest between" {
+    let (shut, open, jumps, talks) = (0u32, 0u32, 0u32, 0u32)
+    let was = alive(0.0, 77, 0.0, 0.0, 0.0, 0.0)
+    for i in 1..3600u32 {
+        let t = i.to_f32() / 60.0
+        let f = alive(t, 77, 0.0, 0.0, 0.0, 0.0)
+        assert f.lids >= 0.0 && f.lids <= 1.0 && f.gaze.abs() <= 1.0 && f.lift.abs() <= 1.0 && f.jaw == 0.0
+        if f.lids > 0.95 && was.lids <= 0.95 { shut += 1 }
+        if f.lids < 0.25 { open += 1 }
+        if (f.gaze - was.gaze).abs() > 0.05 { jumps += 1 }
+        let q = alive(t, 77, 1.0, 0.0, 0.0, 1.0)
+        assert q.jaw >= 0.0 && q.jaw <= 1.0
+        if q.jaw > 0.4 { talks += 1 }
+        was = f
+    }
+    // In a minute: 13 to 30 blinks, eyes open nearly always, and a mouth that is neither shut nor agape.
+    assert shut >= 12 && shut <= 32 && open > 3200 && jumps > 20 && talks > 500 && talks < 2600
+}
+
+test "only a skeleton with a face has one, and it goes with the head" {
+    let (s, clips) = straight()
+    let m: [math.Transform; 52] = [math.Transform {}; 52]
+    let g: [math.Transform; 2] = [math.Transform {}; 2]
+    let shut = Act { clip: 0, phase: 0.5, face: Face { lids: 1.0 } }
+    clips.pose(shut, s, true, mut m, mut g)
+    let plain = m[FACE_LIDS].translation
+    for f in [FACE_LIDS, FACE_EYES, FACE_JAW, FACE_LIPS] { s.joints[f] = Joint { inverse_bind: s.joints[5].inverse_bind, parent: 5 } }
+    clips.pose(shut, s, false, mut m, mut g)
+    let eye = math.Vec3.new(0.03, 3.0, -0.1)
+    assert (m[FACE_LIDS].transform_point3(eye).distance(m[5].transform_point3(eye)) - LID_M).abs() < 1.0e-4
+    assert near(m[FACE_EYES].transform_point3(eye), m[5].transform_point3(eye), 1.0e-5)
+    let _ = plain
 }

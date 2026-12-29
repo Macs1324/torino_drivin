@@ -1,6 +1,8 @@
 #define HAVE_CASCADES
 #include "probe.slang"
-#include "../geom/mesh.slang"
+#include "../material/kinds.slang"
+//# pipe shade_sky compute=shade_sky
+//# pipe shade_land compute=shade_land
 //# pipe shade compute=shade
 //# pipe glass mesh=mesh_glass frag=frag_glass color=RGBA16F depth=D32F test=GREATER_EQUAL blend=PREMULTIPLIED
 
@@ -66,16 +68,17 @@ float3 river_lamps(FrameData* f, Surface s, float3 p) {
     return sum * (one * most + two * next) / (most + next);
 }
 
-[shader("compute")] [numthreads(8, 8, 1)]
-void shade(uint3 id: SV_DispatchThreadID) {
+// One pixel of a tile that holds nothing but the kinds `K`: see material/kinds.slang.
+void shade_as<let K: uint>(uint2 at) {
     FrameData* f = pc.f;
+    uint3 id = uint3(at, 0);
     if (any(id.xy >= f.size)) return;
     float2 uv = (id.xy + 0.5) / f.size;
     float d = tex2d[IMG_DEPTH][id.xy].r;
     float3 c;
     // Alpha tells the temporal filter where the shadow of something that moves lies.
     float passing = 0;
-    if (d == 0) {
+    if (K == K_SKY || (K & K_SKY) != 0 && d == 0) {
         float3 ray = ray_at(f, uv);
         float4 over = clouds(ray, true);
         c = sky_clear(ray, f.sun_dir) * over.a + over.rgb;
@@ -91,18 +94,24 @@ void shade(uint3 id: SV_DispatchThreadID) {
         Surface s = unpack(id.xy);
         float share = 1;
         // A wire is too thin to show its roundness: one mean light along it, or its strands glitter as dots.
-        if (s.model == 6) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
+        if ((K & K_RARE) != 0 && s.model == 6) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
+        Around around = around_at(f, id.xy, p, s.normal);
+        // The mirror rays know no people: past his own forehead somebody's brows and the side of his nose would mirror the open sky, in white grain.
+        if (around.mirror.r >= 0 && s.coat == 0) {
+            uint vis = tex_u[IMG_VIS][id.xy], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
+            if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) != 0) around.mirror = -1;
+        }
         // In a cab or a tram the rays for the light of the sky find every nook already, and a slice as wide as the screen brings streaks.
         if (dot(p, f.ahead) < 14) {
             uint vis = tex_u[IMG_VIS][id.xy], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
             if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) == 0) ao = lerp(1, ao, 0.35);
         }
-        Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal));
+        Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around);
         c = lit.colour;
         // Whoever stands near keeps a faint edge of sky at night, or a dark coat is lost before dark trees.
         float night = night_lift(f) - 1;
-        if (night > 0 && dot(p, f.ahead) < 12) {
+        if ((K & K_THING) != 0 && night > 0 && dot(p, f.ahead) < 12) {
             uint vis = tex_u[IMG_VIS][id.xy];
             uint who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
             if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) != 0) {
@@ -111,12 +120,17 @@ void shade(uint3 id: SV_DispatchThreadID) {
             }
         }
         passing = lit.passing;
-        if (s.model == 5 && s.normal.y > 0.7 && f.light.river_count > 0) c += river_lamps(f, s, p);
+        if ((K & K_WATER) != 0 && s.model == 5 && s.normal.y > 0.7 && f.light.river_count > 0) c += river_lamps(f, s, p);
         if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
-        if (share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
+        if ((K & K_RARE) != 0 && share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
     }
     rw2d[IMG_LIT][id.xy] = float4(min(c * f.exposure.now, 60000), 1 - passing);
 }
+
+[shader("compute")] [numthreads(8, 8, 1)] void shade_sky(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) shade_as<K_SKY>(t * 8 + l.xy); }
+// Neither water nor wires: no rays, and no looking about for what is behind a wire.
+[shader("compute")] [numthreads(8, 8, 1)] void shade_land(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) shade_as<K_ALL & ~(K_WATER | K_RARE)>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void shade(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) shade_as<K_ALL>(t * 8 + l.xy); }
 
 struct V { float4 pos: SV_Position; float3 at: AT; float3 normal: NORMAL; float2 uv: UV; float3 local: LOCAL; };
 struct P { nointerpolation uint entry: ENTRY; };
@@ -163,13 +177,22 @@ float4 frag_glass(V v, P p): SV_Target {
     uint cascade;
     float passing;
     // One ray for what the pane mirrors. It strays by a few millimetres a metre, another way in every frame, or edges in the mirror stand as steps.
-    float2 stray = float2(ign(v.pos.xy + 7, f.frame), ign(v.pos.yx + 53, f.frame)) - 0.5;
-    float3 ray = normalize(reflect(-eye, n) + (t * stray.x + b * stray.y) * 0.006), at = f.eye + v.at, seen;
-    Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, e.instance < f.static_count ? MASK_SHELL | MASK_MOVING : MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
-    if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
+    // What drives by is a new picture every time, with no past to take the grain out: there a second ray goes the opposite way.
+    bool drives = e.instance >= f.static_count;
+    uint looks = drives && !within && length(prev_xform(f, e.instance).point(0) - now_xform(f, e.instance).point(0) - f.eye_step) > 0.004 ? 2 : 1;
+    float2 stray = (float2(ign(v.pos.xy + 7, f.frame), ign(v.pos.yx + 53, f.frame)) - 0.5) * (looks == 2 ? 0.004 : 0.006);
+    float3 at = f.eye + v.at, seen = 0;
+    // From the seat what a pane mirrors is dimmed to a sixteenth below, and unless it is seen at a slant only a twentieth of that comes back:
+    // nothing that an eye could find, and the panes of a tram fill the picture. So the ray is sent at a slant only.
+    float slant = within ? smoothstep(0.08, 0.16, k) : 1;
+    if (slant > 0) for (uint i = 0; i < looks; i++) {
+        float3 ray = normalize(reflect(-eye, n) + (t * stray.x + b * stray.y) * (i == 0 ? 1 : -1));
+        Hit h = shoot(f, at + n * (drives ? 0.1 : 0.02), ray, 300, drives ? MASK_ALL : MASK_SHELL | MASK_MOVING, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
+        seen += (h.found ? leaving_still(f, h, max(h.t * 0.004, 0.01)) : sky_from(f, ray)) / looks;
+    }
     // Seen from the seat a pane mirrors the cabin, which lies in its own shade: the probes only know the light of the street.
     // What lies beyond the panes across comes through two of them, and its rims are grain against the street.
-    if (within) seen *= 0.06;
+    if (within) seen *= 0.06 * slant;
     float3 c = seen * k;
     // Rays know small things only roughly, so a shop window leaves them out. It shows what is on sale: what it mirrors stays a hint, and dims the more the
     // brighter it is.

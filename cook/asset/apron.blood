@@ -1,0 +1,137 @@
+/// An apron for a body at rest: cloth that hangs from the chest and the belly, tied at the back. It is one part more of the same mesh, and
+/// each of its vertices takes its joints from the body right behind it.
+namespace cook.asset
+
+/// Cream for whoever serves, then the greens, blues and reds of the market.
+const APRONS: [[f32; 3]; 4] = [[0.66, 0.62, 0.53], [0.035, 0.085, 0.055], [0.045, 0.065, 0.13], [0.16, 0.035, 0.035]]
+const APRON_COLUMNS: u64 = 28
+const APRON_ROWS: u64 = 30
+/// The first joint of each leg.
+const LEG_JOINTS: [u64; 2] = [25, 48]
+
+priv fn rest_at(s: actors.Skeleton, j: u64) -> math.Vec3 { s.joints[j].inverse_bind.inverse().translation }
+
+/// The joint that moves a vertex most.
+priv fn chief(w: Weight) -> u64 {
+    let best: u64 = 0
+    for k in 1..4u64 { if w.weight[k] > w.weight[best] { best = k } }
+    w.joint[best].to_u64()
+}
+
+/// Whether joint `j` belongs to the trunk or the legs: arms hang before them and head is above.
+priv fn carries(j: u64) -> bool { j < 5 || j >= LEG_JOINTS[0] && j < LEG_JOINTS[0] + 4 || j >= LEG_JOINTS[1] && j < LEG_JOINTS[1] + 4 }
+
+/// How far out the skin round `mid` is towards `turn` (0 to the front, which is -z), as a cloth sees it that spans every hollow.
+priv fn girth(ring: [math.Vec2], turn: f32) -> f32 {
+    let best: f32 = 9.0
+    for k in -8..9i32 {
+        let off = k.to_f32() * 0.16
+        let n = math.Vec2.new((turn + off).sin(), -(turn + off).cos())
+        let far: f32 = 0.0
+        for p in ring { far = far.max(p.dot(n)) }
+        best = best.min(far / off.cos())
+    }
+    best
+}
+
+/// The skin at height `y`, round `mid`.
+priv fn row_at(skin: [(math.Vec3, Weight)], mid: math.Vec2, y: f32) -> Vec<math.Vec2> { [math.Vec2.new(q.0.x - mid.x, q.0.z - mid.y) for q in skin if (q.0.y - y).abs() < 0.028] }
+
+priv fn four(mut m: cook.mesh.RawMesh, a: u64, b: u64, c: u64, d: u64) { for k in [a, b, c, a, c, d] { m.indices.push(k.to_u32()) } }
+
+/// The apron as a part; `bound` gets what moves each vertex. `parts` and `was` are the body.
+pub fn apron_of(sk: actors.Skeleton, parts: [cook.mesh.RawMesh], was: [Weight], mut bound: Vec<Weight>) -> cook.mesh.RawMesh {
+    let skin: Vec<(math.Vec3, Weight)> = []
+    let from: u64 = 0
+    for p in parts { for k in 0..p.positions.len() { if carries(chief(was[from + k])) { skin.push((p.positions[k], was[from + k])) } }; from += p.positions.len() }
+    let (hip, chest, neck) = (rest_at(sk, 0).y, rest_at(sk, 3).y, rest_at(sk, 4))
+    let knee = rest_at(sk, LEG_JOINTS[0] + 1).y
+    let top = chest + (neck.y - chest) * 0.42
+    let waist = hip + (chest - hip) * 0.42
+    let hem = knee + 0.05
+    let mid = math.Vec2.new(neck.x, rest_at(sk, 1).z)
+    let m = cook.mesh.RawMesh {}
+    // Rows from the top down; what hangs below the belly never goes in again.
+    let last: Vec<f32> = Vec.filled(APRON_COLUMNS + 1, 0.0)
+    for r in 0..APRON_ROWS + 1 {
+        let y = top + (hem - top) * r.to_f32() / APRON_ROWS.to_f32()
+        let ring = row_at(skin, mid, y)
+        // Narrow over the chest, then round the hips.
+        let k = ((top - y) / (top - waist)).clamp(0.0, 1.0)
+        let wide = if y > waist { 0.50 + 0.10 * k + 1.0 * (k * k * k * k * k) } else { 1.60 - 0.12 * ((waist - y) / (waist - hem)) }
+        for c in 0..APRON_COLUMNS + 1 {
+            let u = c.to_f32() / APRON_COLUMNS.to_f32() * 2.0 - 1.0
+            let turn = u * wide
+            let far = girth(ring, turn) + 0.010
+            let down = ((waist - y) / (waist - hem)).clamp(0.0, 1.0)
+            if r > 0 && y < waist { far = far.max(last[c] - 0.0025) }
+            last[c] = far
+            let fold = (u * 8.5 + 0.9).sin() * 0.011 * down * down + (u * 17.0).sin() * 0.0025 * down
+            let out = far + fold
+            m.positions.push(math.Vec3.new(mid.x + turn.sin() * out, y - 0.012 * down * (u * 4.0).cos(), mid.y - turn.cos() * out))
+            m.normals.push(math.Vec3.ZERO)
+            m.uvs.push(math.Vec2.new(u * 0.45, (top - y)))
+        }
+    }
+    let wide = APRON_COLUMNS + 1
+    for r in 0..APRON_ROWS { for c in 0..APRON_COLUMNS { let a = r * wide + c; four(mut m, a, a + wide, a + wide + 1, a + 1) } }
+    // The band that ties it, and two ribbons over the shoulders.
+    let ring = row_at(skin, mid, waist)
+    let first = m.positions.len()
+    for k in 0..25u64 {
+        let turn = 1.52 + (std.f32.TAU - 3.04) * k.to_f32() / 24.0
+        let far = girth(ring, turn) + 0.013
+        for e in 0..2u64 { m.positions.push(math.Vec3.new(mid.x + turn.sin() * far, waist + 0.018 - 0.036 * e.to_f32(), mid.y - turn.cos() * far)); m.normals.push(math.Vec3.ZERO); m.uvs.push(math.Vec2.new(k.to_f32() * 0.04, e.to_f32() * 0.036)) }
+        if k > 0 { let a = first + k * 2 - 2; four(mut m, a, a + 1, a + 3, a + 2) }
+    }
+    for side in [-1.0f32, 1.0] {
+        let c = if side < 0.0 { 0u64 } else { APRON_COLUMNS }
+        let start = m.positions[c]
+        let end = math.Vec3.new(neck.x + side * 0.055, neck.y + 0.02, neck.z + 0.085)
+        let first = m.positions.len()
+        for k in 0..13u64 {
+            let t = k.to_f32() / 12.0
+            let p = start.lerp(end, t)
+            p.x = start.x + (neck.x + side * 0.088 - start.x) * (t * 2.0).min(1.0) + (end.x - neck.x - side * 0.088) * (t * 2.0 - 1.0).max(0.0)
+            // On the skin: as high as the shoulder is there, or before the chest.
+            let high: f32 = 0.0
+            for q in skin { if (q.0.x - p.x).abs() < 0.016 && (q.0.z - p.z).abs() < 0.016 { high = high.max(q.0.y) } }
+            if high > p.y { p.y = high }
+            p.y += 0.008
+            if k == 0 { p = start }
+            for e in 0..2u64 { m.positions.push(p.add(math.Vec3.new((e.to_f32() - 0.5) * 0.024, 0.0, 0.0))); m.normals.push(math.Vec3.ZERO); m.uvs.push(math.Vec2.new(e.to_f32() * 0.024, t * 0.3)) }
+            if k > 0 { let a = first + k * 2 - 2; four(mut m, a, a + 1, a + 3, a + 2) }
+        }
+    }
+    // Each side is seen: the wrong side has its own triangles, so that light falls right on both.
+    for t in 0..m.indices.len() / 3 {
+        let (a, b, c) = (m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64())
+        let n = m.positions[b].sub(m.positions[a]).cross(m.positions[c].sub(m.positions[a]))
+        for k in [a, b, c] { m.normals[k] = m.normals[k].add(n) }
+    }
+    for k in 0..m.normals.len() {
+        let out = m.positions[k].sub(math.Vec3.new(mid.x, m.positions[k].y, mid.y))
+        let n = m.normals[k].normalize_or_zero()
+        if n.dot(out) < 0.0 && n.y < 0.5 { n = n.scale(-1.0) }
+        if n.y < -0.7 { n = n.scale(-1.0) }
+        m.normals[k] = n
+    }
+    for p in m.positions {
+        let below = ((waist - 0.04 - p.y) / 0.16).clamp(0.0, 1.0)
+        // Between the legs the cloth goes with both of them.
+        let left = ((p.x - mid.x) / 0.18 + 0.5).clamp(0.0, 1.0)
+        let near = Weight {}
+        let least: f32 = 1.0e9
+        for q in skin { let d = q.0.distance_sq(p); if d < least && (below == 0.0 || chief(q.1) < 5) { least = d; near = q.1 } }
+        if below <= 0.0 { bound.push(near); continue }
+        let share = below * (0.55 + 0.35 * ((waist - p.y) / (waist - hem)))
+        // The left leg is the one whose joint has the smaller x or the greater: ask the skeleton.
+        let one = if rest_at(sk, LEG_JOINTS[0]).x > rest_at(sk, LEG_JOINTS[1]).x { left } else { 1.0 - left }
+        let (a, b) = ((share * one * 255.0).round().to_u32(), (share * (1.0 - one) * 255.0).round().to_u32())
+        bound.push(Weight { joint: [0, LEG_JOINTS[0].to_u8(), LEG_JOINTS[1].to_u8(), 0], weight: [(255 - a - b).to_u8(), a.to_u8(), b.to_u8(), 0] })
+    }
+    m.make_tangents()
+    m
+}
+
+pub fn apron_material(mut g: cook.mesh.Geo, k: u64) -> u16 { material_index(mut g, "apron_${k % 4}", plain(APRONS[k % 4], 0.92, 0.0, cook.mesh.MODEL_TWO_SIDED)) }

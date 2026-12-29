@@ -50,25 +50,31 @@ void ao(uint3 id: SV_DispatchThreadID) {
     rw_r[IMG_AO_RAW][id.xy] = saturate(len * (arc(h0, gamma) + arc(h1, gamma)));
 }
 
+// a.x: this frame's IMG_KEEP.
 [shader("compute")] [numthreads(8, 8, 1)]
 void ao_blur(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
     if (any(id.xy >= f.size)) return;
-    Texture2D<float4> depth = tex2d[IMG_DEPTH], raw = tex2d[IMG_AO_RAW];
+    // How far each place of the half-size picture is stands in what `gi_blend` keeps of it, and four of them come in one look.
+    Texture2D<float4> depth = tex2d[IMG_DEPTH], raw = tex2d[IMG_AO_RAW], kept = tex2d[pc.a.x];
     float d = depth[id.xy].r, sum = 0, weight = 0;
     if (d == 0) { rw_r[IMG_AO][id.xy] = 1; return; }
     int2 low = (int2(id.xy) - 3) >> 1, last = int2((f.size + 1) / 2) - 1;
-    for (uint i = 0; i < 16; i++) {
-        int2 q = clamp(low + int2(i & 3, i >> 2), 0, last);
-        float w = exp(-abs(depth[half_pixel(f, q)].r / d - 1) * 40) + 1e-5;
-        sum += raw[q].r * w;
-        weight += w;
+    float2 room;
+    kept.GetDimensions(room.x, room.y);
+    float z = f.near / d;
+    for (uint i = 0; i < 4; i++) {
+        // The picture may fill only a part of its image.
+        float2 q = (clamp(low + int2(i & 1, i >> 1) * 2, 0, last - 1) + 1) / room;
+        float4 w = exp(-abs(z / max(kept.GatherRed(samplers[CLAMP], q), 1e-3) - 1) * 40) + 1e-5;
+        sum += dot(raw.GatherRed(samplers[CLAMP], q), w);
+        weight += dot(w, 1);
     }
     // Within some metres a slice reaches so far that neighbours disagree: ask a wider ring as well.
     float close_ = smoothstep(8.0, 4.0, f.near / d);
     if (close_ > 0) for (uint i = 0; i < 16; i++) {
         int2 q = clamp(low + (int2(i & 3, i >> 2) - 1) * 3 - int2(1, 1), 0, last);
-        float w = close_ * exp(-abs(depth[half_pixel(f, q)].r / d - 1) * 40);
+        float w = close_ * exp(-abs(z / max(kept[q].x, 1e-3) - 1) * 40);
         sum += raw[q].r * w;
         weight += w;
     }

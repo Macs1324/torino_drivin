@@ -121,6 +121,8 @@ fn Game.hear_tale(mut g: Game, n: rules.News) {
 
 /// The camera of a talk: both heads, from the free side, above the words. It is chosen when the talk begins and stays.
 fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
+    // Who looks at the one at work for him talks to nobody: no glide begins there.
+    if g.town.now.play.kind != contract.PLAY_NONE { g.tell.side = 0.0; return .None }
     let w = g.town.now.walker
     let x = g.town.sim.life.story
     let bed = x.tale.talk.on && w.room == HOME_ROOM && !w.minded && x.book.people[x.tale.talk.person.to_u64()].act == ACT_BED
@@ -185,6 +187,8 @@ fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3
         let free = world.ray(g.town.probe.city, pos, pos.add(away.scale(back + 0.6))) ?? 1.0
         pos = pos.add(away.scale(std.f32.max((back + 0.6) * free - 0.6, 0.0)))
     }
+    // Into a drawer or a box from half above, not down on it from under the ceiling.
+    if !f.spout { pos.y = std.f32.min(pos.y, std.f32.max(at.y + 0.38 * flat_gap(at, pos), feet.y + 0.9)) }
     let d = at.sub(pos)
     let half = (span / std.f32.max(d.length(), 0.3)).atan().clamp(0.10, 0.52)
     let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.42 * half).clamp(-1.1, 1.1)

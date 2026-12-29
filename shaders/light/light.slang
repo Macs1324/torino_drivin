@@ -105,11 +105,14 @@ float sun_shadow(FrameData* f, float3 p, float3 n, float2 pixel, out uint cascad
     static const uint COUNT[4] = { 4, 6, 10, 16 };
     const uint N = COUNT[level_of(f, 2) & 3];
     // The widest four looks come first: where they agree on full light or full shade, the others would too.
+    turn += (N - 1) * 2.399963;
+    float2 d = float2(cos(turn), sin(turn)) * radius;
     for (uint n = 0; n < N; n++) {
         if (n == 4 && (lit == 0 || lit == 4)) return lit / 4;
-        uint i = N - 1 - n;
-        float r = sqrt((i + 0.5) / N), a = i * 2.399963;
-        float2 o = (x * cos(a) + y * sin(a)) * r * radius * uv_m;
+        float r = sqrt((N - n - 0.5) / N);
+        float2 o = d * r * uv_m;
+        // The next look back along the spiral.
+        d = float2(d.x * -0.7373688 + d.y * 0.6754903, d.y * -0.7373688 - d.x * 0.6754903);
         float fixed;
         lit += sun_at(f, cascade, c.xy + o, c.z + r * radius * slope * 0.5 / range, fixed);
         all += fixed;
@@ -128,8 +131,10 @@ float contact(FrameData* f, float3 p, float3 n, float3 key, float2 pixel) {
     float reach = 0.12 + 0.012 * z, lift = ign(pixel + 3.3, f.frame);
     float3 from = p + n * (0.004 + 0.0008 * z);
     const uint STEPS = 8;
+    // On the picture and in height the steps are even.
+    float4 at = mul(f.clip_from_rel, float4(from, 1)), way = mul(f.clip_from_rel, float4(key * reach, 0));
     for (uint i = 0; i < STEPS; i++) {
-        float4 c = mul(f.clip_from_rel, float4(from + key * (reach * (i + lift) / STEPS), 1));
+        float4 c = at + way * ((i + lift) / STEPS);
         float2 uv = c.xy / c.w * 0.5 + 0.5;
         if (c.w < f.near || any(uv < 0) || any(uv >= 1)) return 1;
         float d = tex2d[IMG_DEPTH][uint2(uv * f.size)].r;

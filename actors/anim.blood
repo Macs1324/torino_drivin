@@ -65,6 +65,96 @@ pub fn quant(q: math.Quat) -> [i16; 4] {
     [(n.x * 32767.0).round().to_i16(), (n.y * 32767.0).round().to_i16(), (n.z * 32767.0).round().to_i16(), (n.w * 32767.0).round().to_i16()]
 }
 
+/// What a face does. All zero is the face at rest.
+@derive(Copy)
+pub struct Face {
+    /// Lids, 0 open, 1 shut.
+    pub lids: f32 = 0.0
+    /// The eyes to the right and up, -1 to 1.
+    pub gaze: f32 = 0.0
+    pub lift: f32 = 0.0
+    /// The mouth, 0 shut, 1 as wide as speech opens it, and how much the lips are pursed.
+    pub jaw: f32 = 0.0
+    pub round: f32 = 0.0
+}
+
+/// Four finger tips lend their joints to the face; their fingers end at the joint before. A skeleton whose face can move has them hang
+/// from the head with its place at rest. tools/gen/people.py and cook/asset/people.blood share out the skin among them.
+const HEAD: u64 = 5
+pub const FACE_LIDS: u64 = 24
+pub const FACE_EYES: u64 = 21
+pub const FACE_JAW: u64 = 47
+pub const FACE_LIPS: u64 = 44
+
+/// Whether joint `j` belongs to the face.
+pub fn of_face(j: u64) -> bool { j == FACE_LIDS || j == FACE_EYES || j == FACE_JAW || j == FACE_LIPS }
+
+/// Metres that each moves its skin, twice what is seen: no vertex follows by more than half, lids aside.
+const LID_M: f32 = 0.020
+const EYE_M: f32 = 0.0052
+const JAW_M: f32 = 0.015
+
+/// Puts the joints of the face where the head is and moves them.
+pub fn Face.put(f: Face, s: Skeleton, mut out: [math.Transform; 52]) {
+    if s.joints[FACE_LIDS].parent != HEAD.to_i32() { return }
+    let head = out[HEAD]
+    out[FACE_LIDS] = head.mul(math.Transform.from_translation(math.Vec3.new(0.0, -LID_M * f.lids, 0.0)))
+    out[FACE_EYES] = head.mul(math.Transform.from_translation(math.Vec3.new(EYE_M * f.gaze, EYE_M * 0.6 * f.lift, 0.0)))
+    out[FACE_JAW] = head.mul(math.Transform.from_translation(math.Vec3.new(0.0, -JAW_M * f.jaw, 0.25 * JAW_M * f.jaw)))
+    // Lips draw together towards the middle of the face, and a little forward.
+    out[FACE_LIPS] = head.mul(math.Transform.from_scale(math.Vec3.new(1.0 - 0.55 * f.round, 1.0, 1.0))).mul(math.Transform.from_translation(math.Vec3.new(0.0, 0.0, -0.007 * f.round)))
+}
+
+/// A face that lives: lids that fall every few seconds, eyes that rest here and there, and lips that follow a voice. `t` is a clock in
+/// seconds, `dice` tells people apart, `say` is how much is being said, `gaze` and `lift` where the eyes would rather be, by `held`.
+pub fn alive(t: f32, dice: u32, say: f32, gaze: f32, lift: f32, held: f32) -> Face {
+    let own = (dice.wrapping_mul(0x9e37_79b1) >> 12 & 1023).to_f32() / 1023.0
+    let clock = t + own * 97.0
+    // One blink in each stretch of its own length, now and then two in a row.
+    let span = 2.6 + 1.9 * own
+    let n = (clock / span).floor()
+    let luck = noise(n, own)
+    let at = clock - n * span - luck * (span - 0.9)
+    let lids = blink(at)
+    if luck > 0.78 { lids = std.num.max(lids, blink(at - 0.34)) }
+    // The eyes jump, then stay for half a second to two.
+    let rest = 0.9 + 0.8 * own
+    let k = (clock / rest).floor()
+    let on = ((clock - k * rest) / 0.05).clamp(0.0, 1.0)
+    let (a, b) = (glance(k - 1.0, own), glance(k, own))
+    let wander = 0.55 * (1.0 - 0.75 * held)
+    let f = Face { lids, gaze: (gaze * held + wander * (a.0 + (b.0 - a.0) * on)).clamp(-1.0, 1.0), lift: (lift * held + wander * (a.1 + (b.1 - a.1) * on)).clamp(-1.0, 1.0) }
+    // Lids go down with the eyes.
+    f.lids = std.num.max(f.lids, std.num.max(-f.lift, 0.0) * 0.22)
+    if say > 0.0 {
+        // Five syllables a second, each with its own vowel, and a breath between phrases.
+        let beat = clock * 5.1
+        let i = beat.floor()
+        let u = beat - i
+        let phrase = noise((beat / 13.0).floor(), own + 0.11)
+        let breath = if (beat / 13.0).fract() > 0.84 + 0.12 * phrase { 0.0f32 } else { 1.0 }
+        let wide = (1.0 - u) * vowel(i, own) + u * vowel(i + 1.0, own)
+        f.jaw = say * breath * (0.10 + 0.90 * wide * (u * std.f32.PI).sin())
+        let purse = (1.0 - u) * noise(i, own + 0.5) + u * noise(i + 1.0, own + 0.5)
+        f.round = say * breath * purse * purse
+    }
+    f
+}
+
+fn glance(i: f32, own: f32) -> (f32, f32) { (noise(i, own + 0.31) * 2.0 - 1.0, noise(i, own + 0.67) * 1.4 - 0.8) }
+
+fn vowel(i: f32, own: f32) -> f32 { 0.25 + 0.75 * noise(i, own + 0.23) }
+
+/// Shut within 0.07 s, open again within 0.16.
+fn blink(at: f32) -> f32 { if at <= 0.0 || at >= 0.26 { 0.0 } else if at < 0.07 { at / 0.07 } else if at < 0.10 { 1.0 } else { let x = (0.26 - at) / 0.16; x * x * (3.0 - 2.0 * x) } }
+
+/// 0 to 1, the same for the same numbers.
+fn noise(i: f32, own: f32) -> f32 {
+    let k = (i.to_i32().to_u32()).wrapping_mul(0x85eb_ca6b) ^ ((own * 4096.0).to_u32()).wrapping_mul(0xc2b2_ae35)
+    let h = (k ^ k >> 15).wrapping_mul(0x2c1b_3c6d)
+    ((h ^ h >> 13) & 0xffff).to_f32() / 65535.0
+}
+
 /// What a body does: a clip, perhaps one that it is still leaving, and perhaps other arms.
 @derive(Copy)
 pub struct Act {
@@ -78,13 +168,19 @@ pub struct Act {
     pub arms: u32 = 0
     pub arms_phase: f32 = 0.0
     pub which: u8 = 0
+    /// How far those arms are in their place.
+    pub hold: f32 = 1.0
     /// Of the whole body.
     pub size: f32 = 1.0
     /// The head to the right and up.
     pub look: f32 = 0.0
     pub nod: f32 = 0.0
+    /// How far the head is held as high as `gaze_up` radians, whatever the clip does with it: a recorded talker throws back his head at nobody.
+    pub level: f32 = 0.0
+    pub gaze_up: f32 = 0.0
     /// Forearms lower than the clip has them, radians.
     pub low: f32 = 0.0
+    pub face: Face = Face {}
 }
 
 /// Joints of the arms, clavicle to finger tips.
@@ -123,8 +219,14 @@ pub fn Clips.pose(c: Clips, a: Act, s: Skeleton, fingers: bool, mut out: [math.T
             out[j] = out[q.hand.to_u64()]
             continue
         }
+        if q.parent == HEAD.to_i32() && of_face(j) { continue }
         let other = (a.which & 1 != 0 && j >= ARM[0] && j < ARM[0] + ARM_JOINTS) || (a.which & 2 != 0 && j >= ARM[1] && j < ARM[1] + ARM_JOINTS)
         let r = c.turn(if other { arms } else { now }, j)
+        if other && a.hold < 1.0 {
+            let o = c.turn(now, j)
+            if o.dot(r) < 0.0 { o = math.Quat.from_xyzw(-o.x, -o.y, -o.z, -o.w) }
+            r = o.nlerp(r, a.hold)
+        }
         if a.mix < 1.0 && !other {
             let o = c.turn(was, j)
             if o.dot(r) < 0.0 { o = math.Quat.from_xyzw(-o.x, -o.y, -o.z, -o.w) }
@@ -136,9 +238,15 @@ pub fn Clips.pose(c: Clips, a: Act, s: Skeleton, fingers: bool, mut out: [math.T
             if a.size == 1.0 { root } else { root.mul(math.Transform.from_scale(math.Vec3.splat(a.size))) }
         } else { world[q.parent.to_u64()].mul(math.Transform.from_rotation_translation(r, q.offset)) }
         if (j == 4 || j == 5) && (a.look != 0.0 || a.nod != 0.0) { world[j] = turned(world[j], math.Quat.from_rotation_y(-a.look * 0.5).mul(math.Quat.from_rotation_x(a.nod * 0.5)), world[j].translation) }
+        if j == 5 && a.level > 0.0 {
+            let on = world[j].mul(q.inverse_bind).z_axis.scale(-1.0).normalize_or_zero()
+            let side = math.Vec3.new(-on.z, 0.0, on.x)
+            if side.length() > 0.2 { world[j] = turned(world[j], math.Quat.from_axis_angle(side.normalize_or_zero(), ((a.gaze_up - on.y.clamp(-1.0, 1.0).asin()) * a.level).clamp(-0.6, 0.6)), world[j].translation) }
+        }
         if a.low != 0.0 && (j == ARM[0] + 2 || j == ARM[1] + 2) { world[j] = turned(world[j], math.Quat.from_rotation_x(-a.low), world[j].translation) }
         out[j] = world[j].mul(q.inverse_bind)
     }
+    a.face.put(s, mut out)
     grip[0] = world[HAND[0]]
     grip[1] = world[HAND[1]]
 }

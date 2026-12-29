@@ -2,6 +2,7 @@
 // Two finished pictures half a second apart are cross-faded while the third grows.
 #include "air.slang"
 //# pipe cloud_noise compute=cloud_noise
+//# pipe specks compute=specks
 //# pipe cloud_dome compute=cloud_dome
 //# pipe cloud_shadow_map compute=cloud_shadow_map
 
@@ -46,6 +47,10 @@ void cloud_noise(uint3 id: SV_DispatchThreadID) {
     float patches = saturate(0.5 + 1.1 * perlin(p, 2) + 0.55 * perlin(p.yzx, 5) + 0.3 * perlin(p.zxy, 11));
     rw3d[FX_NOISE][id] = float4(r, w1 * 0.5 + w2 * 0.3 + w3 * 0.2, patches, saturate(0.5 + soft));
 }
+
+// The dice of `blobs` in material/common.slang.
+[shader("compute")] [numthreads(8, 8, 1)]
+void specks(uint3 id: SV_DispatchThreadID) { rw_r[FX_SPECKS][id.xy] = (hash(id.x * 7919 ^ hash(id.y)) & 0xffff) / 65535.0; }
 
 static const float CLOUD_LOW = 0.95, CLOUD_HIGH = 3.6;  // km, of all clouds
 // Fair weather's clouds have their base at 1.35 km; a front's deck hangs lower and is flatter.
@@ -137,7 +142,8 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
     float through = 1, depth = 0, weight = 0;
     if (from > 0 && from < 90 && q.cover > 0.01) {
         // Long steps through clear air, shorter ones where single heaps stand that such a step could miss: it would draw them as combs; at the first cloud one step back and then short ones.
-        float dt = clamp((to - from) / (pc.a.y != 0 ? 200 : 110), 0.025, lerp(0.065, 0.11, deck_of(q))) * (level_of(f, 3) == 0 ? 1.7 : level_of(f, 3) == 1 ? 1.3 : 1), t = from + dt * 3 * jitter, short_ = dt * lerp(0.4, 1, deck_of(q));
+        // The first picture of a new place is made in a few frames and stands for four seconds: it takes longer steps.
+        float dt = clamp((to - from) / (pc.a.y != 0 ? 200 : 110), 0.025, lerp(0.065, 0.11, deck_of(q))) * (level_of(f, 3) == 0 ? 1.7 : level_of(f, 3) == 1 ? 1.3 : 1) * (pc.a.y != 0 ? 1.4 : 1), t = from + dt * 3 * jitter, short_ = dt * lerp(0.4, 1, deck_of(q));
         float c = dot(d, key);
         float3 sun = night ? MOON * saturate(key.y * 4) : f.sun_colour * sun_through(GROUND + 2.2, key.y);
         // What the sky above and the ground below give the cloud.
@@ -178,7 +184,7 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             if (deck > 0) { for (uint k = 0; k < 4; k++) above += density_in(q, over, float3(p.x, up + (k + 0.5) * 0.35, p.z), false) * 0.35; }
             // Many bounces as weaker, wider and deeper copies of one (Wrenninge).
             float lit = 0, a = 1, b = 1, g = 1;
-            for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.82 * g, c), 0.55) * exp(-tau * b); a *= 0.55; b *= 0.26; g *= 0.5; }
+            for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.66 * g, c), 0.5) * exp(-tau * b); a *= 0.55; b *= 0.26; g *= 0.5; }
             float powder = 1 - 0.6 * exp(-e * 0.35) * saturate(0.5 - 0.5 * c);
             float3 l = sun * lit * powder + top * (0.25 + 0.75 * h) * exp(-(1 - h) * e * 0.05) + low * (1 - h) * 0.8;
             if (deck > 0) l = lerp(l, (top + through_deck(q, sun) * max(key.y, 0.02) / PI) * (0.06 + 1.5 / (1 + 0.22 * above)) + low * (1 - h) * 0.4, deck);

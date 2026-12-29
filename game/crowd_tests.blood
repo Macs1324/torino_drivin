@@ -1,0 +1,57 @@
+/// The crowd as somebody sees it who stands among them: nobody inside another, nobody twice.
+namespace game
+
+/// Some minutes of Via Po before no. 35 from `minute` on. Returns the longest time that two bodies were in one place, the seconds of all such
+/// times together, how often somebody came into being in another, and the pairs of the same model and coat within 40 m in a second.
+fn via_po(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, minute: f64, long_s: u32) -> (f32, f32, u32, f32) needs { std.sys.Stdio } {
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 1400, trams: 0 })
+    s.minute = minute
+    s.set_down(w, 430.0, 357.0, 0.0, 2.0)
+    let list: Vec<contract.ActorView> = []
+    let at: Vec<(f32, f32)> = Vec.with_capacity(1400)
+    let long: Vec<f32> = Vec.filled(1400, 0.0)
+    let known: Vec<u32> = Vec.filled(1400, 0)
+    let (longest, sum, born, twins, looks, seen) = (0.0f32, 0.0f32, 0u32, 0u32, 0u32, 0u32)
+    let me = traffic.Obstacle { pos: math.Vec3.new(430.0, -4.5, 357.0), half_len: 0.3, half_width: 0.3, walks: true }
+    let ev: Vec<contract.SimEvent> = []
+    for t in 0..120 * long_s {
+        ev.clear()
+        let clock = s.clock()
+        clock.tick = t
+        traffic.step(mut s.traffic, net, s.focus(), [me], clock, mut ev)
+        if t % 12 != 0 { continue }
+        s.traffic.people_near(net, me.pos, 110.0, mut list)
+        at.clear()
+        for q in list { at.push((q.pose.pos.x, q.pose.pos.z)) }
+        for i in 0..list.len() {
+            let row = (list[i].id & 0xffff).to_u64()
+            let near: f32 = 9.0
+            let (x, z) = at[i]
+            for k in 0..at.len() { if k != i && (at[k].0 - x).abs() < 0.8 { near = std.f32.min(near, (at[k].0 - x).hypot(at[k].1 - z)) } }
+            if known[row] != list[i].id + 1 { known[row] = list[i].id + 1; long[row] = 0.0; if t > 0 && near < 0.45 { born += 1; std.sys.Stdio.eprintln("${t / 120} s: $row clip ${list[i].clip & 255} born at ${list[i].pose.pos.x} ${list[i].pose.pos.z}, $near m from another") } }
+            if near < 0.35 {
+                long[row] += 0.1
+                sum += 0.1
+                if long[row] > longest { longest = long[row]; if longest > 0.3 && longest < 0.41 { std.sys.Stdio.eprintln("${t / 120} s: $row clip ${list[i].clip & 255} at ${list[i].pose.pos.x} ${list[i].pose.pos.z}, $near m") } }
+            } else { long[row] = 0.0 }
+        }
+        if t % 120 != 0 || t < 1200 { continue }
+        s.traffic.people_near(net, me.pos, 40.0, mut list)
+        looks += 1
+        seen += list.len().to_u32()
+        for i in 0..list.len() { for k in i + 1..list.len() { if traffic.same_look(list[i].model, list[i].tint, list[k].model, list[k].tint) && flat_gap(list[k].pose.pos, list[i].pose.pos) < 40.0 { twins += 1 } } }
+    }
+    let t = twins.to_f32() / looks.to_f32()
+    std.sys.Stdio.eprintln("minute $minute: ${seen / looks} people within 40 m, two in one place for $longest s at most and $sum s in all, $born born in another, $t pairs alike")
+    (longest, sum, born, t)
+}
+
+/// Nobody stands or walks in another for more than 0.3 s, nobody comes into being in another, and nobody within 40 m of the player has a double.
+fn holds_apart(minute: f64, long_s: u32) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, contract.pak.Bad } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let (longest, _, born, twins) = via_po(w, net, shapes, minute, long_s)
+    assert longest <= 0.3 && born == 0 && twins < 0.1
+}
+
+test "ten minutes of Via Po at eight: nobody is in another and nobody is seen twice" { provide { std.sys.SystemFs, std.sys.SystemStdio } { holds_apart(480.0, 600)? } }
+test "four minutes of Via Po at six: nobody is in another and nobody is seen twice" { provide { std.sys.SystemFs, std.sys.SystemStdio } { holds_apart(1080.0, 240)? } }

@@ -132,8 +132,8 @@ While an autopilot is on it takes the keys: `go` switches it off, so a talk afte
 
 ## Open
 
-- Never played to the end: the taxi job from the map (the passenger gets in, the way to his address is longer than one run), all twelve toret and all eight photographs of `vetrina` in one go (seven and three were), the trials "Arco nord" and "Dal fiume ai corsi".
-- Each stage was played on its own with `quest NAME STEP` set at its start, not the whole story in one sitting.
+- All eight photographs of `vetrina` were never taken in one go (three were).
+- With full traffic the autopilot of `job_taxi.play` can wait for ever behind a car that stands in the crossing at (-82, 43); the play drives with 0.3 of the traffic.
 - In a talk the player's back hides part of whom he meets (Pepino, Ermete).
 
 ## The last night

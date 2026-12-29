@@ -11,7 +11,7 @@ const FRAMES: u64 = 2
 
 /// 0 not started, 1 running, 2 finished, for every batch of both frames.
 @derive(Eq, Copy, Hash)
-struct Queues { at: [u8; 8], broken: bool }
+struct Queues { at: [u8; 10], broken: bool }
 
 @derive(Eq, Copy, Hash)
 enum QueueMove { Start(u8), Finish(u8), Rest }
@@ -20,13 +20,13 @@ priv fn planned(m: PlanModel) -> Plan {
     let p = frame_plan(m.async)
     if m.bug is .DropWait { for b in mut p.batches { b.wait_a = 0; b.wait_b = 0 } }
     // The early batch also waits for the late one.
-    if m.bug is .SwapWaits { p.batches[0].wait_a = 3 }
+    if m.bug is .SwapWaits { p.batches[0].wait_a = 5 }
     p
 }
 
 priv fn table(groups: u32, f: fn(u32) -> u32) -> u32 {
     let all: u32 = 0
-    for i in 0..4u32 { if groups & 1u32 << i != 0 { all = all | f(1u32 << i) } }
+    for i in 0..GROUPS { if groups & 1u32 << i != 0 { all = all | f(1u32 << i) } }
     all
 }
 
@@ -65,7 +65,7 @@ impl verify.Named<QueueMove> for PlanModel {
 }
 
 impl verify.Model<Queues, QueueMove> for PlanModel {
-    fn init(_m: Self, mut out: Vec<Queues>) { out.push(Queues { at: [0; 8], broken: false }) }
+    fn init(_m: Self, mut out: Vec<Queues>) { out.push(Queues { at: [0; 10], broken: false }) }
     fn actions(m: Self, s: Queues, mut out: Vec<QueueMove>) {
         let total = planned(m).count * FRAMES.to_u8()
         for i in 0..total { for a in [QueueMove.Start(i), QueueMove.Finish(i)] { if verify.Model.step(m, s, a).is_some() { out.push(a) } } }
@@ -111,6 +111,6 @@ test "every plan runs each group once" {
         let p = frame_plan(async)
         let seen: u32 = 0
         for i in 0..p.count.to_u64() { assert seen & p.batches[i].groups == 0; seen = seen | p.batches[i].groups }
-        assert seen == 15
+        assert seen == (1u32 << GROUPS) - 1
     }
 }

@@ -31,6 +31,8 @@ pub struct CityProbe {
     pub bodies: Vec<Body> = []
     /// Cars and trams beside somebody on foot.
     pub hulls: Vec<Hull> = []
+    /// Pots, trunks and people in the street count too: for a lens that must see somebody.
+    pub strict: bool = false
 }
 
 /// A vehicle as a box: the ground in its middle, the way it points, and its size.
@@ -56,8 +58,11 @@ priv fn wall_gap(w: world.Wall, p: math.Vec3) -> f32 {
     (w.ax + dx * t - p.x).hypot(w.az + dz * t - p.z).hypot(y)
 }
 
+/// From the foot of a post to the top of what stands in it, half a metre of which is in the ground.
+const GROWN: f32 = 2.2
+
 /// The ball walks by its distance to the nearest wall, so it never jumps through one.
-fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32, piers: bool) -> f32 {
+fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32, piers: bool, posts: bool) -> f32 {
     let d = to.sub(from)
     let len = std.f32.max(d.length(), 1.0e-4)
     let t: f32 = 0.0
@@ -66,8 +71,11 @@ fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32, pi
     for _ in 0..40u32 {
         let gap: f32 = 1.0e9
         for w in near {
-            if (w.kind == world.WALL_PIER && !piers) || w.kind == world.WALL_POST || w.kind == world.WALL_KERB || w.kind == world.WALL_BOUNDS || w.y1 < low { continue }
-            gap = std.f32.min(gap, wall_gap(w, from.add(d.scale(t))))
+            if (w.kind == world.WALL_PIER && !piers) || (w.kind == world.WALL_POST && !posts) || w.kind == world.WALL_KERB || w.kind == world.WALL_BOUNDS { continue }
+            // What grows in a pot stands higher than its post.
+            let q = if w.kind == world.WALL_POST { world.Wall { y1: std.f32.max(w.y1, w.y0 + GROWN), ..w } } else { w }
+            if q.y1 < low { continue }
+            gap = std.f32.min(gap, wall_gap(q, from.add(d.scale(t))))
         }
         gap -= r
         if gap <= 0.005 { return t }
@@ -133,7 +141,7 @@ fn past_hulls(list: Vec<Hull>, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
 
 fn CityProbe.indoors(p: CityProbe, t0: f32, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
     let t = std.f32.min(t0, past_hulls(p.hulls, from, to, r))
-    let .Some(q) = p.here else { return t }
+    let .Some(q) = p.here else { return if p.strict { std.f32.min(t, past_bodies(p.bodies, from, to, r)) } else { t } }
     std.f32.min(t, std.f32.min(held_in(q, from, to, SHY), past_bodies(p.bodies, from, to, r)))
 }
 
@@ -162,13 +170,13 @@ impl Probe for CityProbe {
     fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
         p.near.clear()
         world.walls(p.city, math.Aabb { min: from.min(to).sub(math.Vec3.splat(r)), max: from.max(to).add(math.Vec3.splat(r)) }, mut p.near)
-        p.indoors(sweep_walls(p.near, from, to, r, false), from, to, r)
+        p.indoors(sweep_walls(p.near, from, to, r, false, p.strict), from, to, r)
     }
 
     fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
         p.near.clear()
         world.walls(p.city, math.Aabb { min: from.min(to).sub(math.Vec3.splat(r)), max: from.max(to).add(math.Vec3.splat(r)) }, mut p.near)
-        p.indoors(sweep_walls(p.near, from, to, r, true), from, to, r)
+        p.indoors(sweep_walls(p.near, from, to, r, true, p.strict), from, to, r)
     }
 
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32) {

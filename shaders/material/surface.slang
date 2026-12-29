@@ -6,6 +6,7 @@
 #include "car.slang"
 
 #include "window.slang"
+#include "kinds.slang"
 
 // People: the picture's alpha says what is cloth or hair, and every person wears own colours. Models 8, 9 and 10 are bodies, heads and hair of avatars, 11 is a generated person in one piece.
 static const float3 WORN[16] = {
@@ -187,8 +188,8 @@ bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, u
 
 // `n`, `tangent` in relative space; `to_eye` a unit vector; `flip` for the back of a two-sided face.
 // `local` is the place in the model at rest, `hurt` how deep it was pushed in, `see` is for windows only. `over` is what lies on ground `m`, if anything: `on` is its tap.
-// Ground takes `s` in metres of the world.
-Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, float4 tangent, float3 to_eye, bool back, float3 place, float3 local = 0, float hurt = 0, Sight see = {}, GpuMaterial* over = nullptr, Tap on = {}, uint2 pixel = 0) {
+// Ground takes `s` in metres of the world. `K`: the kinds that can come, see kinds.slang; the rest is left out of the program.
+Surface surface<let K: uint>(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, float4 tangent, float3 to_eye, bool back, float3 place, float3 local = 0, float hurt = 0, Sight see = {}, GpuMaterial* over = nullptr, Tap on = {}, uint2 pixel = 0) {
     Surface r;
     r.low = 0;
     r.model = m.model & 255;
@@ -204,7 +205,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
     r.emission = 0;
     float3 t = normalize(tangent.xyz - n * dot(n, tangent.xyz)), b = cross(n, t) * tangent.w;
     r.normal = n;
-    if (r.model == 2) {
+    if ((K & K_WINDOW) != 0 && r.model == 2) {
         bool far = (m.model & 16384) != 0;
         uint seed = it.seed, spot = 0;
         if (far) {
@@ -280,7 +281,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
             return r;
         }
     }
-    if ((m.model & 8192) != 0) {
+    if ((K & K_GROUND) != 0 && (m.model & 8192) != 0) {
         uint kind = m.model >> 16;
         Tap metres = s;
         if (kind >= ASPHALT && n.y > 0.5) {
@@ -290,7 +291,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         s.uv = frac(place.xz * m.uv_scale); s.dx *= m.uv_scale; s.dy *= m.uv_scale;
         // World x runs along the picture, world z down it.
         t = normalize(float3(1, 0, 0) - n * n.x); b = cross(n, t);
-        if (over != nullptr) {
+        if ((K & K_RARE) != 0 && over != nullptr) {
             if (m.albedo != 0) { r.base *= tap(m.albedo, s).rgb; m.albedo = 0; }
             float3 ot = normalize(tangent.xyz - n * dot(n, tangent.xyz));
             lay_on(f, *over, over.model >> 16, r, on, place, n, ot, cross(n, ot) * tangent.w, metres.dx, metres.dy);
@@ -305,7 +306,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         s.uv = float2(local.x, -local.y) * 0.5; s.dx = float2(wide, 0); s.dy = float2(0, wide);
         m.uv_scale = 0.5;
     }
-    if ((m.model & 2048) != 0 && m.model >> 16 == 41) {
+    if ((K & K_THING) != 0 && (m.model & 2048) != 0 && m.model >> 16 == 41) {
         // A film: one of sixteen pictures for five seconds, a little nearer all the time, trembling in its gate.
         float turn = f.seconds / 5, k = frac(turn), t = floor(f.seconds * 18);
         uint cell = uint(turn) % 16;
@@ -317,7 +318,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
     if (r.model != 2 && m.albedo != 0) {
         float4 q = tap(m.albedo, s);
         r.base *= q.rgb;
-        if (r.model >= 8 && r.model <= 11) person(r, m, it.seed, q.a);
+        if ((K & K_THING) != 0 && r.model >= 8 && r.model <= 11) person(r, m, it.seed, q.a);
     }
     if (m.arm != 0 && (m.model & 16384) == 0) {
         float3 a = tap(m.arm, s).rgb;
@@ -338,9 +339,9 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         if (cut) r.base = lerp(tint.rgb, r.base, 0.42);
         weather(f, kind, r, place, n, local.y, float2(wide, 0), float2(0, wide), bottom, cut ? float2(m.params[2], m.params[3]) : 0, see.bent ? ign(float2(pixel) + 17, f.frame) : -1);
     }
-    if (r.model == 1) paint(f, r, it, local, hurt, t, b, saturate(dot(n, to_eye)));
+    if ((K & K_THING) != 0 && r.model == 1) paint(f, r, it, local, hurt, t, b, saturate(dot(n, to_eye)));
     bool gone = false;
-    if ((m.model & 2048) != 0) {
+    if ((K & K_THING) != 0 && (m.model & 2048) != 0) {
         float3 c = float3(m.params[0], m.params[1], m.params[2]);
         float peak = max(c.r, max(c.g, c.b));
         r.metal = 0;
@@ -370,7 +371,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         // With a picture anything else is a lit sign and keeps its colours.
         if (r.emission > 0 && (m.albedo == 0 || group > 0 && group < 4)) r.base = c / max(peak, 1e-4);
     }
-    if ((m.model & 2048) != 0 && gone) {
+    if ((K & K_THING) != 0 && gone) {
         float2 q = local.xy * 38;
         float splinter = step(0.62, blobs(q * float2(1, 2.3)) * 0.6 + blobs(q.yx * 1.7) * 0.4);
         r.base = lerp(float3(0.012), float3(0.35), splinter * 0.6);
@@ -379,12 +380,12 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         r.normal = normalize(r.normal + (t * (blobs(q) - 0.5) + b * (blobs(q.yx) - 0.5)) * 1.4);
         r.coat = 0;
         r.emission = 0;
-    } else if ((it.flags & 0x40000) == 0 && uint64_t(it) >= uint64_t(f.instances + f.static_count)) {
+    } else if ((K & K_THING) != 0 && (it.flags & 0x40000) == 0 && uint64_t(it) >= uint64_t(f.instances + f.static_count)) {
         if ((m.model & 2048) != 0 && m.model >> 16 < 4) lens(f, r, it, local, t, b, to_eye);
         else if (r.model == 0) parts(f, r, it, local, n, t, b);
     }
     if (m.model >> 16 == 0 || kind >= PLASTER || r.model == 1) dirt(f, r, it, local);
-    if (r.model == 1) r.normal = normalize(r.normal + beads(f, local, n, t, b, ddx_local(f, it, local).x) * r.coat);
+    if ((K & K_THING) != 0 && r.model == 1) r.normal = normalize(r.normal + beads(f, local, n, t, b, ddx_local(f, it, local).x) * r.coat);
     // Dry stone that soaks up water has open grains: it does not shine like a photograph's gloss map says.
     if (n.y > 0.7 && (m.model >> 16 < ASPHALT || kind >= PLASTER && kind != POLISHED)) r.rough = max(r.rough, 0.68 * smoothstep(0.1, 0.4, m.porosity) * (1 - r.metal));
     // The colour of brass is what it mirrors times its own: tints picked by eye glow orange before a sunlit house. Old brass is paler.

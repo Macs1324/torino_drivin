@@ -1,0 +1,265 @@
+/// Services as one sees them in life: some seconds under the barber's scissors, beside Beppe at the open bonnet, in the last row of the
+/// cinema. The hands are not free meanwhile; the key ends it early. docs/LIFE.md.
+namespace game
+
+/// Seconds of each, from the end of the dark on.
+const MOMENT_S: [f32; 4] = [0.0, 5.0, 4.6, 5.6]
+/// The key counts from here on, so that the press that paid does not end what it paid for.
+const MOMENT_KEY: f32 = 0.9
+/// The barber behind the chair, and the snips of his scissors a second.
+const BEHIND: f32 = 0.60
+const SNIPS: f32 = 2.6
+const BARBER: u64 = 43
+const MOMENT_ID: u32 = 0x7b20_0b24
+const BEPPE: u16 = 45
+
+/// What it is about, and where the one who serves stands.
+@derive(Copy)
+pub struct Moment { what: u8 = 0, at: contract.Pose = contract.Pose {}, by: contract.Pose = contract.Pose {}, seat: contract.Spot = contract.Spot {}, minutes: f32 = 0.0 }
+
+/// A free chair of `room` for it: the one the person sits in, else the one nearest to where the picture is best.
+fn Sim.chair_of(s: Sim, room: u16, best: math.Vec3) -> Option<contract.Spot> {
+    if s.life.walker.stance == contract.IN_SEAT && s.life.walker.room == room { if s.life.using.kind == contract.USE_SIT { return .Some(s.life.using) } }
+    let to: Option<contract.Spot> = .None
+    let least: f32 = 1.0e9
+    for q in s.life.spots.fixed { if q.room == room && q.kind == contract.USE_SIT && q.stand.distance(best) < least { least = q.stand.distance(best); to = .Some(q) } }
+    to
+}
+
+fn facing(at: math.Vec3, heading: f32) -> contract.Pose { contract.Pose { pos: at, rot: math.Quat.from_rotation_y(-heading) } }
+
+fn Sim.serve_moment(mut s: Sim, m: Moment) {
+    let seat = s.life.using
+    s.play_begin(contract.PLAY_MOMENT, m.what.to_u64())
+    s.life.play.moment = m
+    if m.seat.id == 0 { s.life.play.moment.seat = seat }
+}
+
+fn Sim.cut_moment(mut s: Sim) -> bool {
+    for q in s.life.spots.fixed {
+        // The chair before the mirror is the lowest number of the shop.
+        if q.room != s.life.walker.room || q.kind != contract.USE_SIT { continue }
+        let on = walk.ahead(q.face)
+        s.serve_moment(Moment { what: contract.MOMENT_CUT, at: facing(q.stand, q.face), by: facing(q.stand.sub(on.scale(BEHIND)), q.face), seat: q })
+        return true
+    }
+    false
+}
+
+/// Where the car's bonnet can be reached from: before the nose, or beside a wing.
+fn Sim.mend_moment(mut s: Sim, w: world.World) -> bool {
+    let c = s.cars[0]
+    let q = s.params[c.model.to_u64()]
+    let (on, p) = (s.car_dir(), c.position())
+    let right = math.Vec3.new(-on.z, 0.0, on.x)
+    let foot = p.y - q.cg
+    let walls: Vec<world.Wall> = []
+    let nose = p.add(on.scale(q.hull.x * 0.72))
+    for (along, aside) in [(q.hull.x + 0.24, 0.12f32), (q.hull.x - 0.55, q.hull.y + 0.26), (q.hull.x - 0.55, -q.hull.y - 0.26)] {
+        let at = p.add(on.scale(along)).add(right.scale(aside))
+        let g = world.ground(w, at.x, at.z, foot + 0.4)
+        if !g.found || (g.y - foot).abs() > 0.3 { continue }
+        at.y = g.y
+        if !walk.fits(w, at, mut walls) { continue }
+        s.serve_moment(Moment { what: contract.MOMENT_MEND, at: contract.Pose { pos: math.Vec3.new(p.x, foot, p.z), rot: math.Quat.from_rotation_y(-c.heading()) }, by: facing(at, walk.heading_of(nose.sub(at))) })
+        return true
+    }
+    false
+}
+
+fn Sim.film_moment(mut s: Sim) -> bool {
+    let room = s.life.walker.room
+    let mid = math.Vec3 {}
+    let n: f32 = 0.0
+    for q in s.life.spots.fixed { if q.room == room && q.kind == contract.USE_SIT { mid = mid.add(q.stand); n += 1.0 } }
+    if n == 0.0 { return false }
+    let .Some(q) = s.chair_of(room, mid.scale(1.0 / n)) else { return false }
+    s.serve_moment(Moment { what: contract.MOMENT_FILM, at: facing(q.stand, q.face), seat: q })
+    true
+}
+
+/// In the dark: into the chair, or beside the car.
+fn Sim.moment_in(mut s: Sim, w: world.World) {
+    let m = s.life.play.moment
+    if m.what == contract.MOMENT_MEND {
+        // On the other wing, where one sees what he does.
+        let q = m.at.rot
+        let hull = s.params[s.cars[0].model.to_u64()].hull
+        let there = q.conjugate().mul_vec3(m.by.pos.sub(m.at.pos))
+        let side: f32 = if there.x > 0.3 { -1.0 } else { 1.0 }
+        let at = m.at.pos.add(q.mul_vec3(math.Vec3.new(side * (hull.y + 0.45), 0.0, -hull.x + 0.5)))
+        at = walk.clear_place(w, at, 0.8) ?? s.life.walker.pos
+        s.life.walker.put(at, walk.heading_of(m.at.pos.add(q.mul_vec3(math.Vec3.new(0.0, 0.0, -hull.x * 0.8))).sub(at)))
+        return
+    }
+    let q = m.seat
+    s.life.walker.pos = q.stand
+    s.life.walker.shown = q.stand.y
+    s.life.walker.heading = q.face
+    s.life.walker.stance = contract.IN_SEAT
+    s.life.walker.seat = q.arg.to_f32() * 0.001
+    s.life.walker.since = 5.0
+    s.life.walker.doing = contract.DOING_NOTHING
+    s.life.using = q
+    s.life.there = true
+}
+
+fn Sim.moment_tick(mut s: Sim, key: bool) {
+    let p = s.life.play
+    let long = MOMENT_S[p.moment.what.to_u64() % 4]
+    let t = p.t
+    match p.moment.what {
+        contract.MOMENT_CUT => {
+            let head = p.moment.at.pos.add(math.Vec3.new(0.0, 1.25, 0.0))
+            if (t * SNIPS).floor() != ((t - walk.DT) * SNIPS).floor() && snips(t) { s.thing(contract.THING_LOCK, head, 0.16) }
+            // The new colour is there when the lens has it from the other side.
+            if t >= long * 0.5 && t - walk.DT < long * 0.5 && s.life.places.trim > 0 { s.life.walker.tint = with_cut(s.life.walker.tint, s.life.places.trim - 1); s.life.places.trim = 0 }
+        }
+        contract.MOMENT_MEND => if (t * 1.7).floor() != ((t - walk.DT) * 1.7).floor() && t > 0.5 { s.thing(contract.THING_LOCK, p.moment.by.pos.add(math.Vec3.new(0.0, 0.9, 0.0)), 0.5) }
+        _ => {}
+    }
+    if t > long || key && t > MOMENT_KEY { s.play_leave() }
+}
+
+/// He snips three times and looks.
+fn snips(t: f32) -> bool { t % 2.0 < 1.3 }
+
+fn Sim.moment_out(mut s: Sim) {
+    if s.life.places.trim > 0 { s.life.walker.tint = with_cut(s.life.walker.tint, s.life.places.trim - 1); s.life.places.trim = 0 }
+    s.life.play.moment = Moment {}
+}
+
+fn Sim.moment_view(s: Sim, mut v: contract.PastimeView) {
+    v.pose = s.life.play.moment.by
+    v.other = s.life.play.moment.at
+}
+
+/// Nobody has a double: whoever keeps the shop, and Beppe before his door, is the one at work.
+fn Sim.moment_people(s: Sim, mut out: Vec<contract.ActorView>) {
+    let p = s.life.play
+    if p.kind != contract.PLAY_MOMENT || p.stage == 0 || p.moment.what == contract.MOMENT_FILM { return }
+    let k: u64 = 0
+    while k < out.len() {
+        let q = out[k]
+        let gone = q.pose.pos.distance(p.moment.by.pos) < 60.0 && (if p.moment.what == contract.MOMENT_MEND { q.model == BEPPE && q.id >> 24 == FOLK_ID >> 24 } else { q.id >> 24 == GUEST_ID >> 24 && q.clip == 0 })
+        if gone { let _ = out.swap_remove(k) catch { _ => return } } else { k += 1 }
+    }
+}
+
+/// From `pos` to `at`.
+fn lens(pos: math.Vec3, at: math.Vec3, vfov: f32, focus: f32, aperture: f32) -> contract.Camera {
+    let to = at.sub(pos)
+    let rot = math.Quat.from_rotation_y(-walk.heading_of(to)).mul(math.Quat.from_rotation_x(to.y.atan2(to.x.hypot(to.z))))
+    contract.Camera { pose: contract.Pose { pos, rot }, vfov, near: 0.06, focus_m: focus, aperture }
+}
+
+fn Game.moment_look(mut g: Game) -> contract.Camera {
+    let v = g.town.now.play
+    let long = MOMENT_S[v.which.to_u64() % 4]
+    let k = smooth_to((v.t / long).clamp(0.0, 1.0))
+    let (at, by) = (v.other, v.pose)
+    match v.which {
+        contract.MOMENT_CUT => {
+            // From the mirror: the face, and the one behind it at work.
+            let from = at.rot.mul_vec3(math.Vec3.new(-0.62 + 1.05 * k, 1.36, -1.42)).add(at.pos)
+            lens(from, at.pos.add(math.Vec3.new(0.0, 1.31, 0.0)).add(at.rot.mul_vec3(math.Vec3.new(0.03, 0.0, 0.2))), 40.0, 1.55, 2.8)
+        }
+        contract.MOMENT_MEND => {
+            // Over the open bonnet from the side that is free, low enough to have his face.
+            let hull = g.town.sim.params[g.town.sim.cars[0].model.to_u64()].hull
+            let there = at.rot.conjugate().mul_vec3(by.pos.sub(at.pos))
+            let bay = at.pos.add(at.rot.mul_vec3(math.Vec3.new(0.0, 0.92, -hull.x * 0.78)))
+            let best = bay
+            let far: f32 = 0.0
+            for (x, z) in [(-1.9f32, -1.35f32), (1.9, -1.35), (-2.3, 0.4), (2.3, 0.4)] {
+                if there.x.abs() > 0.3 && x * there.x > 0.0 && z > -1.0 { continue }
+                let to = bay.add(at.rot.mul_vec3(math.Vec3.new(x + 0.25 * k, 0.62 - 0.08 * k, z)))
+                let share = g.town.probe.sweep(bay.add(math.Vec3.new(0.0, 0.5, 0.0)), to, 0.2)
+                if share > far + 0.05 { far = share; best = bay.add(math.Vec3.new(0.0, 0.5, 0.0)).lerp(to, share) }
+            }
+            lens(best, bay.lerp(by.pos.add(math.Vec3.new(0.0, 1.02, 0.0)), 0.45), 44.0, best.distance(bay), 4.0)
+        }
+        _ => {
+            // Behind the last row: heads before the light.
+            let h = at.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+            let from = at.pos.add(h.scale(-3.0 + 0.35 * k)).add(math.Vec3.new(0.0, 1.62, 0.0)).add(at.rot.mul_vec3(math.Vec3.new(-0.35, 0.0, 0.0)))
+            let share = g.town.probe.sweep(at.pos.add(math.Vec3.new(0.0, 1.62, 0.0)), from, 0.15)
+            from = at.pos.add(math.Vec3.new(0.0, 1.62, 0.0)).lerp(from, share)
+            lens(from, at.pos.add(h.scale(5.0)).add(math.Vec3.new(0.0, 1.72, 0.0)), 47.0, 5.0, 2.8)
+        }
+    }
+}
+
+/// The barber or Beppe with his tools.
+fn Scenery.moment_put(mut c: Scenery, car: contract.VehicleView, mut r: contract.RenderScene) {
+    let v = c.playing
+    if v.kind != contract.PLAY_MOMENT || v.stage == 0 || c.persons.len() < APRON_FROM.to_u64() + 12 || v.which == contract.MOMENT_FILM { return }
+    let t = v.t
+    let b = actors.Bearing { grips_held: 1.0, plant: 0.0 }
+    let man: u64 = 1
+    b.layers[0] = actors.Layer { clip: c.river.idle[man], phase: (t * 0.11).fract(), w: 1.0 }
+    let f = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
+    if v.which == contract.MOMENT_CUT {
+        // Round the head from one ear to the other.
+        let a = -0.5 + 1.0 * smooth_to((t / 5.0).clamp(0.0, 1.0))
+        let head = math.Vec3.new(0.0, HEAD_SAT, -BEHIND + 0.02)
+        let snip = if snips(t) { (t * SNIPS * std.f32.TAU).sin() * 0.5 + 0.5 } else { 0.0 }
+        let right = head.add(math.Vec3.new(0.15 * (a + 0.9).cos() + 0.03, 0.03 + 0.03 * (t * 1.7).sin(), 0.13 - 0.05 * a))
+        let left = head.add(math.Vec3.new(-0.14, 0.05 + 0.02 * (t * 1.1).sin(), 0.10 + 0.05 * a))
+        b.grips = [left, right]
+        b.bow = 0.13
+        b.bank = 0.10 * a
+        b.nod = -0.34
+        b.look = 0.16 * a
+        let at = v.pose.pos.add(v.pose.rot.mul_vec3(math.Vec3.new(0.16 * a, 0.0, 0.0)))
+        // White, over whatever his clothes are.
+        c.labour(APRON_FROM.to_u64() + BARBER - FIRST_COAT.to_u64(), MOMENT_ID, WHITE_COAT, contract.Pose { pos: at, rot: v.pose.rot }, b, 1.0, mut r)
+        let g = f.mul(math.Transform.from_translation(math.Vec3.new(0.16 * a, 0.0, 0.0)))
+        c.tool(1, g.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(0.9).mul(math.Quat.from_rotation_z(0.25 * snip)), right.add(math.Vec3.new(-0.02, 0.0, -0.02)))), mut r)
+        c.tool(0, g.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-0.8).mul(math.Quat.from_rotation_x(0.5)), left.add(math.Vec3.new(0.03, 0.0, -0.02)))), mut r)
+        return
+    }
+    let work = (t * 1.7 * std.f32.TAU).sin()
+    b.grips = [math.Vec3.new(-0.24, 0.97, -0.55), math.Vec3.new(0.16 + 0.05 * work, 0.94 + 0.04 * work, -0.60)]
+    b.bow = 0.62
+    b.nod = -0.15
+    b.look = 0.12 * (t * 0.7).sin()
+    c.labour(BEPPE.to_u64(), MOMENT_ID, BLUE_COAT, v.pose, b, 1.0, mut r)
+    c.tool(2, f.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(0.5 * work).mul(math.Quat.from_rotation_x(-0.5)), b.grips[1])), mut r)
+    c.open_bonnet(car, mut r)
+}
+/// The head of somebody in the barber's chair, over the floor.
+const HEAD_SAT: f32 = 1.30
+/// A seed of `person` in surface.slang whose jumper is near white.
+const WHITE_COAT: u32 = 3002
+const BLUE_COAT: u32 = 3055
+
+
+/// Tools by number, and for each car its lid and its bay.
+struct Tools { mesh: [u32; 8] = [0xffff_ffff; 8], bays: Vec<(u32, u32)> = [] }
+
+const TOOLS: [str; 8] = ["tool_comb", "tool_scissors", "tool_spanner", "tool_tray", "tool_paper_open", "tool_paper", "tool_camera", "tool_print"]
+
+fn Tools.of(g: render.Geo, c: Cast) -> Tools {
+    let t = Tools {}
+    for k in 0..TOOLS.len() { t.mesh[k] = g.mesh(TOOLS[k]) ?? NONE }
+    for n in c.names { t.bays.push((g.mesh("bonnet_$n") ?? NONE, g.mesh("bay_$n") ?? NONE)) }
+    t
+}
+
+fn Scenery.tool(c: Scenery, k: u64, t: math.Transform, mut r: contract.RenderScene) { if c.tools.mesh[k] != NONE { r.instances.push(contract.DynInstance { mesh: c.tools.mesh[k], now: t, prev: t }) } }
+
+/// The raised lid of the own car and what lies under it. `at` is the car on the ground.
+fn Scenery.open_bonnet(c: Scenery, car: contract.VehicleView, mut r: contract.RenderScene) {
+    let m = car.model.to_u64()
+    if m >= c.tools.bays.len() || m >= c.cast.cars.len() { return }
+    let (lid, bay) = c.tools.bays[m]
+    if lid == NONE || bay == NONE { return }
+    let base = contract.DynInstance { material: 0x8000_0000 | rgb_linear(paint_colour(car.paint)), seed: car.id }
+    let at = place(car.pose).mul(math.Transform.from_translation(c.cast.cars[m].hinge))
+    r.instances.push(contract.DynInstance { mesh: bay, now: at, prev: at, ..base })
+    let up = at.mul(math.Transform.from_rotation_x(LID_UP))
+    r.instances.push(contract.DynInstance { mesh: lid, now: up, prev: up, ..base })
+    r.lights.push(contract.Light { pos: at.transform_point3(math.Vec3.new(0.25, 0.42, -0.35)), lumens: 170.0, kelvin: 3400.0, range: 3.0 })
+}
+const LID_UP: f32 = 1.02

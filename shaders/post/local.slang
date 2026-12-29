@@ -8,16 +8,15 @@
 groupshared int sums[LOCAL_BINS];
 groupshared uint counts[LOCAL_BINS];
 
-// a.x: the filtered picture. A group is a tile: 256 looks, each into the two bins it lies between.
+// a.x: the filtered picture. A group is a tile: 64 looks at four pixels each, each into the two bins it lies between.
 [shader("compute")] [numthreads(8, 8, 1)]
 void local_meter(uint3 g: SV_GroupID, uint3 id: SV_GroupThreadID, uint i: SV_GroupIndex) {
     FrameData* f = pc.f;
     if (i < LOCAL_BINS) { sums[i] = 0; counts[i] = 0; }
     GroupMemoryBarrierWithGroupSync();
     if (any(g.xy >= local_size(f))) return;
-    for (uint k = 0; k < 4; k++) {
-        float2 uv = (g.xy * LOCAL_TILE + id.xy * 4.0 + float2(k & 1, k >> 1) * 2 + 1) / f.out_size;
-        if (any(uv > 1)) continue;
+    float2 uv = (g.xy * LOCAL_TILE + id.xy * 4.0 + 1 + float2(id.y & 1, id.x & 1) * 2) / f.out_size;
+    if (all(uv <= 1)) {
         float l = clamp(log2(max(luma(tex2d[pc.a.x].SampleLevel(samplers[CLAMP], uv, 0).rgb) * f.exposure.ratio, 1e-6)), LOCAL_LOW, LOCAL_LOW + LOCAL_SPAN);
         float b = (l - LOCAL_LOW) / LOCAL_SPAN * (LOCAL_BINS - 1);
         uint low = min(uint(b), LOCAL_BINS - 2);
@@ -28,7 +27,7 @@ void local_meter(uint3 g: SV_GroupID, uint3 id: SV_GroupThreadID, uint i: SV_Gro
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    if (i < LOCAL_BINS) rw3d[FX_LOCAL][uint3(g.xy, i)] = float4(sums[i], counts[i], 0, 0) / (256 * 1024.0);
+    if (i < LOCAL_BINS) rw3d[FX_LOCAL][uint3(g.xy, i)] = float4(sums[i], counts[i], 0, 0) / (64 * 1024.0);
 }
 
 // Some hundred pixels about each place, one bin up and down: a.x 0 along rows into the second grid, then 1 down columns and across

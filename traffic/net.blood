@@ -823,6 +823,16 @@ priv fn fill_holds(mut net: Net) {
             let need = l.len - r.a0 - 0.2
             if r.kind == REL_CROSS && net.lanes[r.other.to_u64()].is_link() && net.lanes[r.other.to_u64()].kind == LANE_CAR && need > hold && need < std.f32.min(8.0, l.len * 0.5) { hold = need }
         } }
+        // At a light one waits before the stripes, not on them: a crossing with less than a car's length to the line moves the line back.
+        if l.kind == LANE_CAR && net.lanes[net.next[l.next_at.to_u64()].to_u64()].group != NONE && l.len > 24.0 {
+            let k = l.zebra_at + l.zebra_n
+            while k > l.zebra_at {
+                k -= 1
+                let back = l.len - net.zebras[k.to_u64()].s
+                if back > hold + 7.0 || back > 16.0 { break }
+                hold = std.f32.max(hold, back + 1.4)
+            }
+        }
         net.lanes[i.to_u64()].hold = hold
         if l.kind == LANE_CAR { for k in l.rel_at..l.rel_at + l.rel_n {
             let r = net.rels[k.to_u64()]

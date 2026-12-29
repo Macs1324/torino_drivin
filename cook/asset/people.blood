@@ -1,5 +1,5 @@
 /// Avatars and clips from the Rocketbox library. Every avatar gets the same 52 joints in the same order, so any clip
-/// plays on any of them. Face joints fold into the head. `tools/tex/fbx.sh` turns the FBX files into GLB first.
+/// plays on any of them. Of the face, lids, eyes and jaw take the places of four finger tips. `tools/tex/fbx.sh` turns the FBX files into GLB first.
 namespace cook.asset
 
 /// Material models of people, see `person` in shaders/material/surface.slang: clothes and skin, a head, dark hair.
@@ -153,15 +153,28 @@ priv fn body_of(file: str, name: str) -> Figure needs { std.sys.Fs } fails { std
         let from = if up[j] < 0 { math.Transform {} } else { rest[up[j].to_u64()].inverse() }
         sk.joints[j] = actors.Joint { inverse_bind: rest[j].inverse(), offset: from.mul(rest[j]).translation, parent: up[j] }
     }
+    for f in [actors.FACE_LIDS, actors.FACE_EYES, actors.FACE_JAW, actors.FACE_LIPS] { sk.joints[f] = actors.Joint { inverse_bind: sk.joints[HEAD_JOINT].inverse_bind, parent: HEAD_JOINT.to_i32() } }
     if glb.root.skins.len() != 1 { fail Broken { why: "${name}: skins" } }
-    // Skin joints that are not among the 52 (the face) follow their nearest kept ancestor.
+    // Skin joints that are not among the 52 follow their nearest kept ancestor, but for those of the face that move.
+    let whole = file.starts_with(MADE_DIR)
     let nodes = glb.nodes(Pose {})?
     let kept: Vec<u8> = []
     for n in glb.root.skins[0].joints {
         let at = NO_PARENT
         for i in 0..nodes.len() { if nodes[i].node == n { at = i } }
         while at != NO_PARENT && joint_of[nodes[at].node] == NO_PARENT { at = nodes[at].parent }
-        kept.push(if at == NO_PARENT { 0 } else { joint_of[nodes[at].node].to_u8() })
+        let to = if at == NO_PARENT { 0 } else { joint_of[nodes[at].node] }
+        // tools/gen/people.py has done all of this.
+        if !whole {
+            if actors.of_face(to) { to -= 1 }
+            match bone(glb.root.nodes[n].name) {
+                "LEyeBlinkTop" | "REyeBlinkTop" => to = actors.FACE_LIDS
+                "LEye" | "REye" => to = actors.FACE_EYES
+                "MJaw" | "MBottomLip" | "LMouthBottom" | "RMouthBottom" | "MTongue" => to = actors.FACE_JAW
+                _ => ()
+            }
+        }
+        kept.push(to.to_u8())
     }
     let parts: Vec<cook.mesh.RawMesh> = []
     let bound: Vec<Weight> = []
@@ -169,7 +182,7 @@ priv fn body_of(file: str, name: str) -> Figure needs { std.sys.Fs } fails { std
     for p in glb.pieces(upright())? {
         if p.joints.is_empty() || p.material >= glb.root.materials.len() { fail Broken { why: "${name}: a part without skin or material" } }
         let raw = p.mesh.clone()
-        for i in 0..raw.positions.len() { bound.push(blend(p.joints.view_of()[i * 4..i * 4 + 4], p.weights.view_of()[i * 4..i * 4 + 4], kept)?) }
+        for i in 0..raw.positions.len() { bound.push(blend(p.joints.view_of()[i * 4..i * 4 + 4], p.weights.view_of()[i * 4..i * 4 + 4], kept, !whole)?) }
         parts.push(raw)
         materials.push(glb.root.materials[p.material].name.clone())
     }
@@ -232,9 +245,9 @@ pub fn cook_made(mut g: cook.mesh.Geo, tex: TexIndex, name: str, errors: [f32; 3
     Person { name: name.clone(), mesh: g.add("person_${name}", packed, 0), skeleton: body.skeleton, first_weight: first, vertices: n, height: top }
 }
 
-/// A generated person at home: the head of `name` on the body of the avatar `donor`, without a coat. `skin` is how light the skin is beside
-/// the avatar's own.
-pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str, donor: str, skin: f32, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
+/// A generated person at home: the head of `name` on the body of the avatar `donor`, without a coat, and with an apron of
+/// the colour `apron` over the jumper. `skin` is how light the skin is beside the avatar's own.
+pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str, donor: str, skin: f32, apron: Option<u64>, sets: [Vec<str>], mut weights: Vec<Weight>) -> Person needs { std.sys.Fs, cook.mesh.Meshopt } fails { std.sys.IoError, std.Malformed, std.json.Bad, Broken } {
     let body = body_of("${GLB_DIR}/${donor}.glb", donor)?
     let face = body_of("${MADE_DIR}/${name}.face.glb", name)?
     let neck = body.skeleton.joints[HEAD_JOINT].inverse_bind.inverse().translation
@@ -280,13 +293,19 @@ pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str,
         p.make_tangents()
         parts.push(p)
     }
+    if apron is .Some(k) {
+        let cloth = apron_of(body.skeleton, parts, bound.clone(), mut bound)
+        cloth.material = apron_material(mut g, k)
+        parts.push(cloth)
+    }
     let packed = cook.mesh.pack(parts, cook.mesh.PackOptions { max_error: [0.004, 0.016, 0.06], ratio: [0.5, 0.22, 0.07] })
     let first = weights.len().to_u32()
     for v in packed.source { weights.push(bound[v.to_u64()]) }
     let top: f32 = 0.0
     for p in parts { for v in p.positions { top = top.max(v.y) } }
     let n = packed.vertices.len().to_u32()
-    Person { name: "Home_${name}", mesh: g.add("person_Home_${name}", packed, 0), skeleton: body.skeleton, first_weight: first, vertices: n, height: top }
+    let own = if apron is .Some(_) { "Apron_${name}" } else { "Home_${name}" }
+    Person { name: own.clone(), mesh: g.add("person_${own}", packed, 0), skeleton: body.skeleton, first_weight: first, vertices: n, height: top }
 }
 const HEAD_JOINT: u64 = 5
 
@@ -331,7 +350,7 @@ priv fn throat(mut p: cook.mesh.RawMesh, neck: math.Vec3, mut source: Vec<u64>) 
 }
 
 /// Folds source joints into kept ones and rounds the weights so they add up to 255.
-priv fn blend(joints: [f32], w: [f32], kept: [u8]) -> Weight fails { Broken } {
+priv fn blend(joints: [f32], w: [f32], kept: [u8], half: bool) -> Weight fails { Broken } {
     let j: [u8; 4] = [0; 4]
     let s: [f32; 4] = [0.0; 4]
     let n: u64 = 0
@@ -346,6 +365,18 @@ priv fn blend(joints: [f32], w: [f32], kept: [u8]) -> Weight fails { Broken } {
     }
     let sum = s[0] + s[1] + s[2] + s[3]
     if sum < 1.0e-6 { return Weight {} }
+    // What moves in an avatar's face does by half, as `actors.Face` counts; the head keeps the rest.
+    if half {
+        for k in 0..n {
+            if !actors.of_face(j[k].to_u64()) { continue }
+            let at = n
+            for i in 0..n { if j[i].to_u64() == HEAD_JOINT { at = i } }
+            if at == 4 { continue }
+            if at == n { j[n] = HEAD_JOINT.to_u8(); n += 1 }
+            s[k] *= 0.5
+            s[at] += s[k]
+        }
+    }
     let out = Weight { joint: j, weight: [0; 4] }
     let left: i32 = 255
     let big: u64 = 0

@@ -1017,6 +1017,8 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
     let acc = b.accel
     let halt: f32 = 1000.0
     let halt_who: u32 = NONE
+    // Metres to the next crossing for people.
+    let stripes: f32 = 1000.0
     let off_start = -t.cars.s[i]
     let off = off_start
     let at = lane
@@ -1028,7 +1030,9 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
         for z in c.zebra_at..c.zebra_at + c.zebra_n {
             let zebra = net.zebras[z.to_u64()]
             let d = off + zebra.s - 2.2
-            if d < -0.4 || !t.walked(net, z) { continue }
+            if d < -0.4 { continue }
+            stripes = std.f32.min(stripes, d)
+            if !t.walked(net, z) { continue }
             if v * v <= 2.0 * 5.0 * std.f32.max(d, 0.1) { halt = std.f32.min(halt, d + MIN_GAP - 0.5) }
         }
         if !c.is_link() && c.crossed { halt = std.f32.min(halt, std.f32.min(rails_ahead(t, net, me, at, off, v), rails_kept(t, net, i, at, off, v, lead))) }
@@ -1148,6 +1152,8 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
         at = n
         k += 1
     }
+    // Nobody rolls onto a crossing that he cannot leave: the queue beyond would keep him on it.
+    if t.cars.kind[i] == LANE_CAR && lead.v < 1.0 && lead.gap > stripes && lead.gap < stripes + 4.4 + b.len && v * v <= 2.0 * 5.0 * std.f32.max(stripes, 0.1) { halt = std.f32.min(halt, stripes + MIN_GAP - 0.5) }
     // Until the nose is clear of the lane being left, its vehicles still count.
     let old = t.cars.leaving[i]
     if old != NONE && aside(t, i, 0.0).abs() > 0.8 {

@@ -23,6 +23,8 @@ pub struct CarShape {
     pub tail: math.Vec3 = math.Vec3 {}
     pub plate_front: math.Vec3 = math.Vec3 {}
     pub plate_rear: math.Vec3 = math.Vec3 {}
+    /// Where the bonnet turns.
+    pub hinge: math.Vec3 = math.Vec3 {}
     /// Hips of the driver; `rides` sits astride. No driver where y is 0.
     pub seat: math.Vec3 = math.Vec3 {}
     pub rides: bool = false
@@ -66,10 +68,10 @@ pub fn car_shapes(bytes: [u8]) -> Vec<CarShape> fails { contract.pak.Bad } {
     let out: Vec<CarShape> = []
     for i in 0..s.len() / 128 {
         let v: [f32; 27] = [0.0; 27]
-        for k in 0..25u64 { v[k] = contract.pak.f32_at(s, i * 128 + 20 + k * 4) }
+        for k in 0..27u64 { v[k] = contract.pak.f32_at(s, i * 128 + 20 + k * 4) }
         out.push(CarShape {
             wheelbase: v[0], track: [v[1], v[2]], radius: [v[3], v[4]], length: v[7], width: v[8], height: v[9], clearance: v[10]
-            head: at3(v, 13), tail: at3(v, 16), plate_front: at3(v, 19), plate_rear: at3(v, 22)
+            head: at3(v, 13), tail: at3(v, 16), hinge: math.Vec3.new(0.0, v[25], v[26]), plate_front: at3(v, 19), plate_rear: at3(v, 22)
         })
     }
     let names = shape_names(bytes)?
@@ -143,6 +145,18 @@ pub fn Cast.veiled(c: Cast, eye: math.Vec3, aim: Option<math.Vec3>, v: contract.
     if far > 25.0 || v.model.to_u64() >= c.cars.len() { return 1.0 }
     let q = c.cars[v.model.to_u64()]
     veil(eye, aim, v.pose, math.Vec3.new(q.width * 0.5, q.height * 0.5, q.length * 0.5), (q.head.z + q.tail.z) * 0.5)
+}
+
+/// How high the highest vehicle is that stands under a lens at `eye`, or is about to; 0 for none. The own car `own` does not count.
+pub fn Cast.under(c: Cast, eye: math.Vec3, own: u32, list: [contract.VehicleView]) -> f32 {
+    let high: f32 = 0.0
+    for v in list {
+        if v.id == own || v.model.to_u64() >= c.cars.len() || v.pose.pos.distance_sq(eye) > 100.0 { continue }
+        let q = c.cars[v.model.to_u64()]
+        let at = v.pose.rot.conjugate().mul_vec3(eye.sub(v.pose.pos))
+        if at.x.abs() < q.width * 0.5 + 0.4 && (at.z - (q.head.z + q.tail.z) * 0.5).abs() < q.length * 0.5 + 1.4 { high = std.f32.max(high, q.height) }
+    }
+    high
 }
 
 /// Adds one vehicle. `was` is the same vehicle one picture earlier. Wheels run left, right, front to rear.

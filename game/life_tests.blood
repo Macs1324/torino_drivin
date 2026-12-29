@@ -304,11 +304,19 @@ test "people mind a car that crosses a square at speed: they turn to it, hurry a
     let along = math.Vec3.new(-0.457, 0.0, 0.889)
     let y = world.ground(w, -217.0, 345.0, 1000.0).y + 0.6
     let (near, heed, quick, idle, closest) = (0u32, 0u32, 0u32, 0u32, 1.0e9f32)
+    let shift: f32 = 0.0
     for t in 0..600u32 + 300 * 5 {
-        // Down Piazza San Carlo at 45 km/h on screaming tyres, once everybody is there: five times, 7 m apart, for nobody stands at a known place.
+        // Down Piazza San Carlo at 45 km/h on screaming tyres, once everybody is there: five times, each time at somebody else half way down.
         let past = std.num.max(t, 600) - 600
         let k = (past % 300).to_f32() / 120.0
-        let at = math.Vec3.new(-188.0, y, 324.0).add(math.Vec3.new(0.889, 0.0, 0.457).scale((past / 300).to_f32() * 7.0 - 14.0)).add(along.scale(k * 12.5))
+        let start = math.Vec3.new(-188.0, y, 324.0)
+        let across = math.Vec3.new(0.889, 0.0, 0.457)
+        if past % 300 == 0 {
+            let there: Vec<contract.ActorView> = []
+            s.traffic.people_near(net, start.add(along.scale(15.0)), 20.0, mut there)
+            if !there.is_empty() { shift = there[(past / 300).to_u64() * 7 % there.len()].pose.pos.sub(start).dot(across) }
+        }
+        let at = start.add(across.scale(shift)).add(along.scale(k * 12.5))
         let car = traffic.Obstacle { pos: at, dir: along, vel: along.scale(12.5), skids: true }
         let ev: Vec<contract.SimEvent> = []
         let clock = s.clock()

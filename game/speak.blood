@@ -15,6 +15,8 @@ struct Pace { id: u32 = 0, gone: f32 = 0.0, foot: u32 = 0, on: bool = false }
 pub struct Speak {
     line: contract.SpokenLine = contract.SpokenLine {}
     talking: bool = false
+    /// Seconds that whoever speaks still moves his lips.
+    lips: f32 = 0.0
     stings: u32 = 0
     ending_s: f32 = 0.0
     room: u16 = 0
@@ -34,17 +36,21 @@ pub struct Speak {
 fn Speak.say(mut k: Speak, key: u32, pos: math.Vec3) -> bool {
     let .Some(x) = sound.spoken(key) else { return false }
     k.line = contract.SpokenLine { turn: k.line.turn + 1, clip: x.0, pos }
+    k.lips = x.1
     true
 }
 
 /// `text` in the voice of `who`, or without a recording the word that fits: a greeting first, thanks where it thanks, else now and then a sigh.
 fn Speak.utter(mut k: Speak, who: str, text: str, first: bool, pos: math.Vec3) {
     if k.say(sound.voice_key("", text), pos) { return }
+    k.lips = 0.0
     let word = if first || text.contains("uongiorno") { "hello" } else if text.contains("razie") || text.contains("ingrazio") { "thanks" } else if text.contains("rrivederci") { "bye" } else {
         match text.len() % 4 { 0 => "well", 1 => "sigh", 2 => "laugh", _ => "" }
     }
     // Whoever has just spoken is not talked over by the voice of his last line.
-    if word == "" || !k.say(sound.voice_key(who, word), pos) { k.line = contract.SpokenLine { turn: k.line.turn + 1 } }
+    if word == "" || !k.say(sound.voice_key(who, word), pos) { k.line = contract.SpokenLine { turn: k.line.turn + 1, pos } }
+    // The words are on the screen: lips take as long as it takes to say them.
+    k.lips = std.f32.max(k.lips, text.len().to_f32() / 15.0)
 }
 
 /// The line that is on the screen now.
@@ -54,7 +60,7 @@ fn Game.voice_talk(mut g: Game) {
     let first = !g.speak.talking
     g.speak.talking = true
     // The thoughts of the player and what a narrator says stay on paper.
-    if t.who == rules.NOBODY || t.who == rules.YOU || t.who.to_u64() >= b.people.len() { g.speak.line = contract.SpokenLine { turn: g.speak.line.turn + 1 }; return }
+    if t.who == rules.NOBODY || t.who == rules.YOU || t.who.to_u64() >= b.people.len() { g.speak.line = contract.SpokenLine { turn: g.speak.line.turn + 1 }; g.speak.lips = 0.0; return }
     let folk = g.town.sim.life.story.folk
     let k = if folk[t.who.to_u64()].on { t.who } else { t.person }
     if k.to_u64() >= folk.len() { return }

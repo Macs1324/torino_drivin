@@ -89,7 +89,7 @@ pub fn cook_actors(tex: TexIndex, only: str) -> Actors needs { std.sys.Fs, cook.
         if only == "" || only == r[0] { cars.push(cook_car(mut g, tex, r, rules, sets, fixes)?) }
     }
     plate_meshes(mut g, tex)
-    if only == "" { cook_things(mut g); taxi_sign(mut g); lantern(mut g); quilt(mut g); cook_sitters(mut g, tex, open_textures(PEOPLE_PAK, false)?, sets)? }
+    if only == "" { cook_things(mut g); cook_tools(mut g); taxi_sign(mut g); lantern(mut g); quilt(mut g); cook_sitters(mut g, tex, open_textures(PEOPLE_PAK, false)?, sets)? }
     let weights: Vec<Weight> = []
     let people: Vec<Person> = []
     let first_vertex: Vec<u32> = []
@@ -105,9 +105,14 @@ pub fn cook_actors(tex: TexIndex, only: str) -> Actors needs { std.sys.Fs, cook.
             first_vertex.push(g.vertices.len().to_u32())
             people.push(cook_made(mut g, made, r[0], [number(r[1])?, number(r[2])?, number(r[3])?], mut weights)?)
         }
-        for r in tsv(std.sys.Fs.read_text("${MADE_DIR}/homes.tsv")?, 3, "homes.tsv")? {
-            first_vertex.push(g.vertices.len().to_u32())
-            people.push(cook_home(mut g, tex, made, r[0], r[1], number(r[2])?, sets, mut weights)?)
+        // At home, and once more with an apron for whoever works.
+        for apron in [false, true] {
+            let k: u64 = 0
+            for r in tsv(std.sys.Fs.read_text("${MADE_DIR}/homes.tsv")?, 3, "homes.tsv")? {
+                first_vertex.push(g.vertices.len().to_u32())
+                people.push(cook_home(mut g, tex, made, r[0], r[1], number(r[2])?, if apron { .Some(k) } else { .None }, sets, mut weights)?)
+                k += 1
+            }
         }
     }
     let b = std.bytes.Bytes.new()
@@ -118,7 +123,7 @@ pub fn cook_actors(tex: TexIndex, only: str) -> Actors needs { std.sys.Fs, cook.
         let d = c.dims
         put_f(mut b, [d.wheelbase, d.track[0], d.track[1], d.radius[0], d.radius[1], d.tyre_width[0], d.tyre_width[1], d.length, d.width, d.height, d.clearance, d.nose, d.tail])
         put_v(mut b, d.head); put_v(mut b, d.rear); put_v(mut b, d.plate[0]); put_v(mut b, d.plate[1])
-        put_f(mut b, [0.0, 0.0])
+        put_f(mut b, [d.hinge.y, d.hinge.z])
     }
     g.extra.push(cook.mesh.Extra { kind: SEC_CAR, elem_size: 128, data: b.view_of().to_vec() })
     g.extra.push(cook.mesh.Extra { kind: SEC_CAR_NAMES, elem_size: 1, data: names.view_of().to_vec() })

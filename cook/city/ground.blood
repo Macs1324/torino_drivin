@@ -162,6 +162,14 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
     // The plan gives landings on the quay and the noses of bridge piers no level: those that touch no street lie low.
     let raw = raw.clone()
     level_stairs(t, mut raw)
+    // The survey's gratings and light wells in the squares come as courts of a few square metres: a patch of river stones in the setts.
+    let size: Vec<f32> = Vec.filled(raw.polys.len(), 0.0)
+    for q in raw.tris {
+        let a = raw.verts[q[0].to_u64()]
+        let (u, v) = (raw.verts[q[1].to_u64()].sub(a), raw.verts[q[2].to_u64()].sub(a))
+        size[q[3].to_u64()] += std.f32.abs(u.x * v.y - u.y * v.x) * 0.5
+    }
+    for i in 0..size.len() { if raw.polys[i].mat == world.MAT_COURT && size[i] < 15.0 { raw.polys[i].mat = world.MAT_SETT } }
     let lone: Vec<bool> = Vec.filled(raw.tris.len(), false)
     let islet: Vec<bool> = Vec.filled(raw.polys.len(), false)
     // The survey runs lawn and paths up to the round steps of the Fontana Angelica in splinters: there all is paving.
@@ -233,7 +241,7 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
         let e = raw.verts[c.v[2].to_u64()]
         let tile = tile_of((a.x + b.x + e.x) / 3.0, (a.y + b.y + e.y) / 3.0)
         // The ramps of the Murazzi are long flights of low steps too. The slope itself then lies under all of them.
-        let stepped = !c.deck && (p.level == LV_STAIRS || p.zone == Z_SLOPE) && shell.steps([at3(a, c.h[0]), at3(b, c.h[1]), at3(e, c.h[2])], if p.level == LV_STAIRS { 3.0 } else { 1.6 }, tag(if p.zone == Z_SLOPE { world.MAT_STAIRS } else { mat }, NO_ID), tile)
+        let stepped = !c.deck && (p.level == LV_STAIRS || p.zone == Z_SLOPE) && shell.steps([at3(a, c.h[0]), at3(b, c.h[1]), at3(e, c.h[2])], if p.level == LV_STAIRS { 6.0 } else { 1.6 }, tag(if p.zone == Z_SLOPE { world.MAT_STAIRS } else { mat }, NO_ID), tile)
         let face = if stepped { shell.corner(Corner { p: at3(a, c.h[0] - TREAD_H), n: math.Vec3.Y, u: a.x, v: a.y }) } else { 0 }
         if stepped {
             let _ = shell.corner(Corner { p: at3(b, c.h[1] - TREAD_H), n: math.Vec3.Y, u: b.x, v: b.y })

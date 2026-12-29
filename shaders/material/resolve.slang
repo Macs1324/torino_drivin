@@ -1,5 +1,12 @@
 // Visibility buffer to G-buffer and motion vectors.
 #include "surface.slang"
+//# pipe resolve_sky compute=resolve_sky
+//# pipe resolve_wall compute=resolve_wall
+//# pipe resolve_ground compute=resolve_ground
+//# pipe resolve_window compute=resolve_window
+//# pipe resolve_green compute=resolve_green
+//# pipe resolve_water compute=resolve_water
+//# pipe resolve_thing compute=resolve_thing
 //# pipe resolve compute=resolve
 
 // Perspective-correct barycentrics and their screen derivatives from three clip-space corners.
@@ -178,13 +185,14 @@ uint under(FrameData* f, float3 at, out float deep) {
     return 0xffffffff;
 }
 
-[shader("compute")] [numthreads(8, 8, 1)]
-void resolve(uint3 id: SV_DispatchThreadID) {
+// One pixel of a tile that holds nothing but the kinds `K`.
+void resolve_as<let K: uint>(uint2 at) {
     FrameData* f = pc.f;
+    uint3 id = uint3(at, 0);
     if (any(id.xy >= f.size)) return;
     uint vis = tex_u[IMG_VIS][id.xy];
     float2 px = 2.0 / f.size, ndc = (id.xy + 0.5) * px - 1;
-    if (vis == 0xffffffff) {
+    if (K == K_SKY || vis == 0xffffffff) {
         // The sky moves with the camera's rotation only.
         float4 q = mul(f.prev_clip_from_rel, float4(ray_at(f, (id.xy + 0.5) / f.size), 0));
         float2 now = ndc - f.jitter * px;
@@ -205,13 +213,14 @@ void resolve(uint3 id: SV_DispatchThreadID) {
     float3 oa = la, ob = lb, oc = lc;
     float3 na = vertex_normal(a), nb = vertex_normal(b), nc = vertex_normal(c), ignore = 0;
     float3 ra = la, rb = lb, rc = lc, rna = na, rnb = nb, rnc = nc;
-    if (v.instance >= f.static_count) {
+    bool moves = (K & K_THING) != 0 && v.instance >= f.static_count, wire = (K & K_RARE) != 0 && is_wire(f, v.instance);
+    if (moves) {
         uint ia = m.vertex_off + (t & 255), ib = m.vertex_off + (t >> 8 & 255), ic = m.vertex_off + (t >> 16 & 255);
         if ((it.flags & DYN_SKIN) != 0) { deform(f, v.instance, ia, true, oa, ignore); deform(f, v.instance, ib, true, ob, ignore); deform(f, v.instance, ic, true, oc, ignore); }
         deform(f, v.instance, ia, false, la, na); deform(f, v.instance, ib, false, lb, nb); deform(f, v.instance, ic, false, lc, nc);
         if ((it.flags & DYN_SKIN) == 0) { oa = la; ob = lb; oc = lc; }
     }
-    if (is_wire(f, v.instance)) { thicken(f, x, la); thicken(f, x, lb); thicken(f, x, lc); oa = la; ob = lb; oc = lc; }
+    if (wire) { thicken(f, x, la); thicken(f, x, lb); thicken(f, x, lc); oa = la; ob = lb; oc = lc; }
     float3 pa = x.point(la), pb = x.point(lb), pc_ = x.point(lc);
     Bary k = bary(mul(f.clip_from_rel, float4(pa, 1)), mul(f.clip_from_rel, float4(pb, 1)), mul(f.clip_from_rel, float4(pc_, 1)), ndc, px);
     float3 p = pa * k.at.x + pb * k.at.y + pc_ * k.at.z;
@@ -225,12 +234,12 @@ void resolve(uint3 id: SV_DispatchThreadID) {
     // Paint and iron are drawn on the ground they lie on.
     Tap on = s;
     GpuMaterial* over = nullptr;
-    if ((mat.model & 32768) != 0 && (mat.model & 8192) == 0) {
+    if ((K & K_RARE) != 0 && (mat.model & 32768) != 0 && (mat.model & 8192) == 0) {
         float deep = 0;
         uint below = under(f, f.eye + p, deep);
         if (below != 0xffffffff) { over = f.materials + material_of(f, v.instance, m); mat = f.materials[below]; p -= normalize(-p) * deep / max(normalize(-p).y, 0.05); }
     }
-    if ((mat.model & 8192) != 0) {
+    if ((K & K_GROUND) != 0 && (mat.model & 8192) != 0) {
         // Ground: world x and z in metres.
         float3 dx = pa * k.dx.x + pb * k.dx.y + pc_ * k.dx.z, dy = pa * k.dy.x + pb * k.dy.y + pc_ * k.dy.z;
         s.uv = f.eye.xz + p.xz;
@@ -245,11 +254,11 @@ void resolve(uint3 id: SV_DispatchThreadID) {
     on.dy *= sharpen;
     float3 rest = ra * k.at.x + rb * k.at.y + rc * k.at.z, ln = na * k.at.x + nb * k.at.y + nc * k.at.z;
     float hurt = 0;
-    if (v.instance >= f.static_count && f.extras[v.instance - f.static_count].dents >> 16 != 0) {
+    if (moves && f.extras[v.instance - f.static_count].dents >> 16 != 0) {
         ln = normalize(rna * k.at.x + rnb * k.at.y + rnc * k.at.z);
         hurt = dented(f, v.instance, rest, ln);
     }
-    bool crown = v.instance < f.static_count && (it.flags & INST_SWAY) != 0;
+    bool crown = (K & K_GREEN) != 0 && v.instance < f.static_count && (it.flags & INST_SWAY) != 0;
     float deep = 0;
     if (crown) {
         // Light sees a crown, not single cards: normals lean to those of a ball, and the inside is dim.
@@ -266,7 +275,7 @@ void resolve(uint3 id: SV_DispatchThreadID) {
     bool back = both && !(crown && (mat.model & 255) == 3) && dot(cross(pb - pa, pc_ - pa), to_eye) < 0;
     Sight see = {};
     see.bent = min(dot(na, nb), dot(nb, nc)) < 0.9992 * dot(na, na);
-    if ((mat.model & 255) == 2) {
+    if ((K & K_WINDOW) != 0 && (mat.model & 255) == 2) {
         see.dx = (pa * k.dx.x + pb * k.dx.y + pc_ * k.dx.z) * sharpen;
         see.dy = (pa * k.dy.x + pb * k.dy.y + pc_ * k.dy.z) * sharpen;
         see.away = length(p);
@@ -278,9 +287,9 @@ void resolve(uint3 id: SV_DispatchThreadID) {
         // A drawn wall keeps other things there.
         if ((mat.model & 16384) != 0) tangent = cross(float3(0, 1, 0), n);
     }
-    Surface face = surface(f, mat, it, s, n, float4(tangent, tan.w), to_eye, back, f.eye + p, rest, hurt, see, over, on, id.xy);
+    Surface face = surface<K>(f, mat, it, s, n, float4(tangent, tan.w), to_eye, back, f.eye + p, rest, hurt, see, over, on, id.xy);
     // A lit room moves behind its window as it stands, not as the glass does; by day the glass mostly mirrors.
-    if (face.behind > 0.3 && face.emission > 0 && dusk(f) > 0.5 && v.instance < f.static_count) {
+    if ((K & K_WINDOW) != 0 && face.behind > 0.3 && face.emission > 0 && dusk(f) > 0.5 && v.instance < f.static_count) {
         q = mul(f.prev_clip_from_rel, float4(p - to_eye * face.behind + f.eye_step, 1));
         if (q.w > 0) rw_rg[IMG_MOTION][id.xy] = (q.xy / q.w - (ndc - f.jitter * px)) * 0.5;
     }
@@ -295,12 +304,12 @@ void resolve(uint3 id: SV_DispatchThreadID) {
         if (ln.y > 0.7) { face.rough = max(face.rough, 0.8); face.coat = 0; }
     }
     // How much of the pixel the wire fills; the light pass mixes in what is behind.
-    if (is_wire(f, v.instance)) { face.model = 6; face.occlusion = wire_share(f, length(p)); }
-    if (class_ == 8) ripple(f, face, n, world, length(p), to_eye);
-    else if (class_ == 9) grove(f, face, it, rest, world, texel);
-    else if (class_ == 10) canopy(f, face, n, world, texel);
-    else if (class_ == 11) lawn(f, face, world, (mat.model & 8192) != 0 ? -1 : max(rest.y, 0), texel);
-    else if (face.model == 3) leaves(f, face, it, rest, deep, crown);
+    if (wire) { face.model = 6; face.occlusion = wire_share(f, length(p)); }
+    if ((K & K_WATER) != 0 && class_ == 8) ripple(f, face, n, world, length(p), to_eye);
+    else if ((K & K_GREEN) != 0 && class_ == 9) grove(f, face, it, rest, world, texel);
+    else if ((K & K_GREEN) != 0 && class_ == 10) canopy(f, face, n, world, texel);
+    else if ((K & K_GREEN) != 0 && class_ == 11) lawn(f, face, world, (mat.model & 8192) != 0 ? -1 : max(rest.y, 0), texel);
+    else if ((K & K_GREEN) != 0 && face.model == 3) leaves(f, face, it, rest, deep, crown);
     // Where the shape turns within a pixel its highlight is spread over that pixel, or hair and mouldings glitter in white dots
     // (Kaplanyan 2016).
     if (face.model != 1 && face.model != 5 && (mat.model & 8192) == 0) {
@@ -312,3 +321,13 @@ void resolve(uint3 id: SV_DispatchThreadID) {
     rw_u[IMG_GB1][id.xy] = g.gb1;
     rw2d[IMG_GB2][id.xy] = g.gb2;
 }
+
+// A list's tiles, one a group.
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_sky(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[0]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_wall(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[1]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_ground(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[2]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_window(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[3]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_green(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[4]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_water(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[5]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve_thing(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<HOLDS[6]>(t * 8 + l.xy); }
+[shader("compute")] [numthreads(8, 8, 1)] void resolve(uint3 g: SV_GroupID, uint3 l: SV_GroupThreadID) { uint2 t; if (tile_at(g.xy, t)) resolve_as<K_ALL>(t * 8 + l.xy); }

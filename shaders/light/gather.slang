@@ -202,7 +202,11 @@ void gi_clean(uint3 id: SV_DispatchThreadID) {
     Key key = noted(id.xy);
     float4 a = tex2d[pc.a.y][id.xy], b = tex2d[pc.a.y + 1][id.xy];
     if (key.z == 0) { rw2d[pc.a.z][id.xy] = a; rw2d[pc.a.z + 1][id.xy] = b; return; }
-    float3 rel = rel_at(f, (full_of(f, id.xy) + 0.5) / f.size, f.near / key.z);
+    // How far a neighbour lies off this pixel's plane: the way to a place is its eye distance times a direction that changes evenly over the
+    // picture, so its share along the normal needs no matrix for each of them.
+    float2 full = (full_of(f, id.xy) + 0.5) / f.size, step = 2.0 / f.size;
+    float here = dot(rel_at(f, full, f.near), key.n);
+    float2 turn = float2(dot(rel_at(f, full + float2(step.x, 0), f.near), key.n), dot(rel_at(f, full + float2(0, step.y), f.near), key.n)) - here;
     float weight = 1, wl = 1, young = 1 - b.w, pixel = 2 * key.z / (f.focal_y * f.size.y) * 2;
     // The lining of a cab or a tram is lit through its windows by whatever goes by: few rays find them, so it takes the mean of a wider part.
     if (key.z < 14) {
@@ -218,9 +222,9 @@ void gi_clean(uint3 id: SV_DispatchThreadID) {
         if (any(q < 0) || any(q >= int2(size))) continue;
         Key o = noted(uint2(q));
         if (o.z == 0) continue;
-        float3 to = rel_at(f, (full_of(f, uint2(q)) + 0.5) / f.size, f.near / o.z) - rel;
+        float off = o.z * (here + dot(turn, float2(x, y)) * gap) - key.z * here;
         // Off this pixel's plane, or turned away, it says nothing here.
-        float w = (x == 0 || y == 0 ? 0.6 : 0.36) * exp(-abs(dot(to, key.n)) / (pixel * gap * 0.7 + 0.01) * 2) * pow(saturate(dot(o.n, key.n)), 24);
+        float w = (x == 0 || y == 0 ? 0.6 : 0.36) * exp(-abs(off) / (pixel * gap * 0.7 + 0.01) * 2) * pow(saturate(dot(o.n, key.n)), 24);
         float4 ca = tex2d[pc.a.y][q], cb = tex2d[pc.a.y + 1][q];
         float k = exp(-abs(ca.x - a.x) / (max(ca.x, a.x) * (0.35 + young * 3) + 1e-3));
         sa += ca * w * k;

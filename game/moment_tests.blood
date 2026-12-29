@@ -1,0 +1,17 @@
+namespace game
+
+test "the moment before the barber's mirror ends by itself and leaves the new hair" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 20, trams: 0 })
+    s.life.walker.stance = contract.ON_FOOT
+    let chair: Option<contract.Spot> = .None
+    for p in s.life.places.list { if p.trade == SHOP_BARBER { for q in s.life.spots.fixed { if q.room == p.id && q.kind == contract.USE_SIT && chair is .None { chair = .Some(q) } } } }
+    let .Some(q) = chair else { assert false; return }
+    s.life.walker.room = q.room
+    s.life.walker.pos = q.stand
+    s.life.places.trim = 2
+    assert s.cut_moment()
+    let k: u32 = 0
+    while s.life.play.kind != contract.PLAY_NONE && k < 2000 { s.step(w, net, contract.TickInput {}, { => 0u64 }); k += 1 }
+    assert k > 400 && k < 1500 && s.life.places.trim == 0 && s.life.walker.tint >> 16 == CUT_MARK
+} }

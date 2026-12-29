@@ -30,14 +30,15 @@ pub fn Pipelines.load(pak: [u8]) -> Pipelines needs { native.Native } fails { Fa
     let spans = t.section(pak, 3, 8)?
     let words = t.section(pak, 4, 4)?
     let fields = t.section(pak, 5, 1)?
-    // An older pak has no section 6 and fails here, too.
-    if contract.pak.u32_at(t.section(pak, 6, 4)?, 0) != LAYOUT_STAMP {
+    let stamp = t.section(pak, 6, 4)?
+    if stamp.len() != 4 || contract.pak.u32_at(stamp, 0) != LAYOUT_STAMP {
         fail Failed { what: "shaders.pak and this program disagree about the data blocks. Run tools/shaders.sh, then build again" }
     }
     let r = Pipelines { names: Map.new(), offsets: Map.new() }
     let slot: u32 = 0
     for line in std.text.from_utf8_lossy(names).split("\n") {
         if line.len() == 0 { continue }
+        if (slot.to_u64() + 1) * 64 > descs.len() || (slot.to_u64() + 1) * 8 > spans.len() { fail contract.pak.Bad { fault: .Range, kind: 2 } }
         let row = descs[slot.to_u64() * 64..slot.to_u64() * 64 + 64]
         let d = gpuabi.PipelineDesc {
             kind: contract.pak.u32_at(row, 0), color_count: contract.pak.u32_at(row, 4), depth_format: contract.pak.u32_at(row, 8), cull: contract.pak.u32_at(row, 12), color_format: [contract.pak.u32_at(row, 16), contract.pak.u32_at(row, 20), contract.pak.u32_at(row, 24), contract.pak.u32_at(row, 28)]
@@ -45,6 +46,7 @@ pub fn Pipelines.load(pak: [u8]) -> Pipelines needs { native.Native } fails { Fa
         }
         let from = contract.pak.u32_at(spans, slot.to_u64() * 8).to_u64() * 4
         let n = contract.pak.u32_at(spans, slot.to_u64() * 8 + 4).to_u64() * 4
+        if from + n > words.len() { fail contract.pak.Bad { fault: .Range, kind: 4 } }
         slot += 1
         must(native.Native.pipeline_create(slot, d, words[from..from + n]), "pipeline $line")?
         native.Native.name(gpuabi.KIND_PIPELINE, slot, line)

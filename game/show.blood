@@ -81,6 +81,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             else if flow.ticks() || g.rig_fresh {
                 if !g.drove && !g.rig_fresh { g.rig.snap(); let c = g.cam; g.stroll.leave(c) }
                 g.town.probe.hulls.clear()
+                g.rig.roof = g.scenery.cast.under(g.cam.pose.pos, now.player.id, now.vehicles)
                 cam = front.camera_step(mut g.rig, mut g.town.probe, g.town.was.player, now.player, alpha, look, set, dt)
                 if !g.rig_fresh { let c = g.stroll.settle(cam, 0.9, dt); cam = c } else { g.stroll.leave(cam); let _ = g.stroll.settle(cam, 0.001, 1.0) }
                 g.drove = true
@@ -99,8 +100,10 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 if g.closing >= CLOSING { g.closing = -1.0 }
             }
             let me = now.walker
-            if me.room == HOME_ROOM && g.room_was != HOME_ROOM && g.rest < 0.0 && !set.on(front.SET_REDUCE) { g.enters = 0.0; g.enters_at = me.pose.pos }
-            g.room_was = me.room
+            // At the door he is through before the room is his.
+            let home = if at_home(me.pose.pos) { HOME_ROOM } else { me.room }
+            if home == HOME_ROOM && g.room_was != HOME_ROOM && g.rest < 0.0 && !set.on(front.SET_REDUCE) { g.enters = 0.0; g.enters_at = me.pose.pos }
+            g.room_was = home
             let door = g.town.sim.life.using.id == contract.SPOT_PLACES + HALL_ROOM.to_u32() * ROOM_IDS + ID_OUTER
             if g.hall < 0.0 && door && afoot && !g.stroll.eyes && !set.on(front.SET_REDUCE) && past_door(me.pose.pos) > -0.35 && flat_gap(me.pose.pos, HALL_DOOR) < 1.5 { g.hall = 0.0; g.enters_at = me.pose.pos }
             if g.hall >= 0.0 {
@@ -117,9 +120,9 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             if g.enters >= 0.0 {
                 let c = home_shot(ENTER_SHOT, smooth((g.enters / ENTERS).clamp(0.0, 1.0)))
                 if flow.ticks() { g.enters += dt }
-                if !afoot || me.room != HOME_ROOM || me.minded || g.rest >= 0.0 || g.stroll.eyes || g.enters >= ENTERS || flat_gap(me.pose.pos, g.enters_at) > 0.35 {
+                if !afoot || home != HOME_ROOM || me.minded || g.rest >= 0.0 || g.stroll.eyes || g.enters >= ENTERS || flat_gap(me.pose.pos, g.enters_at) > 0.35 {
                     g.enters = -1.0
-                    if afoot && me.room == HOME_ROOM && g.rest < 0.0 { g.stroll.leave(c) }
+                    if afoot && home == HOME_ROOM && g.rest < 0.0 { g.stroll.leave(c) }
                 }
                 c.cut = g.cam.pose.pos.distance(c.pose.pos) > 0.5
                 cam = c
@@ -149,6 +152,11 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 g.v.hud_on = smooth(((t - OPENING + 1.2) / 1.2).clamp(0.0, 1.0))
                 g.v.minute = now.time.minute
                 if t >= OPENING { g.opening = -1.0 }
+            }
+            if afoot {
+                let free = !g.dressing && g.rest < 0.0 && g.closing < 0.0 && g.enters < 0.0 && g.hall < 0.0 && g.opening < 0.0 && !me.minded
+                let him = flow.ticks() && g.rest < 0.0 && g.closing < 0.0 && g.opening < 0.0 && now.play.kind == contract.PLAY_NONE && !(g.town.sim.life.story.tale.talk.on && g.town.sim.life.story.of_thing())
+                cam = g.keep_him(cam, look, free, him, dt)
             }
         } else {
             let (c, minute, dark) = title_shot(g.seconds.to_f32() % (LIVING_S * LIVING.len().to_f32()), set.on(front.SET_REDUCE))
@@ -193,6 +201,9 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     if g.held { own = blend_car(g.town.was.player, now.player, alpha) }
     g.scenery.frozen = flow.world && !flow.ticks()
     g.scenery.ease = g.r.ease
+    if flow.ticks() { g.speak.lips = std.f32.max(g.speak.lips - dt, 0.0) }
+    g.scenery.speaker = g.speak.line.pos
+    g.scenery.says = std.f32.min(g.speak.lips / 0.12, 1.0)
     let drives = g.town.sim.drives()
     g.scenery.at_wheel = drives || !flow.world
     if g.held { g.scenery.body = 1.0; g.scenery.play_now(g.town.was.play, now.play, alpha); g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }

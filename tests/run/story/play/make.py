@@ -8,6 +8,7 @@ step QUEST N           the story stands at this step now
 visit NAME [KEYS]      go, here and talk in one
 at X Z DEG MINUTE [weather]   stand there at that minute
 quest KEY STEP         for a script that begins in the middle
+meet KEY QUEST STEP    stand before somebody of a story
 go [run]               walk to the goal and up to it
 to X Z                 walk there by the pavements
 in X Z                 straight there, in a room
@@ -32,11 +33,19 @@ use                    the key at whatever is within reach
 talk NAME [KEYS]       the key, a picture of the talk, then e for Return and d for Down; without KEYS on to the end
 key K [TIMES]          a key
 tap K                  the same as short as can be, for what is filmed from its first picture
+hold K N               the key held for N ticks
 screen NAME [SHOT]     that screen is open now, and a picture of it
 pad BUTTON [TIMES]     a button of the pad
 film NAME N             N pictures in a row, for tests/run/story/play/film.py
 pace N                 ticks for each picture
 wait N | until COND [TICKS] | assert COND | shot NAME | dump NAME
+pace N                 ticks between two pictures; 2 is how a player sees it
+film NAME N TICKS      N pictures, so many ticks apart, each with its facts
+stroll X Z             begin to walk there and go on with the script
+burst NAME N           N pictures in a row, one a frame
+track NAME N           the facts of N pictures in a row, for calm.py
+near KIND              stand before the nearest free thing of a USE_* kind out of doors
+seen                   the player's person was never out of the picture for more than 10 pictures after a door, a seat or a talk, nor for 41 at all
 """
 import json, sys
 
@@ -99,9 +108,25 @@ def step(a):
     elif w == "quest":
         put(do="story", quest=r[0], step=int(r[1]))
         wait(60)
+    elif w == "meet":
+        put(do="story", quest=r[1], step=int(r[2]))
+        wait(60)
+        put(do="story", meet=r[0])
+        wait(90)
+        put(do="ui", on=True)
+    elif w == "track":
+        for i in range(int(r[1])):
+            put(do="dump", name=f"{r[0]}{i}")
+            wait(2)
+    elif w == "stroll":
+        put(do="walk", to=[float(r[0]), float(r[1])], path=True, run=False)
+        wait(30)
+    elif w == "burst": put(do="burst", name=r[0], frames=int(r[1]))
     elif w == "go":
         # A pilot left on would take the keys.
         put(do="autopilot", file="")
+        # The line to a new goal is drawn within a second.
+        wait(150)
         for run in ("run" in r, False):
             put(do="walk", goal=True, run=run)
             wait(1)
@@ -229,6 +254,8 @@ def step(a):
         wait(1)
         put(do="wait", until="foot.busy == false", timeout_ticks=20000)
         wait(240)
+        # Not while somebody greets.
+        put(do="wait", until="foot.verb == 3013", timeout_ticks=1800)
         key("F")
         put(do="wait", until="ride.called == true", timeout_ticks=120)
         wait(60)
@@ -270,6 +297,16 @@ def step(a):
         for _ in range(int(r[1]) if len(r) > 1 else 1):
             key(r[0])
             wait(30)
+    elif w == "pace": put(do="pace", ticks=int(r[0]))
+    elif w == "near":
+        put(do="foot", near=int(r[0]))
+        wait(60)
+    elif w == "seen": put(do="assert", that="foot.lost_worst <= 10"); put(do="assert", that="foot.lost_longest <= 41")
+    elif w == "film":
+        for i in range(int(r[1])):
+            wait(int(r[2]))
+            put(do="shot", name=f"{r[0]}{i}", warmup=0)
+            put(do="dump", name=f"{r[0]}{i}")
     elif w == "pad":
         for _ in range(int(r[1]) if len(r) > 1 else 1):
             put(do="pad", button=r[0])
@@ -278,6 +315,7 @@ def step(a):
         put(do="wait", until=f"ui.screen == {r[0]}", timeout_ticks=1800)
         wait(150)
         if len(r) > 1: put(do="shot", name=r[1], warmup=20)
+    elif w == "hold": put(do="key", key=r[0], hold_ticks=int(r[1]))
     elif w == "tap": put(do="key", key=r[0], hold_ticks=1)
     elif w == "film": put(do="burst", name=r[0], frames=int(r[1]))
     elif w == "pace": put(do="pace", ticks=int(r[0]))

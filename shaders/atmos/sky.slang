@@ -80,40 +80,58 @@ void sky_aerial(uint3 id: SV_DispatchThreadID) {
 // Radiance from any direction, with the lit ground below.
 float3 around(float3 d, float3 ground, float skyline) { return lerp(ground, sky_light(float3(d.x, max(d.y, 0), d.z), pc.f.sun_dir), smoothstep(-0.03, skyline, d.y)); }
 
-[shader("compute")] [numthreads(1, 1, 1)]
-void sky_state() {
+// Many looks into the sky, shared out over a group: one thread alone would keep all that waits for the sky waiting for a millisecond.
+static const uint LOOKS = 384, HANDS = 64;
+groupshared float3 found[HANDS], bands[HANDS][9], floor_light;
+groupshared float open_sun[HANDS];
+
+[shader("compute")] [numthreads(HANDS, 1, 1)]
+void sky_state(uint me: SV_GroupIndex) {
     FrameData* f = pc.f;
     SkyState* s = f.sky;
-    s.sun = f.sun_colour * sun_through(GROUND + HEIGHT, f.sun_dir.y);
-    if (f.sun_dir.y < -0.12) s.sun = MOON * saturate(f.moon_dir.y * 4);
+    bool furnace = (f.flags & FLAG_FURNACE) != 0;
     // Cloud shadow at the eye's neighbourhood, 600 m wide. Each place then takes its own share of it.
-    float clear = 0;
-    s.sh[3].w = 1;
-    for (uint i = 0; i < 16; i++) { float a = i * 2.399963, r = 300 * sqrt((i + 0.5) / 16); clear += cloud_sun(f, float3(r * cos(a), 0, r * sin(a))) / 16; }
-    s.sun *= clear;
-    float3 down = 0;
-    const uint N = 384;
-    for (uint i = 0; i < N; i++) {
-        float y = (i + 0.5) / N, a = i * 2.399963, r = sqrt(1 - y * y);
-        down += sky_light(float3(r * cos(a), y, r * sin(a)), f.sun_dir) * y;
+    open_sun[me] = 0;
+    if (me < 16) { float a = me * 2.399963, r = 300 * sqrt((me + 0.5) / 16); open_sun[me] = cloud_sun(f, float3(r * cos(a), 0, r * sin(a))) / 16; }
+    float3 part = 0;
+    for (uint i = me; i < LOOKS; i += HANDS) {
+        float y = (i + 0.5) / LOOKS, a = i * 2.399963, r = sqrt(1 - y * y);
+        part += sky_light(float3(r * cos(a), y, r * sin(a)), f.sun_dir) * y;
     }
-    down *= 2 * PI / N;
-    s.shade = luma(down);
-    float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
-    // Walls stand in the lower half too and catch a low sun face on.
-    float3 ground = (0.2 * (down + s.sun * max(key.y, 0) * 0.5) + 0.1 * s.sun * sqrt(1 - key.y * key.y)) / PI * float3(1.06, 1, 0.9);
-    if ((f.flags & FLAG_FURNACE) != 0) { s.sun = 0; ground = 1000; }
-    float3 c[9] = {};
-    for (uint i = 0; i < N; i++) {
-        float y = 1 - 2 * (i + 0.5) / N, a = i * 2.399963, r = sqrt(1 - y * y);
-        float3 d = float3(r * cos(a), y, r * sin(a)), l = (f.flags & FLAG_FURNACE) != 0 ? 1000 : around(d, ground, 0.03) * night_lift(f);
+    found[me] = part;
+    GroupMemoryBarrierWithGroupSync();
+    if (me == 0) {
+        float clear = 0;
+        float3 down = 0;
+        for (uint i = 0; i < 16; i++) clear += open_sun[i];
+        for (uint i = 0; i < HANDS; i++) down += found[i];
+        down *= 2 * PI / LOOKS;
+        float3 sun = f.sun_dir.y < -0.12 ? MOON * saturate(f.moon_dir.y * 4) : f.sun_colour * sun_through(GROUND + HEIGHT, f.sun_dir.y), key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
+        sun *= clear;
+        // Walls stand in the lower half too and catch a low sun face on.
+        float3 ground = (0.2 * (down + sun * max(key.y, 0) * 0.5) + 0.1 * sun * sqrt(1 - key.y * key.y)) / PI * float3(1.06, 1, 0.9);
+        if (furnace) { sun = 0; ground = 1000; }
+        s.sun = sun;
+        s.shade = luma(down);
+        floor_light = ground;
+        open_sun[0] = clear;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float3 ground = floor_light, c[9] = {};
+    for (uint i = me; i < LOOKS; i += HANDS) {
+        float y = 1 - 2 * (i + 0.5) / LOOKS, a = i * 2.399963, r = sqrt(1 - y * y);
+        float3 d = float3(r * cos(a), y, r * sin(a)), l = furnace ? 1000 : around(d, ground, 0.03) * night_lift(f);
         float b[9] = { 0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x, 1.092548 * d.x * d.y, 1.092548 * d.y * d.z, 0.315392 * (3 * d.z * d.z - 1), 1.092548 * d.x * d.z, 0.546274 * (d.x * d.x - d.y * d.y) };
         for (uint k = 0; k < 9; k++) c[k] += l * b[k];
     }
-    // Cosine lobe over pi: 1, 2/3, 1/4.
-    for (uint k = 0; k < 9; k++) s.sh[k] = float4(c[k] * (4 * PI / N) * (k == 0 ? 1.0 : k < 4 ? 2.0 / 3 : 0.25), 0);
-    // The sky map is not needed at full rate by anyone else, so the ground's radiance rides along.
-    s.sh[3].w = clear; s.sh[0].w = ground.r; s.sh[1].w = ground.g; s.sh[2].w = ground.b;
+    for (uint k = 0; k < 9; k++) bands[me][k] = c[k];
+    GroupMemoryBarrierWithGroupSync();
+    if (me >= 9) return;
+    float3 sum = 0;
+    for (uint i = 0; i < HANDS; i++) sum += bands[i][me];
+    // Cosine lobe over pi: 1, 2/3, 1/4. The ground's radiance and the share of open sun ride along.
+    float rides = me == 0 ? ground.r : me == 1 ? ground.g : me == 2 ? ground.b : me == 3 ? open_sun[0] : 0;
+    s.sh[me] = float4(sum * (4 * PI / LOOKS) * (me == 0 ? 1.0 : me < 4 ? 2.0 / 3 : 0.25), rides);
 }
 
 // a.x: level, a.y: first side. Roughness is level / 4. Mirrors stand among houses, so the skyline is soft and high.

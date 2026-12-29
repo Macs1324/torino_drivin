@@ -36,7 +36,7 @@ const COUNTER_HIGH: f32 = 1.10
 /// all of 32 bits, and one in 65536 of them has this half.
 const CUT_MARK: u32 = 0x4a17
 const CUTS: [str; 6] = ["taglio", "nero", "castano", "biondo", "rame", "argento"]
-/// Seconds under the scissors; the hair changes in the middle of them.
+/// The hair has changed by then, whatever becomes of the seconds under the scissors.
 const CUT_S: f32 = 7.0
 /// Seconds over a cup, and until an empty one is cleared away.
 const CUP_S: f32 = 14.0
@@ -315,6 +315,8 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
 
 fn Sim.at_barber(s: Sim, room: u32) -> bool { for p in s.life.places.list { if p.id.to_u32() == room { return p.trade == SHOP_BARBER } }; false }
 
+fn Sim.at_pictures(s: Sim, room: u32) -> bool { for p in s.life.places.list { if p.id.to_u32() == room { return p.trade == PLACE_CINEMA } }; false }
+
 /// The list of what a house sells, if the stories have one for it.
 fn Sim.house_list(s: Sim, room: u32) -> Option<u32> {
     for p in s.life.places.list { if p.id.to_u32() == room { return p.shop } }
@@ -325,9 +327,8 @@ fn Sim.house_list(s: Sim, room: u32) -> Option<u32> {
 fn Sim.sold_cut(mut s: Sim, key: str) -> bool {
     for k in 0..CUTS.len() { if key.ends_with(".${CUTS[k]}") || key == CUTS[k] {
         s.life.places.trim = k.to_u8() + 1
-        s.life.places.trim_s = CUT_S * 0.5
-        s.life.walker.begin(contract.DOING_WAIT)
-        s.life.places.cup = CUT_S
+        s.life.places.trim_s = CUT_S
+        let _ = s.cut_moment()
         s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: s.life.using.id, tick: s.tick, pos: s.life.walker.pos, power: 0.5 })
         return true
     } }
@@ -341,6 +342,7 @@ fn Sim.places_bought(mut s: Sim, key: str) -> bool {
     s.life.story.tale.shop = .None
     s.life.places.asked = 0
     if s.sold_cut(key) { return true }
+    if s.at_pictures((q - contract.SPOT_PLACES) / ROOM_IDS) && s.film_moment() { return true }
     let what = served_as(key)
     for t in s.life.places.tops { if t.0 == q { s.life.places.served = contract.ServedView { what, at: t.1, yaw: s.life.walker.heading * -1.0 + 0.5, warm: 1.0 } } }
     s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q, other: what.to_u32(), tick: s.tick, pos: s.life.walker.pos, power: if what > 0 && what <= HOT { 1.0 } else { 0.5 } })
@@ -388,6 +390,8 @@ fn Sim.places_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spo
     if s.rules.save.money < euro { return }
     s.rules.save.money -= euro
     s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q.id, other: q.arg, tick: s.tick, pos: q.at, power: 1.0 })
+    // A ticket for the pictures: some seconds of them.
+    if s.at_pictures(room) && s.film_moment() { return }
     s.life.walker.begin(if q.kind == contract.USE_ORDER { contract.DOING_CUP } else { contract.DOING_WAIT })
     s.life.places.cup = if q.kind == contract.USE_ORDER { CUP_S } else { 2.5 }
 }
@@ -427,21 +431,42 @@ fn Places.rank(x: Places, k: u64) -> f32 {
     (before.to_f32() + 0.5) / n.to_f32()
 }
 
-/// Bodies that are rare in the street: one of them stands in for a guest who would look like the player, whose body is `me`.
-const STAND_INS: [u16; 4] = [1, 13, 18, 19]
+fn face_bit(model: u16) -> u64 { if model < 64 { 1u64 << model.to_u64() } else { 0 } }
 
-/// Keepers and guests of the open rooms near `eye`, among the people of a picture.
-fn Places.views(x: Places, me: u16, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<contract.ActorView>) {
+/// `look`, or the next one after it whose face is not among `taken`, as long as there is one.
+fn own_look(look: u32, taken: u64) -> u32 {
+    let q = look
+    for _ in 0..60u32 {
+        let m = traffic.person_model(q)
+        if m != 16 && taken & face_bit(m) == 0 { return q }
+        q = mix(q.wrapping_add(0x3c6e_f372))
+    }
+    look
+}
+
+/// The face `m`, or another of the same kind where the player has it himself.
+fn not_his(m: u16, his: u16) -> u16 { if m != his { m } else if traffic.is_woman(m) { if m == 40 { 38 } else { 40 } } else if m == 44 { 46 } else { 44 } }
+
+/// Keepers and guests of the open rooms near `eye`, among the people of a picture. Nobody in a room looks like another there, like somebody
+/// of the stories who is there too, or like the player, who has the model `his`.
+fn Places.views(x: Places, his: u16, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<contract.ActorView>) {
+    let taken: u64 = 0
+    let of: u16 = 0xffff
     for k in 0..x.guests.len() {
         let g = x.guests[k]
         let p = x.list[g.place.to_u64()]
         if p.door.distance(eye) > GUESTS_SEEN || !p.open(minute) { continue }
+        if g.place != of {
+            of = g.place
+            taken = face_bit(his)
+            for q in out { if q.id >> 24 == FOLK_ID >> 24 && q.pose.pos.distance(g.pos) < 14.0 { taken |= face_bit(q.model) } }
+        }
+        g.look = own_look(g.look, taken)
+        taken |= face_bit(traffic.person_model(g.look))
         if g.clip != 0 && g.place.to_u64() < x.taken.len() && x.rank(k) >= x.taken[g.place.to_u64()] { continue }
         // Somebody of the stories keeps this counter now.
         if g.clip == 0 { let taken = false; for q in out { if q.pose.pos.distance(g.pos) < 0.9 { taken = true; break } }; if taken { continue } }
-        let model = traffic.person_model(g.look)
-        if model == me { model = STAND_INS[k % 4] }
-        out.push(contract.ActorView { id: guest_id(k), model, clip: g.clip, phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
+        out.push(contract.ActorView { id: guest_id(k), model: traffic.person_model(g.look), clip: g.clip | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_SWEETS || p.trade == SHOP_MARKET) { traffic.CLIP_APRON } else { 0 }), phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
     }
 }
 
@@ -476,4 +501,16 @@ fn room_name(id: u16) -> str {
         if r.kind == "room" && r.v[0].to_u16() == id { return last }
     }
     ""
+}
+
+test "a full room has as many faces as guests, and none is the player's" {
+    for his in LOOKS {
+        let taken = face_bit(his)
+        for k in 0..19u32 {
+            let m = traffic.person_model(own_look(mix(k * 7919), taken))
+            assert m != his && taken & face_bit(m) == 0
+            taken |= face_bit(m)
+        }
+        for m in 35..47u16 { assert not_his(m, his) != his && traffic.is_woman(not_his(m, his)) == traffic.is_woman(m) }
+    }
 }

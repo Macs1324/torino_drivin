@@ -71,7 +71,12 @@ fn workers(w: world.World, net: traffic.Net) -> Vec<Worker> {
             let g = world.ground(w, q.x, q.z, p.y + 0.6)
             if !g.found || (g.y - p.y).abs() > 0.4 || g.flags & (world.TRI_VEHICLE | world.TRI_WATER) != 0 || out.len() >= 330 { continue }
             q.y = g.y
-            out.push(Worker { kind, at: q, heading: walk.heading_of(if on < 0.0 { d } else { d.scale(-1.0) }), dice: dice >> kind.to_u32() })
+            let who = Worker { kind, at: q, heading: walk.heading_of(if on < 0.0 { d } else { d.scale(-1.0) }), dice: dice >> kind.to_u32() }
+            // Nobody at the next stands looks like him.
+            let taken: u64 = 0
+            for o in out { if flat_gap(o.at, q) < 14.0 { taken |= face_bit(traffic.person_model(o.dice >> 3)) } }
+            who.dice = own_look(who.dice >> 3, taken) << 3 | who.dice & 7
+            out.push(who)
         }
     }
     // Sweepers where there is room and no way of the walkers.
@@ -372,6 +377,8 @@ fn Scenery.at_work(mut c: Scenery, k: u64, q: Worker, far: f32, clock: f64, mut 
     let fade = actors.fade_at(far, 72.0, 86.0)
     let m = traffic.person_model(q.dice >> 3)
     let who: u64 = if q.kind == WORK_COACH { 43 } else if q.kind == WORK_SWEEP { [42u64, 44, 45][(q.dice % 3).to_u64()] } else if m == 16 { 43 } else { m.to_u64() }
+    if c.figure.view.model != 0xffff { who = not_his(who.to_u16(), c.figure.view.model).to_u64() }
+    if q.kind == WORK_SELL { who = c.aproned(who, q.dice >> 3) }
     let sex: u64 = if c.men[who] { 1 } else { 0 }
     let id = WORK_ID + (k.to_u32() / 144 << 12) * 3 + 0xb40 + k.to_u32() % 144
     let turn = math.Quat.from_rotation_y(-q.heading)
@@ -379,7 +386,7 @@ fn Scenery.at_work(mut c: Scenery, k: u64, q: Worker, far: f32, clock: f64, mut 
     if q.kind == WORK_SELL || q.kind == WORK_BUY || q.kind == WORK_COACH {
         let doing = if q.kind == WORK_BUY { DO_LOOK } else if q.dice % 3 == 0 { DO_TALK } else if q.dice % 3 == 1 { DO_IDLE } else { DO_LISTEN }
         let v = contract.ActorView { id, model: who.to_u16(), pose: contract.Pose { pos: q.at, rot: turn }, tint: q.dice }
-        let act = actors.Act { clip: c.acts.pick(sex, doing, q.dice >> 7), phase: (t / 15.0 + unit_of(q.dice)).fract(), size: 0.96 + 0.08 * unit_of(q.dice >> 5) }
+        let act = actors.Act { face: actors.alive(t, q.dice, if doing == DO_TALK { 0.7 } else { 0.0 }, 0.0, 0.0, 0.0), clip: c.acts.pick(sex, doing, q.dice >> 7), phase: (t / 15.0 + unit_of(q.dice)).fract(), size: 0.96 + 0.08 * unit_of(q.dice >> 5) }
         let _ = c.crowd.add(c.persons[who], c.clips, act, v, c.person_mesh[who], fade, actors.effort_at(far), mut r)
         return
     }

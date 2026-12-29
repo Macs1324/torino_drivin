@@ -29,6 +29,8 @@ pub struct CarDims {
     pub rear: math.Vec3 = math.Vec3 {}
     /// Middle of each plate, just off the body; zero where there is none.
     pub plate: [math.Vec3; 2] = [math.Vec3 {}, math.Vec3 {}]
+    /// Where the bonnet turns, for the cars one can own.
+    pub hinge: math.Vec3 = math.Vec3 {}
 }
 
 pub struct Car {
@@ -383,7 +385,15 @@ pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str
         let _ = g.add("${name}_steering", cook.mesh.pack(steer, cook.mesh.PackOptions {}), 0)
     }
     for b in 0..3u64 { if !out[b].is_empty() { mesh[b] = g.add("${name}_${["body", "glass", "interior"][b]}", cook.mesh.pack(out[b], cook.mesh.PackOptions {}), 0) } }
+    if row[7] != "-" && name != "police" && !glass.is_empty() { d.hinge = bonnet(mut g, name, out[0], windscreen(out[1]), d) }
     Car { name, physics: row[7].clone(), dims: d, mesh, source_triangles }
+}
+
+/// Where the glass begins over the middle of the bonnet.
+priv fn windscreen(glass: [cook.mesh.RawMesh]) -> f32 {
+    let z: f32 = 9.0
+    for p in glass { for v in p.positions { if v.x.abs() < 0.35 && v.y > 0.7 { z = z.min(v.z) } } }
+    z
 }
 
 /// 0 front left, 1 front right, 2 rear left, 3 rear right.

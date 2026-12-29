@@ -44,6 +44,7 @@ pub struct Pastime {
     hears: Vec<(u32, u32)> = []
     pub row: Regatta = Regatta {}
     pub bar: Counter = Counter {}
+    pub moment: Moment = Moment {}
     /// People who hear the player now.
     pub listeners: u32 = 0
     greeted: f32 = 0.0
@@ -110,9 +111,9 @@ fn Sim.play_on(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
         s.life.play.veil = v
         s.life.walker.dark = if v < 0.35 { v / 0.35 } else { ((VEIL_S - v) / 0.35).clamp(0.0, 1.0) }
         if was < VEIL_JUMP && v >= VEIL_JUMP {
-            if s.life.play.out { match s.life.play.kind { contract.PLAY_BUSK => s.busk_out(w), contract.PLAY_BAR => s.bar_out(w), _ => s.row_out(w) }; s.life.play.kind = contract.PLAY_NONE; s.life.play.stage = 0; s.life.play.veil = -1.0; s.life.walker.dark = 0.0; s.life.play.greeted = 0.4; return }
-            match s.life.play.kind { contract.PLAY_BUSK => s.busk_in(w), contract.PLAY_BAR => s.bar_in(), _ => s.row_place() }
-            s.play_stage(contract.PLAY_READY)
+            if s.life.play.out { match s.life.play.kind { contract.PLAY_BUSK => s.busk_out(w), contract.PLAY_BAR => s.bar_out(w), contract.PLAY_MOMENT => s.moment_out(), _ => s.row_out(w) }; s.life.play.kind = contract.PLAY_NONE; s.life.play.stage = 0; s.life.play.veil = -1.0; s.life.walker.dark = 0.0; s.life.play.greeted = 0.4; return }
+            match s.life.play.kind { contract.PLAY_BUSK => s.busk_in(w), contract.PLAY_BAR => s.bar_in(), contract.PLAY_MOMENT => s.moment_in(w), _ => s.row_place() }
+            s.play_stage(if s.life.play.kind == contract.PLAY_MOMENT { contract.PLAY_ON } else { contract.PLAY_READY })
         }
         // The keys count as soon as the card can be read.
         if s.life.play.out || v < VEIL_JUMP { return }
@@ -123,6 +124,7 @@ fn Sim.play_on(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
     let key = hit & contract.BTN_INTERACT != 0
     match s.life.play.kind {
         contract.PLAY_BUSK => s.busk_tick(ways, held, key, first)
+        contract.PLAY_MOMENT => s.moment_tick(key)
         contract.PLAY_ROW => s.row_tick(w, ways, held, key)
         contract.PLAY_BAR => s.bar_tick(ways, held, key, hit & contract.BTN_HANDBRAKE != 0)
         _ => s.life.play.kind = contract.PLAY_NONE
@@ -157,7 +159,7 @@ fn Sim.play_view(s: Sim) -> contract.PastimeView {
     let p = s.life.play
     if p.kind == contract.PLAY_NONE { return contract.PastimeView { won: p.words[W_BITS] } }
     let v = contract.PastimeView { kind: p.kind, stage: p.stage, t: p.t, which: p.which.to_u8(), won: p.words[W_BITS] }
-    if p.kind == contract.PLAY_BUSK { s.busk_view(mut v) } else if p.kind == contract.PLAY_ROW { s.row_view(mut v) } else { s.bar_view(mut v) }
+    if p.kind == contract.PLAY_BUSK { s.busk_view(mut v) } else if p.kind == contract.PLAY_ROW { s.row_view(mut v) } else if p.kind == contract.PLAY_MOMENT { s.moment_view(mut v) } else { s.bar_view(mut v) }
     v
 }
 
@@ -198,7 +200,7 @@ fn Game.play_look(mut g: Game, dt: f32) -> Option<contract.Camera> {
         return .None
     }
     if !g.played { g.played = true; g.stroll.snap() }
-    .Some(if p.kind == contract.PLAY_ROW { g.row_look(dt) } else if p.kind == contract.PLAY_BAR { g.bar_look() } else { g.busk_look() })
+    .Some(if p.kind == contract.PLAY_ROW { g.row_look(dt) } else if p.kind == contract.PLAY_BAR { g.bar_look() } else if p.kind == contract.PLAY_MOMENT { g.moment_look() } else { g.busk_look() })
 }
 
 /// Words with numbers from 5000 to 5999, Italian and English.
@@ -217,7 +219,7 @@ fn play_word(id: u16) -> (str, str) {
 /// Card and display of a play, once a picture.
 fn Game.pastime(mut g: Game, dt: f32) {
     let p = g.town.sim.life.play
-    let live = g.f.ui.flow.screen is .Drive && p.kind != contract.PLAY_NONE && p.stage != 0
+    let live = g.f.ui.flow.screen is .Drive && p.kind != contract.PLAY_NONE && p.kind != contract.PLAY_MOMENT && p.stage != 0
     if !live && g.v.play.card_on < 0.01 && g.v.play.play_on < 0.01 { g.v.play.kind = 0; return }
     if live { g.v.play.kind = p.kind }
     let (card, play): (f32, f32) = if !live { (0.0, 0.0) } else if p.stage == contract.PLAY_ON { (0.0, 1.0) } else { (1.0, 0.0) }

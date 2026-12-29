@@ -147,3 +147,26 @@ Facts: `foot.stance x y z heading speed gait metres room reach kind using doing 
 - `ENTER_SHOT` in `game/wake.blood` shows the whole attic on entering, until the player walks.
 - `hall_shot` in the same file shows him from the back of the stairs while he comes in from the street: a lens behind him would pass through the door, and through him.
 - Whoever dodges a car moves by the step aside and by his way on; `Traffic.flight` adds both, for legs, face and speed.
+
+## The player stays in the picture
+
+`front/frame.blood` says whether his head is seen from the lens: inside the picture, and nothing of the city or of a body between. `game/frame.blood` asks it for every picture on foot
+and in a talk; after `LOST_AFTER` pictures without him it takes the nearest free place round him (`frame_shot`), in a doorway (`DOORWAY`) after `LOST_IN_DOOR`. While the picture is dark he counts as seen.
+Facts: `foot.lost` now, `foot.lost_worst` the longest run within 2.5 s of a door, seat, vehicle, use or talk, `foot.lost_longest` at any other time, `foot.hunts`. In a `.play` the word `seen` asserts at most 10 and 41.
+
+## Faces
+
+- Eyes, lids and lips move by the joints of the fingers' unused ends (`FACE_LIDS`, `FACE_EYES`, `FACE_JAW`, `FACE_LIPS` in `actors/anim.blood`): in the cooked data their parent is the head. `actors.alive` blinks, looks about and speaks.
+- For the generated people `tools/gen/people.py` splits the triangles about eyes and mouth and parts the lips; where eyes and mouth are, is written in `tools/gen/faces.tsv` (millimetres from the crown). A new person needs a row there.
+- Faces are set for whoever is within 14 m (`game/scene.blood`). `Scenery.speaker` and `says` tell whose lips move; people who talk to each other take turns.
+- The mirror rays know no people, so people mirror only the mean light around them (`shaders/light/shade.slang`).
+
+## Clothes, umbrellas, hands
+
+- Persons 0 to 34 are avatars, 35 to 46 have a coat, 47 to 58 are the same without it, 59 to 70 with an apron. `CLIP_APRON` on an actor asks for the last, for keepers and sellers; the player wears it behind the bar and has no coat in the boat.
+- In the rain everybody out of doors has an umbrella and shuts it under a roof (`Gait.wet`). The arm that holds it, and the hand raised to greet, are made in `cook/asset/moves.blood` (`shelter`, `wave`): the library's own do neither.
+- Services last some seconds that one sees (`game/moment.blood`): the barber at work, Beppe at the open bonnet, the row before the screen. The key ends them.
+
+## Scripts that play it
+
+`tests/run/story/play/make.py FILE.play > FILE.jsonl`, then `build/gpu.sh`. In `tests/run/foot`: `doors`, `uses`, `talk`, `rain`, `bed`, `calm` (then `calm.py OUTDIR`: the camera's jerks, fails at a jump) and `moments.jsonl`.

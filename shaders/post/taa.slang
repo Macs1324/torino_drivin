@@ -142,8 +142,9 @@ void taa(uint3 id: SV_DispatchThreadID) {
         }
         // Bars and leaves before something farther off come and go between two pictures: what stands still there keeps its past for longer,
         // or railings break into dots under a walking eye.
-        float slender = stands ? smoothstep(0.03, 0.12, 1 - deep / best) * smoothstep(12, 6, speed) : 0;
-        float3 span = dev * lerp(lerp(2.2, lerp(1.35, 2.2, slender), saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(lerp(0.25, 0.6, slender), 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
+        float slender = stands ? smoothstep(0.03, 0.12, 1 - deep / best) * smoothstep(12, 6, speed) * saturate(speed * 2) : 0;
+        // Beside a shadow that moves the past is wrong before it is found out: there it may stray less.
+        float3 span = dev * (1 - 0.5 * smoothstep(0.02, 0.1, change)) * lerp(lerp(2.2, lerp(1.35, 2.2, slender), saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(lerp(0.25, 0.6, slender), 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
         // Clip towards the mean.
         float3 e = (b + a) * 0.5, r = max((b - a) * 0.5, 1e-5), v = c - e, k = abs(v / r);
         float m = max(k.x, max(k.y, k.z));

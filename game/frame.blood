@@ -1,0 +1,117 @@
+/// One rule for every camera on foot: whatever has just happened, the player's person is in the picture. Where the ordinary camera has lost him
+/// it is looked for a place that has him, and the picture stays there until he walks or the player turns it.
+namespace game
+
+/// Pictures that he may be missing after a door, a seat, a talk or a ride, and at any other time while he stands.
+const LOST_AFTER: u32 = 5
+const LOST_AT_ALL: u32 = 40
+/// Seconds after a change for which the first of them counts.
+const CHANGED: f32 = 2.5
+/// The same on the way through a door, and how far ahead the end of that way may lie.
+const LOST_IN_DOOR: u32 = 2
+const DOORWAY: f32 = 4.0
+
+@derive(Copy)
+pub struct Framing {
+    /// Pictures in a row without him, the most of them soon after a door, a seat, a talk or a ride since a script asked, and how often a place was looked for.
+    pub lost: u32 = 0
+    pub worst: u32 = 0
+    /// The most at any other time: somebody or something passes before him.
+    pub longest: u32 = 0
+    pub hunts: u32 = 0
+    /// Seconds since he last changed what he does, and what that was.
+    since: f32 = 100.0
+    was: u64 = 0
+    /// The place that was found, and where he stood.
+    on: bool = false
+    shot: contract.Camera = contract.Camera {}
+    at: math.Vec3 = math.Vec3 {}
+}
+
+fn Game.aspect(g: Game) -> f32 { g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0) }
+
+/// Where his head is, or will be once the body has been drawn.
+fn Game.head_of(g: Game) -> math.Vec3 {
+    let w = g.town.now.walker
+    let f = g.scenery.figure
+    if f.shown && flat_gap(f.head, w.pose.pos) < 0.8 && (f.head.y - w.pose.pos.y).abs() < 2.2 { f.head } else { w.pose.pos.add(math.Vec3.new(0.0, if w.stance == contract.IN_SEAT { 1.2 } else { 1.62 }, 0.0)) }
+}
+
+/// Whether the picture of `c` shows him.
+fn Game.shows_him(mut g: Game, c: contract.Camera, solid: f32) -> bool {
+    if solid < 0.5 { return false }
+    g.town.probe.strict = true
+    let (aspect, head) = (g.aspect(), g.head_of())
+    let yes = front.frames(mut g.town.probe, c, aspect, head)
+    g.town.probe.strict = false
+    yes
+}
+
+/// The camera on foot `c` once more, or a better one if he is not to be seen from it. `free` says that nothing else holds the camera, and
+/// `him` that the picture is about him at all.
+fn Game.keep_him(mut g: Game, c0: contract.Camera, look: front.Look, free: bool, him: bool, dt: f32) -> contract.Camera {
+    let c = c0
+    let q = g.framing
+    let w = g.town.now.walker
+    let is_ = w.room.to_u64() << 24 | w.stance.to_u64() << 16 | w.doing.to_u64() << 8 | (if g.town.sim.life.story.tale.talk.on { 1u64 } else { 0u64 })
+    q.since = if is_ != q.was { 0.0 } else { std.f32.min(q.since + dt, 100.0) }
+    q.was = is_
+    if !him || g.stroll.eyes || w.aboard {
+        q.lost = 0
+        q.on = false
+        g.framing = q
+        return c
+    }
+    let hand = look.x.abs() + look.y.abs() > 0.02 || look.mouse_x.abs() + look.mouse_y.abs() > 0.0005
+    if !free { q.on = false }
+    // Through a door to a place close by: the lens waits for him at the end of that way.
+    let go = g.town.sim.life.walker
+    let far = go.to.sub(w.pose.pos)
+    let doorway = go.errand is .Pass && far.x.hypot(far.z) < DOORWAY && far.y.abs() < 1.5
+    if q.on && !doorway && (hand || flat_gap(w.pose.pos, q.at) > 0.35 || (w.pose.pos.y - q.at.y).abs() > 0.5) {
+        // From here the ordinary camera goes on, and looks the same way.
+        q.on = false
+        g.stroll.snap()
+        g.stroll.yaw_from(q.shot)
+        g.stroll.leave(q.shot)
+        g.framing = q
+        return q.shot
+    }
+    if q.on { c = q.shot; g.scenery.body = 1.0 }
+    let body = g.scenery.body
+    // A picture made for the place, such as that of a door, was chosen by eye: the map has a wall where its open door is.
+    let seen = if free || body < 0.5 { g.shows_him(c, body) } else { front.inside(c, g.aspect(), g.head_of()) }
+    q.lost = if seen || w.dark > 0.8 { 0 } else { q.lost + 1 }
+    let still = w.vel.x.hypot(w.vel.z) < 0.4 || w.held
+    if !seen && free && !hand && (doorway && q.lost > LOST_IN_DOOR || still && q.lost > LOST_AT_ALL || q.since < CHANGED && q.lost > LOST_AFTER) {
+        g.around_him(true)
+        let from = heading_of_camera(c)
+        let head = g.head_of()
+        let high = std.f32.max(head.y - w.pose.pos.y, 0.7)
+        let foot = if doorway { go.to } else { w.pose.pos }
+        if front.frame_shot(mut g.town.probe, foot, high, if doorway { go.face } else { from }, if doorway { .Some(head) } else { .None }, g.aspect()) is .Some(s) {
+            q.on = true
+            q.shot = contract.Camera { cut: false, ..s }
+            q.at = foot
+            q.lost = 0
+            c = s
+            g.scenery.body = 1.0
+        }
+        q.hunts += 1
+        g.around_him(false)
+    }
+    if q.since < CHANGED { q.worst = std.num.max(q.worst, q.lost) } else { q.longest = std.num.max(q.longest, q.lost) }
+    g.framing = q
+    c
+}
+
+fn heading_of_camera(c: contract.Camera) -> f32 { front.heading_of(c.pose.rot) }
+
+/// Those about him, for a lens that must see past them; in a room `around_lens` has them already.
+fn Game.around_him(mut g: Game, on: bool) {
+    g.town.probe.strict = on
+    if !on || g.town.probe.here.is_some() { return }
+    let at = g.town.now.walker.pose.pos
+    g.town.probe.bodies.clear()
+    for p in g.town.now.people { if flat_gap(p.pose.pos, at) < 5.0 && g.town.probe.bodies.len() < 48 { g.town.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.clip & 0xff == traffic.CLIP_SIT || p.clip & 0xff == traffic.CLIP_TABLE { 1.36 } else { 1.8 } }) } }
+}

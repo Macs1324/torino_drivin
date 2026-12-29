@@ -11,6 +11,7 @@ const FX_BLUR: u32 = 108
 const FX_TILES: u32 = 109
 const FX_LENS: u32 = 110
 const FX_LOCAL: u32 = 111
+const FX_SPECKS: u32 = 113
 /// As in shaders/post/local_grid.slang.
 const LOCAL_BINS: u32 = 24
 const BUF_HILLS: u32 = 100
@@ -32,7 +33,7 @@ const SPOKES: u32 = 2048
 const SECTORS: u32 = 64
 
 @derive(Copy)
-struct FxPipes { noise: u32, dome: u32, shadow: u32, scatter: u32, sum: u32, horizon: u32, step: u32, cards: u32, rain: u32, splash: u32, trails: u32, tiles: u32, blur: u32, dof: u32, local_meter: u32, local_smooth: u32 }
+struct FxPipes { noise: u32, specks: u32, dome: u32, shadow: u32, scatter: u32, sum: u32, horizon: u32, step: u32, cards: u32, rain: u32, splash: u32, trails: u32, tiles: u32, blur: u32, dof: u32, local_meter: u32, local_smooth: u32 }
 
 struct Effects {
     p: FxPipes
@@ -92,7 +93,7 @@ struct Effects {
 
 fn effects(p: core.Pipelines) -> Effects fails { core.Failed } {
     let pipes = FxPipes {
-        noise: p.slot("cloud_noise")?, dome: p.slot("cloud_dome")?, shadow: p.slot("cloud_shadow_map")?, scatter: p.slot("fog_scatter")?, sum: p.slot("fog_sum")?, horizon: p.slot("horizon")?
+        noise: p.slot("cloud_noise")?, specks: p.slot("specks")?, dome: p.slot("cloud_dome")?, shadow: p.slot("cloud_shadow_map")?, scatter: p.slot("fog_scatter")?, sum: p.slot("fog_sum")?, horizon: p.slot("horizon")?
         step: p.slot("particle_step")?, cards: p.slot("particles")?, rain: p.slot("rain")?, splash: p.slot("splash")?, trails: p.slot("trails")?, tiles: p.slot("blur_tiles")?, blur: p.slot("blur")?, dof: p.slot("dof")?, local_meter: p.slot("local_meter")?, local_smooth: p.slot("local_smooth")?
     }
     let near: Vec<math.Vec3> = Vec.with_capacity(64)
@@ -105,6 +106,7 @@ fn Effects.load(mut e: Effects, horizon: str, mut l: core.Loader, mut g: core.Gr
     let half = gpuabi.FMT_RGBA16F
     for i in 0..3u32 { core.make_image(FX_CLOUD + i, gpuabi.ImageDesc { format: half, width: 2560, height: CLOUD_ROWS, usage: both, flags: native.IMAGE_ASYNC }, "clouds")? }
     core.make_image(FX_NOISE, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, width: 128, height: 128, depth: 128, usage: both, flags: native.IMAGE_ASYNC | native.IMAGE_VOLUME }, "noise")?
+    core.make_image(FX_SPECKS, gpuabi.ImageDesc { format: gpuabi.FMT_R32F, width: 256, height: 256, usage: both, flags: native.IMAGE_ASYNC }, "specks")?
     core.make_image(FX_CLOUD_SHADOW, gpuabi.ImageDesc { format: gpuabi.FMT_R16F, width: 256, height: 256, usage: both, flags: native.IMAGE_ASYNC }, "cloud shadow")?
     for i in 0..3u32 { core.make_image(FX_FOG + i, gpuabi.ImageDesc { format: half, width: 160, height: 90, depth: 48, usage: both, flags: native.IMAGE_VOLUME }, "fog")? }
     e.particles_at = core.make_buffer(BUF_PARTICLES, PARTICLES.to_u64() * 48, 0, "particles")?
@@ -363,7 +365,10 @@ fn Renderer.make_noise(mut r: Renderer) {
     if !r.fx.blank { return }
     r.fx.blank = false
     r.g.image(FX_NOISE, WRITE)
+    r.g.image(FX_SPECKS, WRITE)
     r.g.dispatch(r.fx.p.noise, 0, [0, 0, 0, 0], 32, 32, 32)
+    r.g.dispatch(r.fx.p.specks, 0, [0, 0, 0, 0], 32, 32, 1)
+    r.g.image(FX_SPECKS, CS)
 }
 
 /// After the tables of the air, before anything asks for light.
@@ -522,6 +527,36 @@ fn next_ease(ease: f32, smallest: bool, gpu_ms: f32, target: f32) -> f32 {
     if gpu_ms < target * 0.92 { std.num.min(ease + 0.002, 1.0f32) } else { ease }
 }
 
+/// What the size may still give below its floor once the detail has given all it has: other programs hold the card then.
+const LAST_SHARE: f32 = 0.87
+/// Milliseconds from which a picture is in danger of coming late at 60 Hz. Only then that last reserve goes.
+const DANGER: f32 = 14.2
+
+/// `next_share` with that last reserve. Below `floor` it goes down in small steps, for there a jump would show, and comes back
+/// as soon as the larger picture stays out of danger: the reserve is not there to reach the target.
+fn yielding_share(share: f32, floor: f32, ease: f32, gpu_ms: f32, target: f32, mut calm: u32) -> f32 {
+    let spare = ease <= LEAST_EASE && gpu_ms > DANGER || share < floor
+    let next = next_share(share, if spare { floor * LAST_SHARE } else { floor }, gpu_ms, if spare { std.num.max(target, DANGER) } else { target }, mut calm)
+    if next < floor && next < share { std.num.max(next, share.min(floor) - 0.02) } else { next }
+}
+
+test "under a load that nothing else answers the size goes a little below its floor, softly, and comes back" {
+    let calm: u32 = 0
+    assert yielding_share(0.66, 0.66, 1.0, 20.0, 12.4, mut calm) == 0.66
+    let s: f32 = 0.66
+    for _ in 0..20u32 { let n = yielding_share(s, 0.66, LEAST_EASE, 20.0, 12.4, mut calm); assert n <= s && s - n < 0.0201; s = n }
+    assert s > 0.57 && s < 0.58
+    assert yielding_share(0.66, 0.66, LEAST_EASE, 13.5, 12.4, mut calm) == 0.66
+    // The way back does not wait for the detail.
+    for _ in 0..200u32 { s = yielding_share(s, 0.66, LEAST_EASE, 7.0, 12.4, mut calm) }
+    assert s >= 0.66
+    assert yielding_share(1.0, 0.66, LEAST_EASE, 40.0, 12.4, mut calm) >= 0.64
+    // One heavy moment does not leave the picture coarse where the full size would do, over the target but in time.
+    s = 0.574
+    for _ in 0..100u32 { s = yielding_share(s, 0.66, LEAST_EASE, 12.0, 11.2, mut calm) }
+    assert s >= 0.66
+}
+
 test "detail gives way only when the picture cannot shrink, and comes back" {
     assert next_ease(1.0, false, 20.0, 12.4) == 1.0 && next_ease(1.0, true, 12.0, 12.4) == 1.0
     let e: f32 = 1.0
@@ -547,11 +582,12 @@ fn Renderer.adapt(mut r: Renderer, s: contract.RenderScene) {
     let ms = std.num.min(r.stats.total, r.fx.before)
     r.fx.before = r.stats.total
     let least = least_share(s.quality.scale_min, r.full)
-    r.ease = next_ease(r.ease, r.share <= least, ms, r.target_ms)
+    // The size below its floor is the last to go and the first to come back.
+    if r.share >= least || ms > r.target_ms { r.ease = next_ease(r.ease, r.share <= least, ms, r.target_ms) }
     r.stats.ease = r.ease
     // Detail comes back before size does.
-    if r.ease < 1.0 && ms <= r.target_ms { return }
-    let next = next_share(r.share, least, ms, r.target_ms, mut r.fx.calm)
+    if r.ease < 1.0 && ms <= r.target_ms && r.share >= least { return }
+    let next = yielding_share(r.share, least, r.ease, ms, r.target_ms, mut r.fx.calm)
     if next == r.share { return }
     r.set_share(next)
     r.fx.settle = 4

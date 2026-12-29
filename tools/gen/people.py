@@ -268,6 +268,162 @@ def weigh(p, n, t, hem, D, Dn, W, F, G, at, k):
     return w
 
 
+# Four finger tips give their joints to the face: the finger goes with the joint before, and the runtime puts them where the head is
+# (`FACE_*` in actors/anim.blood). Metres and shares agree with `Clips.face` there.
+LIDS, EYES, JAW, LIPS = (JOINTS.index(n) for n in ("L Finger42", "L Finger32", "R Finger42", "R Finger32"))
+LID, OPEN = .020, .5
+soft = lambda x: (lambda c: c * c * (3 - 2 * c))(np.clip(x, 0, 1))
+
+
+def marks(name):
+    """Where eyes and mouth are, read from tools/gen/faces.tsv: millimetres to the left of the middle, and down from 30 mm under the crown."""
+    rows = [l.split() for l in open(os.path.join(ROOT, "tools/gen/faces.tsv"))]
+    m = dict(zip(rows[0][1:], map(float, next(r for r in rows if r[0] == name)[1:])))
+    return [(m["eye1"], m["up1"], m["low1"]), (m["eye2"], m["up2"], m["low2"])], (m["mouth"], m["line"], m["half"])
+
+
+def on_face(p, crown):
+    """Millimetres across and down as `marks` has them."""
+    return p[:, 0] * 1000, (crown - .03 - p[:, 1]) * 1000
+
+
+def front_of(p, crown, name, known={}):
+    """How far ahead the nose is, whatever hat or fringe is ahead of it: of the whole model, which is asked first, for its coarse levels too."""
+    if name not in known:
+        x, y = on_face(p, crown); my = marks(name)[1][1]
+        known[name] = p[(np.abs(x) < 25) & (np.abs(y - my + 20) < 30)][:, 2].min()
+    return known[name]
+
+
+def lips(p, uv, crown, name, col):
+    """The dark line between the lips: its height over x as a polynomial, and a spot of the picture as dark as a mouth."""
+    _, (mx, my, half) = marks(name)
+    im = np.asarray(col.convert("L").resize((1024, 1024), Image.LANCZOS).filter(ImageFilter.GaussianBlur(1.5))).astype(np.float32)
+    x, y = on_face(p, crown); front = front_of(p, crown, name)
+    light = im[(uv[:, 1] * 1024).astype(int).clip(0, 1023), (uv[:, 0] * 1024).astype(int).clip(0, 1023)]
+    near = (p[:, 2] < front + .045) & (np.abs(x - mx) < half) & (np.abs(y - my) < 5)
+    at, line = [], []
+    for a in np.arange(-half * .8, half * .81, 4):
+        i = np.nonzero(near & (np.abs(x - mx - a) < 2))[0]
+        if len(i): k = i[np.argmin(light[i] + .8 * (y[i] - my) ** 2)]; at.append(a / half); line.append(y[k] - my)
+    c = np.polyfit(at, np.clip(line, -4, 4), 2)
+    i = np.nonzero((p[:, 2] < front + .05) & (np.abs(x - mx) < half) & (y > my - 32) & (y < my + 3))[0]
+    return lambda q: my + np.clip(np.polyval(c, np.clip((q - mx) / half, -1.1, 1.1)), -4, 4), uv[i[np.argmin(light[i])]]
+
+
+def open_mouth(p, n, uv, t, crown, name, line, dark):
+    """Parts the skin along the line of the lips. Returns the mesh and for each vertex -1 on the upper lip's rim, 1 on the lower one's.
+    Between the rims hangs a dark band, which has no height until the mouth opens."""
+    _, (mx, my, half) = marks(name)
+    p, n, uv = [list(v) for v in (p, n, uv)]
+    P = np.array(p); x, y = on_face(P, crown); s = y - line(x)
+    near = (P[:, 2] < front_of(P, crown, name) + .045) & (np.abs(x - mx) < half) & (np.abs(s) < 12)
+    snap = near & (np.abs(s) < .35)
+    for i in np.nonzero(snap)[0]: p[i] = p[i] + np.array([0, s[i] / 1000, 0])
+    s = np.where(snap, 0, s)
+    side = {}; twin, cut, band, out = {}, {}, [], []
+    def add(a, b, f):
+        p.append(p[a] * (1 - f) + p[b] * f); m = n[a] * (1 - f) + n[b] * f; n.append(m / np.linalg.norm(m)); uv.append(uv[a] * (1 - f) + uv[b] * f)
+        return len(p) - 1
+    def low(i):
+        if i not in twin: twin[i] = add(i, i, 0); side[i] = -1; side[twin[i]] = 1
+        return twin[i]
+    def rim(a, b):
+        k = (min(a, b), max(a, b))
+        if k not in cut: cut[k] = add(a, b, s[a] / (s[a] - s[b])); low(cut[k])
+        return cut[k]
+    for tri in t:
+        if not near[tri].all(): out.append(list(tri)); continue
+        v = s[tri]
+        if v.max() <= 0: out.append(list(tri)); continue
+        if v.min() >= 0:
+            on = [i for i in tri if s[i] == 0]
+            out.append([low(i) if s[i] == 0 else i for i in tri])
+            if len(on) == 2: band.append(on)
+            continue
+        up, down, on = [], [], []
+        for k in range(3):
+            a, b = tri[k], tri[(k + 1) % 3]
+            if s[a] <= 0: up.append(a)
+            if s[a] >= 0: down.append(low(a) if s[a] == 0 else a)
+            if s[a] == 0: on.append(a)
+            if s[a] * s[b] < 0: c = rim(a, b); up.append(c); down.append(twin[c]); on.append(c)
+        for poly in (up, down): out += [[poly[0], poly[k], poly[k + 1]] for k in range(1, len(poly) - 1)]
+        if len(on) == 2: band.append(on)
+    for a, b in band:
+        if p[a][0] > p[b][0]: a, b = b, a
+        k = []
+        for i, d in ((a, -1), (b, -1), (twin[a], 1), (twin[b], 1)):
+            p.append(p[i]); n.append(np.array([0, 0, -1.])); uv.append(dark); side[len(p) - 1] = d; k.append(len(p) - 1)
+        out += [[k[0], k[1], k[2]], [k[1], k[3], k[2]]]
+    rims = np.zeros(len(p)); rims[list(side)] = list(side.values())
+    return np.array(p), np.array(n), np.array(uv), np.array(out), rims
+
+
+def finer(p, n, uv, t, crown, name):
+    """Splits triangles round eyes and mouth until they are small enough to blink and speak. Corners in one place are split alike."""
+    eyes, (mx, my, half) = marks(name)
+    front = front_of(p, crown, name) + .045
+    for _ in range(4):
+        e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), 1)
+        a, b = p[e[:, 0]], p[e[:, 1]]
+        mid = (a + b) / 2
+        x, y = on_face(mid, crown)
+        near = np.min([np.maximum(np.abs(x - ex) - 18, np.maximum(up - 7 - y, y - low - 3)) for ex, up, low in eyes] + [np.maximum(np.abs(x - mx) - half - 3, np.maximum(my - 5 - y, y - my - 6))], 0)
+        want = 2.6 + .6 * np.maximum(near, 0)
+        cut = (np.linalg.norm(a - b, axis=1) * 1000 > want) & (near < 9) & (mid[:, 2] < front)
+        if not cut.any(): break
+        # The same in every triangle that has the edge, also across a seam of the picture.
+        key = np.unique((mid * 1e6).round().astype(np.int64), axis=0, return_inverse=True)[1].reshape(-1)
+        cut = np.bincount(key, cut)[key] > 0
+        ids, at = np.unique(e[cut], axis=0, return_inverse=True)
+        new = np.full(len(e), -1); new[cut] = len(p) + at.reshape(-1)
+        half_ = lambda v: (v[ids[:, 0]] + v[ids[:, 1]]) / 2
+        nn = half_(n); nn /= np.linalg.norm(nn, axis=1, keepdims=True)
+        p, n, uv = np.concatenate([p, half_(p)]), np.concatenate([n, nn]), np.concatenate([uv, half_(uv)])
+        out = []
+        for tri, m in zip(t, new.reshape(3, -1).T):
+            c = m >= 0
+            if not c.any(): out.append(tri); continue
+            if c.all(): out += [[tri[0], m[0], m[2]], [m[0], tri[1], m[1]], [m[2], m[1], tri[2]], list(m)]; continue
+            k = int(np.argmax(c)) if c.sum() == 1 else int(np.argmin(c)) + 1
+            tri, m = np.roll(tri, -(k % 3)), np.roll(m, -(k % 3))
+            if c.sum() == 1: out += [[tri[0], m[0], tri[2]], [m[0], tri[1], tri[2]]]
+            else: out += [[tri[0], m[0], tri[2]], [m[0], m[1], tri[2]], [m[0], tri[1], m[1]]]
+        t = np.array(out)
+    return p, n, uv, t
+
+
+def features(p, w, crown, name, line, rims):
+    """The shares of lids, eyes, jaw and lips at each vertex, taken from the head. `rims` is what `open_mouth` says."""
+    w = w.copy()
+    for j in (LIDS, EYES, JAW, LIPS): w[:, j - 1] += w[:, j]; w[:, j] = 0
+    eyes, (mx, my, half) = marks(name)
+    x, y = on_face(p, crown)
+    front = front_of(p, crown, name)
+    face = 1 - soft((p[:, 2] - front - .045) / .02)
+    lids, gaze = np.zeros(len(p)), np.zeros(len(p))
+    for ex, up, low in eyes:
+        u = np.abs(x - ex) / 17
+        corner = low - 2.2
+        top, bottom = up + (corner - up) * np.minimum(u, 1) ** 2, low + (corner - low) * np.minimum(u, 1) ** 2
+        gap = np.maximum(bottom - top, 0)
+        down = np.where(y > top, np.clip(bottom - y, 0, None), gap * (1 - soft((top - y) / 11)))
+        lids = np.maximum(lids, .94 * down * (u < 1) / (LID * 1000))
+        r = np.hypot(x - ex, (y - (up + low) / 2) * .8)
+        inside = np.clip(np.minimum(y - top, bottom - y) / 1.6 + .25, 0, 1)
+        gaze = np.maximum(gaze, .5 * (1 - soft((r - 5.5) / 7)) * inside)
+    u, d = np.abs(x - mx) / half, np.where(rims != 0, rims * .01, y - line(x))
+    lip, chin = np.clip(1 - u ** 2, 0, 1) ** .7, 1 - soft((u - .9) / 1.1)
+    jaw = np.where(d > 0, (lip + (chin - lip) * soft(d / 14)) * (1 - soft((d - 42) / 26)), 0) * OPEN
+    round_ = .5 * np.exp(-(d / 11) ** 2) * (1 - soft((u - .8) / .8))
+    head = JOINTS.index("Head")
+    for j, share in ((LIDS, lids), (EYES, gaze), (JAW, jaw), (LIPS, round_)):
+        w[:, j] = share * face * w[:, head]
+    w[:, head] -= w[:, [LIDS, EYES, JAW, LIPS]].sum(1)
+    return np.maximum(w, 0)
+
+
 def four(w):
     o = np.argsort(-w, 1)[:, :4]; v = np.take_along_axis(w, o, 1)
     return o, v / v.sum(1, keepdims=True)
@@ -405,8 +561,10 @@ def kinds(q, p, uv, t, w, at, hem, long, size, wears=""):
     # A nostril or the corner of a mouth is no cloth, however low the head hangs: on the head whatever has the tint of skin is skin.
     k[(F[:, 0] > .6) & (k > 85) & (far(skin, (0, 1, 1)) < np.minimum(far(coat, (0, 1, 1)), 16))] = 0
     # On top of a dark head there is only hair, white as a spot may be.
-    if mane[0] < 90: k[(F[:, 0] > .75) & (P[:, 1] > head[1] + .74 * tall)] = 85
     front = np.quantile(P[face, 2], .5) if face.any() else head[2]
+    # But a forehead ends where the hair begins, not at a height: the line showed across it.
+    brow = (P[:, 1] < head[1] + .92 * tall) & (P[:, 2] < front + .05) & (C[:, 0] > skin[0] - 45) & (far(skin, (0, 1, 1)) < 14)
+    if mane[0] < 90: k[(F[:, 0] > .75) & (P[:, 1] > head[1] + .74 * tall) & ~brow] = 85
     oval = (F[:, 0] > .5) & (((P[:, 0] / .068) ** 2 + ((P[:, 1] - head[1] - .30 * tall) / (.40 * tall)) ** 2) < 1) & (P[:, 2] < front + .055)
     if "fair" in wears:
         # Fair hair has the colour of skin: only the oval of the face is a face.
@@ -424,11 +582,16 @@ def kinds(q, p, uv, t, w, at, hem, long, size, wears=""):
     if "bob" in wears: k[(P[:, 1] < head[1] + .045) & ~low & (P[:, 2] > front + .035) & (k > 85) & (far(mane, (.45, 1, 1)) < np.minimum(far(coat, (.45, 1, 1)), 32))] = 85
     if "scarf" in wears:
         # What is wound about the neck is one thing, whichever of its folds looks like the coat, the hair or a chin.
-        ring = (P[:, 1] > head[1] - .30) & (P[:, 1] < head[1] + .05) & (np.abs(P[:, 0]) < .13)
+        ring = (P[:, 1] > head[1] - .30) & (P[:, 1] < head[1] + np.where((P[:, 2] > front + .07) & ("long" not in wears), .08, .05)) & (np.abs(P[:, 0]) < .13)
         knot = ring & (np.abs(P[:, 0]) < .035) & (P[:, 1] < head[1] - .05) & (P[:, 1] > head[1] - .15) & (P[:, 2] < front + .06)
         wool = np.median(C[knot], 0)
         mine = ring & (far(wool, (.6, 1.6, 1.6)) < far(coat, (.6, 1.6, 1.6))) & (far(wool, (.4, 1, 1)) < 30)
+        # Where the scarf has a colour of its own the tint tells it from the collar and from the hair, in every light.
+        tint = lambda c: far(c, (.15, 1, 1))
+        if np.linalg.norm((wool - coat)[1:]) > 5: mine &= (tint(wool) < tint(coat)) | (P[:, 2] < front + .07)
+        if np.linalg.norm((wool - mane)[1:]) > 5: k[mine & (k == 85) & (P[:, 1] < head[1] + .08) & (tint(wool) < .7 * tint(mane))] = 170
         mine &= ~((k == 0) & (P[:, 1] > head[1] - .03)) & ~(("long" in wears) & (far(mane, (.45, 1, 1)) < far(wool, (.45, 1, 1))))
+        if "long" not in wears: k[ring & (k == 170) & ~mine & (P[:, 2] > front + .07) & (P[:, 1] < head[1] + .06) & (tint(coat) < tint(wool))] = 255
         k[mine & ((k != 85) | (P[:, 1] < head[1] + .02))] = 170
         k[ring & (k == 0) & (P[:, 1] < head[1] - .06)] = 170
         # The collar behind it is the coat's.
@@ -461,6 +624,28 @@ def dyed(rgb, kind):
     return np.where(wide[..., None], fill, rgb).astype(np.float32), int(wide.sum())
 
 
+def even_hands(rgb, kind, p, uv, t, w, at):
+    """The painter gave everybody hands a stop darker and redder than the face, as if frozen: they take most of the way to the colour of the face."""
+    size = len(rgb)
+    of = lambda *names: w[:, [i for i, n in enumerate(JOINTS) if any(k in n for k in names)]].sum(1)
+    c, near = p[t].mean(1), lambda k: k[t].mean(1)
+    tall = p[:, 1].max() - at["Head"][1]
+    face = (near(of("Head")) > .8) & (np.abs(c[:, 0]) < .05) & (c[:, 1] > at["Head"][1] + .2 * tall) & (c[:, 1] < at["Head"][1] + .6 * tall) & (c[:, 2] < at["Head"][2])
+    hand = near(of("Hand", "Finger")) > .5
+    rng = np.random.default_rng(6)
+    def seen(which, n):
+        q = t[which]; a = np.linalg.norm(np.cross(p[q[:, 1]] - p[q[:, 0]], p[q[:, 2]] - p[q[:, 0]]), axis=1) + 1e-9
+        f = q[rng.choice(len(q), n, p=a / a.sum())]; r = np.sort(rng.random((n, 2)), 1); b = np.stack([r[:, 0], r[:, 1] - r[:, 0], 1 - r[:, 1]], 1)
+        u = ((uv[f] * b[..., None]).sum(1) * size).astype(int).clip(0, size - 1)
+        m = np.zeros((size, size), np.float32); np.add.at(m, (u[:, 1], u[:, 0]), 1)
+        return m > 0
+    f, h = seen(face, 400_000) & (kind == 0), seen(hand, 1_500_000) & (kind == 0)
+    if f.sum() < 500 or h.sum() < 500: return rgb
+    gain = np.clip((np.median(rgb[f], 0) / np.median(rgb[h], 0)) ** .85, 1, 4)
+    share = np.clip(blur(h.astype(np.float32), 3.0) * 2, 0, 1) * (kind == 0)
+    return np.minimum(rgb * (1 + (gain - 1) * share[..., None]), .85).astype(np.float32)
+
+
 def paint(name, src, q, p, uv, t, w, at, hem, long, wears, size=2048):
     """The pictures of one person: colour with what it shows in alpha, normals, and occlusion, roughness, metal."""
     kind, _ = kinds(q, p, uv, t, w, at, hem, long, size, wears)
@@ -469,6 +654,7 @@ def paint(name, src, q, p, uv, t, w, at, hem, long, wears, size=2048):
     rgb = lin(fit_(q["col"]))
     rgb, spots = dyed(rgb, kind)
     if spots: print(f"{name}: {spots} white texels in the hair dyed", flush=True)
+    rgb = even_hands(rgb, kind, p, uv, t, w, at)
     levels = colour_mips(rgb)
     for l, m in zip(levels, chain(kind / 255)): l[..., 3] = to8(m)
     coat = (kind == 255)[..., None]
@@ -516,6 +702,7 @@ def person(row):
     full = path + ".full.glb"
     write_glb(full, p, n, uv, t)
     lab, chart = islands(uv, t, len(p))
+    line, dark = lips(p, uv, p[:, 1].max(), name, q["col"])
     note, errors = "", []
     for i, share in enumerate((TRIANGLES / len(t), .4 * TRIANGLES / len(t), .13 * TRIANGLES / len(t), .018 * TRIANGLES / len(t))):
         file = path if i == 0 else path.replace(".glb", f".{i}.glb")
@@ -525,7 +712,12 @@ def person(row):
             if i: errors.append(max([e, *errors]))
         g = glb(tmp)[0]; os.remove(tmp)
         P = g["p"].astype(np.float64)
-        W1 = w[nearest(P, p)]
+        rims = np.zeros(len(P))
+        if i < 2:
+            crown = p[:, 1].max()
+            P, g["n"], g["uv"], g["t"], rims = open_mouth(*finer(P, g["n"].astype(np.float64), g["uv"].astype(np.float64), g["t"], crown, name), crown, name, line, dark)
+            g["p"] = P
+        W1 = features(P, w[nearest(P, p)], p[:, 1].max(), name, line, rims)
         write(file, P, g["n"], g["uv"], g["t"], W1, G)
         if i == 0:
             kind, _ = kinds(q, p, uv, t, w, at, float(top) if top != "-" else hem, "Female" in name, 1024, wears)

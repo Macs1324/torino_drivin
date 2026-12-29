@@ -6,6 +6,11 @@ pub const GROUP_SKY: u32 = 1
 pub const GROUP_GEOMETRY: u32 = 2
 pub const GROUP_SHADE: u32 = 4
 pub const GROUP_POST: u32 = 8
+/// The cascades, which only wait for the culling.
+pub const GROUP_SHADOW: u32 = 16
+/// What the visible triangles are made of.
+pub const GROUP_SURFACE: u32 = 32
+pub const GROUPS: u32 = 6
 
 // What groups hand to each other.
 pub const DATA_SKY: u32 = 1
@@ -13,31 +18,38 @@ pub const DATA_VISIBILITY: u32 = 2
 pub const DATA_SHADOW: u32 = 4
 pub const DATA_LIT: u32 = 8
 pub const DATA_FINAL: u32 = 16
+pub const DATA_SURFACE: u32 = 32
+/// The lists of what the cascades draw.
+pub const DATA_LISTS: u32 = 64
 
 /// Waits count batches from 1; 0 is none.
 @derive(Eq, Copy, Hash)
 pub struct BatchPlan { pub queue: u32 = 0, pub wait_a: u32 = 0, pub wait_b: u32 = 0, pub groups: u32 = 0 }
 
 @derive(Eq, Copy, Hash)
-pub struct Plan { pub count: u8 = 0, pub batches: [BatchPlan; 4] = [BatchPlan {}; 4] }
+pub struct Plan { pub count: u8 = 0, pub batches: [BatchPlan; 5] = [BatchPlan {}; 5] }
 
 pub fn frame_plan(async: bool) -> Plan {
     let none = BatchPlan {}
-    if !async { return Plan { count: 1, batches: [BatchPlan { groups: GROUP_SKY | GROUP_GEOMETRY | GROUP_SHADE | GROUP_POST }, none, none, none] } }
+    if !async { return Plan { count: 1, batches: [BatchPlan { groups: GROUP_SKY | GROUP_GEOMETRY | GROUP_SHADOW | GROUP_SURFACE | GROUP_SHADE | GROUP_POST }, none, none, none, none] } }
     Plan {
-        count: 3
+        count: 5
         batches: [
             BatchPlan { queue: gpuabi.QUEUE_ASYNC, groups: GROUP_SKY }
             BatchPlan { queue: gpuabi.QUEUE_GRAPHICS, groups: GROUP_GEOMETRY }
-            BatchPlan { queue: gpuabi.QUEUE_GRAPHICS, wait_a: 1, groups: GROUP_SHADE | GROUP_POST }
-            none
+            // Shadows are work for the rasteriser and materials are work for the cores: side by side each fills what the other leaves.
+            BatchPlan { queue: gpuabi.QUEUE_GRAPHICS, groups: GROUP_SHADOW }
+            BatchPlan { queue: gpuabi.QUEUE_ASYNC, wait_a: 2, groups: GROUP_SURFACE }
+            BatchPlan { queue: gpuabi.QUEUE_GRAPHICS, wait_a: 4, wait_b: 1, groups: GROUP_SHADE | GROUP_POST }
         ]
     }
 }
 
 pub fn group_reads(g: u32) -> u32 {
-    if g == GROUP_SHADE { return DATA_SKY | DATA_VISIBILITY | DATA_SHADOW }
-    if g == GROUP_POST { return DATA_LIT | DATA_VISIBILITY }
+    if g == GROUP_SHADOW { return DATA_LISTS }
+    if g == GROUP_SURFACE { return DATA_SKY | DATA_VISIBILITY }
+    if g == GROUP_SHADE { return DATA_SKY | DATA_VISIBILITY | DATA_SHADOW | DATA_SURFACE }
+    if g == GROUP_POST { return DATA_LIT | DATA_VISIBILITY | DATA_SURFACE }
     // Culling tests against the last frame's depth pyramid.
     if g == GROUP_GEOMETRY { return DATA_VISIBILITY }
     0
@@ -45,7 +57,9 @@ pub fn group_reads(g: u32) -> u32 {
 
 pub fn group_writes(g: u32) -> u32 {
     if g == GROUP_SKY { return DATA_SKY }
-    if g == GROUP_GEOMETRY { return DATA_VISIBILITY | DATA_SHADOW }
+    if g == GROUP_GEOMETRY { return DATA_VISIBILITY | DATA_LISTS }
+    if g == GROUP_SHADOW { return DATA_SHADOW }
+    if g == GROUP_SURFACE { return DATA_SURFACE }
     if g == GROUP_SHADE { return DATA_LIT }
     if g == GROUP_POST { return DATA_FINAL }
     0

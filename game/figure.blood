@@ -58,6 +58,9 @@ pub struct Figure {
     /// Somebody is on the phone, and how far it is at the ear.
     pub calls: bool = false
     call: f32 = 0.0
+    /// The balls of the feet in the world, and how fast the one that stands slides over the ground, m/s.
+    balls: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    pub slip: f32 = 0.0
     /// The head in the world, for a view through the person's eyes.
     pub head: math.Vec3 = math.Vec3 {}
 }
@@ -89,11 +92,29 @@ fn gait_mix(v: f32) -> [f32; 4] {
     [1.0 - walk, walk * (1.0 - jog), jog * (1.0 - run), run]
 }
 
-/// In the attic, but not before its wardrobe, the coat is off: the same person has a second body for that, as far behind the one with the
+/// How many models further on the same person has an apron, and the first of those.
+const APRON_MORE: u16 = 12
+const APRON_FROM: u16 = 59
+
+/// The body for somebody who works: `who` himself in an apron, or somebody else where he has none. Never the player's own.
+fn Scenery.aproned(c: Scenery, who: u64, dice: u32) -> u64 {
+    let from = APRON_FROM.to_u64()
+    if c.persons.len() < from + 12 { return who }
+    let k = if who >= FIRST_COAT.to_u64() && who < FIRST_COAT.to_u64() + 12 { who - FIRST_COAT.to_u64() } else { (dice % 6).to_u64() + (if c.men[who] { 6u64 } else { 0 }) }
+    let his = c.figure.view.model.to_u64()
+    if his == FIRST_COAT.to_u64() + k || his == from + k || his + APRON_MORE.to_u64() == from + k { k = if k % 6 == 5 { k - 5 } else { k + 1 } }
+    from + k
+}
+
+/// The coat stays on its hook in a boat and behind a counter, where an apron goes over the jumper. In the attic, but not before its wardrobe, the coat is off: the same person has a second body for that, as far behind the one with the
 /// coat as there are coats.
 fn Scenery.at_home(c: Scenery, w: contract.WalkerView) -> contract.WalkerView {
     let other = w.model + traffic.PERSON_MODELS.to_u16() - FIRST_COAT
-    if w.room != HOME_ROOM || c.shows_coats || w.model < FIRST_COAT || other.to_u64() >= c.persons.len() { return w }
+    if c.playing.stage != 0 && w.model >= FIRST_COAT && (other + APRON_MORE).to_u64() < c.persons.len() {
+        if c.playing.kind == contract.PLAY_BAR { return contract.WalkerView { model: other + APRON_MORE, ..w } }
+        if c.playing.kind == contract.PLAY_ROW { return contract.WalkerView { model: other, ..w } }
+    }
+    if !at_home(w.pose.pos) || c.shows_coats || w.model < FIRST_COAT || other.to_u64() >= c.persons.len() { return w }
     contract.WalkerView { model: other, ..w }
 }
 const FIRST_COAT: u16 = 35
@@ -237,6 +258,8 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     b.bank = f.bank
     b.look = f.look
     b.nod = f.nod - f.bow * 0.4
+    b.face = actors.alive(c.clock, now.tint + 7, 0.0, ((look - f.look) * 2.2).clamp(-1.0, 1.0), ((nod - f.nod) * 2.2).clamp(-1.0, 1.0), if now.minded { 1.0 } else { 0.2 })
+    if c.in_bed { b.face = actors.Face { lids: 1.0 } }
 
     // The ground under each foot, looked for where the last picture had it.
     let ground = now.pose.pos.y
@@ -276,6 +299,15 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     }
     c.clips.bear(b, p.skeleton, mut f.bones, mut f.grip)
     f.head = pose.rot.mul_vec3(f.bones[5].transform_point3(p.skeleton.joints[5].inverse_bind.inverse().translation)).add(pose.pos)
+    let slip: f32 = 1.0e9
+    for k in 0..2u64 {
+        let t = 28 + k * 23
+        let ball = f.bones[t].transform_point3(p.skeleton.joints[t].inverse_bind.inverse().translation)
+        let at = pose.rot.mul_vec3(ball).add(pose.pos)
+        if ball.y - f.rise[k] < 0.05 && dt > 0.0 { slip = std.f32.min(slip, (at.x - f.balls[k].x).hypot(at.z - f.balls[k].z) / dt) }
+        f.balls[k] = at
+    }
+    f.slip = if slip > 1.0e8 || first { 0.0 } else { slip }
     f.view = contract.ActorView { id: FIGURE_ID, model: now.model, pose, vel: v, tint: now.tint }
     f.lamp = now.lamp && now.stance == contract.ON_FOOT
     // In a boat it is drawn with its oars.
@@ -338,7 +370,7 @@ fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
     let f = c.figure
     let at = math.Transform.from_rotation_translation(f.view.pose.rot, f.view.pose.pos)
     c.crowd.grip = [at.mul(f.grip[0]), at.mul(f.grip[1])]
-    if f.dry > 0.4 && c.goods[0] != NONE { c.hand_over(Thing { mesh: c.goods[0], which: 2, colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r) }
+    if f.dry > 0.0 && c.goods[0] != NONE { c.hand_over(Thing { mesh: c.goods[0], which: 2, open: smooth_to(f.dry), colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r) }
     else if f.lamp && c.goods[3] != NONE { c.hand_over(Thing { mesh: c.goods[3], hand: 0 }, f.view, fade, mut r) }
     else if f.call > 0.5 && c.goods[2] != NONE { c.hand_over(Thing { mesh: c.goods[2], colour: 0x8010_1012 }, f.view, fade, mut r) }
     if c.in_bed && c.goods[4] != NONE {

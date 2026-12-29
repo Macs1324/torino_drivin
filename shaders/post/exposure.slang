@@ -16,7 +16,8 @@ void meter(uint3 id: SV_DispatchThreadID, uint i: SV_GroupIndex) {
     FrameData* f = pc.f;
     if (i < 128) part[i] = 0;
     GroupMemoryBarrierWithGroupSync();
-    uint2 p = id.xy * 2;
+    // Every fourth pixel both ways, each row a little further: some hundred thousand looks tell the light of a street.
+    uint2 p = id.xy * 4 + uint2(id.y & 3, 0);
     if (all(p < f.size)) {
         float l = luma(tex2d[IMG_LIT][p].rgb) / f.exposure.now;
         uint bin = l < 1e-4 ? 0 : uint(clamp((log2(l) - LOW) / SPAN * 127, 0, 127));

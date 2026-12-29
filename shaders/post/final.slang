@@ -161,7 +161,7 @@ void final(uint3 id: SV_DispatchThreadID) {
     Fx* fx = fx_of(f);
     // A moving picture was taken from between the points of the last one, again and again, and is the softer for it.
     float speed = length(tex2d[IMG_MOTION][uint2(uv * f.size)].rg * f.out_size);
-    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.65, saturate(speed)));
+    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)));
     if (fx.wet_lens > 0.02) {
         float drop;
         float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
@@ -185,6 +185,8 @@ void final(uint3 id: SV_DispatchThreadID) {
     float solid = saturate(1 - 2 * open) * (d == 0 ? 1 : unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300));
     c = grey_shade(f, c, solid);
     float3 o = shown(f, c, solid);
+    // Between the gold about a low sun and the blue farther off no sky turns green.
+    o.g = lerp(o.g, min(o.g, max(o.r, o.b)), open);
     float g = (hash(id.x + hash(id.y + hash(f.frame))) & 0xffff) / 65535.0 - 0.5;
     // Triangular noise of one step hides the bands of 8 bits.
     float n = ((hash(id.x * 3 + hash(id.y * 5 + f.frame)) & 0xffff) + (hash(id.x * 7 + hash(id.y * 11 + f.frame)) & 0xffff)) / 65535.0 - 1;
