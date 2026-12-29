@@ -2,7 +2,7 @@
 
 Newest first. Every finished step is committed and gets a line here. Older history: HANDOFF.md.
 
-## A life in Turin (wave 6 done, wave 7 running)
+## A life in Turin (waves 6 and 7 done, wave 8 running)
 
 The game is no longer only about driving. Read ONFOOT.md, STORY.md, PLACES.md and RIDES.md where they exist.
 
@@ -15,9 +15,17 @@ The game is no longer only about driving. Read ONFOOT.md, STORY.md, PLACES.md an
 - **Police**: a car that makes no way to a player who stands is replaced, and more are called: 24 of 24 chases end within 70 s.
 - **Speed**: gates pass at 2560 x 1440 and in six Ultra views (slowest 13.1 and 13.5 ms without other programs). Not yet at Piazza Vittorio on Ultra: p99 17.1 ms.
 
-Two reviews of wave 6: pictures noon 82, golden 80, wet dusk 85, night 80; play 65; correctness 7 of 10, determinism 10 of 10. Play is what counts now.
-Wave 7 works on: the camera indoors (35 of 100), people and cars that give way, story people in their places and goals that guide, a home to live in, trams that come, a taxi
-cabin, rooms with a character of their own, bare plaster boxes and a false tower, night away from lamps, Piazza Vittorio on Ultra, music, voices and steps.
+Reviews, of 100:
+
+| | noon | golden hour | wet dusk | night | play |
+|---|---|---|---|---|---|
+| after wave 6 | 82 | 80 | 85 | 80 | 65 |
+| after wave 7 | 82 | 83 | 85 | 84 | 71 |
+
+- **After the reviews of wave 7:** the picture no longer stays dark when one walks away from a stop after asking for the tram; the taxi's key calls the taxi beside a stop too; a game that hangs while it exits no longer keeps the GPU lock.
+- **Weakest now:** the ride in a tram (42), the first minutes in the attic (about 45), prompts in a crowd, car damage that does not show, the entrance of San Lorenzo in a bare wall, blank boxes on some roofs. On Ultra at 3440 x 1440 the hero drive falls short in Piazza Vittorio: p99 17.9 ms.
+
+Wave 8 works on these, and on new things to do in the city, more landmarks, one new quarter, shop names and doors.
 
 ## Flicker
 
