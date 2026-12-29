@@ -45,7 +45,7 @@ The tone is warm and dry. No crime, no chosen one. The secret of the city is tha
 @page bicerin | Il bicerin | The bicerin                 then: sketch NAME, and lines beginning with >
 @quest toro 4 | Il toro verde | The green bull           then its steps
 - Trova Beppe | Find Beppe                               one step: what the journal says
-  to beppe                                               where the mark stands: a spot or a person
+  to beppe                                               where the mark stands: a spot or a person; several lines `to X if COND`: the nearest open one
   when near garage & hour 8-19                           goes on by itself when this holds
   do page toro & money -20                               what happens then
 @talk adelina if q.chiave=2                              the first talk whose condition holds is held
@@ -57,7 +57,14 @@ adelina: Buongiorno. | Good morning.
 @shop bicerin | Al Bicerin | Al Bicerin                  then: at SPOT hours, item KEY PRICE | it | en | it text | en text
 ```
 
-Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `say`.
+Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `dress`, `car` (the own car waits in a free space near by), `say`.
+
+More for a spot: `y N` (its floor, for rooms), `snap 0` (exactly there), `turn DEG`. More for a person: `coat N`, `wave on` (raises a hand from 16 m), `look bed|wardrobe|cat`. A post may ask `near SPOT`: somebody who only stands there while the player is near.
+
+- **Nobody appears in view.** People take a post unseen, or while the player is more than 150 m away. So a post must begin one step before the player is sent there.
+- **The first talk in the order of the text wins** whose condition holds. Lines for one night therefore stand before the everyday ones.
+- **A talk can be left at any answer.** Whatever a line has set until then must leave a way on; a test walks off in the middle of talks and still ends every story.
+- **The goal** adds the hour when the person is not there yet, leads to a door from outside and to the person inside, and falls back to the open chapter when a side story ends. On the counter a dot marks what the step waits for.
 
 **Tests**: `blood test rules/tale_tests.blood` checks that every name exists, that every text has both languages, and plays every quest to its end with a reader who picks answers by chance.
 
@@ -76,14 +83,34 @@ Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `h
 
 ## Scripts
 
-`{"do":"story","quest":"toro","step":2}` puts a story at a step, `{"do":"story","meet":"beppe"}` puts the player before somebody. Facts: `story.quest`, `story.step`, `story.talk`, `story.answers`, `story.talking`, `story.counter`, `story.torets`, `story.parcels`, `story.sights`.
+`{"do":"story","quest":"toro","step":2}` puts a story at a step, `{"do":"story","meet":"beppe"}` puts the player before somebody. Facts: `story.quest`, `story.step`, `story.talk`, `story.answers`, `story.talking`, `story.counter`, `story.torets`, `story.parcels`, `story.sights`, `story.here` (the key would talk to the one the goal means), `story.goal_m`.
+
+`{"do":"walk","goal":true,"run":true}` walks to the goal, `"car":true` to the own car, `"order":true` to the counter of the room. `{"do":"pace","ticks":8}` lets more time pass per picture. `{"do":"gaze","at":[x,y,z]}` turns the head. `foot` restarts the walker, so `story` comes after it.
 
 `tests/run/story/first_hour.jsonl` plays from the title to the first morning with the keys. `people.jsonl` shows people, a counter, notebook and map over the day; `screens.jsonl` the same in English with a pad; `late.jsonl` the last chapters.
 
+`play/*.jsonl` are the chapters and side stories played with the keys, walking and driving between the places. RES=1280x720 SECS=150 is enough for each; the long ones may be cut by a loaded machine.
+
+| Played | Time | Longest stretch without a talk or a choice |
+|---|---|---|
+| 1 La chiave | 4 min | 2 min to the house |
+| 2 Il posto al finestrino | 9 min | 2 min in the tram, with the skip |
+| 3 I debiti | 10 min | 3.5 min, Porta Palazzo to the Consolata |
+| 4 Il toro verde | 23 min | 7 min drive to Beppe; the autopilot is slow |
+| 5 Bianca e nera | 21 min | 6 min each to the devil and over the river |
+| 6 Tre fotografie | 12 min | 4 min to the Mole and back |
+| 7 M. | 24 min, before the car waited for the way to Baratti | 5 min drive along the river |
+| 8 Il Monte | 6 min from the foot of the hill | 1.5 min between the lanterns at the bends |
+| Cat, arcades, diggings | 7, 4, 7 min | 4 min |
+| Letter, flowers, lamps, tourists | 5, 1, 5, 2 min | 3 min |
+| Parcels on foot | 5 min each | 2.5 min |
+
+## The last night
+
+On the terrace before the church of the Monte the parapet has a corner at 945, 1260 that points at the Mole. Ten people and the cat stand along it (`monte1` to `monte10`); they look at the city and turn only to somebody within 2.2 m. After the last talk `go accanto` starts the closing shot (`closing_camera` in `game/welcome.blood`): 26 s, with the last page line by line. A step of the player ends it; with reduced motion it is left out. They stay while the fact `colle` is set and the player is near, until he sleeps.
+
 ## Open
 
-- **The last night stands on the cobbled yard before the church of the Monte** (x 925 to 955, z 1262 to 1290, 42 to 43 m up), not on the slope. Eight people stand along its north-west rim, from 941, 1275 to 952, 1276 (43.4 m up, where the plateau breaks off; below it the cobbles fall by half a metre a metre); the player comes from the church and looks past them at the city.
-  - MAP: the woods close the view. Seen from 946, 1277 at 45 m the way must be free between the headings 305 and 355 degrees: Via Po lies at 324, Piazza Vittorio at 339, the Mole at 344. Trees in that wedge down to the river should stay under the line from the eye to the roofs of Piazza Vittorio (about 38 m up at 60 m, 25 m up at 200 m). A low wall or rail along the rim, a bench, and no lamp post or monument between the group and the Mole.
-  - LIGHT: the lit city from there at 19:00 to 22:00, clear sky, day 290. The group carries hand lanterns (`CLIP_LAMP`); at present their light burns the ground yellow-green within one metre and leaves faces dark from behind. One warm lamp at the church door behind the group would show the faces.
-- The cat Cavour is told and spoken to, but not seen: he needs the sitting cat of `data/raw/gen/glb/cat.glb` as a mesh of actors.geo. The knocker, the lamps, the bench and the works are named and can be used, but have no mesh of their own.
-- No spoken lines.
+- Riding between the chapters' places by tram saves the long walks of chapter 5, but only the 13 is used by the text.
+- The Fontana Angelica is a statue without water, and the devil's knocker of Via XX Settembre is a shop front. Both are only told.
+- The driving jobs in the side stories of the baker, the last tram and the cello are covered by the tests of the rules, not by a play with the keys. So are the fountains, Tecla's window and the parts of the Pulce.

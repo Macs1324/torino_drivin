@@ -376,6 +376,20 @@ pub fn Tale.counter(t: Tale, b: Book, n: Now) -> Option<u32> {
 /// Item `i` of the open shop can be had now.
 pub fn Tale.sold(t: Tale, b: Book, i: u32, n: Now) -> bool { t.holds(b, b.items[i.to_u64()].cond, n) }
 
+/// Whether the step that the display shows waits for item `i`: the thing itself, or a fact that buying it sets.
+pub fn Tale.asks(t: Tale, b: Book, i: u32) -> bool {
+    let .Some(k) = t.track else { return false }
+    let .Some(s) = t.step_of(b, k) else { return false }
+    let q = b.items[i.to_u64()]
+    for c in s.cond.at..s.cond.at + s.cond.n {
+        let w = b.terms[c.to_u64()]
+        if w.not || !(w.ask is .Fact) || t.fact(w.a) >= w.lo { continue }
+        if q.key == w.a { return true }
+        for d in q.deeds.at..q.deeds.at + q.deeds.n { let e = b.deeds[d.to_u64()]; if e.what is .Set && e.a == w.a && e.n != 0 { return true } }
+    }
+    false
+}
+
 pub fn Tale.buy(mut t: Tale, b: Book, item: u32, n: Now, mut money: i32, rng: u32) -> bool {
     let .Some(k) = t.shop else { return false }
     let s = b.shops[k.to_u64()].items
