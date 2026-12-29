@@ -98,6 +98,10 @@ pub struct Placer {
     pub wants: Vec<Want> = []
     /// Bays that a door of its own takes (`doors.blood`).
     pub gates: Vec<GateSite> = []
+    /// Where a pharmacy's cross hangs: one is enough for a street.
+    pub crosses: Vec<math.Vec2> = []
+    /// Floodlights that no ledge carries: their projector is not shown.
+    pub bare: Vec<u64> = []
 }
 
 pub fn Placer.put(mut p: Placer, mesh: u32, xf: math.Transform, tint: u32, seed: u32, flags: u32) { p.instances.push(instance(mesh, xf, tint, seed, flags)) }
@@ -117,17 +121,17 @@ pub fn fits(k: Kit, length: f32, eaves: f32, low: f32) -> bool {
 /// `f.tint`, or the kit's colour, a few percent lighter or darker.
 pub fn wall_tint(k: Kit, f: Front) -> u32 {
     let c = if f.tint != 0 { f.tint } else { tint(k.wall[0], k.wall[1], k.wall[2]) }
-    let h = dice(f.house, 7, 7)
-    let g = 0.93 + 0.09 * (h & 255).to_f32() / 255.0
+    // Eight pots of paint, no two the same. The far wall mixes them again in surface.slang.
+    let h = dice(paint_of(f.house), 7, 8)
+    let g = 0.93 + 0.09 * paint_of(f.house).to_f32() / 7.0
     let out: u32 = 0xff00_0000
-    // No two pots of paint are the same.
-    for i in 0..3u32 { out = out | ((c >> i * 8 & 255).to_f32() * (g + ((h >> 8 + i * 5 & 31).to_f32() / 31.0 - 0.5) * 0.08)).min(255.0).to_u32() << i * 8 }
+    for i in 0..3u32 { out = out | ((c >> i * 8 & 255).to_f32() * (g + ((h >> i * 5 & 31).to_f32() / 31.0 - 0.5) * 0.08)).min(255.0).to_u32() << i * 8 }
     out
 }
 
 /// Two houses in five have their ground floor in stone, or in a darker coat.
 priv fn foot_tint(f: Front, wall: u32) -> u32 {
-    let h = dice(f.house, 11, 2)
+    let h = dice(paint_of(f.house), 11, 2)
     if chance(h, 26) { tint(204, 198, 186) } else if chance(h, 44) { shade(wall, 0.80) } else { wall }
 }
 
@@ -349,9 +353,7 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     // A pipe that would run down over a shop window waits for the next joint.
     let due = false
     if !arcaded && f.hang <= 0.0 && name != "S" {
-        // Shops of another kit keep their own width where the bays above are too different.
-        let own = (room / g.pitch).round().max(1.0).to_u64()
-        joints = p.ground_floor(l, f, g, corner, if (k.pitch / g.pitch - 1.0).abs() < 0.16 { n } else { own }, room, base, below)
+        joints = p.ground_floor(l, f, g, corner, shop_bays(k, g, n, room), room, base, below)
     }
     p.back(l, f, low)
     for i in 0..n {
@@ -368,9 +370,10 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
             let ceiling = (st.h * sy - 0.3).min(((st.sill + st.win_h) * sy + 0.3).max(4.3))
             p.put(l.mesh(storey_name(name, pick[s], head, shut)), f.at.mul(scaled(x, y, 0.0, sx, sy)), tint, if name == "S" { 0 } else { home_seed(f.seed, i.to_u32(), s.to_u32(), k.pitch * sx, ceiling) }, INST_MODULE)
             // Balconies stand in columns; a house has them on two floors or three, or on the first alone.
-            let column = (i + f.house.to_u64()) % 3 == 0
-            let rank = dice(f.house, 31, 6) % 5
-            let wants = k.balcony_every > 0 && k.louvres && st.win_h > 1.5 && (s == 0 && (i % k.balcony_every == 0 && name != "F" || i + 1 == n || name == "F" && i % 2 == 0) || !arcaded && column && s > 0 && (s == 1 && rank > 0 || s == 2 && rank > 2))
+            // The far wall rolls the same, so nothing may ask for the house here.
+            let column = (i + f.seed.to_u64()) % 3 == 0
+            let rank = dice(f.seed, 31, 6) % 5
+            let wants = k.balcony_every > 0 && k.louvres && st.win_h > 1.5 && (s == 0 && (i % k.balcony_every == 0 && name != "F" || name == "F" && i % 2 == 0) || !arcaded && column && s > 0 && (s == 1 && rank > 0 || s == 2 && rank > 2))
             if wants {
                 let small = name == "G" || name == "H" || name == "T" || s > 0
                 let wide: str = if small { "balcony/16" } else { "balcony/24" }

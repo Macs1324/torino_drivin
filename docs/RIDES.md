@@ -67,14 +67,20 @@ With the keys of a player: `tests/run/rides/chapter2`, `taxi`, `police`, `cycle`
 
 ## Damage, and Beppe
 
-One blow counts by its speed: 50 km/h into a wall is about 0.2 of a car, 72 km/h about 0.3 to 0.4, 120 km/h all of it (`vehicle/damage.blood`, `TOWN_BLOW`). What is seen follows the same numbers: dents, a dark lamp on the side that was hit, a bumper that hangs from one end, steam and later smoke from the bonnet, misfires in the engine note, less power.
+One blow counts by its speed: 50 km/h into a wall is about 0.17 of a car, 90 km/h 0.6, 120 km/h all of it: from 0.9 on the engine is gone (`take_blow` in `vehicle/damage.blood`). What is seen follows the same numbers: dents, a dark lamp on the side that was hit, a bumper that hangs from one end, steam and later smoke from the bonnet, misfires in the engine note, less power.
 
 Beppe's garage mends it for money: drive there, get out, press the key at the bonnet or the boot. The key says the price. The damage of the four cars is in words 8 to 15 of `save.rides`; an old save has zeros there. `tests/run/rides/beppe.jsonl` plays it.
 
 ## Taxi
 
-It can be called from a kerb, not from the middle of a square (`KERB`). It stops at the nearest kerb; an arch stands over it while it waits, and when the wait was left out the picture comes back with the camera turned to it. `tests/run/rides/taxi.jsonl` hails one with the key alone.
+It can be called from a kerb, not from the middle of a square (`KERB`). It stops at the nearest kerb with a pavement beside it (`pavement_by`), and that pavement is where the guest is set down, also when the ride was left out; an arch stands over it while it waits, and when the wait was left out the picture comes back with the camera turned to it. `tests/run/rides/taxi.jsonl` hails one with the key alone.
 
 ## Stands
 
-A row is only laid where its first and last cycle can be pushed out 1.5 m and reach the road. The test rides one cycle of each row: 35 of 39 get 30 m away. The other four get stuck or fall.
+Stands are laid outward from the middle of the city, up to 240 cycles. Every cycle of a row must have a clear way out onto the road (`clear_run`), and a test rides each. Parked rows are solid (`cycle_solids`). The racks of the street furniture get three posts each in `stands.tsv`; that file belongs to one `city.geo` and is cooked with it.
+
+## The Pulce from close by
+
+`game/fittings.blood` draws what moves on the player's car: wipers that run while it rains and end their sweep when it stops, the rim that turns with the wheels, two dials with pointers and the inner mirror. The meshes are `ride/wiper`, `needle`, `dials`, `inner_mirror` (`cook/mesh/dash.blood`) and `pulce_steering`. The tint of the car's glass carries the place of the sweep, so `wiped` in `shaders/material/car.slang` keeps the swept part clear; its numbers are those of `fittings.blood`. The two wipers of the source model are dropped in `carfix.tsv`.
+`cook/asset/round.blood` splits the edges of tyres, rims, arches and the steering rim along their circles.
+At the kerb no car stands beside one of its own shape (`like_a_neighbour` in `traffic/cars.blood`).

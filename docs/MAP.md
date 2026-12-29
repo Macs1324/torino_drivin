@@ -14,7 +14,7 @@ kerbs and lanes, trams, houses with courts, lamps, trees, shops, people. Good po
 | Piazza Santa Giulia, open half | 1172, 128 | market in the morning, benches along both sides |
 | Santa Giulia, the church | 1160, 145 | its front of brick and stone; bell tower at 1145, 176, spire at 1124, 188 |
 | Beppe's workshop | 1115, 156 | |
-| Bridge Regina Margherita | 1828, 420 | the road has a step of about 1.2 m there in the survey: do not lead a chase over it |
+| Bridge Regina Margherita | 1828, 420 | its dam is raised by `raise_ends` in `cook/city/terrain.blood`: the survey sees the bank there |
 
 Traffic, trams and the way finding of people work there as in the centre: the lanes are part of the main network.
 

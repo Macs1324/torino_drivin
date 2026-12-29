@@ -1,0 +1,84 @@
+/// What moves on the car of the player and what he looks at from the seat: wipers, instruments and the glass of the mirror.
+namespace cook.mesh
+
+pub const DASH_PARTS: u64 = 4
+pub const M_DIAL: u16 = 300
+pub const M_DIAL_INK: u16 = 301
+pub const M_DIAL_RED: u16 = 302
+
+priv fn dash_name(i: u64) -> str { (["ride/wiper", "ride/needle", "ride/dials", "ride/inner_mirror"][i]).clone() }
+
+priv fn dash_part(i: u64) -> Build { if i == 0 { wiper() } else if i == 1 { needle() } else if i == 2 { dials() } else { inner_mirror() } }
+
+/// A wiper that lies along +x from its axle, with the glass below it at y = 0.
+priv fn wiper() -> Build {
+    let b = Build {}
+    b.cuboid(M_SHOP_BLACK, v3(-0.018, 0.0, -0.016), v3(0.018, 0.022, 0.016), F_BOTTOM)
+    b.tube(M_SHOP_BLACK, [v3(0.0, 0.020, 0.0), v3(0.10, 0.030, 0.0), v3(0.33, 0.021, -0.006)], [0.0065, 0.0055, 0.0040], 6)
+    // The blade: a bow of steel, and the rubber under it.
+    b.tube(M_SHOP_BLACK, [v3(0.07, 0.010, -0.008), v3(0.20, 0.018, -0.008), v3(0.33, 0.021, -0.008), v3(0.46, 0.018, -0.008), v3(0.59, 0.010, -0.008)], [0.0025, 0.0035, 0.0042, 0.0035, 0.0025], 5)
+    b.cuboid(M_RUBBER, v3(0.065, 0.0, -0.0105), v3(0.595, 0.010, -0.0055), F_BOTTOM)
+    b
+}
+
+/// A pointer along +x round the axle of its dial, facing +z.
+priv fn needle() -> Build {
+    let b = Build {}
+    b.face(M_DIAL_RED, [v3(-0.012, -0.0016, 0.004), v3(0.041, -0.0005, 0.004), v3(0.041, 0.0005, 0.004), v3(-0.012, 0.0016, 0.004)])
+    let keep = b.xf
+    b.xf = move_to(0.0, 0.0, 0.005)
+    b.disc(M_SHOP_BLACK, 0.0062, 0.0, 14)
+    b.xf = keep
+    b
+}
+
+/// The angle on a dial for a share of its scale: from the lower left over the top to the lower right.
+priv fn dial_angle(k: f32) -> f32 { (212.0 - 244.0 * k) * std.f32.PI / 180.0 }
+
+priv fn Build.clock(mut b: Build, x: f32, r: f32, marks: u64, each: u64, step: i64, red: u64, word: str) {
+    let keep = b.xf
+    b.xf = move_to(x, 0.0, 0.0)
+    b.disc(M_DIAL, r, 0.0, 40)
+    // A bright ring round the face.
+    for i in 0..40u64 {
+        let (s0, c0) = (std.f32.TAU * i.to_f32() / 40.0).sin_cos()
+        let (s1, c1) = (std.f32.TAU * (i + 1).to_f32() / 40.0).sin_cos()
+        b.quad(M_CHROME, v3(c0 * r, s0 * r, 0.001), v3(c0 * r * 1.05, s0 * r * 1.05, 0.004), v3(c1 * r * 1.05, s1 * r * 1.05, 0.004), v3(c1 * r, s1 * r, 0.001))
+    }
+    for i in 0..=marks {
+        let (s, c) = dial_angle(i.to_f32() / marks.to_f32()).sin_cos()
+        let long = i % each == 0
+        let (r0, r1, w) = (r * (if long { 0.82f32 } else { 0.88 }), r * 0.94, if long { 0.0009f32 } else { 0.0005 })
+        b.quad(if i >= red { M_DIAL_RED } else { M_DIAL_INK }, v3(c * r0 + s * w, s * r0 - c * w, 0.0015), v3(c * r1 + s * w, s * r1 - c * w, 0.0015), v3(c * r1 - s * w, s * r1 + c * w, 0.0015), v3(c * r0 - s * w, s * r0 + c * w, 0.0015))
+        if long && step > 0 { b.text(M_DIAL_INK, "${(i / each).to_i64() * step}", c * r * 0.66, s * r * 0.66, 0.0015, r * 0.13, r * 0.021) }
+    }
+    if word != "" { b.text(M_DIAL_INK, word, 0.0, -r * 0.42, 0.0015, r * 0.09, r * 0.012) }
+    b.xf = keep
+}
+
+/// Where the two large dials have their axles, in the plane of the instruments.
+priv fn dials() -> Build {
+    let b = Build {}
+    b.quad(M_DIAL, v3(-0.178, -0.068, -0.004), v3(0.178, -0.068, -0.004), v3(0.178, 0.068, -0.004), v3(-0.178, 0.068, -0.004))
+    b.clock(-0.072, 0.054, 24, 4, 40, 99, "km/h")
+    b.clock(0.072, 0.054, 32, 4, 1, 26, "giri x1000")
+    b.clock(-0.154, 0.021, 4, 2, 0, 4, "")
+    b.clock(0.154, 0.021, 4, 2, 0, 4, "")
+    b
+}
+
+/// The silver of the mirror over the windscreen, turned to the driver.
+priv fn inner_mirror() -> Build {
+    let b = Build {}
+    b.card(M_MIRROR, v3(-0.120, -0.027, 0.0), v3(0.120, -0.027, 0.0), v3(0.120, 0.027, 0.0), v3(-0.120, 0.027, 0.0), v3(-0.339, -0.102, 0.935))
+    b
+}
+
+test "the needle of a dial starts low on the left, passes the top half way and ends low on the right" {
+    for (k, x, y) in [(0.0f32, -1.0f32, -1.0f32), (0.5, 0.0, 1.0), (1.0, 1.0, -1.0)] {
+        let (s, c) = dial_angle(k).sin_cos()
+        assert if x == 0.0 { c.abs() < 0.001 } else { c * x > 0.5 }
+        assert s * y > 0.3
+    }
+    for i in 0..DASH_PARTS { assert !dash_part(i).parts.is_empty() }
+}

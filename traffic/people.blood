@@ -102,6 +102,9 @@ pub struct People {
     priv beside: Vec<u32> = []
     /// People on each crossing, how long it still lets people on, and how long it rests after.
     pub on: Vec<u16> = []
+    /// Where each of the net's `zebras` lies, and how many people are in its lane or about to be: for those a driver waits.
+    priv band: Vec<Spot> = []
+    pub near: Vec<u16> = []
     pub open: Vec<f32> = []
     pub rest: Vec<f32> = []
     /// Whoever stands still for the player, seconds left, and where the player is.
@@ -113,6 +116,8 @@ pub struct People {
 }
 
 priv fn people_rows(n: u64, net: Net) -> People {
+    let band: Vec<Spot> = Vec.with_capacity(net.zebras.len())
+    for z in net.zebras { band.push(net.at(z.lane, z.s)) }
     let crossings = net.crossings.len()
     People {
         state: Vec.filled(n, WALK_GONE), lane: Vec.filled(n, NONE), s: Vec.filled(n, 0.0), dir: Vec.filled(n, 1.0), side: Vec.filled(n, 0.0)
@@ -121,7 +126,7 @@ priv fn people_rows(n: u64, net: Net) -> People {
         turn: Vec.filled(n, 0), mate: Vec.filled(n, NONE), nook: Vec.filled(n, NONE), timer: Vec.filled(n, 0.0), lean: Vec.filled(n, 0.0)
         px: Vec.filled(n, 0.0), pz: Vec.filled(n, 0.0), taken: Vec.filled(net.nooks.len(), NONE)
         square: Vec.filled((SQUARES * SQUARES).to_u64(), NONE), beside: Vec.filled(n, NONE)
-        on: Vec.filled(crossings, 0), open: Vec.filled(crossings, 0.0), rest: Vec.filled(crossings, 0.0)
+        on: Vec.filled(crossings, 0), open: Vec.filled(crossings, 0.0), rest: Vec.filled(crossings, 0.0), band, near: Vec.filled(net.zebras.len(), 0)
     }
 }
 
@@ -183,7 +188,7 @@ priv fn may_cross(mut t: Traffic, net: Net, c: u32) -> bool {
     if colour != contract.SIG_GREEN && tram_comes(t, net, x) { return false }
     // People already crossing keep it open for a while; then drivers get a turn.
     if t.people.on[k] > 0 && t.people.open[k] <= 0.0 && colour != contract.SIG_GREEN { return false }
-    if t.people.on[k] > 0 { return true }
+    let others = t.people.on[k] > 0
     let rests = t.people.rest[k] > 0.0 && colour != contract.SIG_GREEN
     for r in x.at..x.at + x.count {
         let z = net.zebras[net.crossing_refs[r.to_u64()].to_u64()]
@@ -196,8 +201,8 @@ priv fn may_cross(mut t: Traffic, net: Net, c: u32) -> bool {
             if q.rear > z.s + 2.0 { continue }
             let d = z.s - 2.2 - q.front
             // It is the drivers' turn, if there is one near.
-            if rests && d < 30.0 { return false }
-            if d < 0.3 { return false }
+            if rests && !others && d < 30.0 { return false }
+            if d < (if others { -0.4 } else { 0.3 }) { return false }
             if q.v > STILL && q.v * q.v > 2.0 * SOFT_STOP * std.f32.max(d - q.v * 0.2, 0.05) { return false }
         }
     }
@@ -271,13 +276,32 @@ priv fn enter(mut t: Traffic, net: Net, i: u64, n: u32) {
 /// Who is on each crossing. Counted anew in every tick: somebody may also be set down on one, off a tram or from a bench, or be gone from it.
 priv fn count_crossers(mut t: Traffic, net: Net) {
     for k in 0..t.people.on.len() { t.people.on[k] = 0 }
+    for k in 0..t.people.near.len() { t.people.near[k] = 0 }
     if t.guest != NONE { t.people.on[t.guest.to_u64()] = 1 }
     for i in 0..t.people.state.len() {
         if t.people.state[i] == WALK_GONE || t.people.nook[i] != NONE || t.people.mate[i] != NONE { continue }
         let c = net.crossing[t.people.lane[i].to_u64()]
-        if c != NONE { t.people.on[c.to_u64()] += 1 }
+        if c == NONE { continue }
+        t.people.on[c.to_u64()] += 1
+        let p = net.at(t.people.lane[i], t.people.s[i])
+        let go = std.f32.max(t.people.v[i], 1.2) * CLEARS
+        let x = net.crossings[c.to_u64()]
+        for q in x.at..x.at + x.count {
+            let z = net.crossing_refs[q.to_u64()].to_u64()
+            let b = t.people.band[z]
+            // How far the middle of the car's lane still is before this person, less than nothing once it is behind.
+            let to = (b.pos.x - p.pos.x) * p.dir.x + (b.pos.z - p.pos.z) * p.dir.z
+            to *= t.people.dir[i]
+            if to > -1.7 && to < 1.7 + go { t.people.near[z] += 1 }
+        }
     }
 }
+
+/// Seconds in which a car that stood before a crossing is over it.
+const CLEARS: f32 = 3.4
+
+/// Whether a driver has to let somebody pass on zebra `z`: the player anywhere on it, others in his lane or about to be.
+pub fn Traffic.walked(t: Traffic, net: Net, z: u32) -> bool { net.zebras[z.to_u64()].index == t.guest || t.people.near.len() > z.to_u64() && t.people.near[z.to_u64()] > 0 }
 
 priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
     count_crossers(mut t, net)

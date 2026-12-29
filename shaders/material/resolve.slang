@@ -81,35 +81,18 @@ void canopy(FrameData* f, inout Surface s, float3 n, float2 w, float texel) {
     s.rough = 0.85;
 }
 
-// Fallen leaves lie flat, one here and there in each cell; returns how much of this place one covers.
-float litter(float2 w, float much, out float3 colour) {
-    float2 p = w / 0.17, b = floor(p);
-    uint h = hash(uint(int(b.x)) * 7919 ^ hash(uint(int(b.y)) + 41));
-    colour = lerp(lerp(float3(0.30, 0.20, 0.035), float3(0.20, 0.095, 0.03), (h >> 24) / 255.0), float3(0.10, 0.06, 0.035), (h >> 6 & 3) == 0 ? 1 : 0);
-    if ((h & 63) / 63.0 > much) return 0;
-    float a = (h >> 8 & 255) * 0.0246, r = 0.24 + 0.16 * (h >> 16 & 255) / 255.0;
-    float2 o = p - b - 0.5 - (float2(h >> 12 & 63, h >> 18 & 63) / 63 - 0.5) * 0.4;
-    o = float2(o.x * cos(a) - o.y * sin(a), o.x * sin(a) + o.y * cos(a));
-    float t = atan2(o.y, o.x), rim = r * (0.72 + 0.28 * abs(cos(t * 2.5)));
-    colour *= 0.75 + 0.5 * saturate(abs(o.y) / r * 3);
-    return step(length(o * float2(1, 1.25)), rim);
-}
 // A lawn: patches of clover, dry places, worn ones. `up` is the height of a blade over the ground, below 0 for the ground itself.
 void lawn(FrameData* f, inout Surface s, float2 w, float up, float texel) {
     float wide = blobs(w / 23) * 0.5 + blobs(w / 7 + 13) * 0.5, near = blobs(w / 1.6 + 3), fine = blobs(w / 0.31);
     float3 c = lerp(float3(0.026, 0.050, 0.013), float3(0.062, 0.088, 0.022), saturate(wide * 0.7 + near * 0.5 - 0.1));
     c = lerp(c, float3(0.150, 0.125, 0.052), smoothstep(0.50, 0.80, wide * 0.5 + near * 0.35 + fine * 0.15) * 0.75);
-    s.base = c * clamp(luma(s.base) / (up < 0 ? 0.075 : 0.16), 0.5, 1.8) * (up < 0 ? 0.55 : 1);
+    s.base = c * clamp(luma(s.base) / 0.16, 0.5, 1.8) * (up < 0 ? float3(0.74, 0.92, 0.55) : 1);
     // Blades take the light of the ground they stand on, whichever way they face.
-    if (up >= 0) { s.occlusion *= lerp(0.5, 1, saturate(up / 0.07)); s.normal = normalize(float3(near - 0.5, 1.6, fine - 0.5)); } else s.occlusion *= 0.8;
-    float season = fx_of(f).season, much = saturate(season * 1.2 - 0.15) * lerp(0.05, 0.75, smoothstep(0.3, 0.75, blobs(w / 11 + 57)));
-    // A leaf lies on the ground: on an upright blade it would stand as a yellow zigzag.
-    if (much > 0.01 && up < 0) {
-        float3 leaf;
-        float lies = litter(w, much, leaf), show = saturate(1.6 - texel / 0.05);
-        s.base = lerp(s.base, lerp(float3(0.19, 0.12, 0.035), leaf, show), lerp(much * 0.33, lies, show));
-    }
-    s.rough = 0.85;
+    if (up >= 0) { s.occlusion *= lerp(0.5, 1, saturate(up / 0.07)); s.normal = normalize(float3(near - 0.5, 1.6, fine - 0.5)); } else { s.occlusion *= 0.5; s.base *= 1.2; }
+    float season = fx_of(f).season, falls = fall_at(f, w).r;
+    Litter leaf = litter(w, saturate(season * 1.2 - 0.15) * (0.03 + falls * lerp(0.6, 1.8, smoothstep(0.3, 0.7, blobs(w / 3.1 + 57)))), texel);
+    s.base = lerp(s.base * (1 - 0.4 * leaf.shade), leaf.base, leaf.cover);
+    s.rough = 1;
     // Blades let the sun through, so they are not black against the light.
     s.model = up >= 0 ? 3 : 0;
 }
@@ -291,6 +274,7 @@ void resolve(uint3 id: SV_DispatchThreadID) {
         float det = d1.x * d2.y - d2.x * d1.y;
         if (abs(det) > 1e-9) see.unit = float2(length((pb - pa) * d2.y - (pc_ - pa) * d1.y), length((pc_ - pa) * d1.x - (pb - pa) * d2.x)) / abs(det);
         see.bits = a.pos_z_tangent >> 16;
+        see.told = a.normal & 15 | (a.normal >> 16 & 15) << 4;
         // A drawn wall keeps other things there.
         if ((mat.model & 16384) != 0) tangent = cross(float3(0, 1, 0), n);
     }

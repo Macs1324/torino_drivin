@@ -57,6 +57,10 @@ Flag bits of car lamps are in `docs/formats-actors.md`.
 Roads: `road_slab walk_slab arcade_slab porphyry_setts square_setts river_cobbles asphalt ...`. Walls: `plaster_*` in the palette of `torino-look.md` section 4, `brick_*`, `stone_*`, `granite_*`. Joinery: `shutter_* window_frame door_*`. Metal: `iron_green iron_black brass chrome rail_head ...`.
 Add a line at the end; never reorder.
 
+## Fallen leaves and damp
+
+`map/fall` covers the same square as `map/street`, 4096 x 4096 with two channels: red is how thick leaves lie (under crowns, from the trees of the world file), green how wet the paving is round a drinking fountain. `tools/tex/faces.py fall` makes it; `litter` and `damp` in `shaders/material/` read it.
+
 ## Atlases
 
 Rectangles are named `atlas/name`.

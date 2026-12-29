@@ -34,7 +34,7 @@ GRASS, WOOD, WATER, TOWN = range(4)
 GROVE, LONE, HOUSE, BLOCK, TREE = range(5)
 WOOD_H = 19  # the tallest of the three trees of `Placer.hill`
 # From here on the order of `bank_name` in cook/mesh/bank.blood.
-ARCH, SHUT, BLIND, COPING, ROWING, BARGE, RAIL, LAMP, WEIR, TURF, PLANT, TURF_SMALL, SPAN, PIER = range(5, 19)
+ARCH, SHUT, BLIND, COPING, ROWING, BARGE, RAIL, LAMP, WEIR, TURF, PLANT, TURF_SMALL, SPAN, PIER, TURF_TINY = range(5, 20)
 WATER_Y = -24.72
 LAYERS = {"wood": "060101_BOSCO", "green": "060401_AREA_VERDE", "field": "060106_COLTURA_AGRICOLA", "house": "020101_UNITA_VOLUMETRICA",
           "road": "010107_ELEMENTO_STRADALE", "water": "040101_AREA_BAGNATA_DI_CORSO_ACQUA"}
@@ -161,7 +161,8 @@ def wall_runs(tris):
 
 def banks(r):
     """The Murazzi, the edge of the quays, boats and the rail of the bridge, placed on the city's own walls."""
-    m = shell((41, 42))
+    m = shell((41, 42, 12))
+    steps = m[12].mean(1)
     things, arches, length = [], 0, 0
     def put(p, y, out, sx, sy, kind, lean=(0, 0)): things.append((p[0], y, p[1], float(np.arctan2(out[0], out[1])), sx, sy, 1, *lean, kind, r.integers(1 << 20), 0))
     for a, b, foot, top, out, rim in wall_runs(m[41]):
@@ -180,6 +181,9 @@ def banks(r):
             for i in range(n):
                 q = a + d * long * (i + .5) / n
                 door = top - foot > 6.5 and long / n > 3.6
+                # No arch opens behind a flight of steps.
+                near = np.hypot(steps[:, 0] - (q + face * 1.4)[0], steps[:, 2] - (q + face * 1.4)[1]) < long / n * .5 + .6
+                door = door and not (near & (steps[:, 1] > foot + .8)).any()
                 k = (ARCH if r.random() < .55 else SHUT) if door else BLIND
                 y, g = edge(i, n)
                 y0 = foot - .02 - abs(g) * long / n / 2
@@ -232,7 +236,7 @@ def view_line(x, z):
 
 
 def lawns(r):
-    """Turf on the city's grass in squares of 4 and 2 m, trees on its wild slopes beyond the river, plants at the water's edge."""
+    """Turf on the city's grass in squares of 4, 2 and 1 m, trees on its wild slopes beyond the river, plants at the water's edge."""
     m = shell((6, 7, 8, 9, 3))
     x0, z0, s = CITY[0], CITY[2], 4
     w, h = (CITY[1] - x0) * s, (CITY[3] - z0) * s
@@ -251,7 +255,7 @@ def lawns(r):
         _, a, b, c, gx, gz = T[i]
         return float(b + (x - a) * gx + (z - c) * gz), gx, gz
     out, free = [], kind == 6
-    for size, name in ((4, TURF), (2, TURF_SMALL)):
+    for size, name in ((4, TURF), (2, TURF_SMALL), (1, TURF_TINY)):
         q = size * s
         ok = free[:h // q * q, :w // q * q].reshape(h // q, q, w // q, q).all((1, 3))
         for i, j in zip(*np.nonzero(ok)):

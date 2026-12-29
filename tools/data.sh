@@ -50,7 +50,7 @@ step sound "tests/run/S sound" "bash tests/run/S/lab.sh; bash tests/run/S/pack.s
 all
 step tex_places "tools/tex/places.py $T" "python3 tools/tex/places.py" &
 step tex_masonry "tools/tex/masonry.py $T" "python3 tools/tex/masonry.py" &
-step tex_faces "tools/tex/faces.py tools/tex/draw.py $T data/cooked/torino.world" "for k in gneiss porphyry wear street markings; do python3 tools/tex/faces.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
+step tex_faces "tools/tex/faces.py tools/tex/draw.py $T data/cooked/torino.world" "for k in gneiss porphyry wear street fall markings; do python3 tools/tex/faces.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
 all
 step geo_city "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh city data/cooked" &
 ( step textures "build/cook-asset data/cooked/tex" "build/cook-asset textures" && step people_tex "build/cook-asset build/people/tex" "build/cook-asset people" &&

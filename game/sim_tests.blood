@@ -84,11 +84,24 @@ fn driven(at: Option<math.Vec3>, heading: f32, heat: i32, night: bool, ticks: u3
 /// Ticks of the long drives: the first bends and most of Via Po with two red lights on the way, or everything with WHOLE=1 and a long --timeout.
 fn far_enough() -> u32 needs { std.sys.Env } { if std.sys.Env.var("WHOLE").is_some() { 36000 } else { 12000 } }
 
-/// Six drives with other lights and other cars, so that unlucky reds do not decide: single drives reach 200 to 800 m. Each has to be smooth.
+/// Twelve drives with other lights and other cars, so that unlucky reds do not decide: single drives reach 200 to 800 m. Each has to be smooth.
 test "the autopilot drives the hero route" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
     let ticks = far_enough()
     let sum: f32 = 0.0
-    for seed in 1..7u64 {
+    for seed in [1u64, 3, 5, 7, 9, 11] {
+        let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, false, ticks, seed)? else { return }
+        std.sys.Stdio.eprintln("hero $seed: $metres m, longest wait ${p.worst} s, damage $hurt")
+        assert p.done || ticks == 12000
+        assert p.worst < 25.0 && hurt < 0.05
+        sum += metres
+    }
+    assert sum / 6.0 > 400.0
+} }
+
+test "the autopilot drives the hero route among other cars" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
+    let ticks = far_enough()
+    let sum: f32 = 0.0
+    for seed in [2u64, 4, 6, 8, 10, 12] {
         let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, false, ticks, seed)? else { return }
         std.sys.Stdio.eprintln("hero $seed: $metres m, longest wait ${p.worst} s, damage $hurt")
         assert p.done || ticks == 12000
@@ -325,7 +338,7 @@ test "a body leans further than its springs, and stands straight on a slope" {
 test "police come to a wanted player who stands in the street and catch him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
     let caught: u32 = 0
-    for seed in 1..7u64 {
+    for seed in 1..13u64 {
         let s = Sim.new(w, net, shapes, Start { seed })
         for _ in 0..600u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
         s.step(w, net, teleport(407.2, 361.0, 133.0), { => 0u64 })

@@ -1,0 +1,110 @@
+/// Circles that the sources drew with a dozen corners, made round: tyres, rims, wheel arches, lamps.
+namespace cook.asset
+
+/// A circle about a line through `mid` along `axis`, of length one. Only edges with both ends within `lo` to `hi` of the
+/// line, and within `deep` of `mid` along it, count as arcs.
+pub struct Ring {
+    pub mid: math.Vec3
+    pub axis: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub lo: f32
+    pub hi: f32
+    pub deep: f32
+}
+
+/// An edge that spans less than this, rad, is round enough; one that spans more than `FLAT` is no arc but a side.
+const ROUND: f32 = 0.10
+const FLAT: f32 = 0.95
+
+/// The middle of the arc between two points, if they lie on one circle of the ring. The answer hangs on the two
+/// points alone and not on their order, so the triangles on both sides of an edge stay closed.
+priv fn Ring.halfway(r: Ring, a: math.Vec3, b: math.Vec3) -> Option<math.Vec3> {
+    let (p, q) = (a.sub(r.mid), b.sub(r.mid))
+    let (pw, qw) = (p.dot(r.axis), q.dot(r.axis))
+    let (u, v) = (p.sub(r.axis.scale(pw)), q.sub(r.axis.scale(qw)))
+    let (ra, rb) = (u.length(), v.length())
+    let far = (ra + rb) * 0.5
+    if ra < r.lo || rb < r.lo || ra > r.hi || rb > r.hi || pw.abs() > r.deep || qw.abs() > r.deep || (ra - rb).abs() > far * 0.012 { return .None }
+    let span = u.cross(v).length().atan2(u.dot(v))
+    if span < ROUND || span > FLAT { return .None }
+    let m = u.add(v)
+    .Some(r.mid.add(m.scale(far / std.f32.max(m.length(), 0.000001))).add(r.axis.scale((pw + qw) * 0.5)))
+}
+
+/// Splits the arcs of every ring in halves, `times` over.
+pub fn rounded(mut parts: Vec<cook.mesh.RawMesh>, rings: [Ring], times: u32) {
+    for p in 0..parts.len() {
+        for _ in 0..times {
+            let made: Map<u64, u32> = Map.new()
+            let old: Vec<u32> = std.mem.take(mut parts[p].indices)
+            let now: Vec<u32> = Vec.with_capacity(old.len() * 2)
+            for t in 0..old.len() / 3 {
+                let v: [u32; 3] = [old[t * 3], old[t * 3 + 1], old[t * 3 + 2]]
+                let m: [u32; 3] = [NO_MESH; 3]
+                let n: u32 = 0
+                for e in 0..3u64 {
+                    m[e] = parts[p].arc(mut made, rings, v[e], v[(e + 1) % 3])
+                    if m[e] != NO_MESH { n += 1 }
+                }
+                if n == 0 { for i in v { now.push(i) }; continue }
+                if n == 3 { for i in [v[0], m[0], m[2], m[0], v[1], m[1], m[2], m[1], v[2], m[0], m[1], m[2]] { now.push(i) }; continue }
+                // One or two: turn the triangle until its first edge is split and its last is not.
+                let k: u64 = 0
+                for e in 0..3u64 { if m[e] != NO_MESH && m[(e + 2) % 3] == NO_MESH { k = e } }
+                let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3])
+                let (ab, bc) = (m[k], m[(k + 1) % 3])
+                if n == 1 { for i in [a, ab, c, ab, b, c] { now.push(i) } } else { for i in [ab, b, bc, a, ab, bc, a, bc, c] { now.push(i) } }
+            }
+            parts[p].indices = now
+        }
+    }
+}
+
+/// The new vertex on an edge, made once for the triangles that share it.
+priv fn cook.mesh.RawMesh.arc(mut m: cook.mesh.RawMesh, mut made: Map<u64, u32>, rings: [Ring], i: u32, j: u32) -> u32 {
+    let (a, b) = (std.num.min(i, j).to_u64(), std.num.max(i, j).to_u64())
+    let key = a << 32 | b
+    let known = made.get(key) ?? NO_MESH
+    if known != NO_MESH { return known }
+    let at: Option<math.Vec3> = .None
+    for r in rings { if at is .None { at = r.halfway(m.positions[a], m.positions[b]) } }
+    let .Some(pos) = at else { return NO_MESH }
+    let n = m.normals[a].add(m.normals[b])
+    if n.length() < 0.2 { return NO_MESH }
+    let (s, t) = (m.tangents[a], m.tangents[b])
+    let along = math.Vec3.new(s.x + t.x, s.y + t.y, s.z + t.z)
+    let long = along.length()
+    m.positions.push(pos)
+    m.normals.push(n.scale(1.0 / n.length()))
+    m.tangents.push(if long > 0.01 { along.scale(1.0 / long).extend(s.w) } else { s })
+    m.uvs.push(m.uvs[a].add(m.uvs[b]).scale(0.5))
+    let k = m.positions.len().to_u32() - 1
+    made.insert(key, k)
+    k
+}
+
+priv fn hexagon() -> cook.mesh.RawMesh {
+    let m = cook.mesh.RawMesh {}
+    for i in 0..13u32 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 12.0)
+        m.positions.push(if i == 12 { math.Vec3.ZERO } else { math.Vec3.new(0.0, s * 0.3, c * 0.3) })
+        m.normals.push(math.Vec3.new(1.0, 0.0, 0.0))
+        m.tangents.push(math.Vec4.new(0.0, 1.0, 0.0, 1.0))
+        m.uvs.push(math.Vec2.new(s, c))
+        if i < 12 { for k in [i, (i + 1) % 12, 12u32] { m.indices.push(k) } }
+    }
+    m
+}
+
+test "a wheel with twelve corners gets forty-eight, all on its circle, and keeps its area closed" {
+    let parts: Vec<cook.mesh.RawMesh> = [hexagon()]
+    rounded(mut parts, [Ring { mid: math.Vec3.ZERO, lo: 0.1, hi: 0.4, deep: 0.2 }], 2)
+    let m = parts[0]
+    assert m.indices.len() / 3 == 48 && m.positions.len() == 49
+    let area: f32 = 0.0
+    for t in 0..48u64 {
+        let (a, b, c) = (m.positions[m.indices[t * 3].to_u64()], m.positions[m.indices[t * 3 + 1].to_u64()], m.positions[m.indices[t * 3 + 2].to_u64()])
+        area += b.sub(a).cross(c.sub(a)).x * 0.5
+    }
+    for i in 0..49u64 { assert m.positions[i].length() < 0.001 || (m.positions[i].length() - 0.3).abs() < 0.0001 }
+    assert (area.abs() - 0.2827).abs() < 0.001
+}

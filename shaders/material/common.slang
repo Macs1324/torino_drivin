@@ -125,6 +125,83 @@ void rain_on(FrameData* f, GpuMaterial m, inout Surface r, float3 n, float3 at, 
     r.occlusion = lerp(r.occlusion, 1, pool);
 }
 
+// ---- Fallen leaves ----
+
+// Metres from the rim of a leaf inwards and how near a vein is; `q` from its middle, the tip towards +x, `len` half its length.
+float2 leaf_at(float2 q, float len, uint kind) {
+    q /= len;
+    float in_, vein;
+    if (kind == 0) {
+        // Plane and maple: five pointed lobes from the top of the stalk.
+        float2 p = q + float2(0.45, 0);
+        float a = atan2(abs(p.y), p.x), r = length(p), best = 0.34, side = 9;
+        for (uint i = 0; i < 3; i++) {
+            float d = abs(a - i * 0.92), long_ = i == 0 ? 1.42 : i == 1 ? 1.22 : 0.80;
+            best = max(best, long_ * (1 - saturate(d / 0.62)) + 0.40 * saturate(1 - d / 1.1));
+            side = min(side, r * d);
+        }
+        best = min(best, a > 2.5 ? 0.22 : 9) + 0.035 * (abs(frac(a * 7.3) - 0.5) - 0.25);
+        in_ = (best - r) * 0.6;
+        vein = saturate(1 - side / 0.030);
+    } else {
+        // Lime, elm and beech: an egg with a point and teeth.
+        float x = clamp(q.x, -1, 1), wide = 0.66 * pow(saturate(1 - x * x), 0.7) * (1 - 0.38 * x) + 0.022 * (abs(frac(x * 9) - 0.5) - 0.25);
+        in_ = abs(q.x) > 1 ? 1 - abs(q.x) : wide - abs(q.y);
+        vein = max(saturate(1 - abs(q.y) / 0.025), 0.6 * saturate(1 - abs(frac((q.x - abs(q.y) * 0.8) * 4) - 0.5) / 0.09));
+    }
+    // The stalk.
+    float2 s = float2(q.x + 1.25, q.y - 0.05 * (q.x + 1.25));
+    return float2(max(in_, min(0.02 - abs(s.y), 0.42 - abs(s.x))) * len, vein);
+}
+struct Litter { float3 base; float cover, shade; float2 tilt; };
+// Leaves lying about at `p` in metres: `much` is the share of the cells that hold one, above one half they lie in heaps. `lie` counts for the
+// lie of the leaf, `cover` is 1 on one, `shade` what the leaves near by keep off the ground. Beyond the size of a leaf only its mean colour is left.
+Litter litter(float2 p, float much, float texel) {
+    Litter r = { float3(0.20, 0.115, 0.032), 0, 0, float2(0, 0) };
+    if (much <= 0.01) return r;
+    float show = saturate(1.8 - texel / 0.018);
+    if (show > 0) {
+        uint layers = much > 0.4 ? 4 : much > 0.12 ? 2 : 1;
+        for (uint layer = 0; layer < layers; layer++) {
+            float2 g = p / 0.22 + layer * float2(0.43, 0.61), c = floor(g);
+            uint h = hash(uint(int(c.x)) * 7919u ^ hash(uint(int(c.y)) + (71 + layer) * 193u));
+            if ((h & 0xffff) / 65535.0 > much) continue;
+            h = hash(h);
+            uint kind = (h >> 28) < 6 ? 0 : 1;
+            float a = (h & 255) * 0.02464, len = (kind == 0 ? 0.050 : 0.034) + 0.022 * (h >> 8 & 255) / 255.0;
+            float2 q = (g - c - 0.5 - (float2(h >> 3 & 255, h >> 13 & 255) / 255 - 0.5) * 0.34) * 0.22, t = float2(cos(a), sin(a));
+            q = float2(q.x * t.x + q.y * t.y, q.y * t.x - q.x * t.y);
+            // One edge curls up and shows narrower.
+            float curl = 0.15 + 0.35 * (h >> 20 & 15) / 15.0;
+            q.y *= 1 + curl * saturate(q.y / len) + 0.12;
+            float2 k = leaf_at(q, len, kind), k2 = leaf_at(q + float2(0.004, 0.005), len * 1.06, kind);
+            float cover = saturate(k.x / max(texel, 1e-4) + 0.5);
+            r.shade = max(r.shade, saturate(k2.x / 0.008 + 0.35) * (1 - cover));
+            float age = (h >> 11 & 255) / 255.0;
+            float3 dry = age < 0.45 ? lerp(float3(0.40, 0.25, 0.045), float3(0.33, 0.17, 0.035), age / 0.45) : age < 0.88 ? lerp(float3(0.22, 0.115, 0.038), float3(0.115, 0.066, 0.034), (age - 0.45) / 0.43) : float3(0.20, 0.21, 0.050);
+            // Brown spots, dry rims, pale veins.
+            dry *= lerp(0.62, 1.12, blobs(q * 90 + age * 40)) * lerp(0.62, 1, saturate(k.x / 0.006)) * (1 + 0.45 * k.y * saturate(1.6 - texel / 0.002));
+            r.shade *= 1 - cover;
+            r.base = lerp(r.base, dry, cover);
+            r.cover = max(r.cover, cover);
+            float2 up = float2(0.25 * ((h >> 24 & 15) / 15.0 - 0.5), curl * (q.y / len) * 1.6 + 0.2 * k.y);
+            r.tilt = lerp(r.tilt, up.x * t + up.y * float2(-t.y, t.x), cover);
+        }
+    }
+    // The same amount of colour where no leaf is seen any more.
+    float mean = much * (much > 0.4 ? 0.55 : 0.12);
+    r.base = lerp(float3(0.20, 0.115, 0.032), r.base, show);
+    r.cover = lerp(mean, r.cover, show);
+    r.shade *= show;
+    r.tilt *= show;
+    return r;
+}
+// Where leaves fall: 0 in the open, up to 1 round the foot of a tree; and where a fountain keeps the paving wet. The map covers what the one of the streets does.
+float2 fall_at(FrameData* f, float2 at) {
+    uint t = fx_of(f).fall;
+    return t == 0 ? float2(0.15, 0) : tex2d[NonUniformResourceIndex(t)].SampleLevel(samplers[CLAMP], (at - float2(-1728, -1152)) / 3840.0, 0).rg;
+}
+
 struct Tap { float2 uv, dx, dy; };
 // Share of the lamps that burn. Under a dark sky they do so long before the sun is down.
 float dusk(FrameData* f) { return fx_of(f).dusk; }

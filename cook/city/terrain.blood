@@ -196,6 +196,30 @@ priv fn soften(h: Vec<f32>, cols: u32, rows: u32) -> Vec<f32> {
     out
 }
 
+/// The survey sees the bank beside the end of a bridge, not the dam that carries the street up to it. Where the ground at an end lies more than
+/// a metre below the street 34 m inland, it is raised to that street's height, less and less away from the end.
+priv fn raise_ends(mut t: Field, raw: Raw) {
+    for b in raw.bridges {
+        let d = b.b.sub(b.a)
+        if d.length() < 30.0 { continue }
+        for end in [b.a, b.b] {
+            let out = if end.x == b.a.x && end.y == b.a.y { d.normalize_or_zero().scale(-34.0) } else { d.normalize_or_zero().scale(34.0) }
+            let inland = t.at(end.x + out.x, end.y + out.y)
+            let lift = inland - t.at(end.x, end.y)
+            if lift < 1.0 || lift > 6.0 { continue }
+            let mid = end.add(out.scale(0.3))
+            for r in 0..t.rows { for c in 0..t.cols {
+                let p = math.Vec2 { x: t.x + STEP * (c.to_f32() + 0.5), y: t.z + STEP * (r.to_f32() + 0.5) }
+                let away = p.distance(mid)
+                if away > 48.0 { continue }
+                let k = std.f32.clamp((48.0 - away) / 26.0, 0.0, 1.0)
+                let i = (r * t.cols + c).to_u64()
+                t.h[i] = std.f32.max(t.h[i], t.h[i] + (inland - t.h[i]) * k * k * (3.0 - 2.0 * k))
+            } }
+        }
+    }
+}
+
 /// Pull the field towards the surveyed ground height at each building: a Gaussian of 18 m around each, against a
 /// prior of no change. Heights off by more than 1.5 m belong to something else, such as a sunken yard.
 priv fn anchor(mut t: Field, raw: Raw, centre: Vec<math.Vec2>) -> (u32, f32) {

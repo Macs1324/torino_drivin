@@ -91,6 +91,7 @@ struct Fx {
     float since;                  // pictures since the time of day or the weather last jumped
     uint wear, street;            // masks of wear and the map of the streets, see tools/tex/faces.py; 0 = none
     float dusk;                   // 0 by day, 1 when every lamp burns: by how dark it is, not by the clock
+    uint fall;                    // where leaves fall, on the map of the streets; 0 = none
 };
 
 // How Slang pads FrameData, then the ring's alignment.

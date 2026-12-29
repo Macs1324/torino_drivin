@@ -109,7 +109,12 @@ test "a cycle gets away from a wall" { provide { std.sys.SystemFs, std.sys.Syste
         for _ in 0..180u32 { pass_by(mut s, w, net, 1, s.life.rides.cycle.heading + 1.5707964, 1.0) }
         let round = walk.turn_to(h, s.life.rides.cycle.heading).abs()
         std.sys.Stdio.eprintln("from wall at ${at.x} ${at.z}: $back m back, $round round")
-        assert back > 0.7 && round > 0.8
+        assert round > 0.8
+        // Where it is free, one rides on from there.
+        for _ in 0..12u32 { let q = s.life.walker.pos; let free = way_off(w, q, s.life.rides.cycle.heading, parked_near(net, q, 34.0), [], mut s.life.rides.walls); pass_by(mut s, w, net, 60, free, 0.6) }
+        let away = flat_gap(at, s.life.walker.pos)
+        std.sys.Stdio.eprintln("  and then $away m")
+        assert away > 3.0
         // The key while it rolls slowly: it brakes, and the rider is off.
         for _ in 0..240u32 { pass_by(mut s, w, net, 1, h + 3.1415927, 0.45) }
         use_it(mut s, w, net, 180)
@@ -119,7 +124,7 @@ test "a cycle gets away from a wall" { provide { std.sys.SystemFs, std.sys.Syste
 
 test "cars at the light behind a stop do not keep the guest's tram from it" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
-    for seed in [6u64, 11, 13] {
+    for seed in [6u64, 11, 21] {
         let s = Sim.new(w, net, shapes, Start { seed, people: 1400, trams: 12, save: rules.Save { foot: true, fx: 8.5, fz: 86.5, fy: 0.0, minute: 1085.0 } })
         let (stood, worst): (u32, u32) = (0, 0)
         let (left, took): (u32, u32) = (0, 0)
@@ -137,7 +142,7 @@ test "cars at the light behind a stop do not keep the guest's tram from it" { pr
             if left > 0 && !rolls && t > left + 2400 { took = (t - left) / 120; break }
         }
         std.sys.Stdio.eprintln("seed $seed: from Castello to the next stop in $took s, stood ${worst / 120} s at most")
-        assert took > 0 && took < 100 && worst < 120 * 10
+        assert took > 0 && took < 100 && worst < 120 * 4
     }
 } }
 

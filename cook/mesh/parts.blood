@@ -8,6 +8,8 @@ pub enum Part {
     Storey { kit: u64, i: u64, head: u8, shut: u8 }
     Cornice { kit: u64 }
     Shop { kit: u64, kind: u64, series: u64 }
+    /// The stone courses of a rustic ground floor around a shop of this kind, a part of their own: they stay level while doors follow the street.
+    Courses { kit: u64, kind: u64 }
     /// Ground floor, `bays` wide, with a hole for one of the borrowed shopfronts.
     Open { kit: u64, bays: u64 }
     /// Wall without windows for a piece too narrow for one: storey `i`, or the ground floor after the last.
@@ -58,6 +60,7 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
         .Storey { kit, i, head, shut } => storey_name(ks[kit].name, i, head, shut)
         .Cornice(kit) => "${ks[kit].name}/cornice"
         .Shop { kit, kind, series } => "${ks[kit].name}/shop$kind.$series"
+        .Courses { kit, kind } => "${ks[kit].name}/courses$kind"
         .Open { kit, bays } => "${ks[kit].name}/open$bays"
         .Blank { kit, i } => "${ks[kit].name}/blank$i"
         .Crown(kit) => "${ks[kit].name}/crown"
@@ -84,7 +87,8 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
         .Hung(kit) => vault(ks[kit], d, true)
         .Storey { kit, i, head, shut } => storey(ks[kit], i, head, shut, d)
         .Cornice(kit) => cornice(ks[kit], d)
-        .Shop { kit, kind, series } => shop(ks[kit].pitch, ks[kit].ground_height(), kind, series, ks[kit].ground_mat(), ks[kit].arcade != ARCADE_NONE, ks[kit].rustic, d)
+        .Shop { kit, kind, series } => shop(ks[kit].pitch, ks[kit].ground_height(), kind, series, ks[kit].ground_mat(), ks[kit].arcade != ARCADE_NONE, d)
+        .Courses { kit, kind } => courses(ks[kit].pitch, ks[kit].ground_height(), kind, ks[kit].ground_mat(), d)
         .Open { kit, bays } => shop_open(ks[kit], bays, d)
         .Blank { kit, i } => blank(ks[kit], i, d)
         .Crown(kit) => crown(ks[kit], d)
@@ -113,6 +117,7 @@ pub fn catalogue(ks: [Kit]) -> Vec<Part> {
         if ks[k].arcade != ARCADE_NONE { out.push(.Arcade(k)); out.push(.Vault(k)); out.push(.Hung(k)) }
         out.push(.Cornice(k))
         for s in 0..SHOPS { for v in 0..4 { out.push(.Shop { kit: k, kind: s, series: v }) } }
+        if ks[k].rustic { for s in 0..SHOPS { if s != 6 { out.push(.Courses { kit: k, kind: s }) } } }
         if open_bays(ks[k]) > 0 { out.push(.Open { kit: k, bays: open_bays(ks[k]) }) }
         for i in 0..ks[k].storeys.len() + 1 { out.push(.Blank { kit: k, i }) }
         out.push(.Crown(k))

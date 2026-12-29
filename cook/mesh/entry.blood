@@ -5,12 +5,16 @@ namespace cook.mesh
 const TENANTS: [str; 24] = ["BALMA", "CORVO", "FERRUA", "GILARDI", "MAINA", "NEGRO", "ODASSO", "PEROTTI", "QUAGLIA", "RABINO", "SAVIO", "TOSCO", "URBANI", "VIGLIO", "ZANONE", "BRUNO", "CERUTTI", "DEMO", "GALLO", "LANZA", "MERLO", "PIOVANO", "ROLLE", "TESTA"]
 const CALLINGS: [str; 4] = ["NOTAIO", "DENTISTA", "AVVOCATO", "SARTORIA"]
 
+/// Where plates sit: before the stone courses, which are 22 mm thick.
+priv const PROUD: math.Transform = math.Transform { translation: math.Vec3 { x: 0.0, y: 0.0, z: 0.014 } }
+
 /// A brass board of bells about (x, y): `rows` flats on each side, a grille to speak into and an eye above.
 pub fn Build.bells(mut b: Build, x: f32, y: f32, rows: u64, series: u64, d: u64) {
     let high = 0.17 + 0.042 * rows.to_f32()
     let (y0, y1) = (y - high * 0.5, y + high * 0.5)
-    if d > 1 { b.cuboid(M_BRASS, v3(x - 0.12, y0, 0.0), v3(x + 0.12, y1, 0.02), F_BACK); return }
-    b.slab(M_BRASS, v3(x - 0.12, y0, 0.0), v3(x + 0.12, y1, 0.018), 0.004)
+    if d > 1 { b.cuboid(M_BRASS, v3(x - 0.12, y0, 0.0), v3(x + 0.12, y1, 0.034), F_BACK); return }
+    b.xf = PROUD
+    b.slab(M_BRASS, v3(x - 0.12, y0, -0.014), v3(x + 0.12, y1, 0.018), 0.004)
     for i in 0..5 { let q = y1 - 0.045 - 0.011 * i.to_f32(); b.cuboid(M_SHOP_BLACK, v3(x - 0.075, q, 0.018), v3(x + 0.005, q + 0.005, 0.0186), F_BACK) }
     b.cuboid(M_SHOP_BLACK, v3(x + 0.04, y1 - 0.09, 0.018), v3(x + 0.085, y1 - 0.045, 0.0205), F_BACK)
     for i in 0..rows * 2 {
@@ -20,12 +24,13 @@ pub fn Build.bells(mut b: Build, x: f32, y: f32, rows: u64, series: u64, d: u64)
         b.cuboid(M_STEEL, v3(x + side * 0.012 - 0.008, q - 0.008, 0.018), v3(x + side * 0.012 + 0.008, q + 0.008, 0.023), F_BACK)
         if d == 0 { let name = TENANTS[(i * 5 + series * 7) % 24]; b.text(M_SHOP_BLACK, name, x + side * 0.058, q, 0.0198, (0.011f32).min(0.056 / text_width(name, 1.0)), 0.0016) }
     }
+    b.xf = math.Transform.IDENTITY
 }
 
 /// A number on a small white tile, as Turin has them.
 pub fn Build.house_number(mut b: Build, x: f32, y: f32, series: u64, d: u64) {
-    b.cuboid(M_WHITE, v3(x - 0.1, y - 0.075, 0.0), v3(x + 0.1, y + 0.075, 0.02), F_BACK)
-    if d < 2 { b.text(M_BLUE, "${7 + series * 9}", x, y, 0.022, 0.09, 0.016) }
+    b.cuboid(M_WHITE, v3(x - 0.1, y - 0.075, 0.0), v3(x + 0.1, y + 0.075, 0.034), F_BACK)
+    if d < 2 { b.text(M_BLUE, "${7 + series * 9}", x, y, 0.036, 0.09, 0.016) }
 }
 
 /// `w` by `h` of ground floor with a door of two leaves under a fanlight. `mez` is a hole above that somebody else fills.
@@ -70,9 +75,10 @@ pub fn Build.entry(mut b: Build, w: f32, h: f32, series: u64, wall: u16, mez: Op
     b.bells(side + 0.19, 1.4, 3 + series, series, d)
     b.house_number(-side - 0.17, 2.1, series, d)
     // Who works upstairs.
+    b.xf = PROUD
     for i in 0..1 + series % 3 {
         let (x, y) = (-side - 0.2, 1.62 - 0.2 * i.to_f32())
-        b.slab(if (i + series) % 3 == 2 { M_MARBLE } else { M_BRASS }, v3(x - 0.14, y - 0.08, 0.0), v3(x + 0.14, y + 0.08, 0.012), 0.003)
+        b.slab(if (i + series) % 3 == 2 { M_MARBLE } else { M_BRASS }, v3(x - 0.14, y - 0.08, -0.014), v3(x + 0.14, y + 0.08, 0.012), 0.003)
         if d == 0 {
             let (name, what) = (TENANTS[(series * 5 + i * 11 + 3) % 24], CALLINGS[(series + i) % 4])
             b.text(M_SHOP_BLACK, name, x, y + 0.03, 0.0126, 0.03, 0.0045)
@@ -80,4 +86,5 @@ pub fn Build.entry(mut b: Build, w: f32, h: f32, series: u64, wall: u16, mez: Op
             b.text(M_SHOP_BLACK, "${1 + (series + i) % 4} PIANO", x, y - 0.048, 0.0126, 0.016, 0.0025)
         }
     }
+    b.xf = math.Transform.IDENTITY
 }

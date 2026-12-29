@@ -62,13 +62,15 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
 
 // A far wall draws its windows: surround, sill, shutters, sashes, string courses and shop fronts, each as soft as a pixel is wide.
 // Returns false where there is glass.
-float box1(float x, float lo, float hi, float w) { return saturate((x - lo) / w + 0.5) * saturate((hi - x) / w + 0.5); }
-bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, uint house, float2 w, uint key, uint pair, bool homely, uint manner) {
+float box1(float x, float lo, float hi, float w) { return saturate((min(hi, x + w * 0.5) - max(lo, x - w * 0.5)) / w); }
+// What `storey_row` in cook/mesh/room.blood says of the storey: `told` is false for walls that have no parts near by.
+struct Storey { bool told, arcaded, door, high; float3 slat, stone; uint how, head, gate; float rail, slot, h; };
+bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, uint house, float2 w, uint key, uint pair, bool homely, uint manner, Storey st) {
     float v = frac(s.uv.y);
     r.rough = 0.9;
     // 1: a great front, without shutters and shops. 2: a courtyard, with doors, garages and windows below.
     bool great = manner == 1, court = manner == 2;
-    float3 trim = saturate(r.base * 1.12 + 0.05);
+    float3 trim = st.told && any(st.stone > 0) ? st.stone : saturate(r.base * 1.12 + 0.05);
     // String course and the shade under it.
     r.base = lerp(r.base, trim, box1(v, 0, 0.035, w.y));
     r.base *= 1 - 0.35 * box1(v, 0.965, 0.995, w.y);
@@ -89,6 +91,16 @@ bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, u
                 r.rough = lerp(r.rough, 0.55, leaf_);
                 return true;
             }
+        }
+        uint here = uint(int(floor(s.uv.x)));
+        if (st.told && st.gate != 0 && !st.door && here == st.gate) { trade = 17; homely = great = false; }
+        if (st.told && st.door && here == st.gate) {
+            // The door of a house of flats, with a light over it.
+            float leaf_ = box1(c.x, -0.19, 0.19, w.x) * box1(y, -1, -0.32, w.y);
+            r.base = lerp(r.base, trim, box1(c.x, -0.24, 0.24, w.x) * box1(y, -1, -0.27, w.y));
+            r.base = lerp(r.base, y > -0.45 ? float3(0.03, 0.03, 0.03) : float3(0.075, 0.042, 0.024) * (1 - 0.5 * box1(abs(c.x), 0, 0.01, w.x)), leaf_);
+            r.rough = lerp(r.rough, 0.5, leaf_);
+            return true;
         }
         if (trade == 17 && (great || homely)) {
             // No shop: a barred window in a stone frame, over a cellar light.
@@ -124,22 +136,46 @@ bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, u
     r.base = lerp(r.base, trim * 1.06, box1(c.x, -inner - 0.055, inner + 0.055, w.x) * box1(y, -0.04, -0.005, w.y));
     r.base *= 1 - 0.4 * box1(c.x, -inner - 0.05, inner + 0.05, w.x) * box1(y, -0.065, -0.04, w.y);
     // The first floor of the old houses has pediments, the others a ledge over each window.
-    bool noble = !great && !court && s.uv.y < 1;
-    if (!great && !noble) r.base *= 1 - 0.35 * box1(c.x, -inner - 0.06, inner + 0.06, w.x) * box1(y, open.y + 0.05, open.y + 0.075, w.y);
+    bool noble = st.told ? st.head > 1 : !great && !court && s.uv.y < 1;
+    if (st.told) great = false;
+    if (!great && !noble && (!st.told || st.head == 1)) r.base *= 1 - 0.35 * box1(c.x, -inner - 0.06, inner + 0.06, w.x) * box1(y, open.y + 0.05, open.y + 0.075, w.y);
     if (great || noble) {
         // A pediment on its own shade.
         r.base = lerp(r.base, trim * 1.06, box1(c.x, -inner - 0.10, inner + 0.10, w.x) * box1(y, open.y + 0.05, open.y + 0.085 + 0.06 * saturate(1 - abs(c.x) / (inner + 0.10)), w.y));
         r.base *= 1 - 0.35 * box1(c.x, -inner - 0.08, inner + 0.08, w.x) * box1(y, open.y + 0.025, open.y + 0.05, w.y);
     }
-    uint how = roll % 100 > 85 && !great ? 0 : 3;   // 0: closed, else open against the wall
+    // How much of the opening leaves or a blind cover from above, and whether leaves lie open beside it, as `Placer.front` rolls it.
+    float cover = roll % 100 > 85 && !great ? 1 : 0;
+    bool beside = !great && cover == 0;
+    if (st.told) {
+        uint d = roll % 100;
+        cover = st.how == 0 ? (d < 64 ? 0 : d < 78 && st.high ? 0.5 : d < 86 ? 0.8 : 1) : st.how == 1 ? (d < 14 ? 0.45 : d < 25 ? 0.86 : d < 44 ? 0.17 : 0) : st.how == 2 && d < 22 ? 0.45 : 0;
+        beside = st.how == 0 && d < (st.high ? 78 : 64);
+    }
     // The paint of the modules near by: `manner` 3 is green, 4 brown.
     float3 slat = manner == 3 ? float3(0.10, 0.13, 0.095) : manner == 4 ? float3(0.11, 0.055, 0.03) : float3(0.27, 0.25, 0.20);
+    if (st.told) slat = st.how == 0 ? st.slat : float3(0.19, 0.19, 0.185);
     slat *= 0.82 + 0.3 * sin(y * 330) * saturate(1.5 - w.y * 100);
-    float leafs = how == 0 ? box1(c.x, -inner, inner, w.x) : great ? 0 : box1(abs(c.x), inner + 0.01, open.x, w.x);
-    leafs *= box1(y, 0, open.y, w.y);
+    bool split = st.told && st.how == 0 && cover == 0.5;
+    float leafs = beside ? box1(abs(c.x), inner + 0.01, open.x, w.x) * box1(y, 0, split ? open.y * 0.5 : open.y, w.y) : 0;
+    float lid = cover == 0 ? 0 : box1(c.x, -inner, inner, w.x) * box1(y, st.how == 0 && cover == 0.8 ? 0 : open.y * (1 - cover), open.y, w.y) * (cover == 0.8 ? box1(abs(c.x), inner * 0.2, 1, w.x) : 1);
+    leafs = max(leafs, lid);
     r.base = lerp(r.base, slat * (1 - 0.6 * box1(abs(c.x), 0, 0.008, w.x)), leafs);
     r.rough = lerp(r.rough, 0.6, leafs);
-    if (how == 0) return true;
+    if (lid > 0.5) return true;
+    // A balcony: the slab with its shade below, and the rail that lets half of the wall through.
+    if (st.told && st.rail > 0) {
+        uint bay = uint(int(floor(s.uv.x))) & 63, floor_ = uint(floor(s.uv.y)), rank = dice(key, 31, 6) % 5;
+        if (floor_ == 0 ? bay % uint(st.rail) == 0 : !st.arcaded && (bay + key) % 3 == 0 && (floor_ == 1 ? rank > 0 : floor_ == 2 && rank > 2)) {
+            float half_ = (frac(st.rail) > 0 ? 0.88 : 1.28) / st.slot, up = y * st.h, soft = w.y * st.h;
+            float wide = box1(c.x, -half_, half_, w.x);
+            r.base *= 1 - 0.45 * wide * box1(up, -0.75, -0.22, soft);
+            r.base = lerp(r.base, trim, wide * box1(up, -0.22, -0.06, soft));
+            float rail = wide * (0.42 * box1(up, -0.06, 0.90, soft) + 0.5 * box1(up, 0.88, 0.94, soft));
+            r.base = lerp(r.base, 0.025, rail);
+            if (rail > 0.3 && beside == false && lid < 0.5 && abs(c.x) < inner) return true;
+        }
+    }
     float hole = box1(c.x, -inner, inner, w.x) * box1(y, 0, open.y, w.y);
     // Sashes: a frame, a middle post, one bar.
     float bars = 1 - box1(c.x, -inner + 0.018, inner - 0.018, w.x) * box1(y, 0.022, open.y - 0.022, w.y) * (1 - box1(abs(c.x), 0, 0.010, w.x)) * (1 - box1(y, open.y * 0.68, open.y * 0.68 + 0.018, w.y));
@@ -175,13 +211,52 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
             // A wall that draws its own windows: uv counts bays and storeys.
             float2 at = floor(s.uv), c = float2(s.uv.x - at.x - 0.5, s.uv.y - at.y - m.params[2]);
             uint pair = (see.bits & 2) != 0 ? 2 : 1, house = see.bits >> 4;
+            // Walls that have parts near by count as those do: the storeys by their own heights, each window of its own size.
+            uint rows = uint(m.params[3]) >> 3, storeys = see.told >> 4;
+            m.params[3] = uint(m.params[3]) & 7;
+            Storey st = {};
+            st.told = rows != 0 && (s.uv.y < 0 || storeys != 0);
+            if (st.told) {
+                uint paint = see.told & 7, mix = dice(paint, 7, 8);
+                // As `wall_tint` mixes it, on the plaster of the parts.
+                float g = 0.93 + 0.09 * paint / 7.0;
+                uint cut = uint(f.materials[rows].porosity);
+                // The colours of `arcade_stone` and `roma_stone`.
+                if (cut >= 16) st.stone = cut >> 4 == 5 ? float3(0.413, 0.376, 0.332) : float3(0.617, 0.539, 0.423);
+                if ((cut & 8) == 0) r.base *= float3(0.913, 0.896, 0.871) * (g + (float3(mix & 31, mix >> 5 & 31, mix >> 10 & 31) / 31 - 0.5) * 0.08);
+                if (s.uv.y < 0) {
+                    st.door = (see.told & 8) != 0; st.gate = storeys;
+                    // As `foot_tint` chooses it: stone, a darker coat, or the wall's own.
+                    uint coat = dice(paint, 11, 2) % 100;
+                    // The wall's picture comes on top: its last level is its mean.
+                    if (coat < 26) r.base = float3(0.551, 0.507, 0.424) / max(m.albedo != 0 ? tex2d[NonUniformResourceIndex(m.albedo)].SampleLevel(samplers[WRAP], 0.5, 15).rgb : 1, 0.05); else if (coat < 44) r.base *= 0.8;
+                }
+                else {
+                    st.arcaded = (see.told & 8) != 0;
+                    uint last = f.materials[rows].model, i = 0, pick = 0;
+                    float total = 0, low = 0, h = 1;
+                    #define PICK(i) (storeys <= last + 1 ? (i + 1 == storeys && storeys > 1 ? last : i) : i < 2 ? i : i + last + 1 < storeys + 2 ? 1 : i + last + 1 - storeys)
+                    for (i = 0; i < storeys; i++) total += f.materials[rows + min(PICK(i), 3)].params[3];
+                    float up = s.uv.y / storeys * total;
+                    // The frieze under the cornice.
+                    if (up >= total) { r.metal = 0; r.model = 0; return r; }
+                    for (i = 0; i < storeys; i++) { pick = min(PICK(i), 3); h = f.materials[rows + pick].params[3]; if (up < low + h || i + 1 == storeys) break; low += h; }
+                    #undef PICK
+                    GpuMaterial row = f.materials[rows + pick];
+                    float k = total / storeys / h;
+                    s.uv.y = i + min((up - low) / h, 0.999); s.dx.y *= k; s.dy.y *= k; see.unit.y /= k;
+                    m.params[0] = row.params[0]; m.params[1] = row.params[2]; m.params[2] = row.params[1];
+                    st.slat = float3(row.tint[0], row.tint[1], row.tint[2]); st.how = uint(row.tint[3]); st.head = uint(row.porosity) & 7; st.h = h; st.high = row.params[2] * h > 1.9; st.rail = row.puddle; st.slot = row.uv_scale;
+                    at = floor(s.uv); c = float2(s.uv.x - at.x - 0.5, s.uv.y - at.y - m.params[2]);
+                }
+            }
             spot = uint(int(floor(at.x / pair))) & 63 | (uint(int(at.x)) & (pair - 1)) << 6 | (uint(int(at.y)) & 15) << 8;
             seed = hash(uint(int(at.x)) * 7919 + uint(int(at.y)) * 104729 + house);
             bool shop = s.uv.y < 0;
             Tap w = { s.uv * 4.4 * m.uv_scale, s.dx * 4.4 * m.uv_scale, s.dy * 4.4 * m.uv_scale };
             if (m.albedo != 0) r.base *= tap(m.albedo, w).rgb;
             float2 wide = max(abs(s.dx) + abs(s.dy), 1e-4);
-            if (wall(r, s, c, shop, float2(m.params[0], m.params[1]), seed, house, wide, house, pair, (see.bits & 1) != 0, uint(m.params[3]))) {
+            if (wall(r, s, c, shop, float2(m.params[0], m.params[1]), seed, house, wide, house, pair, (see.bits & 1) != 0, uint(m.params[3]), st)) {
                 r.metal = 0;
                 r.model = 0;
                 // Its picture is in already: laid on twice, every wall beyond 250 m went dark.
@@ -189,13 +264,15 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
                 if (fx_of(f).wear != 0) weather(f, PLASTER, r, place, n, 10, float2(wide.x * 4, 0), float2(0, wide.y * 4), 0);
             } else {
                 r.base = 0.02;
+                if (st.how == 4) see.told |= 0x1000;
                 s.uv = shop ? float2(c.x / 0.66 + 0.5, (s.uv.y + 0.8) / 0.6) : float2(c.x / m.params[0] + 0.5, c.y / m.params[1]);
                 if (shop) m.model |= 2048;
             }
         }
         if (r.model == 2) {
             // Behind the pane; the pane itself reflects like glass.
-            r.behind = window(f, r.base, r.emission, r.normal, m, it, s.uv, far, spot, n, to_eye, local, place, see);
+            if (far && (see.told & 0x1000) != 0) r.base = 0.03; // a church is dark
+            else r.behind = window(f, r.base, r.emission, r.normal, m, it, s.uv, far, spot, n, to_eye, local, place, see);
             r.rough = 0.04;
             r.metal = 0;
             r.coat = 1;

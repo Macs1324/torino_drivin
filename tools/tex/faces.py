@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""faces.py [gneiss|porphyry|wear|street|markings]: what shaders/material lays and weathers stone by stone, written to build/mat/tex.
+"""faces.py [gneiss|porphyry|wear|street|fall|markings]: what shaders/material lays and weathers stone by stone, written to build/mat/tex.
 
 `face_gneiss` and `face_porphyry` are stone without joints: patches cut from inside the scanned slabs, sewn into one tile.
 `wear` holds masks for every surface: r cracks, g drops and spots, b runs of water down a wall, a clouds of dirt.
 `street` maps the city from its north-west corner, 3840 x 3840 m: r distance to the middle of a lane over 4 m, g the way
 the nearest street runs in 32 steps of half a turn, so that courses of stone lie across it.
+`fall` is a map of the same square: r how thick leaves fall, from the crowns, and at 1 round
+each trunk, g where a toret's bowl runs over.
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -208,10 +210,37 @@ def street():
     print("street", np.bincount(turn.ravel(), minlength=32).argsort()[::-1][:6], flush=True)
 
 
+def fall():
+    def rows(name, part):
+        b = open(os.path.join(ROOT, "data/cooked", name), "rb").read()
+        for i in range(struct.unpack_from("<I", b, 12)[0]):
+            kind, size, n, at = struct.unpack_from("<IIQQ", b, struct.unpack_from("<Q", b, 16)[0] + i * 32)
+            if kind == part: return np.frombuffer(b, "<f4", size * n // 4, at).reshape(n, size // 4)
+    trees, things = rows("torino.world", 9), rows("torino_osm.world", 40)
+    n, cell = 4096, 3840 / 4096
+    out, wet = np.zeros((2, n, n), np.float32)
+    for x, _, z, high, wide in trees[:, :5]:
+        r = max(wide * .5, 1.5) * 1.5
+        px, pz = (x + 1728) / cell - .5, (z + 1152) / cell - .5
+        k = int(r / cell) + 2
+        i0, j0 = int(px) - k, int(pz) - k
+        if i0 < 0 or j0 < 0 or i0 + 2 * k + 2 > n or j0 + 2 * k + 2 > n: continue
+        g = np.hypot(np.arange(i0, i0 + 2 * k + 2) - px, (np.arange(j0, j0 + 2 * k + 2) - pz)[:, None]) * cell
+        p = out[j0:j0 + 2 * k + 2, i0:i0 + 2 * k + 2]
+        # Crowns that meet add up, but only a trunk makes a heap.
+        p[:] = np.maximum(np.minimum(p + .34 * np.clip(1 - (g / r) ** 2, 0, 1), np.maximum(p, .55)), np.clip(1.25 - g / 1.6, 0, 1))
+    for p in things[(things[:, 5].view(np.uint32) & 0xffff) == 66]:
+        px, pz = (p[0] - np.sin(p[3]) * .4 + 1728) / cell - .5, (p[2] - np.cos(p[3]) * .4 + 1152) / cell - .5
+        j, i = np.mgrid[int(pz) - 3:int(pz) + 5, int(px) - 3:int(px) + 5]
+        wet[j, i] = np.maximum(wet[j, i], np.clip(1.25 - np.hypot(i - px, j - pz) * cell / 1.7, 0, 1))
+    save("fall.msk", "bc5", [to8(l) for l in chain(np.dstack([out, wet, np.zeros_like(out)]))], [])
+    print("fall", round(float(out.mean()), 4), len(trees), flush=True)
+
+
 def markings():
     draw.markings()
 
 
 if __name__ == "__main__":
     os.makedirs(texlib.OUT, exist_ok=True)
-    for k in sys.argv[1:] or ["gneiss", "porphyry", "wear", "street", "markings"]: globals()[k]()
+    for k in sys.argv[1:] or ["gneiss", "porphyry", "wear", "street", "fall", "markings"]: globals()[k]()

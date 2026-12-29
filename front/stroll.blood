@@ -30,6 +30,8 @@ pub struct Stroll {
     priv fov: f32 = 46.0
     priv sway: f32 = 0.0
     priv drop: f32 = 0.0
+    /// Seconds since the person got on a cycle, 0 without one.
+    priv riding: f32 = 0.0
     /// A change of rig is a move of the camera, not a cut: where it came from and how far it has got.
     priv from: contract.Camera = contract.Camera {}
     priv glide: f32 = 1.0
@@ -132,6 +134,9 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     r.pitch = (r.pitch - look.y * look.y.abs() * 2.2 * look.speed * dt - look.mouse_y).clamp(-1.25, if eyes { 1.3 } else { 0.75 })
     // Whoever comes in looks where the body turns, until he looks about himself.
     if b.aboard && b.seat == 0.0 && b.tall > 2.0 && b.since < 4.5 && r.rest > 0.4 { r.yaw += angle_between(r.yaw, body) * decay(dt, 0.4) }
+    // Whoever mounts a cycle sees where it points, so that forwards leads out of the row.
+    r.riding = if cycles { r.riding + dt } else { 0.0 }
+    if cycles && r.riding < 1.6 && !eyes && r.rest > 0.4 { r.yaw += angle_between(r.yaw, body) * decay(dt, 0.35) }
     if r.aboard_look(mut w, a, b, alpha, look, set, cut, dt) is .Some(c) { r.foot = pos; r.drop = 0.0; return c }
     let seated = b.stance == contract.IN_SEAT || b.stance == contract.AT_DOOR
     let wait: f32 = if cycles { 0.7 } else if mouse { 3.0 } else { 1.1 }

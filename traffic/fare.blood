@@ -70,35 +70,51 @@ fn Traffic.led(t: Traffic, net: Net, i: u64, at: u32) -> u32 {
 }
 
 /// Where a taxi can stop for somebody at `p`: the kerb lane of the nearest street.
-pub fn Traffic.kerb(mut t: Traffic, net: Net, p: math.Vec3, r: f32) -> Option<Hit> {
+pub fn Traffic.kerb(mut t: Traffic, net: Net, p: math.Vec3, r: f32) -> Option<Hit> { if t.kerb_after(net, p, r, -1.0) is .Some((h, _)) { .Some(h) } else { .None } }
+
+/// The best of the kerbs that are less good than `past`, and how good it is: 0 best. So a caller can go through them one by one.
+pub fn Traffic.kerb_after(mut t: Traffic, net: Net, p: math.Vec3, r: f32, past: f32) -> Option<(Hit, f32)> {
     let hits = std.mem.take(mut t.hits)
     net.near(p, r, LANE_CAR, mut hits)
-    let best: Option<Hit> = .None
+    let best: Option<(Hit, f32)> = .None
     let least: f32 = 1.0e9
     for h in hits {
         let l = net.lanes[h.lane.to_u64()]
         if l.is_link() || l.len < 24.0 || l.flags & LANE_CLOSED != 0 { continue }
         // The door is on the right, so the side of the person is better.
         let score = h.dist + (if h.side < 0.0 { 6.0f32 } else { 0.0 }) + (if l.right != NONE { 5.0f32 } else { 0.0 })
-        if score < least { least = score; best = .Some(Hit { s: std.f32.clamp(h.s + 1.5, 12.0, l.len - 9.0), ..h }) }
+        if score > past && score < least { least = score; best = .Some((Hit { s: std.f32.clamp(h.s + 1.5, 12.0, l.len - 9.0), ..h }, score)) }
     }
     t.hits = hits
     best
 }
 
+/// So far from the edge of a lane one can still call: a parked car may stand in between.
+const BESIDE: f32 = 4.6
+
 /// Whether `p` is on the pavement beside a lane where a taxi stops: a few steps from its edge at most, and not on it.
 pub fn Traffic.beside_lane(mut t: Traffic, net: Net, p: math.Vec3) -> bool {
     let hits = std.mem.take(mut t.hits)
-    net.near(p, 5.0, LANE_CAR, mut hits)
+    net.near(p, 7.0, LANE_CAR, mut hits)
     let (near, on) = (false, false)
     for h in hits {
         let l = net.lanes[h.lane.to_u64()]
         let edge = h.dist - l.width * 0.5
         if edge < 0.1 { on = true }
-        if !l.is_link() && l.len >= 24.0 && l.flags & LANE_CLOSED == 0 && edge < 3.6 { near = true }
+        if !l.is_link() && l.len >= 24.0 && l.flags & LANE_CLOSED == 0 && edge < BESIDE { near = true }
     }
     t.hits = hits
     near && !on
+}
+
+/// Whether cars pass where `p` is.
+pub fn Traffic.on_lane(mut t: Traffic, net: Net, p: math.Vec3) -> bool {
+    let hits = std.mem.take(mut t.hits)
+    net.near(p, 5.0, LANE_CAR, mut hits)
+    let on = false
+    for h in hits { if h.dist < net.lanes[h.lane.to_u64()].width * 0.5 + 0.1 { on = true } }
+    t.hits = hits
+    on
 }
 
 /// Gives car `i` the errand to go to `goal`.

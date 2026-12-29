@@ -155,7 +155,7 @@ float4 frag_glass(V v, P p): SV_Target {
     bool within = dot(n, eye) < 0 && e.instance >= f.static_count;
     if (dot(n, eye) < 0) n = -n;
     float3 t = normalize(cross(n, float3(0.31, 0.02, 0.95))), b = cross(n, t);
-    if (e.instance >= f.static_count) n = normalize(n + beads(f, v.local, n, t, b, length(v.at) * 2 / (f.focal_y * f.size.y)));
+    if (e.instance >= f.static_count) n = normalize(n + beads(f, v.local, n, t, b, length(v.at) * 2 / (f.focal_y * f.size.y), wiped(f.instances + e.instance, v.local)));
     float nv = saturate(dot(n, eye)), k = 0.04 + 0.96 * pow(1 - nv, 5);
     Surface s;
     s.base = 0; s.occlusion = 1; s.normal = n; s.rough = 0.05; s.metal = 0; s.coat = 0; s.emission = 0; s.model = 4;

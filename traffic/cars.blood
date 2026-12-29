@@ -280,11 +280,36 @@ pub fn Traffic.new(net: Net, seed: u64, max_cars: u32, trams: u32, people: u32) 
         t.slots.push(if s.taken { 1 } else { 0 })
         let m = random_model(mut t.rng)
         if m == MODEL_VAN || m == MODEL_MOPED { m = MODEL_HATCH }
+        // Sports cars stand about Via Roma and the river, not in every street.
+        if m == MODEL_COUPE { let at = net.at(s.lane, s.s).pos; if (at.x + 150.0).hypot(at.z - 300.0) > 420.0 { m = MODEL_COMPACT } }
         if s.rank { m = MODEL_TAXI }
         let paint = random_paint(mut t.rng, m)
+        // No twins in a row at the kerb.
+        let dice = std.rand.seeded(t.slot_look.len() + 77)
+        for _ in 0..8u32 {
+            if s.rank || !s.taken || !t.like_a_neighbour(net, t.slot_look.len(), m, paint) { break }
+            m = random_model(mut dice)
+            if m == MODEL_VAN || m == MODEL_MOPED { m = MODEL_COMPACT }
+            paint = random_paint(mut dice, m)
+        }
         t.slot_look.push(m.to_u32() | (paint.to_u32() << 16))
     }
     t
+}
+
+/// Whether a car already parked within a few places of slot `k` has this shape, or this shape in this paint a little farther off.
+priv fn Traffic.like_a_neighbour(t: Traffic, net: Net, k: u64, model: u16, paint: u16) -> bool {
+    let here = net.slot_spots[k].pos
+    let n = std.num.min(k, 60)
+    for b in 1..n + 1 {
+        if !net.slots[k - b].taken { continue }
+        let look = t.slot_look[k - b]
+        if (look & 0xffff).to_u16() != model { continue }
+        let gap = net.slot_spots[k - b].pos.sub(here)
+        let far = gap.x.hypot(gap.z)
+        if far < 9.0 || far < 30.0 && look >> 16 == paint.to_u32() { return true }
+    }
+    false
 }
 
 // ---- who is where -------------------------------------------------------------------------------
@@ -737,7 +762,7 @@ priv fn ask(mut t: Traffic, net: Net, i: u64, k_in: u32, d: f32) -> Answer {
         }
         for z in l.zebra_at..l.zebra_at + l.zebra_n {
             let x = net.zebras[z.to_u64()]
-            if x.s < 6.0 && t.people.on[x.index.to_u64()] > 0 && v < 1.0 { return .Walkers }
+            if x.s < 6.0 && t.walked(net, z) && v < 1.0 { return .Walkers }
         }
         if l.junction != NONE && net.blocked[l.junction.to_u64()] {
             let j = l.junction.to_u64()
@@ -901,9 +926,9 @@ priv fn call_early(mut t: Traffic, net: Net, i: u64) {
         let n = t.cars.route[i * AHEAD.to_u64() + k]
         if n == NONE || off > GUEST_CALLS { return }
         let l = net.lanes[n.to_u64()]
-        if l.is_link() && k >= t.cars.held[i].to_u64() {
-            call_signal(mut t, net, l.group)
-            call_rails(mut t, net, l.group)
+        if l.is_link() {
+            if k >= t.cars.held[i].to_u64() { call_signal(mut t, net, l.group); call_rails(mut t, net, l.group) }
+            // Also the green that it has leave for already: a light that turned before it would stop it after all.
             if l.group != NONE && t.colours[l.group.to_u64()] == contract.SIG_GREEN { t.held_green[net.group_signal[l.group.to_u64()].to_u64()] = true }
             if off < 50.0 && l.junction != NONE && net.blocked[l.junction.to_u64()] { if block_step(t.blocks[l.junction.to_u64()], .TramAsk) is .Some(b) { t.blocks[l.junction.to_u64()] = b } }
         }
@@ -963,7 +988,7 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
         t.cars.timer[i] -= 0.1
         t.cars.lights[i] = contract.LAMP_BRAKE | (if t.cars.timer[i] > 2.0 { contract.LAMP_RIGHT } else { contract.LAMP_LEFT })
         if t.cars.timer[i] <= 0.0 { t.cars.mode[i] = MODE_DRIVE }
-        if t.cars.timer[i] < 7.0 { call_early(mut t, net, i) }
+        if t.cars.timer[i] < 14.0 { call_early(mut t, net, i) }
         return
     }
     call_early(mut t, net, i)
@@ -1003,7 +1028,7 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
         for z in c.zebra_at..c.zebra_at + c.zebra_n {
             let zebra = net.zebras[z.to_u64()]
             let d = off + zebra.s - 2.2
-            if d < -0.4 || t.people.on[zebra.index.to_u64()] == 0 { continue }
+            if d < -0.4 || !t.walked(net, z) { continue }
             if v * v <= 2.0 * 5.0 * std.f32.max(d, 0.1) { halt = std.f32.min(halt, d + MIN_GAP - 0.5) }
         }
         if !c.is_link() && c.crossed { halt = std.f32.min(halt, std.f32.min(rails_ahead(t, net, me, at, off, v), rails_kept(t, net, i, at, off, v, lead))) }

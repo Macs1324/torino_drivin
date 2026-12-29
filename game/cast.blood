@@ -124,7 +124,7 @@ pub fn Cast.parked(c: Cast, model: u16, paint: u16, id: u32, pose: contract.Pose
 
 /// How one vehicle is drawn. `lamps` gives it real head lamps, `detail` 2 everything, 1 without plates, 0 also without the interior.
 @derive(Copy)
-pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0, pub crew: bool = false, pub leans: bool = false }
+pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0, pub crew: bool = false, pub leans: bool = false, pub wiped: u32 = 0, pub driver: Option<(u64, u32)> = .None }
 
 /// The pose of a body that leans on its springs half as much again as it does: seen from behind and above the true two
 /// degrees do not read. The wheels stay where they are, and the plane through them says what is level.
@@ -151,7 +151,7 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
     let q = c.cars[now.model.to_u64()]
     let base = contract.DynInstance { material: 0x8000_0000 | rgb_linear(paint_colour(now.paint)), seed: now.id, flags: d.flags, fade: d.fade, now: place(if d.leans { leaning(now) } else { now.pose }), prev: place(if d.leans { leaning(was) } else { was.pose }) }
     let first = s.instances.len().to_u32()
-    for m in [q.body, q.glass, if d.detail > 0 { q.interior } else { NONE }] { if m != NONE { s.instances.push(contract.DynInstance { mesh: m, ..base }) } }
+    for m in [q.body, q.glass, if d.detail > 0 { q.interior } else { NONE }] { if m != NONE { s.instances.push(contract.DynInstance { mesh: m, material: if m == q.glass && d.wiped != 0 { d.wiped } else { base.material }, ..base }) } }
     dents.put(now.id, first, s.instances.len().to_u32() - first, mut s)
     let half = math.Transform.from_rotation_y(3.1415927)
     for i in 0..4u64 {
@@ -165,7 +165,9 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
         s.instances.push(contract.DynInstance { mesh: c.sign, now: base.now.mul(local), prev: base.prev.mul(local), ..base })
     }
     if now.broken >> 4 != 0 && c.bumper != NONE && d.detail > 0 { c.hang(q, now, base, mut s) }
-    if d.crew && q.seat.y > 0.0 { c.crew(q, now.paint == PAINT_STREET + traffic.PAINT_TAXI, base, mut s) }
+    if d.driver is .Some((who, looks)) && q.seat.y > 0.0 {
+        if c.sitters[who] != NONE { s.instances.push(seated(c.sitters[who], q.seat, q.lean, looks, base)) }
+    } else if d.crew && q.seat.y > 0.0 { c.crew(q, now.paint == PAINT_STREET + traffic.PAINT_TAXI, base, mut s) }
     if c.plates != NONE && d.detail > 1 {
         for (at, turn) in [(q.plate_front, half), (q.plate_rear, math.Transform.IDENTITY)] {
             if at == math.Vec3.ZERO { continue }

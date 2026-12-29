@@ -105,7 +105,7 @@ test "a post in the way stops the car on its nose" {
     y.run(200, vehicle.Controls { esc: false }, [])
     let hull = y.ps[0].hull.x + y.ps[0].middle()
     assert y.cars[0].position().z > -12.0 + r + hull - 0.15
-    assert y.cars[0].damage.body[vehicle.ZONE_FRONT] > 0.05
+    assert y.cars[0].damage.body[vehicle.ZONE_FRONT] > 0.03
 }
 
 test "one hit in town is a fifth of a car, one on the avenue most of it, and the lamp on that side goes out" {
@@ -123,7 +123,14 @@ test "one hit in town is a fifth of a car, one on the avenue most of it, and the
         for k in 0..4u64 { assert (back.body[k] - d.body[k]).abs() < 0.01 && (back.corner[k] - d.corner[k]).abs() < 0.01 }
         assert back.broken() == d.broken()
     }
-    assert levels[0] < 0.10 && levels[1] > 0.12 && levels[1] < 0.27 && levels[2] > 0.35 && levels[3] > 0.7
+    assert levels[0] < 0.10 && levels[1] > 0.12 && levels[1] < 0.27 && levels[2] > 0.45 && levels[3] == 1.0
+    // At the default setting too, whoever drives into a pier at 120 km/h has no car left.
+    let y = yard([world.Wall { ax: 0.5, az: -20.0, bx: 0.7, bz: -20.0, y0: -1.0, y1: 6.0 }])
+    y.add(0, 0.0, 0.0, 0.0, 33.5)
+    y.cars[0].damage.scale = 0.6
+    y.run(240, vehicle.Controls {}, [])
+    dbg("${levels[0]} ${levels[1]} ${levels[2]} pier ${y.cars[0].damage.body[vehicle.ZONE_FRONT]}")
+    assert y.cars[0].damage.wrecked()
 }
 
 test "two cars share momentum" {

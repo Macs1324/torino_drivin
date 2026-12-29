@@ -124,8 +124,8 @@ priv fn car_material(mut g: cook.mesh.Geo, tex: TexIndex, key: str, src: GMateri
 priv fn lifted(mut g: cook.mesh.Geo, mi: u16) -> u16 {
     let m = g.materials[mi.to_u64()]
     let light = 0.2126 * m.tint[0] + 0.7152 * m.tint[1] + 0.0722 * m.tint[2]
-    if light >= 0.04 || m.model != 0 { return mi }
-    for i in 0..3u64 { m.tint[i] = m.tint[i] * 0.6 * 0.04 / light.max(0.0005) + 0.016 }
+    if light >= 0.085 || m.model != 0 { return mi }
+    for i in 0..3u64 { m.tint[i] = m.tint[i] * 0.7 * 0.085 / light.max(0.0005) + 0.025 }
     let name = "${g.material_names[mi.to_u64()]}_cabin"
     material_index(mut g, name, m)
 }
@@ -265,6 +265,7 @@ pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str
         }
     }
     let out: [Vec<cook.mesh.RawMesh>; 7] = [[], [], [], [], [], [], []]
+    let steer: Vec<cook.mesh.RawMesh> = []
     let lamp_sum: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
     let lamp_n: [f32; 2] = [0.0; 2]
     let source_triangles: u64 = 0
@@ -319,7 +320,7 @@ pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str
                     lamp_n[e] += 1.0
                 }
             }
-            merge(mut out[if b == 7 { 0 } else { b }], part)
+            if b == 2 && name == "pulce" && p.node.contains("Steering_wheel") { merge(mut steer, part) } else { merge(mut out[if b == 7 { 0 } else { b }], part) }
         }
     }
     for b in 0..3u64 { shift(mut out[b], origin, scale) }
@@ -351,15 +352,35 @@ pub fn cook_car(mut g: cook.mesh.Geo, tex: TexIndex, row: [str], rules: [Vec<str
             let w = out[3 + from * 2].clone()
             let fit = d.radius[a] / d.radius[from]
             shift(mut w, centre[from * 2].neg(), scale * fit)
+            rounded(mut w, [Ring { mid: math.Vec3.ZERO, lo: d.radius[a] * 0.12, hi: d.radius[a] * 1.05, deep: 0.5 }], 2)
             if turned { d.tyre_width[0] = d.tyre_width[1] * d.radius[0] / d.radius[1] }
             mesh[3 + a] = g.add("${name}_wheel_${if a == 0 { "front" } else { "rear" }}", cook.mesh.pack(w, cook.mesh.PackOptions { max_error: [0.003, 0.012, 0.05] }), 0)
         }
+    }
+    if rolling {
+        // The arches over the wheels, on the outer parts of the body alone.
+        let arches: Vec<Ring> = []
+        for k in 0..4u64 {
+            let c = centre[k].add(origin).scale(scale)
+            arches.push(Ring { mid: math.Vec3.new(std.f32.copysign(d.width * 0.5, c.x), c.y, c.z), lo: d.radius[k / 2] * 0.96, hi: d.radius[k / 2] * 1.42, deep: d.width * 0.2 })
+        }
+        rounded(mut out[0], arches, 2)
     }
     let heights: Vec<str> = [x.clone() for x in row[8].split(",")]
     for e in 0..2u64 {
         if heights[e] == "none" { continue }
         let own = !mount[e].is_empty()
         d.plate[e] = plate_at(out[0], if own { (mount[e].min.y + mount[e].max.y) * 0.5 } else { number(heights[e])? }, e == 0)
+    }
+    // The rim one steers with is a mesh of its own, round its hub, so that it can turn.
+    if !steer.is_empty() {
+        shift(mut steer, origin, scale)
+        let box = parts_bounds(steer)
+        shift(mut steer, box.min.add(box.max).scale(-0.5), 1.0)
+        let (h, l) = (box.max.y - box.min.y, box.max.z - box.min.z)
+        let axis = math.Vec3.new(0.0, l, h).scale(1.0 / l.hypot(h))
+        rounded(mut steer, [Ring { mid: math.Vec3.ZERO, axis, lo: h * 0.38, hi: h * 0.62, deep: 0.04 }], 2)
+        let _ = g.add("${name}_steering", cook.mesh.pack(steer, cook.mesh.PackOptions {}), 0)
     }
     for b in 0..3u64 { if !out[b].is_empty() { mesh[b] = g.add("${name}_${["body", "glass", "interior"][b]}", cook.mesh.pack(out[b], cook.mesh.PackOptions {}), 0) } }
     Car { name, physics: row[7].clone(), dims: d, mesh, source_triangles }

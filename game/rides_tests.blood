@@ -146,13 +146,16 @@ test "a cycle from the stand, half a kilometre, and left at the kerb" { provide 
         assert s.life.rides.kind == RIDE_CYCLE
         let before = s.life.rides.cycled
         let falls: u32 = 0
+        let first = s.life.rides.cycle.heading
         let (round, held, side): (f32, u32, f32) = (0.0, 0, 1.0)
         for n in 0..60u32 {
             // Along the nearest lane, as somebody who looks where he goes, and round what stands there.
             let p = s.life.walker.pos
-            let to = if world.lane_near(w, p, walk.ahead(s.life.walker.heading)) is .Some(q) { q.pos.add(q.dir.scale(7.0)).add(math.Vec3.new(-q.dir.z, 0.0, q.dir.x).scale(1.1)) } else { p.add(walk.ahead(c.heading)) }
-            if held > 0 { held -= 1 } else if n > 5 && s.life.rides.cycle.speed < 0.4 { side = -side; round = side * 1.5; held = 7 } else { round *= 0.5 }
-            pass_by(mut s, w, net, 60, walk.heading_of(to.sub(p)) + round, 0.8)
+            let to = if world.lane_near(w, p, walk.ahead(s.life.walker.heading)) is .Some(q) { q.pos.add(q.dir.scale(7.0)).add(math.Vec3.new(-q.dir.z, 0.0, q.dir.x).scale(1.1)) } else { p.add(walk.ahead(first)) }
+            if held > 0 { held -= 1 } else if n > 5 && s.life.rides.cycle.speed < 0.4 && s.held_up(w, s.life.rides.cycle) { side = -side; round = side * 1.5; held = 7 } else { round *= 0.5 }
+            // As somebody with eyes: where it is free, and best towards the lane.
+            let free = way_off(w, p, walk.heading_of(to.sub(p)), parked_near(net, p, 34.0), [q for q in s.life.rides.park if flat_gap(q.at, p) < 34.0], mut s.life.rides.walls)
+            pass_by(mut s, w, net, 60, free + round, 0.8)
             if s.life.rides.kind == RIDE_CYCLE { continue }
             // Thrown by a rail: up again, and on.
             falls += 1
@@ -161,11 +164,17 @@ test "a cycle from the stand, half a kilometre, and left at the kerb" { provide 
             s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 5, buttons: contract.BTN_FEET }, { => 0u64 })
         }
         std.sys.Stdio.eprintln("stand $k kind ${c.kind}: ${s.life.rides.cycled - before} m, fell $falls, ends at ${s.life.walker.pos.x} ${s.life.walker.pos.z}")
-        if s.life.rides.kind == RIDE_CYCLE { let back = s.life.walker.heading + 3.14159; pass_by(mut s, w, net, 420, back, 1.0); use_it(mut s, w, net, 60); assert s.life.rides.kind == RIDE_NONE && s.life.walker.stance == contract.ON_FOOT } else { pass_by(mut s, w, net, 900, 0.0, 0.0); assert s.life.walker.stance == contract.ON_FOOT }
+        if s.life.rides.kind == RIDE_CYCLE { let back = s.life.walker.heading + 3.14159; pass_by(mut s, w, net, 420, back, 1.0); use_it(mut s, w, net, 300); // A car may knock over whoever stands in the road.
+            if s.life.walker.stance == contract.FALLEN { pass_by(mut s, w, net, 900, 0.0, 0.0) }
+            assert s.life.rides.kind == RIDE_NONE && s.life.walker.stance == contract.ON_FOOT } else { pass_by(mut s, w, net, 900, 0.0, 0.0); assert s.life.walker.stance == contract.ON_FOOT }
         if s.life.rides.cycled - before > 30.0 { rode += 1 }
     }
     std.sys.Stdio.eprintln("$rode of $rows rode 30 m")
     assert rode * 100 >= rows * 85
+    // The stand that the scripts and the first evening use.
+    let near = false
+    for q in list { if flat_gap(q.at, math.Vec3.new(-140.0, 0.0, 213.0)) < 80.0 { near = true; std.sys.Stdio.eprintln("stand at ${q.at.x} ${q.at.z} heading ${q.heading}") } }
+    assert near
 } }
 
 test "whoever crosses at a zebra is let over, and nobody drives into him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
@@ -256,6 +265,7 @@ test "a bicycle nose-on to a wall goes back and turns, and one that throws its r
     let walls: Vec<world.Wall> = Vec.with_capacity(256)
     // Look for a wall within 40 m and stand before it.
     let from = s.life.rides.cycle
+    let from_at = math.Vec3.new(from.x, from.y, from.z)
     let found = false
     for turn in 0..16u32 {
         if found { break }
@@ -268,7 +278,7 @@ test "a bicycle nose-on to a wall goes back and turns, and one that throws its r
             p.y = g.y
             if walk.gap(w, p, 0.3, mut walls) < 0.0 {
                 let q = p.sub(d.scale(2.2))
-                if walk.gap(w, q, 0.3, mut walls) > 0.2 { found = true; s.life.rides.cycle = Cycle { x: q.x, y: q.y, z: q.z, heading: h } }
+                if walk.gap(w, q, 0.3, mut walls) > 0.2 && walk.gap(w, q.sub(d.scale(1.5)), 0.8, mut walls) > 0.6 && flat_gap(q, from_at) > 6.0 { found = true; s.life.rides.cycle = Cycle { x: q.x, y: q.y, z: q.z, heading: h } }
                 break
             }
         }
@@ -321,6 +331,29 @@ test "a taxi is called from a pavement beside its lane, and never from the middl
     assert asked > 20 && kerbs * 10 > asked * 7
 } }
 
+test "whoever leaves a taxi stands on a pavement from which another can be called" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    let (asked, foot, again, right) = (0u32, 0u32, 0u32, 0u32)
+    let far: f32 = 0.0
+    for i in 0..net.lanes.len() {
+        let l = net.lanes[i]
+        if l.is_link() || l.len < 40.0 || l.kind != traffic.LANE_CAR || l.flags & traffic.LANE_CLOSED != 0 || l.right != 0xffff_ffff { continue }
+        let q = net.at(i.to_u32(), l.len * 0.5)
+        if flat_gap(q.pos, math.Vec3.new(200.0, 0.0, 300.0)) > 1100.0 { continue }
+        asked += 1
+        let pose = contract.Pose { pos: q.pos, rot: traffic.facing(q.dir, 0.0, 0.0) }
+        let .Some(p) = s.pavement_by(w, net, pose) else { if asked - foot < 12 { std.sys.Stdio.eprintln("none at ${q.pos.x} ${q.pos.z}") }; continue }
+        foot += 1
+        assert !s.traffic.on_lane(net, p) && walk.gap(w, p, 0.6, mut s.life.rides.walls) > 0.4
+        far = std.f32.max(far, flat_gap(p, q.pos))
+        if (p.z - q.pos.z) * q.dir.x - (p.x - q.pos.x) * q.dir.z > 0.0 { right += 1 }
+        if s.traffic.beside_lane(net, p) && s.traffic.kerb(net, p, KERB).is_some() { again += 1 }
+    }
+    std.sys.Stdio.eprintln("$asked kerbs, $foot with a pavement, $right on the right, $again to call from, the furthest $far m")
+    assert foot * 20 >= asked * 19 && again * 10 >= asked * 8
+} }
+
 test "a greeting that is offered to the player stays long enough to be taken" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
     let s = Sim.new(w, net, shapes, Start { cars: 10, people: 1400, trams: 2 })
@@ -338,6 +371,51 @@ test "a greeting that is offered to the player stays long enough to be taken" { 
     assert offers < 20 && shortest > 90
 } }
 
+test "a taxi ride that is left out ends on the pavement, with the taxi beside it" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for goal in [0i32, 1, 4] {
+        let s = Sim.new(w, net, shapes, Start { cars: 120, people: 1400, trams: 12 })
+        let .Some(at) = walk.clear_place(w, math.Vec3.new(-250.0, 0.0, 300.0), 40.0) else { assert false; return }
+        put_down(mut s, w, net, at)
+        pass_by(mut s, w, net, 400, 0.0, 0.0)
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 1, buttons: contract.BTN_FEET }, { => 0u64 })
+        pass_by(mut s, w, net, 60, 0.0, 0.0)
+        use_it(mut s, w, net, 200)
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 7, buttons: contract.BTN_FEET }, { => 0u64 })
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 2, b: goal, buttons: contract.BTN_FEET }, { => 0u64 })
+        pass_by(mut s, w, net, 600, 0.0, 0.0)
+        use_it(mut s, w, net, 1)
+        for _ in 0..600u32 { pass_by(mut s, w, net, 1, 0.0, 0.0); if s.life.rides.kind == RIDE_NONE { break } }
+        assert s.life.rides.kind == RIDE_NONE
+        let p = s.life.walker.pos
+        let g = world.ground(w, p.x, p.z, p.y + 0.4)
+        let near: f32 = 99.0
+        for i in 0..s.traffic.max_cars.to_u64() { if s.traffic.cars.mode[i] != traffic.MODE_FREE && s.traffic.cars.model[i] == traffic.MODEL_TAXI { near = std.f32.min(near, flat_gap(s.traffic.axle_mid(net, i).pos, p)) } }
+        std.sys.Stdio.eprintln("goal $goal: stands at ${p.x} ${p.z}, taxi $near m away")
+        assert g.flags & world.TRI_FOOT != 0 && !s.traffic.on_lane(net, p) && near < 11.0
+        pass_by(mut s, w, net, 300, 0.0, 0.0)
+        assert s.life.rides.at_kerb
+    }
+} }
+
+test "cars at the kerb are no twins of their neighbours" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((_, net, _)) = test_city()? else { return }
+    let t = traffic.Traffic.new(net, 3, 10, 0, 0)
+    let (cars, twins): (u32, u32) = (0, 0)
+    for k in 1..net.slots.len() {
+        if t.slots[k] != 1 { continue }
+        let p = net.slot_spots[k].pos
+        cars += 1
+        for b in 0..net.slots.len() {
+            if b == k || t.slots[b] != 1 || net.slots[b].rank || t.slot_look[b] & 0xffff != t.slot_look[k] & 0xffff { continue }
+            let q = net.slot_spots[b].pos
+            if (p.x - q.x).hypot(p.z - q.z) < 8.0 { twins += 1; break }
+        }
+    }
+    dbg("$cars cars, $twins twins")
+    assert cars > 500 && twins * 50 < cars
+} }
+
 test "a taxi does not stop in the player's own car" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
     let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
@@ -347,4 +425,42 @@ test "a taxi does not stop in the player's own car" { provide { std.sys.SystemFs
     s.put(w, p.pos.x, p.pos.z, walk.heading_of(p.dir), 0.0)
     let free = s.free_kerb(net, k)
     assert free != k.s && flat_gap(net.at(k.lane, free).pos, s.cars[0].position()) > 6.4
+} }
+
+/// Drivers let people across and go on as soon as their own lane is free, and nobody walks into a car or is driven over.
+test "at crossings the street flows and nobody is touched" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((_, net, _)) = test_city()? else { return }
+    let (touched, long, sum, n): (u32, u32, f64, f64) = (0, 0, 0.0, 0.0)
+    for seed in 1..5u64 {
+        let t = traffic.Traffic.new(net, seed, 170, 30, 1400)
+        let p = math.Vec3.new(235.0, 230.0, 198.0)
+        let f = traffic.Focus { pos: p, eye: p, look: math.Vec3.new(0.7, 0.0, 0.7) }
+        let ev: Vec<contract.SimEvent> = []
+        let hit: Vec<bool> = Vec.filled(t.people.state.len(), false)
+        for tick in 0..14400u32 {
+            traffic.step(mut t, net, f, [], traffic.Clock { tick, crowd: 1.0 }, mut ev)
+            ev.clear()
+            if tick % 12 != 0 || tick < 1200 { continue }
+            for k in 0..t.max_cars.to_u64() {
+                if t.cars.mode[k] != traffic.MODE_DRIVE || t.cars.kind[k] != traffic.LANE_CAR { continue }
+                sum += t.cars.v[k].to_f64()
+                n += 1.0
+                if t.cars.still[k] > 40.0 && t.cars.still[k] < 40.11 { long += 1 }
+                if t.cars.v[k] < 0.3 { continue }
+                let (q, b) = (t.axle_mid(net, k), traffic.body_of(t.cars.model[k]))
+                for i in 0..t.people.state.len() {
+                    if t.people.state[i] == traffic.WALK_GONE || t.people.nook[i] != 0xffff_ffff { continue }
+                    let to = t.person_at(net, i).pos.sub(q.pos)
+                    let on = to.x * q.dir.x + to.z * q.dir.z
+                    let off = to.x * q.dir.z - to.z * q.dir.x
+                    let inside = on.abs() < b.len * 0.5 && off.abs() < b.width * 0.5
+                    if inside && !hit[i] { touched += 1; if touched < 12 { std.sys.Stdio.eprintln("  seed $seed tick $tick car $k v ${t.cars.v[k]} person $i on $on off $off crossing ${net.crossing[t.people.lane[i].to_u64()]} state ${t.people.state[i]}") } }
+                    if inside { hit[i] = true }
+                }
+            }
+        }
+    }
+    // Before drivers minded their own lane alone 17 stood that long and 63 were touched.
+    assert long < 12 && touched < 60
+    std.sys.Stdio.eprintln("crossings: mean speed ${sum / n} m/s, $long cars stood 40 s, $touched people touched")
 } }

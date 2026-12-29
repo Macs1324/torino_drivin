@@ -37,7 +37,7 @@ void paint(FrameData* f, inout Surface r, GpuInstance* it, float3 local, float h
     if (peel > 0) {
         float2 q = float2(local.z + local.x * 0.37, local.y + local.x * 0.61) / 0.0085;
         float h = blobs(q);
-        r.normal = normalize(r.normal + (t * (blobs(q + float2(0.3, 0)) - h) + b * (blobs(q + float2(0, 0.3)) - h)) * 0.022 * peel);
+        r.normal = normalize(r.normal + (t * (blobs(q + float2(0.3, 0)) - h) + b * (blobs(q + float2(0, 0.3)) - h)) * 0.045 * peel);
     }
     // Where metal folded, the lacquer broke and primer shows.
     if (hurt > 0.05) {
@@ -49,9 +49,26 @@ void paint(FrameData* f, inout Surface r, GpuInstance* it, float3 local, float h
         r.rough = lerp(r.rough, 0.6, torn);
     }
 }
+// How much of the rain the wipers of the player's car leave on the glass at a place: little behind the blade, more the longer it is
+// ago. The numbers are those of game/fittings.blood; the tint of the glass holds how far the sweep is and how long they have run.
+float wiped(GpuInstance* it, float3 local) {
+    if ((it.flags & 0x80000) == 0 || (it.tint >> 16 & 255) != 1 || local.z > -0.2) return 1;
+    float3 q = local - float3(0, 0.889, -0.828);
+    float up = dot(q, float3(0, 0.611, 0.792)), sweep = (it.tint & 1023) / 1023.0, clean = (it.tint >> 10 & 63) / 63.0, left = 1;
+    for (uint k = 0; k < 2; k++) {
+        float2 o = float2(q.x - (k == 0 ? -0.527 : 0.101), up);
+        float r = length(o), share = (atan2(o.y, o.x) - 0.05) / 1.38;
+        if (r < 0.057 || r > 0.523 || share < 0 || share > 1) continue;
+        // The blade passes every place twice, on its way up and on its way down.
+        float pass = acos(clamp(1 - 2 * share, -1, 1)) / 6.2832;
+        left = min(left, lerp(0.04, 0.55, min(frac(sweep - pass), frac(sweep + pass))));
+    }
+    return lerp(1, left, clean);
+}
+
 // Beads of rain on lacquer and glass: the slope of small lenses, in the plane given by t and b.
-float3 beads(FrameData* f, float3 local, float3 n, float3 t, float3 b, float texel) {
-    float much = saturate(max(fx_of(f).rain * 1.4, f.wet - 0.5));
+float3 beads(FrameData* f, float3 local, float3 n, float3 t, float3 b, float texel, float left = 1) {
+    float much = saturate(max(fx_of(f).rain * 1.4, f.wet - 0.5)) * left;
     if (much <= 0 || texel > 0.006) return 0;
     float2 slope = 0, p = float2(local.x + local.y * 0.31, local.z + local.y * 0.77);
     for (uint layer = 0; layer < 2; layer++) {

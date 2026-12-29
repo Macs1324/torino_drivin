@@ -46,7 +46,7 @@ priv fn Build.glazing(mut b: Build, mat: u16, x0: f32, x1: f32, y0: f32, y1: f32
 /// 5 plain modern, 6 small arched door with an oval window, 7 white marble front,
 /// 8 no shop, a barred window over a cellar light, 9 the door of a house of flats.
 /// `h` is the height of the wall. `mezzanine` adds a window high up, as in the arcades.
-pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, rustic: bool, d: u64) -> Build {
+pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, d: u64) -> Build {
     let b = Build {}
     let half = w * 0.5
     let open = (w - 1.0).min(3.4) * 0.5
@@ -175,11 +175,6 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
         b.casement(M_FRAME_DARK, mez, -0.12, 2, d)
         b.surround(M_STONE, Hole { x0: mez.x0, x1: mez.x1, y0: mez.y0, spring: mez.y1 }, 0.0, 1, band(0.13, 0.04))
     }
-    if rustic {
-        // What each front covers of the wall: half its width, from where to where.
-        let (e, y0, y1): (f32, f32, f32) = if gate { ((w - 0.9).min(2.9) * 0.5 + 0.33, 0.0, 2.55 + (w - 0.9).min(2.9) * 0.31 + 0.32) } else if little { (half, 0.0, 9.0) } else if entry { (1.0, 0.0, 3.5) } else if home { (0.83, 1.19, 3.32) } else { ((open + 0.36).max(w * 0.5 - 0.37), 0.0, top + 0.98) }
-        b.bands(wall, half, h, e, y0, y1, d)
-    }
     // Grey stone skirting left and right of the opening.
     // Closes the gap where the pavement falls along the wall.
     if !home { b.cuboid(M_STONE, v3(-half + 0.05, -1.5, -0.45), v3(half - 0.05, if gate || little || entry { 0.02 } else { 0.015 }, -0.005), F_BOTTOM | F_LEFT | F_RIGHT) }
@@ -190,5 +185,20 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
         b.cuboid(M_STONE, v3(e, -1.5, 0.0), v3(half, 0.55, 0.04), F_BACK | F_BOTTOM | F_RIGHT)
     }
     b.quad(M_STONE, v3(-half, -1.5, 0.0), v3(half, -1.5, 0.0), v3(half, 0.0, 0.0), v3(-half, 0.0, 0.0))
+    b
+}
+
+/// The stone courses around a front of this kind: clear of half its width, from where to where, and a hand more for a door that stands higher.
+pub fn courses(w: f32, h: f32, kind: u64, wall: u16, d: u64) -> Build {
+    let b = Build {}
+    let r = (w - 0.9).min(2.9) * 0.5
+    let (e, y0, y1): (f32, f32, f32) = match kind {
+        3 => (r + 0.33, 0.0, 2.87 + r * 0.62)
+        6 => (w * 0.5, 0.0, 9.0)
+        8 => (0.83, 1.19, 3.32)
+        9 => (1.0, 0.0, 3.5)
+        _ => (((w - 1.0).min(3.4) * 0.5 + 0.36).max(w * 0.5 - 0.37), 0.0, (if h < 4.6 { 2.95 } else { 3.05 }) + 0.98)
+    }
+    b.bands(wall, w * 0.5, h, e, y0, y1 + (if kind == 8 { 0.0 } else { 0.12 }), d)
     b
 }

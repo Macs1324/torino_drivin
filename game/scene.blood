@@ -47,6 +47,7 @@ pub struct Scenery {
     pub water: Vec<Fountain> = []
     pub wild: Beasts
     river: River
+    fittings: Fittings = Fittings {}
     /// Vehicles and trams as they were drawn last.
     priv drawn: Vec<contract.VehicleView>
     priv drawing: Vec<contract.VehicleView>
@@ -75,6 +76,7 @@ pub fn Scenery.new() -> Scenery {
 /// `actors_file` are the bytes of actors.geo, `anim` those of anim.pak.
 pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo) fails { contract.pak.Bad, std.Malformed } {
     c.cast = Cast.read(actors_file, g)?
+    c.fittings = Fittings.of(g, (c.cast.find("pulce") ?? 0xffff).to_u32())
     c.coaches = Coaches.of(g)
     c.stands = Stands.of(g)
     c.tables = Tables.of(g)
@@ -153,6 +155,13 @@ pub fn veil(eye: math.Vec3, aim: Option<math.Vec3>, pose: contract.Pose, half: m
     std.f32.min(lens, 0.14 + 0.86 * (least * 1.8).clamp(0.0, 1.0))
 }
 
+/// Who sits at the wheel of the player's car: the player's person, or the sitter that comes nearest, in his own coat.
+fn Scenery.driver(c: Scenery, p: contract.WalkerView) -> (u64, u32) {
+    let name = if p.model.to_u64() < c.persons.len() { c.persons[p.model.to_u64()].name.clone() } else { "" }
+    let who: u64 = if name == "Coat_Female_06" { 3 } else if name.contains("Female") { 1 } else if name == "Coat_Male_06" { 2 } else { 0 }
+    (who, p.tint)
+}
+
 pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimView, parked: [contract.VehicleView], alpha: f32, own: contract.VehicleView, solid: f32, mut r: contract.RenderScene) {
     r.instances.clear()
     r.lights.clear()
@@ -162,7 +171,11 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
     c.drawing.clear()
     if own.id != 0 {
         let v = if c.fresh || c.drawn.is_empty() || c.drawn[0].id != own.id || c.drawn[0].pose.pos.distance(own.pose.pos) > 8.0 { own } else { c.drawn[0] }
-        c.cast.put(own, v, Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1, crew: !c.from_seat && c.at_wheel, leans: !c.from_seat }, c.dents, mut r)
+        c.fittings.step(own, now.weather.rain, c.at_wheel, r.seconds)
+        let dress = Dress { fade: solid, flags: actors.vehicle_flags(own, actors.blinking(r.seconds)) | actors.FLAG_OWN, lamps: true, shadow: 1, leans: !c.from_seat, wiped: c.fittings.glass(), driver: if !c.from_seat && c.at_wheel { .Some(c.driver(now.walker)) } else { .None } }
+        let body = r.instances.len()
+        c.cast.put(own, v, dress, c.dents, mut r)
+        if r.instances.len() > body { let car = r.instances[body]; c.fittings.put(car, own, v, c.from_seat, mut r) }
         // With the lamps on the instruments glow: one lamp under the hood of the dials, one over the middle.
         if c.from_seat && own.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
             for (at, lumens) in [(math.Vec3.new(-0.34, 0.99, -0.34), 40.0f32), (math.Vec3.new(0.02, 0.95, -0.28), 14.0)] {
@@ -194,6 +207,9 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
         c.drawing.push(q)
     }
     for v in parked {
+        // Traffic numbers its own models: here they become shapes of the cast, or a hatchback stands there as the player's Pulce.
+        let (model, paint) = street_car(v.model, v.paint)
+        let v = contract.VehicleView { model, paint, ..v }
         let far = v.pose.pos.distance(eye)
         c.cast.put(v, v, Dress { fade: actors.fade_at(far, PARKED_FAR - 40.0, PARKED_FAR) * c.cast.veiled(eye, aim, v, far), detail: if far < 25.0 { 2 } else if far < 60.0 { 1 } else { 0 } }, c.dents, mut r)
     }

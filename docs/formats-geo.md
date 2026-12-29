@@ -89,6 +89,16 @@ All instances of a cell share their flags, and `GpuCell.flags` repeats them, so 
 `FACADE` with type 2: `uv.x` counts bays and `uv.y` storeys; below 0 is the ground floor, -1 at the pavement. With `c = (fract(u) - 0.5, fract(v) - params.z)`,
 the opening is `0 < c.y < params.y` and `|c.x| < params.x`: glass in the inner half, shutters beside it. Shops fill `|c.x| < 0.33`, `-0.8 < uv.y < 0`.
 
+A far wall of the city must look like the parts it stands in for: from 244 to 256 m they fade over into each other. What the parts roll (shutters,
+blinds, lit rooms, shops, balconies, paint) the shader rolls again from the same numbers, so change both or none:
+
+- The tangent's 16 bits are `wall_bits` in `cook/mesh/room.blood`: key 12, bays a room, two windows a bay, few shops.
+- The low 4 bits of both halves of the coded normal are eight more, `told_normal`: on the ground floor paint 3, a door, the bay of the gate or door 4;
+  above it paint 3, over an arcade, storeys 4. The triangles of a wall are split at the first storey.
+- `params.w` = type + 8 x the first of the kit's four rows of storeys. The rows are materials that nothing is made of, written by `storey_row`: size and height of
+  the opening, colour of the shutters and how they shut, head, balcony, slot.
+- Materials 146 to 173 are the far walls of the kits that had none (T, U, Y, Z in six colours; K, V, W, S). Shell materials must stay below 256.
+
 ## City
 
 `cook-mesh city data/cooked` reads `shell.bin`, `torino.world` and `torino_osm.world`, and writes `city.geo`. Coordinates are those of the world file.
@@ -102,6 +112,7 @@ the opening is `0 < c.y < params.y` and `|c.x| < params.x`: glass in the inner h
 - The glazed galleries (`HALLS` in `cook/mesh/hall.blood`) are found by their position: volume numbers change whenever the map does.
 - A party or court wall gets modules when it is seen from a street: over a portico, over a lower part of its own house, on a landmark, or when it shares a corner with a street front.
 - `sight.blood` asks the world file what a walker sees of each wall and how high the ground before it lies. A low wall in sight gets `yard/*` parts (gates, garages, ivy, posters, a tiled coping), and the cook stops when one is left bare. A door goes down or up to the pavement of its bay; ground deeper than 0.3 of the ground floor gets a window instead.
+- `Q/courses0` to `9` are the stone courses around each kind of front of the rustic ground floor Q. They stand level along the whole wall, while the front itself goes up and down with the pavement.
 - `shop9` is the door of a house of flats (`entry.blood`): bells with names, plates, a number. Parts with flag 2 never fade before the lens, so all of it can be read at half a metre.
 - The ground knows two made levels: the terrace of the Cappuccini (`TERRACES` in `cook2d.py`, zone 4: level but for a blend at its gate) and the platform of the Duomo with its steps (`PODIUM` there and in `cook/city/ground.blood`, both must say the same).
 - `cook/city/lamps.blood` adds lamps along park paths (every 23 m), on the quays (27 m), on the terrace and in courts one can enter.

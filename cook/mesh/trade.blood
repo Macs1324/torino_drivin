@@ -117,6 +117,11 @@ test "neighbours keep different shops" {
 priv fn Placer.outside(mut p: Placer, l: Library, at: math.Transform, trade: u64, half: f32, high: f32, low: Option<f32>, street: bool, h: u32) {
     let sign: str = match trade { 0 => "bar", 1 => "libri", 3 => "farmacia", 4 => "tabacchi", 8 => "gelato", 10 => "pane", _ => "" }
     let side: f32 = if chance(h >> 6, 50) { 1.0 } else { -1.0 }
+    let here = at.transform_point3(math.Vec3.ZERO)
+    if trade == 3 {
+        for q in p.crosses { if q.distance(v2(here.x, here.z)) < 170.0 { sign = "" } }
+        if sign != "" && street && high > 4.0 { p.crosses.push(v2(here.x, here.z)) }
+    }
     if sign != "" && (trade == 3 || trade == 4 || chance(h >> 21, 60)) && street && high > 4.0 { p.put(l.mesh("blade/$sign"), at.mul(move_to(side * (half - 0.02), high - 0.62, 0.02)), 0xffff_ffff, h, INST_MODULE) }
     let .Some(low) = low else { return }
     let food = trade == 0 || trade == 2 || trade == 7 || trade == 8 || trade == 10
@@ -243,6 +248,7 @@ pub fn Placer.ground_floor(mut p: Placer, l: Library, f: Front, k: Kit, x0: f32,
         // A barred window stays in line with its neighbours.
         if kind == 8 { y = 0.0; tall = sy }
         p.plain_shop(l, k, f.at.mul(scaled(x, y, 0.0, sx, tall)), kind, wall, if known { .Some(low - y) } else { .None }, true, h, f.seed, i.to_u32())
+        if k.rustic && kind != 6 { p.put(l.mesh("${k.name}/courses$kind"), f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), wall, 0, INST_MODULE | INST_NO_SHADOW) }
         // What hangs on a plain house beside its barred windows.
         if kind == 8 && homely(name) && step > 2.6 {
             let q = dice(h, f.house, 6)

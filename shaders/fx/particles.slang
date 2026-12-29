@@ -196,7 +196,8 @@ V rain_vert(uint i: SV_VulkanVertexID) {
     float3 at = (frac(base + frac(v * f.seconds / RAIN_BOX) - frac(f.eye / RAIN_BOX)) - 0.5) * RAIN_BOX;
     at += f.ahead * float3(1, 0.3, 1) * 9;
     float z = dot(at, f.ahead);
-    if (z < 0.4 || open_sky(f, f.eye + at) < 0.5) return nothing();
+    // Inside a cabin the lens has a roof over it that moves with it (`Look.cabin`).
+    if (z < 0.4 || q.wet_lens < 0 && length(at) < -q.wet_lens || open_sky(f, f.eye + at) < 0.5) return nothing();
     float3 rel = v - f.eye_step / max(f.dt, 1e-3), along = normalize(rel), side = normalize(cross(rel, at));
     float wide = max(0.0009, z / (f.focal_y * f.size.y) * 1.3);
     float shown = 0.0009 / wide;

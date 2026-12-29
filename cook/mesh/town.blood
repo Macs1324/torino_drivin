@@ -328,7 +328,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
                 fr.depth.push(if near > 13.0 { 0.0 } else { near })
             }
         }
-        if terrace { p.terrace(l, fr) } else { plan.grid[i] = grid(k, fr, y0 - ground); p.front(l, fr) }
+        if terrace { p.terrace(l, fr) } else { plan.grid[i] = drawn_grid(l.kits, fr, y0 - ground); p.front(l, fr) }
         if kit == 13 && !terrace { for e in [s.a, s.b] { joints.push(Joint { at: e, foot: if fr.hang > 0.0 || arcaded { -1.0e9 } else { ground }, top: s.high - k.cornice_h, tint: wall_tint(k, fr) }) } }
     }
     p.turn_corners(l, joints)
@@ -504,13 +504,15 @@ priv fn skin(tag: u32, w: Town, plan: Plan) -> Option<(u16, bool)> {
     if mat <= 36 {
         if plan.gone[id] { return .None }
         let far = plan.covered[id]
-        if mat == 34 && (plan.grid[id].bays == 0 || plan.kit[id] == 13) { return .Some((M_SHELL_PLASTER, far)) }
-        if mat == 33 { return .Some((if plan.plain[id] { M_SHELL_PLASTER } else if plan.kit[id] == 12 && far { M_FACADE_BRICK } else if bricks(plan.kit[id]) { M_BRICK } else { M_FACADE_COURT }, far)) }
+        if mat == 34 && plan.grid[id].bays == 0 { return .Some((M_SHELL_PLASTER, far)) }
+        let drawn_as = far && plan.grid[id].bays > 0 && !plan.plain[id]
+        if mat == 33 && !drawn_as { return .Some((if plan.plain[id] { M_SHELL_PLASTER } else if plan.kit[id] == 12 && far { M_FACADE_BRICK } else if bricks(plan.kit[id]) { M_BRICK } else { M_FACADE_COURT }, far)) }
         if mat == 36 { return .Some((M_SHELL_PLASTER, far)) }
         let k = plan.kit[id].to_u16()
         if mat == 35 { return .Some((if k == 4 { M_ROMA } else { M_SHELL_PLASTER }, far)) }
         let v = w.bodies[w.walls[id].volume.to_u64()]
         if plan.plain[id] && k >= 18 && k < 20 { return .Some((M_BRICK, far)) }
+        if drawn_as && (k == 13 || k >= 17 && k < 20) { return .Some((far_facade(k.to_u64(), 0), far)) }
         if k == 13 || plan.plain[id] { return .Some((M_SHELL_PLASTER, far)) }
         if k == 12 && far { return .Some((M_FACADE_BRICK, far)) }
         if k == 22 { return .Some((M_FACADE_REGIO, far)) }
@@ -542,7 +544,7 @@ priv fn rhythm(kit: u64) -> [f32; 3] {
 }
 
 /// Whether far walls of this material draw their own windows.
-priv fn drawn(m: u16) -> bool { m >= M_FACADE && m <= M_FACADE_COURT || m >= M_FACADE_HOUSE && m < M_FACADE_HOUSE + 24 || m == M_FACADE_PALACE || m == M_FACADE_BRICK || m == M_FACADE_REGIO }
+priv fn drawn(m: u16) -> bool { m >= M_FACADE && m <= M_FACADE_COURT || m >= M_FACADE_HOUSE && m < M_FACADE_HOUSE + 24 || m == M_FACADE_PALACE || m == M_FACADE_BRICK || m == M_FACADE_REGIO || m >= M_FACADE_OTHER && m < M_FACADE_OTHER + 28 }
 
 /// Bays from the left end, as `Placer.front` counts them, and storeys up, with the ground floor below 0, of a corner of wall
 /// `id`. `uv` is the shell's: metres from the wall's right end and above the ground. Then the wall's bits.
@@ -561,6 +563,48 @@ priv fn Plan.corner(p: Plan, w: Town, id: u64, court: bool, uv: math.Vec2) -> (m
     let step = (len - 2.0 * q.corner) / q.bays.to_f32()
     let y = uv.y - q.foot
     (v2((len - q.corner - uv.x) / step * per, if y < 0.0 { y / q.foot } else { y * q.storeys.to_f32() / (g.high - ground - q.foot).max(1.0) }), wall_bits(wall_key(id.to_u32()), bays_a_room(step), pairs, few_shops(w.bodies[g.volume.to_u64()].building)))
+}
+
+/// How a covered wall is divided, with its ground floor, its gate and what the shader must know to draw it the same.
+priv fn drawn_grid(ks: [Kit], f: Front, foot: f32) -> Grid {
+    let k = ks[f.kit]
+    let g = grid(k, f, foot)
+    g.tall = (f.eaves - foot - k.cornice_h).max(0.5)
+    if g.arcaded || f.hang > 0.0 { return g }
+    g.shops = shop_bays(k, ks[if f.shops == NO_ARCADE { f.kit } else { f.shops }], g.bays, f.length - g.corner * 2.0)
+    // As `ground_floor` puts them.
+    if g.shops > 3 { if k.name != "Z" && g.shops / 2 < 16 { g.gate = (g.shops / 2).to_u32() } }
+    else if !f.quiet && k.name != "Z" && k.name != "M" && k.name != "R" && k.name != "L" && k.name != "K" { g.gate = (f.house.to_u64() % g.shops).to_u32(); g.door = true }
+    g
+}
+
+/// A triangle of a far wall that has modules near by, cut where its first storey begins: above it counts the bays and storeys of the house,
+/// below it those of its shops. `uv` is in metres, as the shell has it.
+priv fn Build.far_wall(mut b: Build, m: u16, c: [math.Vec3; 3], n: math.Vec3, uv: [math.Vec2; 3], w: Wall, q: Grid, bits: u32, per: f32) {
+    let len = w.a.distance(w.b).max(0.1)
+    let line = w.ya.min(w.yb) + q.foot
+    for part in 0..2 {
+        let above = part == 1
+        if !above && q.shops == 0 { continue }
+        let ps: Vec<math.Vec3> = []
+        let us: Vec<math.Vec2> = []
+        for i in 0..3u64 {
+            let j = (i + 1) % 3
+            let (d0, d1) = (if above { c[i].y - line } else { line - c[i].y }, if above { c[j].y - line } else { line - c[j].y })
+            if d0 >= 0.0 || q.shops == 0 { ps.push(c[i]); us.push(uv[i]) }
+            if d0 * d1 < 0.0 && q.shops > 0 { let t = d0 / (d0 - d1); ps.push(c[i].lerp(c[j], t)); us.push(uv[i].lerp(uv[j], t)) }
+        }
+        if ps.len() < 3 { continue }
+        let step = (len - 2.0 * q.corner) / (if above { q.bays } else { q.shops }).to_f32()
+        let count = q.storeys.to_f32()
+        let at: Vec<math.Vec2> = [v2((len - q.corner - us[i].x) / step * (if above { per } else { 1.0 }), if above { ((ps[i].y - line) / q.tall * count).max(0.0) } else { ((ps[i].y - line) / q.foot).min(0.0) }) for i in 0..ps.len()]
+        let nn = if above { told_normal(n, q.paint | (if q.arcaded { 8 } else { 0 }), q.storeys.to_u32()) } else { told_normal(n, q.paint | (if q.door { 8 } else { 0 }), q.gate) }
+        for i in 1..ps.len() - 1 {
+            if ps[i].sub(ps[0]).cross(ps[i + 1].sub(ps[0])).length() < 1.0e-4 { continue }
+            b.triangle(m, [ps[0], ps[i], ps[i + 1]], [nn; 3], [at[0], at[i], at[i + 1]])
+            b.marked(m, [nn; 3], bits)
+        }
+    }
 }
 
 /// One tile as raw meshes, `near` always drawn and `far` for beyond 250 m, then its middle.
@@ -589,9 +633,17 @@ priv fn ShellFile.tile(s: ShellFile, i: u64, w: Town, plan: Plan) -> (Build, Bui
         let mat = tag >> 24
         let id = (tag & 0xff_ffff).to_u64()
         let bits: u32 = 0
+        if distant && drawn(m) && plan.grid[id].bays > 0 {
+            let kit = plan.kit[id].to_u64()
+            let pairs = kit == 2 || kit == 3 || kit == 4
+            let q = plan.grid[id]
+            let step = (w.walls[id].a.distance(w.walls[id].b).max(0.1) - 2.0 * q.corner) / q.bays.to_f32()
+            far.far_wall(m, c, n[0], uv, w.walls[id], q, wall_bits(wall_key(id.to_u32()), bays_a_room(step), pairs, few_shops(w.bodies[w.walls[id].volume.to_u64()].building)), if pairs { 2.0 } else { 1.0 })
+            continue
+        }
         for k in 0..3u64 {
             if drawn(m) {
-                let (at, b) = plan.corner(w, id, mat == 33, uv[k])
+                let (at, b) = plan.corner(w, id, m == M_FACADE_COURT, uv[k])
                 uv[k] = at
                 bits = b
             } else if mat == 13 || mat >= 44 && mat <= 49 { continue }
@@ -643,7 +695,7 @@ pub fn Geo.add_shell(mut g: Geo, mut p: Placer, s: ShellFile, w: Town, plan: Pla
             for k in 0..3u64 {
                 let v = v0 + contract.pak.u32_at(s.triangles, t * 16 + k * 4)
                 g.shell_indices.push(v)
-                if drawn(m) { marks[v.to_u64()] = .Some(plan.corner(w, (tag & 0xff_ffff).to_u64(), tag >> 24 == 33, p2(s.vertices, v.to_u64() * 20 + 12))) }
+                if drawn(m) { marks[v.to_u64()] = .Some(plan.corner(w, (tag & 0xff_ffff).to_u64(), m == M_FACADE_COURT, p2(s.vertices, v.to_u64() * 20 + 12))) }
             }
             g.shell_info.push(m.to_u32() | (tag & 0xff_ffff) << 8)
         }

@@ -117,7 +117,7 @@ pub struct Rides {
 
 fn rides_start(w: world.World, net: traffic.Net, save: rules.Save) -> Rides {
     let signs: Vec<StopBoard> = []
-    let park = stands(w, mut signs)
+    let park = stands(w, net, mut signs)
     Rides { trams: save.rides[0], stops: save.rides[1], taxis: save.rides[2], cycled: save.rides[3].to_f32(), tips: save.rides[4], buskers: buskers(w, net), workers: workers(w, net), flights: flights(w), park, stand_signs: signs, last_ajar: Vec.filled(64, 0.0), boards: stop_boards(w, net), stop_names: stop_names(w, net) }
 }
 
@@ -160,7 +160,7 @@ fn Sim.rides_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
 }
 
 /// So far from the middle of a lane is still its kerb. Further off is a square, where no taxi stops.
-const KERB: f32 = 5.0
+const KERB: f32 = 6.3
 
 /// Whoever stands at a kerb for a moment may put a hand out for a taxi.
 fn Sim.wait_at_kerb(mut s: Sim, net: traffic.Net) {
@@ -458,7 +458,7 @@ fn Sim.rides_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot
         }
         R_TAXI => s.board_taxi(net)
         R_CALL => { let _ = s.call_taxi(net) }
-        R_WHERE => s.set_off(net)
+        R_WHERE => s.set_off(w, net)
         R_SKIP | R_NEAR | R_WAIT | R_HOP => { s.life.rides.skip = 1.1; s.life.rides.asked_by = q.id }
         _ => s.cycle_used(w, net, q)
     }
@@ -511,16 +511,55 @@ pub fn Sim.taxi_waits(s: Sim, net: traffic.Net) -> Option<math.Vec3> {
 
 fn Sim.taxi_stands(s: Sim) -> bool { if s.traffic.fare_row() is .Some(k) { s.traffic.cars.v[k] < 0.3 } else { false } }
 
-/// Out of the taxi to the kerb side, after paying for the way so far.
-fn Sim.quit_taxi(mut s: Sim, w: world.World, q: contract.Pose, ahead: f32, owed: u32) {
+/// Out of the taxi onto the pavement, after paying for the way so far.
+fn Sim.quit_taxi(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Pose, ahead: f32, owed: u32) {
     let paid = std.num.min(owed, s.rules.save.money)
     s.rules.save.money -= paid
     if paid > 0 { s.ride_event(contract.EVT_COINS, paid, q.pos, 1.0) }
     s.ride_event(contract.EVT_DOOR, s.life.rides.id, q.pos, 1.0)
-    let out = q.pos.add(q.rot.mul_vec3(math.Vec3.new(1.6, 0.0, 0.7)))
+    let goal = s.goal_at()
+    let out = s.pavement_by(w, net, q) ?? q.pos.add(q.rot.mul_vec3(math.Vec3.new(1.6, 0.0, 0.7)))
     s.forget_ride()
     s.life.rides.eaten = s.tick
-    s.set_down(w, out.x, out.z, out.y + 0.6, ahead + 1.5707964)
+    // He looks to where he wants to go, once the taxi has brought him there.
+    let to = goal.sub(out)
+    let there = to.x.hypot(to.z)
+    s.set_down(w, out.x, out.z, out.y + 0.4, if there > 2.0 && there < 150.0 { walk.heading_of(to) } else { ahead + 1.5707964 })
+}
+
+/// The pavement nearest to the right-hand door of a car that stands at `q`, past parked cars if need be; else that on the other side.
+fn Sim.pavement_by(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Pose) -> Option<math.Vec3> {
+    let best: Option<math.Vec3> = .None
+    let least: f32 = 1.0e9
+    let walls: Vec<world.Wall> = std.mem.take(mut s.life.rides.walls)
+    for side in [1.0f32, -1.0] {
+        if best.is_some() { break }
+        for m in 0..18u32 { for n in 0..13u32 {
+            let (out, along) = (1.5 + m.to_f32() * 0.45, n.to_f32() * 0.5 - 2.3)
+            let score = out + (along - 0.7).abs() * 0.8
+            if score >= least { continue }
+            let p = q.pos.add(q.rot.mul_vec3(math.Vec3.new(out * side, 0.0, along)))
+            let g = world.ground(w, p.x, p.z, q.pos.y + 0.4)
+            if !g.found || g.flags & world.TRI_FOOT == 0 || g.flags & (world.TRI_VEHICLE | world.TRI_WATER | world.TRI_PRIVATE | world.TRI_STAIRS) != 0 || (g.y - q.pos.y).abs() > 0.45 { continue }
+            p.y = g.y
+            if walk.gap(w, p, 0.6, mut walls) < 0.45 || s.stands_in(p) { continue }
+            // No taxi can be called from a lane, and nobody wants to stand in one.
+            if !s.traffic.beside_lane(net, p) { score += 4.0; if score >= least || s.traffic.on_lane(net, p) { continue } }
+            least = score
+            best = .Some(p)
+        } }
+    }
+    s.life.rides.walls = walls
+    best
+}
+
+/// Whether a car or a tram stands at `p`.
+fn Sim.stands_in(s: Sim, p: math.Vec3) -> bool {
+    for q in s.life.around.solids {
+        let d = p.sub(q.pos)
+        if (d.x * q.dir.x + d.z * q.dir.z).abs() < q.half_len + 0.35 && (d.z * q.dir.x - d.x * q.dir.z).abs() < q.half_width + 0.35 && d.y.abs() < 2.6 { return true }
+    }
+    false
 }
 
 /// Whoever waits for the taxi lets the time pass at once.
@@ -587,8 +626,20 @@ fn Sim.goal_at(s: Sim) -> math.Vec3 {
     if k + 1 == GOALS.len() { s.cars[0].position() } else { math.Vec3.new(GOALS[k][0], 0.0, GOALS[k][1]) }
 }
 
-fn Sim.set_off(mut s: Sim, net: traffic.Net) {
-    let .Some(k) = s.traffic.kerb(net, s.goal_at(), 120.0) else { return }
+/// The nearest kerb to `p` where the guest gets out onto a pavement.
+fn Sim.kerb_for(mut s: Sim, w: world.World, net: traffic.Net, p: math.Vec3) -> Option<traffic.Hit> {
+    let past: f32 = -1.0
+    for _ in 0..24u32 {
+        let .Some((k, score)) = s.traffic.kerb_after(net, p, 120.0, past) else { break }
+        past = score
+        let q = net.at(k.lane, k.s)
+        if s.pavement_by(w, net, contract.Pose { pos: q.pos, rot: traffic.facing(q.dir, 0.0, 0.0) }).is_some() { return .Some(k) }
+    }
+    s.traffic.kerb(net, p, 120.0)
+}
+
+fn Sim.set_off(mut s: Sim, w: world.World, net: traffic.Net) {
+    let .Some(k) = s.kerb_for(w, net, s.goal_at()) else { return }
     if !s.traffic.drive_to(net, k) { return }
     s.life.rides.under_way = true
     s.life.rides.far = s.traffic.fare_left(net)
@@ -627,7 +678,7 @@ fn Sim.taxi_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     if s.life.rides.out_s > 0.35 {
         s.life.rides.out_s = 0.0
         let owed = if s.life.rides.under_way { std.num.min(4 + (std.f32.max(s.life.rides.far - s.traffic.fare_left(net), 0.0) / 700.0).round().to_u32(), s.fare()) } else { 0 }
-        s.quit_taxi(w, q, ahead, owed)
+        s.quit_taxi(w, net, q, ahead, owed)
         return
     }
     if s.life.rides.skip > 0.0 {
@@ -645,6 +696,6 @@ fn Sim.taxi_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     }
     s.life.walker.dark = 0.0
     if s.life.rides.under_way && s.traffic.fare.arrived {
-        s.quit_taxi(w, q, ahead, s.fare())
+        s.quit_taxi(w, net, q, ahead, s.fare())
     }
 }

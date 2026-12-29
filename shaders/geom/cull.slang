@@ -120,6 +120,8 @@ void test_instance(FrameData* f, uint view, uint phase, uint instance) {
     // (frag_cut), so what reaches into the band is drawn. Far cascades take the walls only.
     if ((it.flags & 2) != 0 && (role >= 4 || length(c) - r > WALLS_LAST)) return;
     if ((it.flags & 8) != 0 && role < 4 && length(c) + r < WALLS_FIRST) return;
+    // Blades too thin to be drawn need no depth from before.
+    if (view == 0 && (it.flags & INST_TURF) != 0 && instance < f.static_count && x.scale() * f.views[view].lod_scale <= TURF_NONE * max(length(c) - r, f.near)) return;
     // Too small for one shadow texel, or for the blur.
     if (view != 0 && r * f.views[view].lod_scale < max(1.5, 0.25 * blur(f, view, c))) return;
     if (view == 0 && (f.flags & FLAG_NO_CULL) == 0) {

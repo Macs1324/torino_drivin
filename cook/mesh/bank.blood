@@ -3,12 +3,12 @@
 /// had cast iron since; the pattern of the panels is an estimate.
 namespace cook.mesh
 
-pub const BANK_PARTS: u64 = 13
+pub const BANK_PARTS: u64 = 14
 
-pub fn bank_name(i: u64) -> str { (["bank/arch", "bank/arch_shut", "bank/wall", "bank/coping", "boat/rowing", "boat/barge", "bank/rail", "bank/lamp", "bank/weir", "turf/wide", "turf/small", "bridge/arch", "bridge/pier"][i]).clone() }
+pub fn bank_name(i: u64) -> str { (["bank/arch", "bank/arch_shut", "bank/wall", "bank/coping", "boat/rowing", "boat/barge", "bank/rail", "bank/lamp", "bank/weir", "turf/wide", "turf/small", "bridge/arch", "bridge/pier", "turf/tiny"][i]).clone() }
 
 pub fn bank_part(i: u64, d: u64) -> Build {
-    match i { 0 => bay(true, d), 1 => bay(false, d), 2 => blind(d), 3 => coping(d), 4 => rowing(d), 5 => barge(d), 6 => rail(d), 7 => lamp(d), 8 => weir(d), 9 => turf(4.0, d), 10 => turf(2.0, d), 11 => bridge_arch(d), _ => bridge_pier(d) }
+    match i { 0 => bay(true, d), 1 => bay(false, d), 2 => blind(d), 3 => coping(d), 4 => rowing(d), 5 => barge(d), 6 => rail(d), 7 => lamp(d), 8 => weir(d), 9 => turf(4.0, d), 10 => turf(2.0, d), 11 => bridge_arch(d), 12 => bridge_pier(d), _ => turf(1.0, d) }
 }
 
 /// The mouldings that every bay shares, so that they run through: a plinth, a string course and the cornice under the street.
@@ -21,10 +21,10 @@ priv fn Build.courses(mut b: Build, door: bool, d: u64) {
     b.moulding(M_QUAY_TRIM, -2.5, 2.5, 7.5, 0.0, top)
     // Ends, for the last bay of a row.
     if d < 3 { for x in [-2.5f32, 2.5] {
-        let end: Vec<math.Vec3> = [v3(x, 7.5, -0.35)]
+        let end: Vec<math.Vec3> = [v3(x, 7.5, -0.71)]
         for i in 0..top.len() { let q = top[if x < 0.0 { i } else { top.len() - 1 - i }]; end.push(v3(x, 7.5 + q.y, q.x)) }
         b.face(M_QUAY_TRIM, end)
-        let (z0, z1): (f32, f32) = if x < 0.0 { (-0.35, 0.0) } else { (0.0, -0.35) }
+        let (z0, z1): (f32, f32) = if x < 0.0 { (-0.71, 0.0) } else { (0.0, -0.71) }
         b.quad(M_QUAY, v3(x, 0.0, z0), v3(x, 0.0, z1), v3(x, 7.5, z1), v3(x, 7.5, z0))
     } }
 }
@@ -145,10 +145,16 @@ priv fn rowing(d: u64) -> Build {
     for i in 0..=nv { let p = hull_at(0.0, 1.0 - i.to_f32() / nv.to_f32(), 0.98); stern.push(v2(-p.x, p.y)) }
     b.xf = turn_to(0.0, 0.0, -len * 0.49, std.f32.PI)
     b.plate(M_BOAT_PAINT, stern, 0.0)
+    // The same from inside, and boards that lie over the water.
+    let inside: Vec<math.Vec2> = []
+    for i in 0..=nv { let p = hull_at(0.0, i.to_f32() / nv.to_f32(), 0.96); inside.push(v2(p.x, p.y)) }
+    b.xf = move_to(0.0, 0.0, -len * 0.475)
+    b.plate(M_BOAT_WOOD, inside, 0.0)
     b.xf = math.Transform.IDENTITY
     if d < 3 {
+        b.quad(M_BOAT_WOOD, v3(-0.30, 0.05, 1.75), v3(0.30, 0.05, 1.75), v3(0.60, 0.05, 0.4), v3(-0.60, 0.05, 0.4))
+        b.quad(M_BOAT_WOOD, v3(-0.60, 0.05, 0.4), v3(0.60, 0.05, 0.4), v3(0.42, 0.05, -2.5), v3(-0.42, 0.05, -2.5))
         for z in [-1.7f32, -0.35, 0.95] { let w = beam(z / len + 0.5, 0.62) * wide * 0.86; b.cuboid(M_BOAT_WOOD, v3(-w, 0.24, z - 0.13), v3(w, 0.28, z + 0.13), 0) }
-        b.quad(M_BOAT_WOOD, v3(-0.42, -0.06, 1.5), v3(0.42, -0.06, 1.5), v3(0.42, -0.06, -2.3), v3(-0.42, -0.06, -2.3))
         for s in [-1.0f32, 1.0] { b.tube(M_BOAT_WOOD, [v3(s * 0.24, 0.31, -1.9), v3(s * 0.3, 0.33, 0.7)], [0.022, 0.022], 5); b.cuboid(M_BOAT_WOOD, v3(s * 0.3 - 0.07, 0.32, 0.7), v3(s * 0.3 + 0.07, 0.345, 1.25), 0) }
     }
     b
@@ -307,7 +313,9 @@ priv fn turf(wide: f32, d: u64) -> Build {
         let at = v3((unit(h) - 0.5) * wide, -0.012, (unit(dice(h, 1, 1)) - 0.5) * wide)
         let (sn, cs) = (unit(h >> 7) * std.f32.TAU).sin_cos()
         let side = v3(cs, 0.0, sn).scale(0.15 * grow_ * (0.8 + 0.5 * unit(h >> 12)))
-        let up = v3(-sn * 0.02, (0.075 + 0.07 * unit(h >> 10).pow(2.0)) * (0.75 + 0.25 * grow_), cs * 0.02)
+        // They lean, so that from above one looks on blades and not on earth.
+        let lean = (0.05 + 0.08 * unit(h >> 14)) * grow_
+        let up = v3(-sn * lean, (0.07 + 0.06 * unit(h >> 10).pow(2.0)) * (0.75 + 0.25 * grow_), cs * lean)
         let (u, v) = ((h & 1).to_f32() * 0.5, (h >> 1 & 1).to_f32() * 0.5)
         let first = b.vertex(k, at.sub(side), math.Vec3.Y, v2(u, v + 0.5))
         b.vertex(k, at.add(side), math.Vec3.Y, v2(u + 0.5, v + 0.5))

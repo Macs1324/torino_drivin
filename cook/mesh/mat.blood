@@ -121,6 +121,10 @@ pub const M_WHITE_CLOTH: u16 = 142
 pub const M_FACADE_BRICK: u16 = 143
 /// Far walls of the brick sides of Piazza Castello.
 pub const M_FACADE_REGIO: u16 = 144
+/// Far walls of the kits T, U, Y and Z in the six colours of the side streets, then those of K, V, W and S.
+pub const M_FACADE_OTHER: u16 = 146
+const OTHER_KITS: [u64; 4] = [15, 16, 20, 21]
+const SINGLE_KITS: [u64; 4] = [17, 18, 19, 13]
 /// Gold leaf on the letters of signs: it stays bright where metal would mirror a dark arcade.
 pub const M_GOLD_LEAF: u16 = 145
 const HOUSE_KITS: [u64; 6] = [0, 1, 2, 7, 8, 9]
@@ -143,9 +147,21 @@ pub fn house_colour(k: u64, i: u64) -> [u8; 3] {
 
 /// Far material of a house wall.
 pub fn far_facade(k: u64, i: u64) -> u16 {
-    if k == 6 || k == 15 || k == 16 || k == 20 || k == 21 { return M_FACADE_SIDE + i.to_u16() }
+    if k == 6 { return M_FACADE_SIDE + i.to_u16() }
+    for j in 0..4u64 { if OTHER_KITS[j] == k { return M_FACADE_OTHER + (j * 6 + i).to_u16() } }
     for j in 0..6u64 { if HOUSE_KITS[j] == k { return M_FACADE_HOUSE + (j * 4 + i % 4).to_u16() } }
+    for j in 0..4u64 { if SINGLE_KITS[j] == k { return M_FACADE_OTHER + 24 + j.to_u16() } }
     M_FACADE + k.to_u16()
+}
+
+/// The kit whose windows a far wall of this material draws.
+pub fn facade_kit(m: u16) -> Option<u64> {
+    if m >= M_FACADE_OTHER && m < M_FACADE_OTHER + 24 { return .Some(OTHER_KITS[(m - M_FACADE_OTHER).to_u64() / 6]) }
+    if m >= M_FACADE_OTHER + 24 && m < M_FACADE_OTHER + 28 { return .Some(SINGLE_KITS[(m - M_FACADE_OTHER - 24).to_u64()]) }
+    if m >= M_FACADE_HOUSE && m < M_FACADE_HOUSE + 24 { return .Some(HOUSE_KITS[(m - M_FACADE_HOUSE).to_u64() / 4]) }
+    if m >= M_FACADE_SIDE && m < M_FACADE_SIDE + 6 { return .Some(6) }
+    if m >= M_FACADE && m < M_FACADE + 10 { return .Some((m - M_FACADE).to_u64()) }
+    if m == M_FACADE_PALACE { .Some(11) } else if m == M_FACADE_BRICK { .Some(12) } else if m == M_FACADE_REGIO { .Some(22) } else { .None }
 }
 
 pub fn materials() -> Vec<MatDef> {
@@ -163,6 +179,14 @@ pub fn materials() -> Vec<MatDef> {
     all.push(MatDef { name: "facade/L", rgb: [138, 98, 80], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.7, 0.51, 0.28, 1.0] })
     all.push(MatDef { name: "facade/X", rgb: [142, 96, 76], rough: 0.9, metal: 0.0, set: "plaster_smooth", repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.3, 0.55, 0.13, 0.0] })
     all.push(MatDef { name: "gold_leaf", rgb: [222, 176, 92], rough: 0.42, metal: 0.0, set: "", repeat: 1.0, porosity: 0.0, model: 0, params: [0.0, 0.0, 0.0, 0.0] })
+    for k in ["T", "U", "Y", "Z"] { for i in 0..6u64 {
+        let m = all[M_FACADE_SIDE.to_u64() + i]
+        all.push(MatDef { name: "facade/$k$i", rgb: m.rgb, rough: m.rough, metal: m.metal, set: m.set.clone(), repeat: m.repeat, porosity: m.porosity, model: m.model, params: m.params })
+    } }
+    for k in ["K", "V", "W", "S"] {
+        let brick = k != "S"
+        all.push(MatDef { name: "facade/$k", rgb: if brick { [136, 106, 86] } else { [208, 196, 170] }, rough: 0.9, metal: 0.0, set: if brick { "brick_roman" } else { "plaster_smooth" }, repeat: 0.5, porosity: 0.8, model: MODEL_WINDOW | MODEL_FACADE, params: [0.33, 0.5, 0.17, 1.0] })
+    }
     all
 }
 

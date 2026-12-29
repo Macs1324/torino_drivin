@@ -111,7 +111,7 @@ Stuff stuff_at(FrameData* f, Hit h, float spread) {
         float2 at = floor(uv), c = float2(uv.x - at.x - 0.5, uv.y - at.y - m.params[2]);
         uint seed = hash(uint(int(at.x)) * 7919 + uint(int(at.y)) * 104729 + (h.bits >> 4));
         bool shop = uv.y < 0;
-        bool hole = shop ? abs(c.x) < 0.33 && uv.y > -0.8 && uv.y < -0.1 : c.y > 0 && c.y < m.params[1] && abs(c.x) < m.params[0] * (m.params[3] == 1 ? 0.5 : 1);
+        bool hole = shop ? abs(c.x) < 0.33 && uv.y > -0.8 && uv.y < -0.1 : c.y > 0 && c.y < m.params[1] && abs(c.x) < m.params[0] * ((uint(m.params[3]) & 7) == 1 ? 0.5 : 1);
         r.glass = hole && (shop || abs(c.x) < m.params[0] * 0.5);
         if (m.albedo != 0) r.base *= tex2d[NonUniformResourceIndex(m.albedo)].SampleLevel(samplers[WRAP], uv * 4.4 * m.uv_scale, min(lod + 2, 9)).rgb;
         r.rough = 0.9;

@@ -1,10 +1,10 @@
 /// Things on and along the walls that are not one bay wide: dormers, chimneys, aerials, pipes, corner stones.
 namespace cook.mesh
 
-pub const ROOFINGS: u64 = 23
+pub const ROOFINGS: u64 = 21
 
 pub fn roofing_name(kind: u64) -> str {
-    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap", "laundry/a", "laundry/b", "cooler", "dish", "foot", "foot/corner", "eaves/far", "wall/meters", "wall/junction", "wall/pots", "wall/vent", "wall/devil", "wall/lorenzo"]
+    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap", "laundry/a", "laundry/b", "cooler", "dish", "foot", "foot/corner", "eaves/far", "wall/meters", "wall/junction", "wall/pots", "wall/vent"]
     n[kind].clone()
 }
 
@@ -24,8 +24,6 @@ pub fn roofing(kind: u64, d: u64) -> Build {
     if kind == 18 { return junction(d) }
     if kind == 19 { return sill_pots(d) }
     if kind == 20 { return vent(d) }
-    if kind == 21 { return devil(d) }
-    if kind == 22 { return lorenzo_steps(d) }
     if kind == 14 || kind == 15 { return foot(kind == 15) }
     if kind == 8 { return corner_pier() }
     chimney(5, d)
@@ -154,7 +152,7 @@ priv fn cooler(d: u64) -> Build {
 priv fn meters(d: u64) -> Build {
     let b = Build {}
     b.cuboid(M_STEEL, v3(-0.23, 0.84, 0.0), v3(0.23, 1.42, 0.022), F_BACK)
-    let bend = [v3(0.16, 1.40, 0.02), v3(0.16, 1.47, 0.05), v3(0.16, 3.9, 0.05)]
+    let bend = [v3(0.16, 1.40, 0.02), v3(0.16, 1.47, 0.05), v3(0.16, 3.87, 0.05), v3(0.16, 3.92, -0.03)]
     b.tube(M_YELLOW, bend, [0.016], if d == 0 { 8 } else { 4 })
     if d > 1 { return b }
     b.slab(M_STEEL, v3(-0.20, 0.87, 0.022), v3(0.20, 1.39, 0.034), 0.004)
@@ -204,50 +202,6 @@ priv fn sill_pots(d: u64) -> Build {
         }
         b.xf = math.Transform.IDENTITY
     }
-    b
-}
-
-/// The knocker of the devil's door: a bronze face with horns, and two snakes in its mouth that make the ring. The origin is between the eyes, on the leaf.
-priv fn devil(d: u64) -> Build {
-    let b = Build {}
-    let n = segments(20, d)
-    let z = DEVIL_LEAF
-    b.xf = move_to(0.0, 0.0, z)
-    let m = M_BRASS
-    b.boss(m, n, 0.0, 0.0, 0.105, 0.135, 0.075)
-    b.boss(m, n, 0.0, -0.10, 0.075, 0.075, 0.07)
-    if d > 2 { return b }
-    for s in [-1.0f32, 1.0] {
-        // Brow, eye, cheek, ear and horn.
-        b.tube(m, [v3(s * 0.012, 0.030, 0.082), v3(s * 0.045, 0.052, 0.078), v3(s * 0.085, 0.045, 0.050)], [0.013, 0.015, 0.007], 7)
-        b.xf = move_to(s * 0.040, 0.018, z + 0.055); b.lathe(M_SHOP_BLACK, [v2(0.0, -0.012), v2(0.012, 0.0), v2(0.0, 0.012)], 8, false)
-        b.xf = move_to(s * 0.052, -0.035, z + 0.04); b.lathe(m, [v2(0.0, -0.03), v2(0.027, -0.008), v2(0.024, 0.015), v2(0.0, 0.028)], 10, false)
-        b.xf = move_to(0.0, 0.0, z)
-        b.tube(m, [v3(s * 0.095, 0.03, 0.02), v3(s * 0.15, 0.07, 0.03), v3(s * 0.17, 0.12, 0.025)], [0.022, 0.016, 0.003], 7)
-        b.tube(m, [v3(s * 0.05, 0.10, 0.045), v3(s * 0.085, 0.16, 0.06), v3(s * 0.075, 0.215, 0.05), v3(s * 0.045, 0.245, 0.035)], [0.022, 0.018, 0.011, 0.003], 8)
-        // A snake from the mouth down and round; both heads meet below.
-        b.tube(m, [v3(s * 0.018, -0.105, 0.075), v3(s * 0.055, -0.125, 0.085), v3(s * 0.095, -0.175, 0.07), v3(s * 0.10, -0.24, 0.06), v3(s * 0.07, -0.295, 0.06), v3(s * 0.022, -0.318, 0.065)], [0.013, 0.015, 0.016, 0.016, 0.015, 0.019], if d == 0 { 9 } else { 5 })
-        b.tube(m, [v3(s * 0.025, -0.045, 0.08), v3(s * 0.055, -0.06, 0.07), v3(s * 0.08, -0.05, 0.05)], [0.010, 0.008, 0.003], 6)
-    }
-    b.tube(m, [v3(0.0, 0.035, 0.07), v3(0.0, -0.01, 0.097), v3(0.0, -0.045, 0.102)], [0.010, 0.015, 0.019], 8)
-    b.boss(M_SHOP_BLACK, 10, 0.0, -0.098, 0.034, 0.016, 0.0755)
-    b.tube(m, [v3(0.0, -0.135, 0.062), v3(0.0, -0.17, 0.075), v3(0.0, -0.195, 0.06)], [0.024, 0.014, 0.002], 8)
-    // Its plate on the wood.
-    b.xf = move_to(0.0, 0.0, z)
-    b.boss(m, n, 0.0, -0.02, 0.15, 0.20, 0.012)
-    b.xf = math.Transform.IDENTITY
-    b
-}
-
-/// How far the leaves of `wall/portal` lie behind the wall.
-const DEVIL_LEAF: f32 = -0.20
-
-/// Three steps before the portal of San Lorenzo, and the marble plate beside it.
-priv fn lorenzo_steps(d: u64) -> Build {
-    let b = Build {}
-    for i in 0..2 { let e = 0.34 * (1 - i).to_f32(); b.slab(M_STONE, v3(-1.75 - e, -0.4, 0.0), v3(1.75 + e, 0.13 * (i + 1).to_f32(), 0.42 + e), 0.012) }
-    b.slab(M_MARBLE, v3(2.15, 1.55, 0.0), v3(3.05, 2.15, 0.03), 0.006)
-    if d < 2 { b.title(M_SHOP_BLACK, "REAL CHIESA", 2.6, 1.98, 0.0308, 0.085); b.title(M_SHOP_BLACK, "DI SAN LORENZO", 2.6, 1.84, 0.0308, 0.072); b.title(M_SHOP_BLACK, "G. GUARINI 1668", 2.6, 1.69, 0.0308, 0.055) }
     b
 }
 

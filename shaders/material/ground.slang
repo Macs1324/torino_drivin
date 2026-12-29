@@ -95,26 +95,6 @@ float2 sink(Laying l, float2 p, float3 v, float jitter, float share) {
     return way;
 }
 
-// Leaves blown together, each a small blade. Returns colour and cover.
-float4 litter(FrameData* f, float2 p, float much, float texel) {
-    if (much <= 0.02 || texel > 0.02) return 0;
-    float4 r = 0;
-    for (uint layer = 0; layer < 2; layer++) {
-        float2 g = p / 0.15 + layer * float2(0.43, 0.61), c = floor(g);
-        uint h = cell_of(int(c.x), int(c.y), 71 + layer);
-        if (unit(h) > much) continue;
-        h = hash(h);
-        float a = unit(h) * 2 * PI, len = 0.030 + 0.030 * unit(h >> 8);
-        float2 q = (g - c - 0.5 - (float2(unit(h >> 3), unit(h >> 13)) - 0.5) * 0.45) * 0.15;
-        q = float2(q.x * cos(a) + q.y * sin(a), q.y * cos(a) - q.x * sin(a));
-        float along = saturate(q.x / (2 * len) + 0.5), wide = len * 0.62 * sqrt(along * (1 - along)) * 2 * (0.72 + 0.28 * cos(along * 38));
-        float cover = saturate((wide - abs(q.y)) / max(texel, 1e-4) + 0.5) * step(abs(q.x), len);
-        float3 dry = lerp(float3(0.20, 0.105, 0.035), float3(0.42, 0.25, 0.05), unit(h >> 11)) * (0.75 + 0.5 * smoothstep(0, 0.004, abs(q.y)));
-        r = lerp(r, float4(dry, 1), cover * saturate(2 - texel / 0.01));
-    }
-    return r;
-}
-
 // Fills `r` for ground of class `kind`. `at` is the place in the world, `v` the way to the eye, `dx` and `dy` metres a pixel.
 // `down` comes back as millimetres under the tops of the stones, for water.
 void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, float3 v, float3 n, float2 dx, float2 dy, uint2 pixel) {
@@ -305,9 +285,20 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         r.base = lerp(r.base, float3(0.105, 0.088, 0.066) * (0.7 + 0.6 * spots.a), silt * 0.55);
         r.rough = lerp(r.rough, 0.95, silt * 0.7);
         float season = fx_of(f).season;
-        float4 leaf = litter(f, p, saturate((0.035 + edge * 0.55) * season * smoothstep(0.35, 0.75, wide_cloud.a + edge * 0.3)) * (1 - used * 0.8), texel);
-        r.base = lerp(r.base, leaf.rgb, leaf.a);
-        r.rough = lerp(r.rough, 0.65, leaf.a);
+        // Wind takes them from the middle of the way and leaves them along the kerb and round the trunks, in heaps with bare places between.
+        float2 map = fall_at(f, at.xz);
+        float falls = map.r, heap = smoothstep(0.30, 0.70, blobs(at.xz * 0.45) * 0.6 + blobs(at.xz * 1.9 + 7) * 0.4);
+        float much = (0.012 + falls * lerp(0.25, 0.75, heap) + (edge * lerp(0.10, 0.85, saturate(falls * 2.2)) + smoothstep(0.62, 0.95, falls)) * heap) * season * (1 - used * 0.85);
+        Litter leaf = litter(p, saturate(much) * saturate(3 - far / 15), texel);
+        r.base *= 1 - 0.55 * leaf.shade;
+        r.base = lerp(r.base, leaf.base, leaf.cover);
+        r.rough = lerp(r.rough, 0.62, leaf.cover);
+        up_n = lerp(up_n, float3(leaf.tilt, 1), leaf.cover);
+        r.low *= 1 - leaf.cover;
+        // The bowl of a fountain runs over.
+        float damp = map.g > 0.01 ? smoothstep(0.42, 0.56, map.g + (blobs(at.xz * 2.1) - 0.5) * 0.5 + (blobs(at.xz * 7) - 0.5) * 0.12) * (1 - leaf.cover) : 0;
+        r.base *= 1 - 0.5 * damp;
+        r.rough = lerp(r.rough, 0.16, damp * 0.8);
     }
     float3 q3 = float3(up_n.x * across + up_n.y * along, 0).xzy;
     r.normal = normalize(n * up_n.z + q3 - n * dot(n, q3));

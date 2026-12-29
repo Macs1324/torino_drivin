@@ -25,6 +25,64 @@ pub struct Grid {
     pub storeys: u64 = 1
     /// Where the first storey begins above the ground.
     pub foot: f32 = 0.0
+    /// Bays of the ground floor, which may have a kit of its own, and the carriage gate or, with `door`, the door among them.
+    pub shops: u64 = 0
+    pub gate: u32 = 0
+    pub door: bool = false
+    /// Height from the first storey to the foot of the cornice.
+    pub tall: f32 = 0.0
+    pub arcaded: bool = false
+    /// The pot of paint of the house, 0 to 7.
+    pub paint: u32 = 0
+}
+
+/// Bays of a ground floor of kit `g` under `n` bays of kit `k`: shops keep their own width where the bays above are too different.
+pub fn shop_bays(k: Kit, g: Kit, n: u64, room: f32) -> u64 { if (k.pitch / g.pitch - 1.0).abs() < 0.16 { n } else { (room / g.pitch).round().max(1.0).to_u64() } }
+
+/// Which of eight pots of paint a house has.
+pub fn paint_of(house: u32) -> u32 { dice(house, 7, 7) & 7 }
+
+/// The low four bits of both halves of a far wall's normal, which nobody misses beyond 250 m: `low` 4 bits, `high` 4 bits. The normal
+/// that comes back packs into exactly these.
+pub fn told_normal(n: math.Vec3, low: u32, high: u32) -> math.Vec3 {
+    let code = oct_encode(n)
+    let told = low & 15 | (high & 15) << 16
+    // On a fold of the octahedron a code may come back as another: then a neighbour serves.
+    for i in 0..25u32 {
+        let x = (code & 0xffff) + (i % 5) * 16 + 0xffe0
+        let y = (code >> 16) + (i / 5) * 16 + 0xffe0
+        let m = oct_decode(x & 0xfff0 | (y & 0xfff0) << 16 | told)
+        if oct_encode(m) & 0xf_000f == told && m.dot(n) > 0.99999 { return m }
+    }
+    n
+}
+
+/// What the shader has to know of storey `i` of a kit to draw it as `storey` builds it, in the fields of a material:
+/// params = window's width by its slot, sill, window's height by the storey's, storey's height in metres; tint = shutters and what they do
+/// (0 leaves, 1 blinds of a block of flats, 2 blinds, 3 none, 4 the dark windows of a church); porosity = head, 8 more on bare brick, 16 x the stone its mouldings are cut from; puddle = every how many bays a balcony, 0.5 more for a small one;
+/// model = last storey.
+pub fn storey_row(k: Kit, i: u64) -> gpuabi.GpuMaterial {
+    let s = k.storeys[std.num.min(i, k.storeys.len() - 1)]
+    let slot = k.pitch / k.per_bay.to_f32()
+    let paint = materials()[k.shutter.to_u64()].rgb
+    let how: f32 = if k.name == "N" || k.name == "L" { 1.0 } else if k.louvres { 0.0 } else if k.name == "K" || k.name == "M" || k.name == "R" { 3.0 } else if k.name == "S" { 4.0 } else { 2.0 }
+    let head = if i == 0 && k.alternate { HEAD_TRIANGLE } else { s.head }
+    let small = k.name == "G" || k.name == "H" || k.name == "T" || i > 0
+    let rail: f32 = if k.balcony_every > 0 && k.louvres && s.win_h > 1.5 { (if k.name == "F" { 2.0 } else { k.balcony_every.to_f32() }) + (if small { 0.5 } else { 0.0 }) } else { 0.0 }
+    gpuabi.GpuMaterial {
+        tint: [linear(paint[0]), linear(paint[1]), linear(paint[2]), how], uv_scale: slot, porosity: head.to_f32() + (if k.wall_mat == M_BRICK { 8.0 } else { 0.0 }) + (if k.trim == M_STONE || k.trim == M_ROMA { 16.0 * k.trim.to_f32() } else { 0.0 }), puddle: rail, model: (k.storeys.len() - 1).to_u32()
+        params: [s.win_w / slot, s.sill / s.h, s.win_h / s.h, s.h]
+    }
+}
+
+/// Adds four such rows for every kit and tells each far wall's material where its kit begins: eight times that number on top of its manner.
+pub fn Geo.add_storeys(mut g: Geo, ks: [Kit]) {
+    let base = g.materials.len()
+    for k in ks { for i in 0..4u64 {
+        g.material_names.push("storey/${k.name}/$i")
+        g.materials.push(if k.storeys.is_empty() { gpuabi.GpuMaterial {} } else { storey_row(k, i) })
+    } }
+    for m in 0..materials().len() { if facade_kit(m.to_u16()) is .Some(k) { g.materials[m].params[3] += ((base + k * 4) * 8).to_f32() } }
 }
 
 pub fn grid(k: Kit, f: Front, foot: f32) -> Grid {
@@ -38,6 +96,8 @@ pub fn grid(k: Kit, f: Front, foot: f32) -> Grid {
         bays: if arcaded && f.arcade == f.kit && f.bays > 0 { f.bays } else { ((f.length - corner * 2.0) / k.pitch).round().max(1.0).to_u64() }
         storeys: if f.eaves > 0.0 { ((f.eaves - foot - k.cornice_h) / mean).round().clamp(1.0, 12.0).to_u64() } else { k.storeys.len() }
         foot
+        arcaded
+        paint: paint_of(f.house)
     }
 }
 
@@ -61,8 +121,17 @@ test "far walls count the bays that near ones have" {
     let f = Front { at: math.Transform.IDENTITY, length: 30.0, kit: 6, eaves: 20.0 }
     let g = grid(ks[6], f, ks[6].base)
     assert g.corner == 0.5 && g.bays == 9 && g.storeys == 5
+    assert shop_bays(ks[16], ks[14], 10, 29.0) == 8 && shop_bays(ks[15], ks[14], 10, 33.0) == 10
     f.hang = 6.0
     assert grid(ks[6], f, 6.0).corner == 0.0
+}
+
+test "a told normal packs into its eight bits" {
+    for i in 0..360u32 {
+        let (s, c) = (i.to_f32() * std.f32.TAU / 360.0).sin_cos()
+        let n = told_normal(v3(s, 0.0, c), i % 16, i / 16 % 16)
+        assert oct_encode(n) & 15 == i % 16 && oct_encode(n) >> 16 & 15 == i / 16 % 16 && n.dot(v3(s, 0.0, c)) > 0.99999
+    }
 }
 
 test "a wall's bits survive packing" {

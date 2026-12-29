@@ -1,0 +1,145 @@
+/// What moves on the Pulce of the player: wipers, the rim he steers with, the instruments and the glass of his mirror.
+namespace game
+
+pub struct Fittings {
+    priv model: u32 = 0xffff_ffff
+    priv wiper: u32 = 0xffff_ffff
+    priv needle: u32 = 0xffff_ffff
+    priv dials: u32 = 0xffff_ffff
+    priv mirror: u32 = 0xffff_ffff
+    priv rim: u32 = 0xffff_ffff
+    /// Where the wipers are in their sweep, 0 to 1 over there and back, now and a picture ago, and how clean the glass is.
+    priv phase: f32 = 0.0
+    priv before: f32 = 0.0
+    priv clean: f32 = 0.0
+    priv at: f64 = 0.0
+    priv kmh: f32 = 0.0
+    priv rpm: f32 = 0.0
+}
+
+fn Fittings.of(g: render.Geo, model: u32) -> Fittings {
+    Fittings { model, wiper: g.mesh("ride/wiper") ?? NONE, needle: g.mesh("ride/needle") ?? NONE, dials: g.mesh("ride/dials") ?? NONE, mirror: g.mesh("ride/inner_mirror") ?? NONE, rim: g.mesh("pulce_steering") ?? NONE }
+}
+
+/// The windscreen: its foot, the way up along it, and out of it.
+const PANE_FOOT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.889, z: -0.828 }
+const PANE_UP: math.Vec3 = math.Vec3 { x: 0.0, y: 0.611, z: 0.792 }
+const PANE_OUT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.792, z: -0.611 }
+/// The axles of the wipers, how far a blade reaches, and the angles between which it runs. The shader of the glass knows them too.
+const WIPER_AXLES: [f32; 2] = [-0.527, 0.101]
+const BLADE_END: f32 = 0.52
+const WIPER_LOW: f32 = 0.05
+const WIPER_HIGH: f32 = 1.43
+
+/// How far the glass bulges out of its plane.
+priv fn bulge(x: f32) -> f32 { 0.0246 - 0.0967 * x * x - 0.1032 * x * x * x * x }
+
+/// The angle of the blades for a place in the sweep.
+fn wiper_angle(phase: f32) -> f32 { WIPER_LOW + (WIPER_HIGH - WIPER_LOW) * (0.5 - 0.5 * (phase * std.f32.TAU).cos()) }
+
+/// Where a wiper lies in the axes of the car.
+priv fn wiper_at(axle: f32, phase: f32) -> math.Transform {
+    let (s, c) = wiper_angle(phase).sin_cos()
+    let tip = axle + c * BLADE_END
+    let (h0, h1) = (bulge(axle), bulge(tip))
+    let lift = 0.003 + std.f32.max(bulge((axle + tip) * 0.5) - (h0 + h1) * 0.5, 0.0)
+    let foot = PANE_FOOT.add(math.Vec3.new(axle, 0.0, 0.0)).add(PANE_OUT.scale(h0 + lift))
+    let x = math.Vec3.new(c * BLADE_END, 0.0, 0.0).add(PANE_UP.scale(s * BLADE_END)).add(PANE_OUT.scale(h1 - h0)).normalize_or_zero()
+    let y = PANE_OUT.sub(x.scale(PANE_OUT.dot(x))).normalize_or_zero()
+    let t = math.Transform.from_translation(foot)
+    t.x_axis = x.scale(SMALL)
+    t.y_axis = y.scale(SMALL)
+    t.z_axis = x.cross(y).scale(SMALL)
+    t
+}
+
+/// One picture on: the wipers run while it rains and end their sweep when it stops.
+fn Fittings.step(mut f: Fittings, own: contract.VehicleView, rain: f32, runs: bool, seconds: f64) {
+    let dt = std.num.min(std.num.max(seconds - f.at, 0.0), 0.1).to_f32()
+    f.at = seconds
+    f.before = f.phase
+    let on = runs && rain > 0.03
+    if on || f.phase > 0.0 {
+        f.phase += dt / (if rain > 0.5 { 1.15f32 } else { 1.7 })
+        if f.phase >= 1.0 { f.phase = if on { f.phase - 1.0 } else { 0.0 } }
+    }
+    f.clean = (f.clean + (if on { dt } else { -dt * 0.12 })).clamp(0.0, 1.0)
+    // Pointers have a little weight.
+    let k = 1.0 - std.f32.exp(-dt / 0.07)
+    f.kmh += (own.vel.length() * 3.6 - f.kmh) * k
+    f.rpm += (own.rpm - f.rpm) * k
+}
+
+/// What the shader of the glass is told in place of a colour: how far the sweep is, and how much of the rain it takes.
+fn Fittings.glass(f: Fittings) -> u32 {
+    if f.clean <= 0.0 { return 0 }
+    0x8001_0000 | (f.clean * 63.0).to_u32() << 10 | (f.phase * 1023.0).to_u32()
+}
+
+/// How far the driver turns the rim, rad: some thirteen times the front wheels.
+fn rim_angle(v: contract.VehicleView) -> f32 {
+    let axle = v.pose.rot.conjugate().mul_vec3(v.wheels[0].pose.rot.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)))
+    axle.z.atan2(axle.x) * 13.0
+}
+
+/// The parts were drawn for a car of 2.75 m between the axles.
+const SMALL: f32 = 0.8786
+
+const RIM_HUB: math.Vec3 = math.Vec3 { x: -0.349, y: 0.771, z: -0.382 }
+const RIM_AXIS: math.Vec3 = math.Vec3 { x: 0.0, y: 0.4095, z: 0.9123 }
+const DIALS_AT: math.Vec3 = math.Vec3 { x: -0.294, y: 0.7925, z: -0.602 }
+const MIRROR_AT: math.Vec3 = math.Vec3 { x: -0.005, y: 1.2425, z: -0.1945 }
+
+fn Fittings.put(f: Fittings, car: contract.DynInstance, now: contract.VehicleView, was: contract.VehicleView, seat: bool, mut s: contract.RenderScene) {
+    if now.model.to_u32() != f.model { return }
+    if f.wiper != NONE { for axle in WIPER_AXLES {
+        s.instances.push(contract.DynInstance { mesh: f.wiper, now: car.now.mul(wiper_at(axle, f.phase)), prev: car.prev.mul(wiper_at(axle, f.before)), ..car })
+    } }
+    if f.rim != NONE {
+        let (a, b) = (rim_angle(now), rim_angle(was))
+        s.instances.push(contract.DynInstance { mesh: f.rim, now: car.now.mul(rim_turned(a)), prev: car.prev.mul(rim_turned(b)), ..car })
+    }
+    if !seat { return }
+    if f.mirror != NONE { let t = small(math.Quat.IDENTITY, MIRROR_AT); s.instances.push(contract.DynInstance { mesh: f.mirror, now: car.now.mul(t), prev: car.prev.mul(t), ..car }) }
+    if f.dials == NONE || f.needle == NONE { return }
+    let t = small(math.Quat.IDENTITY, DIALS_AT)
+    s.instances.push(contract.DynInstance { mesh: f.dials, now: car.now.mul(t), prev: car.prev.mul(t), ..car })
+    for (x, k) in [(-0.072f32, f.kmh / 240.0), (0.072, f.rpm / 8000.0)] {
+        let turn = (212.0 - 244.0 * k.clamp(0.0, 1.0)) * std.f32.PI / 180.0
+        let n = small(math.Quat.from_rotation_z(turn), DIALS_AT.add(math.Vec3.new(x * SMALL, 0.0, 0.0)))
+        s.instances.push(contract.DynInstance { mesh: f.needle, now: car.now.mul(n), prev: car.prev.mul(n), ..car })
+    }
+}
+
+priv fn small(q: math.Quat, at: math.Vec3) -> math.Transform {
+    let t = math.Transform.from_rotation_translation(q, at)
+    t.x_axis = t.x_axis.scale(SMALL)
+    t.y_axis = t.y_axis.scale(SMALL)
+    t.z_axis = t.z_axis.scale(SMALL)
+    t
+}
+
+/// Wheels to the right turn the rim clockwise for the driver, who looks against its axis.
+priv fn rim_turned(angle: f32) -> math.Transform {
+    let (s, c) = (angle * 0.5).sin_cos()
+    math.Transform.from_rotation_translation(math.Quat { x: -RIM_AXIS.x * s, y: -RIM_AXIS.y * s, z: -RIM_AXIS.z * s, w: c }, RIM_HUB)
+}
+
+test "the wipers stay on the glass, run while it rains and come to rest at its foot" {
+    for axle in WIPER_AXLES { for i in 0..41u32 {
+        let t = wiper_at(axle, i.to_f32() / 40.0)
+        for r in [0.0f32, 0.15, 0.3, 0.45, 0.59] {
+            let p = t.transform_point3(math.Vec3.new(r, 0.0, 0.0)).sub(PANE_FOOT)
+            let gap = p.dot(PANE_OUT) - bulge(p.x)
+            assert gap > 0.0 && gap < 0.035
+            assert p.x.abs() < 0.65 && p.dot(PANE_UP) < 0.62 && p.dot(PANE_UP) > -0.01
+        }
+    } }
+    let f = Fittings {}
+    let car = contract.VehicleView { rpm: 3000.0 }
+    let most: f32 = 0.0
+    for i in 0..600u32 { f.step(car, 0.8, true, i.to_f64() / 60.0); most = std.f32.max(most, wiper_angle(f.phase)) }
+    assert most > 1.42 && f.clean == 1.0 && f.glass() != 0 && (f.rpm - 3000.0).abs() < 1.0
+    for i in 600..1400u32 { f.step(car, 0.0, true, i.to_f64() / 60.0) }
+    assert f.phase == 0.0 && f.before == 0.0 && f.glass() == 0
+}
