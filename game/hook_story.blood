@@ -26,9 +26,12 @@ const COATS_BOUGHT: [u32; 4] = [7, 18, 22, 10]
 /// People come and go only where nobody sees it: farther than this, or behind the back.
 const UNSEEN: f32 = 55.0
 
+/// Height of the use of a toret over its foot, as in `torets`.
+const SPOUT_AT: f32 = 0.95
+
 /// Somebody of the stories as he stands in the city.
 @derive(Copy)
-struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false, wave: bool = false, post: f32 = 0.0, room: u16 = 0, berth: f32 = 0.9 }
+struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false, wave: bool = false, post: f32 = 0.0, room: u16 = 0, berth: f32 = 0.9, spout: bool = false }
 
 /// What STORY has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
 pub struct Story {
@@ -71,7 +74,7 @@ fn Sim.story_save(s: Sim, mut save: rules.Save) { save.tale = s.life.story.tale.
 fn Sim.moment(s: Sim) -> rules.Now {
     let q = s.life.walker
     let mode = if q.stance == contract.IN_CAR { rules.MODE_CAR } else if q.stance == contract.IN_RIDE { if s.life.using.kind == contract.USE_BIKE { rules.MODE_BIKE } else { rules.MODE_TRAM } } else { rules.MODE_FOOT }
-    rules.Now { pos: s.person_pos(), minute: s.minute.to_f32(), rain: s.weather.rain > 0.15, mode, money: s.rules.save.money, speed: if s.drives() { s.cars[0].vel.length() } else { q.vel.length() }, busy: q.stance == contract.ON_FOOT && s.life.using.id != 0 }
+    rules.Now { day: rules.weekday(s.day), pos: s.person_pos(), minute: s.minute.to_f32(), rain: s.weather.rain > 0.15, mode, money: s.rules.save.money, speed: if s.drives() { s.cars[0].vel.length() } else { q.vel.length() }, busy: q.stance == contract.ON_FOOT && s.life.using.id != 0 }
 }
 
 priv fn Sim.dice(s: Sim) -> u32 { (s.tick ^ (s.tick >> 7)) & 0xffff }
@@ -127,7 +130,7 @@ priv fn Sim.carry_news(mut s: Sim, w: world.World, net: traffic.Net) {
                 s.life.story.fresh = true
             }
             .Car => s.car_to_hand(w, net)
-            .Wear(k) => s.life.walker.tint = COATS_BOUGHT[std.num.min(k, 3u8).to_u64()]
+            .Wear(k) => s.life.walker.tint = with_coat(s.life.walker.tint, COATS_BOUGHT[std.num.min(k, 3u8).to_u64()])
             _ => ()
         }
         if s.life.story.told.len() < 64 { s.life.story.told.push(n) }
@@ -272,6 +275,11 @@ priv fn Sim.at_post(s: Sim, w: world.World, net: traffic.Net, p: rules.Post, at:
     let hits: Vec<traffic.Hit> = []
     net.near(at, 3.4, traffic.LANE_TRAM | traffic.LANE_CAR, mut hits)
     let berth = if hits.is_empty() { BERTH } else { 0.25 }
+    // A toret stands where the city has it, not where there is room to stand near by.
+    if thing { for q in s.life.spots.fixed { if q.kind == contract.USE_FOUNTAIN && flat_gap(q.at, at) < 3.0 {
+        let out = walk.heading_of(q.stand.sub(q.at))
+        return Folk { on: true, berth, spot: p.spot, pos: q.at.sub(math.Vec3.new(0.0, SPOUT_AT, 0.0)), heading: out, post: out, clip: p.clip, thing, spout: true }
+    } } }
     Folk { on: true, berth, spot: p.spot, pos: at, heading: h, post: h, clip: p.clip, thing, lamp: p.lamp, wave: p.wave, room: s.room_at(at) }
 }
 
@@ -441,7 +449,7 @@ fn Story.mind(x: Story) -> Option<math.Vec3> {
     if f.thing {
         let q = x.book.people[x.tale.talk.person.to_u64()]
         if (q.act == ACT_BED || q.act == ACT_CLOTHES) && q.gaze.is_none() { return .None }
-        return if q.gaze is .Some(p) { .Some(p) } else { .Some(f.pos.add(math.Vec3.new(0.0, if q.act == ACT_LOOK { 1.0 } else { 0.4 }, 0.0))) }
+        return if q.gaze is .Some(p) { .Some(p) } else { .Some(f.pos.add(math.Vec3.new(0.0, if f.spout { SPOUT_AT } else if q.act == ACT_LOOK { 1.0 } else { 0.4 }, 0.0))) }
     }
     .Some(f.pos.add(math.Vec3.new(0.0, 1.6, 0.0)))
 }

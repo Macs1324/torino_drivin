@@ -90,8 +90,10 @@ pub struct Placer {
     pub lights: Vec<GeoLight> = []
     /// Where rooms take the place of shops (`rooms.blood`).
     pub sites: Vec<Site> = []
-    /// The names over the shops so far and where they are.
-    pub names: Vec<(u32, math.Vec2)> = []
+    /// Shops that still want a name (`names.blood`).
+    pub wants: Vec<Want> = []
+    /// Bays that a door of its own takes (`doors.blood`).
+    pub gates: Vec<GateSite> = []
 }
 
 pub fn Placer.put(mut p: Placer, mesh: u32, xf: math.Transform, tint: u32, seed: u32, flags: u32) { p.instances.push(instance(mesh, xf, tint, seed, flags)) }
@@ -156,7 +158,7 @@ priv fn Placer.arcade_row(mut p: Placer, l: Library, f: Front, tint: u32) {
             p.put(l.mesh("lantern/700"), f.at.mul(move_to(x, drop, -k.pier * 0.5)), 0xffff_ffff, h, 0)
             let q = f.at.transform_point3(v3(x, drop - 1.85, -k.pier * 0.5))
             p.lights.push(GeoLight { pos: [q.x, q.y, q.z], lumens: 3000.0, dir: [0.0; 3] })
-            p.put(l.mesh("${k.name}/shop${pick_shop(h, true)}.${h >> 9 & 3}"), f.at.mul(scaled(x, 0.0, -deep, w / k.pitch, sy)), 0xffff_ffff, shop_seed(f.seed, i.to_u32(), named_trade(pick_shop(h, true), (h >> 9 & 3).to_u64()), h), INST_MODULE)
+            p.plain_shop(l, k, f.at.mul(scaled(x, 0.0, -deep, w / k.pitch, sy)), pick_shop(h, true), 0xffff_ffff, .None, false, h, f.seed, i.to_u32())
         }
     }
 }
@@ -389,7 +391,8 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
             y += st.h * sy
         }
         p.put(crown, f.at.mul(scaled(x, y, 0.0, sx, 1.0)), tint, h, INST_MODULE)
-        if f.roof {
+        // The flat of the stories stands in such a roof: nothing may come up through its floor.
+        if f.roof && !in_stage(f.at.transform_point3(v3(x, 0.0, -4.5))) {
             let y2 = y + k.cornice_h
             // Dormers and chimneys make the line of the roofs: they stay when the wall below is only drawn.
             if k.dormers { p.put(l.mesh(if i % 2 == 0 { "dormer/triangle" } else { "dormer/arch" }), f.at.mul(move_to(x, y2 + 0.55, -0.9)), tint, h >> 3, 0) }

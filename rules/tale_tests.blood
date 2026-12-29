@@ -41,6 +41,7 @@ priv fn Reading.arrange(mut r: Reading, q: Term) -> bool {
         .Near => { if !q.not { r.stand(if q.a == NOBODY { r.t.parcel.door } else { q.a }) } }
         .Hour => { if !q.not { r.now.minute = q.lo.to_f32() + 1.0 } else { r.now.minute = q.hi.to_f32() + 1.0 } }
         .Night => r.now.minute = if q.not { 700.0 } else { 1300.0 }
+        .Day => r.now.day = if q.not { q.lo.to_u32() % 7 } else { (q.lo - 1).to_u32() }
         .Rain => r.now.rain = !q.not
         .Mode => r.now.mode = q.a
         .Way => return true
@@ -298,6 +299,20 @@ test "the counter marks what the step waits for, until it is had" {
     assert marked(t, b, "pepino") != ""
     t.facts[(b.fact("taste.mulassano") ?? 0).to_u64()] = 1
     assert marked(t, b, "mulassano") == ""
+}
+
+test "Beppe opens his list only when something is on it" {
+    let b = Book.torino()
+    let beppe = b.find("person", "beppe") ?? 0
+    for base in [false, true] {
+        let t = Tale.new(b)
+        if base { t.facts[(b.fact("part.base") ?? 0).to_u64()] = 1 }
+        let n = Now { minute: 700.0, money: 900 }
+        let money: i32 = 0
+        assert t.speak(b, beppe, n, mut money, 1)
+        for _ in 0..8u32 { if t.talk.on { let _ = t.answer(b, 0, n, mut money, 1) } }
+        assert !t.talk.on && t.shop.is_some() == base
+    }
 }
 
 test "facts survive a save by name, and names nobody knows are dropped" {

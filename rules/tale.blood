@@ -4,7 +4,7 @@ namespace rules
 
 /// What the stories may know of this moment.
 @derive(Copy)
-pub struct Now { pub pos: math.Vec3 = math.Vec3 {}, pub minute: f32 = 0.0, pub rain: bool = false, pub mode: u32 = MODE_CAR, pub money: u32 = 0, pub speed: f32 = 0.0, pub busy: bool = false }
+pub struct Now { pub pos: math.Vec3 = math.Vec3 {}, pub minute: f32 = 0.0, pub rain: bool = false, pub mode: u32 = MODE_CAR, pub money: u32 = 0, pub speed: f32 = 0.0, pub busy: bool = false, pub day: u32 = 0 }
 
 /// What a story wants the rest of the game to do or to show.
 @derive(Copy, Eq, Show)
@@ -130,6 +130,7 @@ pub fn Tale.holds(t: Tale, b: Book, c: Span, n: Now) -> bool {
             .Hour => in_hours(n.minute, q.lo, q.hi)
             .Money => n.money.to_i32() >= q.lo && n.money.to_i32() <= q.hi
             .Night => is_night(n.minute)
+            .Day => n.day.to_i32() == q.lo - 1
             .Rain => n.rain
             .Mode => n.mode == q.a
             .Talked => false
@@ -338,7 +339,16 @@ priv fn Tale.run(mut t: Tale, b: Book, n: Now, mut money: i32, rng: u32) {
             .End => break
         }
     }
+    // A counter with nothing on it stays shut.
+    if t.after is .Some(.Shop(s)) { if !t.stocked(b, s, now) { t.after = .None } }
     t.hush()
+}
+
+/// Whether anything stands on the list of shop `k`.
+priv fn Tale.stocked(t: Tale, b: Book, k: u32, n: Now) -> bool {
+    let s = b.shops[k.to_u64()].items
+    for i in s.at..s.at + s.n { if t.listed(b, k, i, n) { return true } }
+    false
 }
 
 priv fn Tale.offer(mut t: Tale, b: Book, s: Span, n: Now) {
@@ -496,13 +506,15 @@ priv fn Tale.remark(mut t: Tale, b: Book, n: Now, dt: f32) {
         if t.fact(a.fact) != 0 || !t.holds(b, a.cond, n) { continue }
         t.facts[a.fact.to_u64()] = 1
         if a.mark != 0 { t.facts[a.mark.to_u64()] = 1 }
-        t.quiet = QUIET_S
+        t.quiet = if a.phone { CALL_S } else { QUIET_S }
         t.tell(.Aside(i.to_u32()))
         return
     }
 }
 /// From the beginning of one to the next.
 const QUIET_S: f32 = 40.0
+/// Nobody rings twice in this time.
+const CALL_S: f32 = 100.0
 
 priv fn Tale.deliver(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32) {
     t.parcel.left -= dt

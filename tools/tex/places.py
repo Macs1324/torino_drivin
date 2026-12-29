@@ -24,7 +24,7 @@ SCANS = {
     "room_marble_black": ("acg:Marble016", "2a2a2c", 0.5, 1.2, 0.2, 0.13),
 }
 SIGNS = ["CAFFÈ BARATTI E MILANO", "CAFFÈ SAN CARLO", "CAFFÈ FIORIO", "CAFFÈ TORINO", "AL BICERIN", "LIBRERIA ANTIQUARIA", "ANTICHITÀ", "CIOCCOLATERIA", "BARBIERE", "BAR SPORT", "CAFFÈ MULASSANO", "GELATERIA PEPINO", "PASTICCERIA", "MERCATO COPERTO", "GALLERIA SUBALPINA", "CONFETTERIA",
-         "CAFFÈ ELENA", "CAFFÈ PLATTI", "CONFETTERIA STRATTA", "LIBRERIA INTERNAZIONALE", "CIOCCOLATO GOBINO", "PASTIFICIO", "ERBORISTERIA", "ENOTECA", "CARTOLERIA", "OROLOGERIA", "CAPPELLERIA", "SARTORIA", "PANETTERIA", "SALUMERIA", "DROGHERIA", "TABACCHI"]
+         "CAFFÈ ELENA", "CAFFÈ PLATTI", "CONFETTERIA STRATTA", "LIBRERIA INTERNAZIONALE", "CIOCCOLATO GOBINO", "BIBLIOTECA REALE", "ERBORISTERIA", "CINEMA ROMANO", "CARTOLERIA", "OROLOGERIA", "CAPPELLERIA", "SARTORIA", "PANETTERIA", "SALUMERIA", "DROGHERIA", "TABACCHI"]
 
 
 def scan(name):
@@ -81,7 +81,7 @@ if __name__ == "__main__":
         if not want or n in want:
             scan(n); print(n, flush=True)
     # The printed sheet has a paper margin.
-    for n, box in (("paintings", None), ("labels", (66, 66, 1996, 2030)), ("books", None), ("damask", None), ("altars_a", None), ("altars_b", None), ("cafe_art", None), ("photos", None), ("ceilings", None)):
+    for n, box in (("paintings", None), ("labels", (66, 66, 1996, 2030)), ("books", None), ("damask", None), ("altars_a", None), ("altars_b", None), ("cafe_art", None), ("photos", None), ("ceilings", None), ("sheets", None), ("film", None)):
         if not want or n in want:
             picture(n, box, 1024 if n == "damask" else 2048); print(n, flush=True)
     if not want or "signs" in want:

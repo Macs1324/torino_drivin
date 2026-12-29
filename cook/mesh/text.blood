@@ -27,13 +27,30 @@ const TRACK: f32 = 0.05
 priv fn type_digit(s: str, i: u64) -> i32 { let c = s.byte(i).to_i32(); if c > 92 { c - 49 } else { c - 48 } }
 priv fn twin(s: str, i: u64) -> i32 { type_digit(s, i) * 64 + type_digit(s, i + 1) }
 
-/// A letter of `face` as `letters.py` packs it. What the table lacks is a space.
-priv fn type_of(face: [str; 95], c: u8) -> view str from { face } { face[if c < 32 || c > 126 { 0 } else { (c - 32).to_u64() }] }
+/// A letter with an accent, by the second byte of its two in UTF-8; the first is 0xc3.
+priv fn accent(second: u8) -> u64 { match second { 0x80 => 95, 0x88 => 96, 0x89 => 97, 0x8c => 98, 0x92 => 99, 0x99 => 100, 0xa0 => 101, 0xa8 => 102, 0xa9 => 103, 0xac => 104, 0xb2 => 105, 0xb9 => 106, _ => 0 } }
 
-priv fn wide(face: [str; 95], s: str) -> f32 {
+/// The letters of `s` by their place in a face. What the table lacks is a space.
+priv fn letters_in(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 0xc3 && i + 1 < s.len() { out.push(accent(s.byte(i + 1))) } else if c < 0x80 { out.push(if c < 32 || c > 126 { 0 } else { (c - 32).to_u64() }) }
+    }
+    out
+}
+
+priv fn wide(face: [str; 107], s: str) -> f32 {
     let w: f32 = 0.0 - TRACK
-    for i in 0..s.len() { w += twin(type_of(face, s.byte(i)), 0).to_f32() / 1000.0 + TRACK }
+    for i in letters_in(s) { w += twin(face[i], 0).to_f32() / 1000.0 + TRACK }
     w
+}
+
+/// Width and lettering in a face by its letter: s serif, c script, d deco, else plain and bold (`names.blood`). A script joins its letters.
+pub fn faced_width(face: u8, s: str, h: f32) -> f32 { match face { 's' => wide(SERIF, s), 'c' => wide(SCRIPT, s) - TRACK * (letters_in(s).len().to_f32() - 1.0), 'd' => wide(DECO, s), _ => wide(BOLD, s) } * h }
+
+pub fn Build.faced(mut b: Build, face: u8, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32) {
+    match face { 's' => b.words(SERIF, mat, s, x, y, z, h, TRACK), 'c' => b.words(SCRIPT, mat, s, x, y, z, h, 0.0), 'd' => b.words(DECO, mat, s, x, y, z, h, TRACK), _ => b.words(BOLD, mat, s, x, y, z, h, TRACK) }
 }
 
 /// Width of a line of `text` with capitals `h` high, and of one of `title`.
@@ -41,17 +58,18 @@ pub fn text_width(s: str, h: f32) -> f32 { wide(BOLD, s) * h }
 pub fn title_width(s: str, h: f32) -> f32 { wide(SERIF, s) * h }
 
 /// Writes `s` centred on (x, y) at `z`, capitals `h` high. `w` is how thick its strokes are: above a seventh of `h` it is bold.
-pub fn Build.text(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32, w: f32) { b.words(if w * 7.0 > h { BOLD } else { SANS }, mat, s, x, y, z, h) }
+pub fn Build.text(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32, w: f32) { b.words(if w * 7.0 > h { BOLD } else { SANS }, mat, s, x, y, z, h, TRACK) }
 
 /// The same in Roman capitals, for old shops and inscriptions.
-pub fn Build.title(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32) { b.words(SERIF, mat, s, x, y, z, h) }
+pub fn Build.title(mut b: Build, mat: u16, s: str, x: f32, y: f32, z: f32, h: f32) { b.words(SERIF, mat, s, x, y, z, h, TRACK) }
 
-priv fn Build.words(mut b: Build, face: [str; 95], mat: u16, s: str, x: f32, y: f32, z: f32, h: f32) {
-    let at = x - wide(face, s) * h * 0.5
+priv fn Build.words(mut b: Build, face: [str; 107], mat: u16, s: str, x: f32, y: f32, z: f32, h: f32, track: f32) {
+    let list = letters_in(s)
+    let at = x - (wide(face, s) + (track - TRACK) * (list.len().to_f32() - 1.0)) * h * 0.5
     let k = b.part(mat)
     let n = v3(0.0, 0.0, 1.0)
-    for i in 0..s.len() {
-        let g = type_of(face, s.byte(i))
+    for i in list {
+        let g = face[i]
         let points = twin(g, 2).to_u64()
         let first: u32 = 0
         for p in 0..points {
@@ -64,7 +82,7 @@ priv fn Build.words(mut b: Build, face: [str; 95], mat: u16, s: str, x: f32, y: 
             b.tri(k, first + twin(g, t).to_u32(), first + twin(g, t + 2).to_u32(), first + twin(g, t + 4).to_u32())
             t += 6
         }
-        at += (twin(g, 0).to_f32() * 0.001 + TRACK) * h
+        at += (twin(g, 0).to_f32() * 0.001 + track) * h
     }
 }
 
@@ -86,5 +104,6 @@ test "every letter lies on its line, faces the reader and fills part of its room
             for q in p.positions { assert q.x.abs() < 1.4 && q.y > -1.0 && q.y < 1.0 }
         }
     }
+    assert letters_in("CAFFÈ").len() == 5 && title_width("È", 1.0) > 0.3 && faced_width('c', "Perù", 1.0) > 1.0
     assert text_width("AB", 2.0) > 2.0 && title_width("", 1.0) <= 0.0
 }

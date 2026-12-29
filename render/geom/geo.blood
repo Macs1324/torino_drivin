@@ -13,6 +13,8 @@ const BUF_WEIGHTS: u32 = 101
 
 const GEO_MAGIC: [u8; 4] = [84, 71, 69, 79]
 const TEX_MAGIC: [u8; 4] = [84, 84, 69, 88]
+/// A flag of instances: blades of grass, which are gone where nobody can tell them from their lawn.
+const INST_TURF: u32 = 1024
 /// Room behind the static instances.
 pub const MAX_DYN: u32 = 8192
 
@@ -177,6 +179,12 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
     for o in files {
         let set_names = text_of(o, 10)?
         let own_names = text_of(o, 9)?
+        let turf = (0xffff_ffffu32, 0u32)
+        let mesh_at = base[3]
+        for n in text_of(o, 8)? {
+            if n.starts_with("turf/") { turf = (std.num.min(turf.0, mesh_at), mesh_at + 1) }
+            mesh_at += 1
+        }
         for i in 0..7u64 {
             let (kind, size, slot) = PARTS[i]
             let .Some(s) = o.table.find(kind) else { continue }
@@ -193,9 +201,11 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
                     sets.patch(mut l.staging.slice_mut(from + k * elem, from + (k + 1) * elem), set_names, if i < own_names.len() { own_names[i] } else { "" })
                 } }
                 if kind >= 3 { for k in 0..n / elem { shift(kind, mut l.staging.slice_mut(from + k * elem, from + (k + 1) * elem), base) } }
-                // Bit 2 marks what sways in the wind.
+                // Bit 2 marks what sways in the wind, and bit 10, set here, the blades of lawns.
                 if kind == 5 { for k in 0..n / elem {
                     let q = from + k * elem
+                    let mesh = contract.pak.u32_at(l.staging, q + 48)
+                    if mesh >= turf.0 && mesh < turf.1 { let bits = contract.pak.u32_at(l.staging, q + 60) | INST_TURF; put(mut l.staging.slice_mut(q, q + 64), 60, bits) }
                     if contract.pak.u32_at(l.staging, q + 60) & 4 != 0 { r.trees.push(math.Vec3.new(contract.pak.f32_at(l.staging, q + 12), contract.pak.f32_at(l.staging, q + 28), contract.pak.f32_at(l.staging, q + 44))) }
                 } }
                 if kind == 4 { for k in 0..n / elem { r.radius.push(contract.pak.f32_at(l.staging, from + k * elem + 12) * 32767.0) } }

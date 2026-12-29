@@ -111,7 +111,11 @@ test "a warm lamp is warm and has luminance 1" {
 
 /// Writes LightData into the ring and returns where it stands.
 fn Renderer.light_data(mut r: Renderer, s: contract.RenderScene, base: u64) -> u64 {
-    let (rows, records) = r.light.rays.place(s.cam.pose.pos, s.instances, mut r.ring)
+    // Only rooms have mirrors to see people in; their lamps tell where one is.
+    let eye = s.cam.pose.pos
+    let near = false
+    for q in r.geo.indoors { if q.pos.distance_sq(eye) < 49.0 { near = true; break } }
+    let (rows, records) = r.light.rays.place(eye, s.instances, s.bones, near, mut r.ring)
     r.light.rows = base + rows
     r.light.at[0] = base + records
     if !r.history || (r.light.stood[0] != s.cam.pose.pos || r.light.stood[1] != r.last_eye.ahead) { r.light.pictures = 0; r.light.settle = 8 }

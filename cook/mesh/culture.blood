@@ -1,0 +1,305 @@
+/// Two rooms that are no shops: the royal library with its drawings, and the small cinema of the Galleria Subalpina.
+namespace cook.mesh
+
+pub const TRADE_LIBRARY: u8 = 13
+pub const TRADE_CINEMA: u8 = 14
+
+pub const CULTURE: [str; 7] = ["sheets0", "sheets1", "sheets2", "sheets3", "lectern", "cineseat", "rope"]
+
+fn library() -> Room {
+    Room { id: "biblioteca", name: "Biblioteca Reale", trade: TRADE_LIBRARY, at: v2(96.5, -102.2), wide: 11.0, deep: 9.0, high: 6.6, sign: 21, hours: (8, 19)
+        look: Look { wood: R_WALNUT, dado: R_WALNUT, fields: [R_CREAM], trim: R_GILT, ceiling: R_CREAM, floor: (R_PARQUET, R_PARQUET), coffers: false } }
+}
+
+fn cinema() -> Room {
+    Room { id: "cinema", name: "Cinema Romano", trade: TRADE_CINEMA, at: v2(117.5, 166.9), wide: 9.0, deep: 11.0, high: 5.6, sign: 23, hours: (14, 24)
+        look: Look { wood: R_MAHOGANY, dado: R_MAHOGANY, fields: [R_DAMASK], trim: R_BRASS, ceiling: R_RUBBER, floor: (R_CHERRY, R_CHERRY), coffers: false } }
+}
+
+pub fn culture_part(name: str, d: u64) -> Build {
+    match name {
+        "lectern" => reading_desk(d)
+        "cineseat" => folding_seat(d)
+        "rope" => rope(d)
+        _ => show_case(std.num.parse_u64(name[6..]) ?? 0, d)
+    }
+}
+
+/// A case with two drawings under sloping glass.
+priv fn show_case(which: u64, d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.52f32, 0.52] { for z in [-0.24f32, 0.24] { b.turn_at(R_WALNUT, x, 0.0, z, [v2(0.0, 0.0), v2(0.022, 0.0), v2(0.016, 0.08), v2(0.03, 0.55), v2(0.022, 0.62), v2(0.034, 0.74), v2(0.034, 0.80)], std.num.max(12u64 >> d.to_u32(), 5u64)) } }
+    b.cuboid(R_WALNUT, v3(-0.58, 0.78, -0.30), v3(0.58, 0.88, 0.30), 0)
+    if d < 2 { b.cuboid(R_GILT, v3(-0.586, 0.862, -0.306), v3(0.586, 0.872, 0.306), F_TOP | F_BOTTOM) }
+    // The desk under the glass leans towards whoever stands before it.
+    let slope = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI + 0.30), v3(0.0, 0.90, 0.27))
+    b.xf = slope
+    b.quad(R_SAGE, v3(-0.55, 0.0, 0.0), v3(0.55, 0.0, 0.0), v3(0.55, 0.56, 0.0), v3(-0.55, 0.56, 0.0))
+    for i in 0..2u64 {
+        let q = which * 2 + i
+        let (u, v) = ((q % 4).to_f32() * 0.25, (q / 4).to_f32() * 0.5)
+        let x = -0.27 + 0.54 * i.to_f32()
+        b.quad(R_PAPER, v3(x - 0.20, 0.025, 0.003), v3(x + 0.20, 0.025, 0.003), v3(x + 0.20, 0.545, 0.003), v3(x - 0.20, 0.545, 0.003))
+        b.painted(R_SHEETS, [v3(x - 0.155, 0.05, 0.006), v3(x + 0.155, 0.05, 0.006), v3(x + 0.155, 0.52, 0.006), v3(x - 0.155, 0.52, 0.006)], [u + 0.007, v + 0.012, u + 0.243, v + 0.488])
+    }
+    b.xf = math.Transform.IDENTITY
+    // Sides of the lid, and its pane.
+    for s in [-1.0f32, 1.0] { b.xf = slope.mul(move_to(s * 0.565, 0.0, 0.0)); b.cuboid(R_WALNUT, v3(-0.015, -0.02, -0.02), v3(0.015, 0.58, 0.06), 0) }
+    b.xf = slope
+    b.cuboid(R_WALNUT, v3(-0.55, -0.02, -0.02), v3(0.55, 0.0, 0.06), F_LEFT | F_RIGHT)
+    b.cuboid(R_WALNUT, v3(-0.55, 0.56, -0.02), v3(0.55, 0.58, 0.06), F_LEFT | F_RIGHT)
+    b.quad(R_PANE, v3(-0.55, 0.0, 0.05), v3(0.55, 0.0, 0.05), v3(0.55, 0.56, 0.05), v3(-0.55, 0.56, 0.05))
+    b.xf = math.Transform.IDENTITY
+    // What is behind the slope.
+    b.quad(R_WALNUT, v3(0.58, 0.88, -0.27), v3(-0.58, 0.88, -0.27), v3(-0.58, 1.07, -0.27), v3(0.58, 1.07, -0.27))
+    b
+}
+
+/// A long table with a green top, a lamp's place at each end and an open volume.
+priv fn reading_desk(d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.78f32, 0.78] { for z in [-0.28f32, 0.28] { b.turn_at(R_WALNUT, x, 0.0, z, [v2(0.0, 0.0), v2(0.03, 0.0), v2(0.022, 0.06), v2(0.04, 0.35), v2(0.026, 0.42), v2(0.045, 0.60), v2(0.045, 0.66)], std.num.max(12u64 >> d.to_u32(), 5u64)) } }
+    b.cuboid(R_WALNUT, v3(-0.84, 0.64, -0.34), v3(0.84, 0.72, 0.34), F_TOP)
+    b.cuboid(R_WALNUT, v3(-0.90, 0.72, -0.40), v3(0.90, 0.75, 0.40), 0)
+    b.quad(R_GREEN_PAINT, v3(-0.82, 0.752, 0.32), v3(0.82, 0.752, 0.32), v3(0.82, 0.752, -0.32), v3(-0.82, 0.752, -0.32))
+    if d < 2 {
+        // An open book, and two shut ones.
+        for s in [-1.0f32, 1.0] { b.sheet(R_PAPER, 5, 2) { u, t => let x = if s > 0.0 { u } else { 1.0 - u }; v3(0.1 + s * 0.16 * x, 0.757 + 0.022 * (x * std.f32.PI).sin().max(0.0) + 0.012 * (1.0 - x), 0.27 - 0.24 * t) } }
+        b.cuboid(R_LABELS, v3(-0.50, 0.752, -0.05), v3(-0.28, 0.79, 0.24), F_BOTTOM)
+        b.cuboid(R_RED, v3(-0.47, 0.79, -0.02), v3(-0.27, 0.82, 0.22), F_BOTTOM)
+    }
+    b
+}
+
+/// A red seat that folds, with its arms; it looks along +z.
+priv fn folding_seat(d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.275f32, 0.275] {
+        b.cuboid(R_IRON, v3(x - 0.012, 0.0, -0.12), v3(x + 0.012, 0.52, 0.10), F_BOTTOM)
+        b.cuboid(R_WALNUT, v3(x - 0.028, 0.60, -0.16), v3(x + 0.028, 0.635, 0.20), 0)
+        b.cuboid(R_IRON, v3(x - 0.010, 0.52, -0.10), v3(x + 0.010, 0.60, 0.06), F_BOTTOM | F_TOP)
+    }
+    let n = std.num.max(8u64 >> d.to_u32(), 3u64)
+    // Cushion and back swell towards the middle.
+    b.sheet(R_VELVET, n, n) { s, t => let (a, c) = (2.0 * s - 1.0, 2.0 * t - 1.0); v3(a * 0.245, 0.40 + 0.075 * ((1.0 - a.pow(4.0)) * (1.0 - c.pow(4.0))).max(0.0).sqrt(), 0.05 - c * 0.21) }
+    b.cuboid(R_WALNUT, v3(-0.245, 0.37, -0.16), v3(0.245, 0.402, 0.26), 0)
+    b.sheet(R_VELVET, n, n) { s, t => let (a, c) = (2.0 * s - 1.0, 2.0 * t - 1.0); v3(a * 0.245, 0.68 + c * 0.27, -0.17 - 0.05 * c + 0.07 * ((1.0 - a.pow(4.0)) * (1.0 - c.pow(4.0))).max(0.0).sqrt()) }
+    b.xf = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.184), v3(0.0, 0.68, -0.175))
+    b.cuboid(R_WALNUT, v3(-0.25, -0.29, -0.025), v3(0.25, 0.30, 0.0), 0)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// Two brass posts and a red cord between them.
+priv fn rope(d: u64) -> Build {
+    let b = Build {}
+    let n = std.num.max(14u64 >> d.to_u32(), 5u64)
+    for x in [-0.6f32, 0.6] { b.turn_at(R_BRASS, x, 0.0, 0.0, [v2(0.0, 0.0), v2(0.15, 0.0), v2(0.15, 0.015), v2(0.03, 0.05), v2(0.018, 0.08), v2(0.018, 0.92), v2(0.035, 0.94), v2(0.03, 0.99), v2(0.0, 1.0)], n) }
+    b.tube(R_DAMASK, [v3(-0.58 + 1.16 * i.to_f32() / 8.0, 0.90 - 0.22 * (std.f32.PI * i.to_f32() / 8.0).sin(), 0.0) for i in 0..=8u64], [0.018], 6)
+    b
+}
+
+// ---- the library ----
+
+const UPPER: f32 = 2.62
+/// How far the upper shelves stand forward of the wall, and the walk before them.
+const WALK: f32 = 0.86
+
+/// Whether there is height for the second row of shelves.
+fn two_rows(r: Room, s: Site) -> bool { s.ceiling(r) > 5.5 }
+
+/// The vault springs here.
+fn vault_foot(r: Room, s: Site) -> f32 { let h = s.ceiling(r); if two_rows(r, s) { h - 1.0 } else { h - 0.9 } }
+
+/// `t` of the way over the vault, from left to right: `arc` is its half width, foot and rise.
+fn vault_at(arc: math.Vec3, t: f32) -> math.Vec2 { let a = std.f32.PI * t; v2(-arc.x * a.cos(), arc.y + arc.z * a.sin().max(0.0).sqrt()) }
+
+fn library_shell(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let (hw, zb, h, y0) = (s.w * 0.5 - SIDE, -SKIN - r.deep, s.ceiling(r), vault_foot(r, s))
+    for i in 0..3u64 {
+        let (at, len) = inner(s, r.deep, i)
+        b.xf = at
+        b.wall(R_SAGE, Rect { x0: -len * 0.5, x1: len * 0.5, y0: 0.0, y1: h }, 0.0, [])
+        // Over the shelves fields in gilt, and small pictures in every other one.
+        if !two_rows(r, s) {
+            let n = (len / 1.5).round()
+            for j in 0..n.to_u64() {
+                let x = len * ((j.to_f32() + 0.5) / n - 0.5)
+                let w = len / n * 0.5 - 0.10
+                b.framed(R_GILT, R_CREAM, Rect { x0: x - w, x1: x + w, y0: 2.56, y1: y0 - 0.22 }, 0.004, 0.03, d)
+                if j % 2 == i % 2 && !(i == 0 && x.abs() < 0.7) { b.hung(R_PAINTINGS, R_GILT, j / 2 + i, 2, 2, x, 2.70, 0.012, 0.32, 0.32, d) }
+            }
+        }
+        if i > 0 { b.moulding(R_WALNUT, -len * 0.5, len * 0.5, y0 - 0.12, 0.0, [v2(0.0, 0.0), v2(0.05, 0.03), v2(0.06, 0.08), v2(0.14, 0.12), v2(0.16, 0.18), v2(0.0, 0.2)]) }
+    }
+    b.xf = math.Transform.IDENTITY
+    b.floor_of(r.look, s, r.deep, d)
+    // A flat barrel in bays: a painted field in each, gilt ribs between.
+    let bays = (r.deep / 2.9).round()
+    let n = std.num.max(16u64 >> d.to_u32(), 6u64)
+    let arc = v3(hw, y0, h - 0.02 - y0)
+    for k in 0..bays.to_u64() {
+        let (z1, z0) = (-SKIN - r.deep * k.to_f32() / bays, -SKIN - r.deep * (k + 1).to_f32() / bays)
+        let (u, v) = ((k % 2).to_f32() * 0.5, (k / 2 % 2).to_f32() * 0.5)
+        for i in 0..n {
+            let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+            let (p, q) = (vault_at(arc, t0), vault_at(arc, t1))
+            let inside = t0 >= 0.18 && t1 <= 0.82
+            let e: f32 = if inside { 0.34 } else { 0.0 }
+            if inside {
+                let (a, c) = ((t0 - 0.18) / 0.64, (t1 - 0.18) / 0.64)
+                b.painted(R_SKY, [v3(p.x, p.y, z0 + e), v3(q.x, q.y, z0 + e), v3(q.x, q.y, z1 - e), v3(p.x, p.y, z1 - e)], [u + 0.004 + 0.492 * a, v + 0.004, u + 0.004 + 0.492 * c, v + 0.496])
+                b.quad(R_CREAM, v3(p.x, p.y, z0), v3(q.x, q.y, z0), v3(q.x, q.y, z0 + e), v3(p.x, p.y, z0 + e))
+                b.quad(R_CREAM, v3(p.x, p.y, z1 - e), v3(q.x, q.y, z1 - e), v3(q.x, q.y, z1), v3(p.x, p.y, z1))
+            } else { b.quad(R_CREAM, v3(p.x, p.y, z0), v3(q.x, q.y, z0), v3(q.x, q.y, z1), v3(p.x, p.y, z1)) }
+        }
+        if d < 2 { for z in [z0 + 0.34, z1 - 0.34] { b.tube(R_GILT, [{ let q = vault_at(arc, 0.18 + 0.64 * i.to_f32() / 12.0); v3(q.x, q.y - 0.004, z) } for i in 0..=12u64], [0.018], 5) } }
+        if k > 0 { b.tube(R_GILT, [{ let q = vault_at(arc, i.to_f32() / 14.0); v3(q.x * 0.996, q.y - 0.01, z1) } for i in 0..=14u64], [0.05], 6) }
+    }
+    if !two_rows(r, s) { return b }
+    // The gallery: boards on brackets, a rail of iron with a brass hand.
+    let run: Vec<(math.Vec2, math.Vec2)> = [(v2(-hw, -SKIN), v2(-hw + WALK, zb)), (v2(hw - WALK, -SKIN), v2(hw, zb)), (v2(-hw + WALK, zb + WALK), v2(hw - WALK, zb))]
+    for (p, q) in run { b.cuboid(R_WALNUT, v3(p.x, UPPER - 0.10, q.y), v3(q.x, UPPER, p.y), 0) }
+    let rail: Vec<(math.Vec3, math.Vec3)> = [(v3(-hw + WALK - 0.04, UPPER, -SKIN), v3(-hw + WALK - 0.04, UPPER, zb + WALK - 0.04)), (v3(hw - WALK + 0.04, UPPER, zb + WALK - 0.04), v3(hw - WALK + 0.04, UPPER, -SKIN)), (v3(-hw + WALK - 0.04, UPPER, zb + WALK - 0.04), v3(hw - WALK + 0.04, UPPER, zb + WALK - 0.04))]
+    for (p, q) in rail {
+        for (y, m, wide) in [(0.92f32, R_BRASS, 0.022f32), (0.80, R_IRON, 0.011), (0.10, R_IRON, 0.011)] { b.tube(m, [p.add(v3(0.0, y, 0.0)), q.add(v3(0.0, y, 0.0))], [wide], if d == 0 { 8 } else { 5 }) }
+        if d < 2 {
+            let k = (p.distance(q) / (if d == 0 { 0.13 } else { 0.39 })).round()
+            for i in 0..=k.to_u64() { let c = p.lerp(q, i.to_f32() / k); b.tube(R_IRON, [c.add(v3(0.0, 0.0, 0.0)), c.add(v3(0.0, 0.92, 0.0))], [0.008], 5) }
+        }
+    }
+    b
+}
+
+fn furnish_library(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    let rows: u64 = if two_rows(r, s) { 2 } else { 1 }
+    // Shelves along both sides and the back, a metre each; pilasters are the cases' own.
+    let n = (r.deep - 0.9).floor()
+    let m = (hw * 2.0 - 0.7).floor()
+    for j in 0..rows {
+        let y = UPPER * j.to_f32()
+        for i in 0..n.to_u64() { let z = zb + 0.45 + i.to_f32() + 0.5; l.put("books", -hw + 0.02, y, z, std.f32.HALF_PI); l.put("books", hw - 0.02, y, z, -std.f32.HALF_PI) }
+        for i in 0..m.to_u64() { l.put("books", (i.to_f32() + 0.5) - m * 0.5, y, zb + 0.02, 0.0) }
+    }
+    l.blocks.push(Block { x0: -hw, z0: zb, x1: -hw + 0.40, z1: zb + 0.45 + n, high: 2.4 })
+    l.blocks.push(Block { x0: hw - 0.40, z0: zb, x1: hw, z1: zb + 0.45 + n, high: 2.4 })
+    l.block(0.0, zb + 0.2, m * 0.5, 0.2, 2.4)
+    // The drawings lie in the middle of the hall, two cases beside the way and two before the back wall.
+    for i in 0..4u64 {
+        let (x, z) = (if i % 2 == 0 { -1.15f32 } else { 1.15 }, zb + 2.3 + 2.5 * (i / 2).to_f32())
+        l.put("sheets$i", x, 0.0, z, 0.0)
+        l.block(x, z, 0.60, 0.32, 1.1)
+        l.lamps.push(Glim { at: v3(x, 1.9, z + 0.25), lumens: 170.0, kelvin: 4200.0 })
+        l.spots.push(Spot { kind: SPOT_STAND.clone(), x, y: 0.0, z: z + 0.72, yaw: std.f32.PI })
+    }
+    // Readers sit on both sides of them, their backs to the shelves.
+    for i in 0..2u64 { for q in [-1.0f32, 1.0] {
+        let (x, z) = (q * (hw - 1.75), zb + 2.2 + 2.5 * i.to_f32())
+        let turn = -q * std.f32.HALF_PI
+        l.put("lectern", x, 0.0, z, turn)
+        l.block(x, z, 0.40, 0.90, 0.8)
+        l.put("lamp", x, 0.752, z - q * 0.62, 0.0)
+        l.lamps.push(Glim { at: v3(x, 1.03, z - q * 0.62), lumens: 210.0, kelvin: 3900.0 })
+        l.put("chair", x + q * 0.62, 0.0, z, turn)
+        l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: x + q * 0.62, y: 0.475, z, yaw: turn })
+    } }
+    l.till(hw * 0.56, -SKIN - 1.75)
+    l.clock(move_to(0.0, if rows == 2 { UPPER + 0.02 } else { 2.5 }, zb + 0.36), 1.0)
+    let bays = (r.deep / 2.9).round()
+    for i in 1..bays.to_u64() { if i % 2 == 1 {
+        let z = -SKIN - r.deep * i.to_f32() / bays
+        l.items.push(Item { set: "chandelier", at: move_to(0.0, s.ceiling(r) - 0.06, z) })
+        l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 1.3, z), lumens: 2100.0, kelvin: 4500.0 })
+    } }
+}
+
+// ---- the cinema ----
+
+/// Half the width of the picture, its lower edge and height.
+fn picture_of(r: Room, s: Site) -> (f32, f32, f32) {
+    let half = (s.w * 0.5 - SIDE - 0.9).min(2.7).min((s.ceiling(r) - 2.1) / 1.125)
+    (half, 1.25, half * 1.125)
+}
+
+/// Screen, frame, curtains and the low stage before them.
+fn cinema_art(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    let (half, y, high) = picture_of(r, s)
+    b.cuboid(R_MAHOGANY, v3(-hw, 0.0, zb), v3(hw, 0.42, zb + 0.9), F_BACK | F_BOTTOM | F_LEFT | F_RIGHT)
+    b.cuboid(R_BRASS, v3(-hw, 0.39, zb + 0.9), v3(hw, 0.42, zb + 0.915), F_BACK | F_LEFT | F_RIGHT)
+    b.cuboid(R_BLACK, v3(-half - 0.12, y - 0.12, zb + 0.10), v3(half + 0.12, y + high + 0.12, zb + 0.24), F_BACK)
+    b.painted(R_FILM, [v3(-half, y, zb + 0.245), v3(half, y, zb + 0.245), v3(half, y + high, zb + 0.245), v3(-half, y + high, zb + 0.245)], [0.0, 0.0, 1.0, 1.0])
+    // Curtains drawn aside, and the short one above.
+    let n = std.num.max(64u64 >> d.to_u32(), 16u64)
+    let top = y + high + 0.62
+    for q in [-1.0f32, 1.0] {
+        let (x0, x1) = (if q < 0.0 { -hw + 0.02 } else { half + 0.06 }, if q < 0.0 { -half - 0.06 } else { hw - 0.02 })
+        b.sheet(R_VELVET, n, 3) { u, t => v3(x0 + (x1 - x0) * u, 0.43 + (top - 0.43) * t, zb + 0.46 + 0.055 * (u * (x1 - x0) * 42.0).sin()) }
+    }
+    b.sheet(R_VELVET, n * 2, 3) { u, t => v3(-hw + 0.02 + (hw * 2.0 - 0.04) * u, top - 0.48 - 0.10 * (u * 7.0 * std.f32.PI).sin().abs() * (1.0 - t) + 0.58 * t, zb + 0.56 + 0.05 * (u * hw * 84.0).sin()) }
+    b.cuboid(R_BRASS, v3(-hw, top + 0.06, zb + 0.50), v3(hw, top + 0.12, zb + 0.64), F_LEFT | F_RIGHT)
+    // By day the windows are hung with velvet; to the street a board says what is on.
+    for q in openings(s, s.ceiling(r)) { if q.y0 > 0.1 {
+        b.sheet(R_VELVET, n, 1) { u, t => v3(q.x1 + 0.06 - (q.x1 - q.x0 + 0.12) * u, q.y0 - 0.05 + (q.y1 - q.y0 + 0.1) * t, -SKIN - 0.09 + 0.03 * (u * (q.x1 - q.x0) * 40.0).sin()) }
+        b.quad(R_RUBBER, v3(q.x0 - 0.02, q.y0 - 0.02, -SKIN + 0.01), v3(q.x1 + 0.02, q.y0 - 0.02, -SKIN + 0.01), v3(q.x1 + 0.02, q.y1 + 0.02, -SKIN + 0.01), v3(q.x0 - 0.02, q.y1 + 0.02, -SKIN + 0.01))
+        let w = (q.x1 - q.x0) * 0.25
+        if q.y0 > 1.0 || w < 0.2 { continue }
+        // A bill in each pane, clear of the bar between them.
+        for (x, day, one, two, sort) in [((q.x0 * 3.0 + q.x1) * 0.25, "OGGI", "IL TRAM", "DELLE NOVE", "MUTO 1914"), ((q.x0 + q.x1 * 3.0) * 0.25, "DOMANI", "NEVE", "SUL PO", "MUTO 1921")] {
+            b.text(R_PAPER, day, x, q.y0 + 1.30, -SKIN + 0.02, w * 0.20, 0.008)
+            b.text(R_CREAM, one, x, q.y0 + 0.98, -SKIN + 0.02, w * 0.25, 0.010)
+            b.text(R_CREAM, two, x, q.y0 + 0.74, -SKIN + 0.02, w * 0.17, 0.007)
+            b.text(R_PAPER, sort, x, q.y0 + 0.42, -SKIN + 0.02, w * 0.13, 0.005)
+        }
+    } }
+    // The window of the projector over the door.
+    b.cuboid(R_BLACK, v3(-0.24, s.ceiling(r) - 0.95, -SKIN - 0.03), v3(0.24, s.ceiling(r) - 0.62, -SKIN), F_FRONT)
+    b
+}
+
+fn furnish_cinema(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    let (half, y, high) = picture_of(r, s)
+    l.block(0.0, zb + 0.46, hw, 0.46, 0.42)
+    let side = ((hw - 0.62 - 0.25) / 0.57).floor()
+    let rows = ((r.deep - 3.4 - 3.0) / 0.98).floor()
+    for j in 0..rows.to_u64() {
+        let z = zb + 3.4 + 0.98 * j.to_f32()
+        for q in [-1.0f32, 1.0] {
+            for i in 0..side.to_u64() {
+                let x = q * (0.62 + 0.57 * (i.to_f32() + 0.5))
+                l.put("cineseat", x, 0.0, z, std.f32.PI)
+                // From the aisle the first seats of a row are reached, the others belong to the audience.
+                if i < 2 { l.spots.push(Spot { kind: SPOT_SEAT.clone(), x, y: 0.475, z: z - 0.03, yaw: std.f32.PI }) }
+            }
+            l.block(q * (0.62 + 0.57 * side * 0.5), z + 0.06, 0.285 * side, 0.27, 0.95)
+        }
+    }
+    l.till(hw * 0.56, -SKIN - 1.6)
+    l.put("rope", -hw * 0.55, 0.0, -SKIN - 1.9, 0.5)
+    l.block(-hw * 0.55, -SKIN - 1.9, 0.6, 0.35, 1.0)
+    // The picture lights the first rows; along the walls small lamps show the way.
+    l.lamps.push(Glim { at: v3(0.0, y + high * 0.5, zb + 1.5), lumens: 520.0, kelvin: 6200.0 })
+    for i in 0..3 { for q in [-1.0f32, 1.0] {
+        let z = zb + 3.0 + (r.deep - 4.0) * i.to_f32() / 2.0
+        l.put("sconce", q * (hw - 0.05), 1.95, z, -q * std.f32.HALF_PI)
+        l.lamps.push(Glim { at: v3(q * (hw - 0.26), 2.1, z), lumens: 150.0, kelvin: 3600.0 })
+    } }
+    l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 0.6, -SKIN - 1.4), lumens: 420.0, kelvin: 3900.0 })
+    let _ = half
+}
+
+test "the picture of the cinema fits its wall and every seat is behind the first metres" {
+    let r = cinema()
+    let s = Site { room: 0, at: math.Transform.IDENTITY, w: 9.0, h: 5.5, low: 0.0, tint: 0, wall: 0 }
+    let (half, y, high) = picture_of(r, s)
+    assert half > 1.6 && half < s.w * 0.5 - SIDE - 0.5 && y + high + 0.7 < s.ceiling(r)
+    let l = Layout {}
+    furnish_cinema(mut l, r, s)
+    let n: u64 = 0
+    for q in l.spots { if q.kind == SPOT_SEAT { n += 1; assert q.z > -SKIN - r.deep + 2.5 && q.x.abs() > 0.8 } }
+    assert n >= 16 && n < 48
+}

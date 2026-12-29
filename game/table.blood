@@ -12,7 +12,11 @@ const HOT: u8 = 6
 /// Hands of clocks further away than this are not drawn: a fifth of a pixel.
 const HANDS_SEEN: f32 = 45.0
 
+/// The herbalist's teas of the week come in the cup of the first of `SERVED`.
+const TEAS: [str; 7] = ["malva", "melissa", "genepi", "tiglio", "salvia", "finocchio", "camomilla"]
+
 fn served_as(key: str) -> u8 {
+    for t in TEAS { if t == key { return 1 } }
     for i in 0..SERVED.len() { if SERVED[i].0 == key { return i.to_u8() + 1 } }
     0
 }
@@ -63,7 +67,7 @@ fn Scenery.tables(c: Scenery, now: contract.SimView, mut r: contract.RenderScene
     if mesh == NONE || s.at.distance(eye) > HANDS_SEEN { return }
     let t = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(s.yaw), s.at)
     r.instances.push(contract.DynInstance { mesh, now: t, prev: t })
-    if s.what <= HOT && s.warm > 0.0 { r.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: s.at.add(math.Vec3.new(0.0, 0.07, 0.0)), vel: math.Vec3.new(0.0, 0.13, 0.0), rate: 4.0 * s.warm, size: 0.011 }) }
+    if s.what <= HOT && s.warm > 0.0 { r.emitters.push(contract.Emitter { kind: contract.EMIT_STEAM, pos: s.at.add(math.Vec3.new(0.0, 0.07, 0.0)), vel: math.Vec3.new(0.0, 0.13, 0.0), rate: 14.0 * s.warm, size: 0.012 }) }
 }
 
 test "the hands show the hour" {
@@ -72,5 +76,5 @@ test "the hands show the hour" {
     // At three the hour hand points to the reader's right: along the dial's own x, which for a dial that looks south is east.
     let p = Dial { at: math.Vec3 {}, yaw: 0.0, size: 1.0 }.hand(hands_at(180.0).0).transform_point3(math.Vec3.new(0.0, 1.0, 0.0))
     assert p.x > 0.99 && p.y.abs() < 0.01
-    assert served_as("bicerin") <= HOT && served_as("vermouth") > HOT && served_as("zafferano") == 0
+    assert served_as("tiglio") == 1 && served_as("bicerin") <= HOT && served_as("vermouth") > HOT && served_as("zafferano") == 0
 }

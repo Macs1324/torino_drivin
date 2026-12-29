@@ -156,8 +156,9 @@ float4 frag_glass(V v, P p): SV_Target {
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
     uint cascade;
     float passing;
-    // One ray for what the pane mirrors.
-    float3 ray = reflect(-eye, n), at = f.eye + v.at, seen;
+    // One ray for what the pane mirrors. It strays by a few millimetres a metre, another way in every frame, or edges in the mirror stand as steps.
+    float2 stray = float2(ign(v.pos.xy + 7, f.frame), ign(v.pos.yx + 53, f.frame)) - 0.5;
+    float3 ray = normalize(reflect(-eye, n) + (t * stray.x + b * stray.y) * 0.006), at = f.eye + v.at, seen;
     Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, e.instance < f.static_count ? MASK_SHELL | MASK_MOVING : MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
     // Seen from the seat a pane mirrors the cabin, which lies in its own shade: the probes only know the light of the street.

@@ -50,7 +50,8 @@ pub const MAX_BONES: u64 = 114688
 /// Bytes of a matrix in `RenderScene.bones`: three rows of four floats.
 const BONE_BYTES: u64 = 48
 /// Rows for walkers; `ActorView.id & 0xffff` picks one.
-pub const MAX_WALKERS: u64 = 3072
+/// The crowd, the stories and the player have the first 2048, whoever rides a tram the next 1024, the guests of the rooms the last 512.
+pub const MAX_WALKERS: u64 = 3584
 /// Set in `DynInstance.material` when the 52 matrices of the last picture follow those of this one.
 pub const HAS_OLD: u32 = 0x4000_0000
 
@@ -81,7 +82,11 @@ struct Common { key: u64 = 0, seen: u32 = 0, bones: u32 = 0, grip: [math.Transfo
 /// How far people are drawn. A crowd too big for its room is cut short at one distance and fades out towards it: who found no room
 /// would otherwise change with every picture, and people would blink.
 @derive(Copy)
-pub struct Reach { pub far: f32 = 195.0 }
+pub struct Reach {
+    pub far: f32 = 195.0
+    /// Where it should be when there is room for all; the renderer asks for less when it cannot keep up.
+    pub want: f32 = 195.0
+}
 
 /// Metres over which people fade out.
 const REACH_FADE: f32 = 30.0
@@ -90,7 +95,7 @@ pub fn Reach.fade(r: Reach, far: f32) -> f32 { fade_at(far, r.far - REACH_FADE, 
 
 /// After a picture. `short` is how far away the nearest person stood who found no room, 0 when there was room for all.
 pub fn Reach.step(mut r: Reach, short: f32, dt: f32) {
-    if short > 0.0 { r.far = std.num.max(std.num.min(r.far, short * 0.92), 40.0f32) } else { r.far = std.num.min(r.far + 2.0 * dt, 195.0f32) }
+    if short > 0.0 { r.far = std.num.max(std.num.min(r.far, short * 0.92), 40.0f32) } else if r.far > r.want { r.far = std.num.max(r.far - 10.0 * dt, r.want) } else { r.far = std.num.min(r.far + 2.0 * dt, r.want) }
 }
 
 /// Remembers how each person was drawn last, so that limbs have motion vectors.

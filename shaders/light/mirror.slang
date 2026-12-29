@@ -86,7 +86,7 @@ void mirror(uint3 id: SV_DispatchThreadID) {
     float t = across(f, from, n, ray, rng.next());
     if (river && t * ray.y < 0.25) t = -1;
     if (t < 0 || !remembered(f, from + ray * t, c)) {
-        Hit q = shoot(f, f.eye + from, ray, 400, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
+        Hit q = shoot(f, f.eye + from, ray, 400, MASK_ALL | MASK_BODY, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
         t = q.t;
         if (!q.found || river && t * ray.y < 0.03) c = sky_from(f, ray) * f.exposure.now;
         else {
@@ -178,8 +178,9 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
             tex2d[old].GetDimensions(room.x, room.y);
             float4 k = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(su * (before + 1) / 2)], g = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(uv * (before + 1) / 2)];
             float4 o = tex2d[old].SampleLevel(samplers[CLAMP], min(uv * before, before - 0.5) / room, 0);
+            // Lacquer may ride with the eye and keep its distance.
             float expect = dot(rel + f.eye_step, f.prev_ahead);
-            if (o.a > 0 && abs(k.x - expect) < 0.05 + expect * 0.02 / max(nv, 0.05) && dot(oct_decode(g.zw), s.normal) > 0.9) { was = damp(o.rgb * f.exposure.ratio); age = o.a; }
+            if (o.a > 0 && min(abs(k.x - expect), s.model == 1 ? abs(k.x - z) : 1e9) < 0.05 + expect * 0.02 / max(nv, 0.05) && dot(oct_decode(g.zw), s.normal) > 0.9) { was = damp(o.rgb * f.exposure.ratio); age = o.a; }
         }
     }
     // Without a ray of its own a place goes on with what it had.

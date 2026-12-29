@@ -64,3 +64,17 @@ Facts: `ride.kind` (1 tram, 2 taxi, 3 cycle), `ride.arrived`, `ride.under_way`, 
 
 `blood test game.<name> --engine native`: a tram from stop to stop, a taxi both ways, a cycle for half a kilometre, traffic at a zebra, a coin and a greeting.
 With the keys of a player: `tests/run/rides/chapter2`, `taxi`, `police`, `cycle` and `river.jsonl`.
+
+## Damage, and Beppe
+
+One blow counts by its speed: 50 km/h into a wall is about 0.2 of a car, 72 km/h about 0.3 to 0.4, 120 km/h all of it (`vehicle/damage.blood`, `TOWN_BLOW`). What is seen follows the same numbers: dents, a dark lamp on the side that was hit, a bumper that hangs from one end, steam and later smoke from the bonnet, misfires in the engine note, less power.
+
+Beppe's garage mends it for money: drive there, get out, press the key at the bonnet or the boot. The key says the price. The damage of the four cars is in words 8 to 15 of `save.rides`; an old save has zeros there. `tests/run/rides/beppe.jsonl` plays it.
+
+## Taxi
+
+It can be called from a kerb, not from the middle of a square (`KERB`). It stops at the nearest kerb; an arch stands over it while it waits, and when the wait was left out the picture comes back with the camera turned to it. `tests/run/rides/taxi.jsonl` hails one with the key alone.
+
+## Stands
+
+A row is only laid where its first and last cycle can be pushed out 1.5 m and reach the road. The test rides one cycle of each row: 35 of 39 get 30 m away. The other four get stuck or fall.

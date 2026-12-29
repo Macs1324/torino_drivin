@@ -221,7 +221,7 @@ float3 lamp_light(LightRec* q, float3 to_lamp, float d2) {
     if (window <= 0) return 0;
     float cone = 1;
     if (q.kind == 2) cone = beam(q, -to_lamp);
-    else if (q.kind == 3) { float e = cos(q.cone), t = saturate((dot(-to_lamp, q.dir) - e) / max(1 - e, 0.002)); cone = t * t * 2.4 / max(1 - e, 0.002); }
+    else if (q.kind == 3) { float e = cos(q.cone), t = saturate((dot(-to_lamp, q.dir) - e) / max(1 - e, 0.002)); cone = t * t * t * 3.6 / max(1 - e, 0.002); }
     else if (q.kind != 0) { float e = cos(q.cone); cone = smoothstep(e, lerp(e, 1, 0.4), dot(-to_lamp, q.dir)) / max(1 - e, 0.02) * 2; }
     return float3(q.tint & 1023, q.tint >> 10 & 1023, q.tint >> 20) * (4.0 / 1023) * (q.lumens / (4 * PI) * cone * window * window / max(d2, 0.02));
 }
@@ -329,6 +329,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     c += diffuse / PI * glow_on(f, f.eye + p, s.normal, length(p));
     if (lamps.count != 0) {
         float3 sum = 0;
+        float least = s.rough > 0.35 ? 0.003 * PI * luma(around.light) : 0;
         for (uint i = 0; i < lamps.count; i++) {
             LightRec* q = lamp_of(f, lamps, i);
             float3 d = q.pos - f.eye - p;
@@ -337,11 +338,15 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
             if (dot(s.normal, d) <= 0 && s.model != 3 && s.model != 7) continue;
             float3 l = d / sqrt(d2);
             float3 falls = lamp_light(q, l, d2);
-            if (falls.g > 0) sum += direct(s, v, l, f0, diffuse, 1) * falls;
+            // While the sky is still bright most lamps add nothing that anybody could see.
+            if (falls.g > least) sum += direct(s, v, l, f0, diffuse, 1) * falls;
         }
         c += sum * around.lamps;
     }
 
+    // The rays know no people and lose the foot of a table in their filter: what stands close to a ground shades it more than a slice of the
+    // depth picture tells.
+    ao *= lerp(ao, 1, smoothstep(0.65, 1.0, ao));
     ao *= s.occlusion;
     // Under crowns and on slopes rays find next to nothing at night; the eye still makes out the ground there.
     // Not where it is set for lamps: the shade of a lit street would turn blue.

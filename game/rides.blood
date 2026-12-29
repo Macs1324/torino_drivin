@@ -156,13 +156,16 @@ fn Sim.rides_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
     if s.life.rides.called && s.traffic.fare_row().is_none() { s.life.rides.called = false }
 }
 
+/// So far from the middle of a lane is still its kerb. Further off is a square, where no taxi stops.
+const KERB: f32 = 5.0
+
 /// Whoever stands at a kerb for a moment may put a hand out for a taxi.
 fn Sim.wait_at_kerb(mut s: Sim, net: traffic.Net) {
     let q = s.life.walker
     if s.life.rides.kind != RIDE_NONE || q.stance != contract.ON_FOOT || q.room != contract.OUTSIDE || q.vel.x.hypot(q.vel.z) > 0.2 { s.life.rides.still = 0.0; s.life.rides.at_kerb = false; return }
     let was = s.life.rides.still
     s.life.rides.still = std.f32.min(was + walk.DT, 60.0)
-    if was < 1.2 && s.life.rides.still >= 1.2 { s.life.rides.at_kerb = s.traffic.kerb(net, q.pos, 7.0).is_some() }
+    if was < 1.2 && s.life.rides.still >= 1.2 { s.life.rides.at_kerb = s.traffic.kerb(net, q.pos, KERB).is_some() }
 }
 
 /// Whether nobody sees what stands at `p`.
@@ -468,11 +471,21 @@ fn Sim.taxi_pose(s: Sim, net: traffic.Net) -> Option<contract.Pose> {
 /// A call by telephone, or a hand in the air: the nearest free one comes.
 pub fn Sim.call_taxi(mut s: Sim, net: traffic.Net) -> bool {
     if s.life.walker.stance != contract.ON_FOOT || s.life.rides.kind != RIDE_NONE || s.life.rides.called { return false }
-    let .Some(k) = s.traffic.kerb(net, s.life.walker.pos, 45.0) else { return false }
+    // The nearest kerb first: a car behind the house is a car that nobody finds.
+    let k: Option<traffic.Hit> = .None
+    for r in [KERB, 12.0, 24.0, 45.0] { if k.is_none() { k = s.traffic.kerb(net, s.life.walker.pos, r) } }
+    let .Some(k) = k else { return false }
     let .Some((_, far)) = s.traffic.call_taxi(net, s.focus(), k) else { return false }
     s.life.rides.called = true
     s.life.rides.far = far
     true
+}
+
+/// The roof of the taxi that came for the person and waits.
+pub fn Sim.taxi_waits(s: Sim, net: traffic.Net) -> Option<math.Vec3> {
+    if s.life.rides.kind != RIDE_NONE || !s.life.rides.called || !s.traffic.fare.arrived { return .None }
+    let .Some(q) = s.taxi_pose(net) else { return .None }
+    .Some(q.pos.add(math.Vec3.new(0.0, 1.9, 0.0)))
 }
 
 fn Sim.taxi_stands(s: Sim) -> bool { if s.traffic.fare_row() is .Some(k) { s.traffic.cars.v[k] < 0.3 } else { false } }

@@ -106,6 +106,24 @@ test "every mission can be finished in order, pays once in full, and opens the n
     assert t.euro == 70
 }
 
+test "the way leads to the tram that is to be caught, and on to the stop once it is" {
+    let w = block_world()
+    let r = Rules.new(w, 1, Save { done: 0xfff })
+    let t = Told {}
+    started(mut r, w, 5, mut t)
+    let i = still(0.0, 0.0)
+    once(mut r, w, i, contract.TickInput {}, mut t)
+    assert !r.view().has_target
+    i.has_tram = true
+    i.tram = math.Vec3 { x: 300.0, y: 0.0, z: 40.0 }
+    once(mut r, w, i, contract.TickInput {}, mut t)
+    assert r.view().has_target && r.view().target.x == 300.0 && r.view().target.z == 40.0
+    i.tram.x = 5.0
+    i.tram.z = 0.0
+    once(mut r, w, i, contract.TickInput {}, mut t)
+    assert r.run.step == 1 && r.view().target.x == r.play.objectives[1].x
+}
+
 test "missions fail for the reasons they give" {
     let w = block_world()
     let r = Rules.new(w, 1, Save { done: 0xfff })

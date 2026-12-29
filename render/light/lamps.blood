@@ -119,7 +119,8 @@ const MAP_Z: f32 = -1152.0
 /// Peak intensity of a floodlight in candela, as `lamp_light` in light.slang spreads it.
 fn flood_peak(q: Lamp) -> f32 { q.lumens / (2.0 * std.f32.PI * std.f32.max(1.0 - flood_cone(q).cos(), 0.002)) }
 
-fn flood_cone(q: Lamp) -> f32 { q.dir.length() - 2.0 }
+/// The beam runs out over a third more than its cone: no lamp draws a hard bow on its wall.
+fn flood_cone(q: Lamp) -> f32 { std.f32.min((q.dir.length() - 2.0) * 1.35, 1.5) }
 
 /// To where it gives two lux.
 fn flood_range(q: Lamp) -> f32 { (flood_peak(q) * 0.5).sqrt().clamp(6.0, 170.0) }
@@ -190,7 +191,7 @@ fn flood_into(mut table: Vec<u32>, mut share: Vec<f32>, cell: u64, i: u32, e: f3
 
 test "a floodlight touches the columns in its cone" {
     let up = Lamp { pos: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, lumens: 3000.0, dir: math.Vec3 { x: 0.0, y: 2.3, z: 0.0 }, kelvin: 3000.0 }
-    assert (flood_cone(up) - 0.3).abs() < 1.0e-4 && flood_range(up) > 20.0
+    assert (flood_cone(up) - 0.405).abs() < 1.0e-4 && flood_range(up) > 20.0
     assert flood_share(up, 0.0, 0.0) > 0.0 && flood_share(up, 60.0, 0.0) == 0.0
     let flat = Lamp { dir: math.Vec3 { x: 2.3, y: 0.0, z: 0.0 }, ..up }
     assert flood_share(flat, 30.0, 0.0) > 0.0 && flood_share(flat, -40.0, 0.0) == 0.0

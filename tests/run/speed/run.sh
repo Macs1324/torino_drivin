@@ -2,7 +2,7 @@
 # run.sh OUT_DIR [--hero | --ultra] [game args]: times the program BIN at the bridge by day and with a low sun, and in the views 04, 15, 17 and 18, with --hero the whole hero
 # route too, and prints average, p50, p95, p99 and the slowest frame of every pass. Fails when a scene has p99 over 14 ms, a frame over
 # 16 ms without the share of other programs, or a list of the culling that is over full. From the shared folder: BIN=build/torino bash tests/run/speed/run.sh captures/speed
-# --ultra: six views at 3440 x 1440 and at 3840 x 2160 and nine places on foot and in rooms at 3440 x 1440 with the preset Ultra instead; every frame has to fit 60 Hz, so p99 and maximum are 16.6 ms, on foot p99 is 14.
+# --ultra: six views at 3440 x 1440 and at 3840 x 2160 nine places on foot and in rooms and the drive over Piazza Vittorio and the bridge as the lamps come on at 3440 x 1440, with the preset Ultra instead; every frame has to fit 60 Hz, so p99 and maximum are 16.6 ms, on foot and on the drive p99 is 14.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -24,8 +24,9 @@ if [ "${1:-}" = --ultra ]; then
   for res in 3440x1440 3840x2160; do RES=$res SECS=150 bash build/gpu.sh "$here/ultra.jsonl" "$out/$res" --preset ultra "$@" | last; done
   # The dearest places on foot: a crowd in rain, the panes of a cafe, the river, the square before the wooded hill, a shop from outside and inside, and the foyer of the Mole.
   RES=3440x1440 SECS=150 bash build/gpu.sh "$here/life.jsonl" "$out/life" --preset ultra "$@" | last
+  RES=3440x1440 SECS=150 bash build/gpu.sh "$here/bridge.jsonl" "$out/drive" --preset ultra --autopilot tests/routes/bridge_dusk.json "$@" | last
   kill $others; code=0
-  for res in 3440x1440 3840x2160 life; do echo "$res"; bash build/shared.sh python3 -I "$here/report.py" --gate $([ $res = life ] && echo 14 || echo 16.6) 16.6 --passes --others "$out/others.txt" "$out/$res"/*.frames.jsonl || code=1; done
+  for res in 3440x1440 3840x2160 life drive; do echo "$res"; bash build/shared.sh python3 -I "$here/report.py" --gate $([[ $res = [ld]* ]] && echo 14 || echo 16.6) 16.6 --passes --others "$out/others.txt" "$out/$res"/*.frames.jsonl || code=1; done
   whole || code=1
   exit $code
 fi

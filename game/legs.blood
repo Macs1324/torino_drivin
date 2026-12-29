@@ -189,6 +189,10 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
     let (was, now) = (g.town.was.walker, g.town.now.walker)
     if g.drove { g.drove = false; if g.rig_fresh { g.stroll.snap() } else { let last = g.cam; g.stroll.snap(); g.stroll.yaw_from(last); g.stroll.leave(last) } }
     else if g.rig_fresh { g.stroll.snap() }
+    // The wait for the taxi was left out: the light comes back with the taxi in the picture.
+    let taxi = g.town.sim.taxi_waits(g.town.net)
+    if taxi is .Some(p) { if !g.hailed && g.town.sim.life.walker.dark > 0.0 { g.stroll.snap(); g.stroll.face(walk.heading_of(p.sub(now.pose.pos))) } }
+    g.hailed = taxi.is_some()
     if !live && !g.rig_fresh { return g.cam }
     g.around_lens(now)
     if g.dressing {
@@ -319,8 +323,8 @@ fn Game.look_at(g: Game) -> u64 {
 fn Game.try_on(mut g: Game, by: i32, coat: i32) {
     let n = LOOKS.len().to_i32()
     let at: i32 = 0
-    for i in 0..COATS.len() { if COATS[i] == g.town.now.walker.tint { at = i.to_i32() } }
-    g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: LOOKS[((g.look_at().to_i32() + by + n) % n).to_u64()].to_i32(), b: COATS[((at + coat) % COATS.len().to_i32()).to_u64()].to_i32() })
+    for i in 0..COATS.len() { if COATS[i] == clothes_of(g.town.now.walker.tint) { at = i.to_i32() } }
+    g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: LOOKS[((g.look_at().to_i32() + by + n) % n).to_u64()].to_i32(), b: with_coat(g.town.now.walker.tint, COATS[((at + coat) % COATS.len().to_i32()).to_u64()]).to_i32() })
     g.ears.press = g.ears.press | press_bit(front.SND_CHANGE)
 }
 

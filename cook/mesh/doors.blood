@@ -1,0 +1,229 @@
+/// Doors of the city that belong to one house alone and lead to a room behind a fade, or to a story: the portal of San Lorenzo and the devil's
+/// door in Via XX Settembre. The bay of the wall at such a place stays bare (`Placer.ground_floor`), and `places` builds the door before it.
+namespace cook.mesh
+
+/// `id` is that of a `Stage` if the door leads into one. `at` lies within a metre of the wall; the bay about it takes the door.
+pub struct GateHouse { pub id: str, pub at: math.Vec2 }
+
+pub fn gates() -> Vec<GateHouse> { [GateHouse { id: "san_lorenzo", at: v2(-9.6, -90.6) }, GateHouse { id: "diavolo", at: v2(-453.7, 380.3) }] }
+
+/// Where a door stands: the middle of its foot on the pavement, looking out; `w` and `h` are the size of the bare bay.
+@derive(Copy)
+pub struct GateSite { pub gate: u64, pub at: math.Transform, pub w: f32, pub h: f32 }
+
+/// How far before the wall the leaves stand, and how high over the pavement.
+pub const GATE_LEAF: f32 = 0.10
+pub const GATE_STEP: f32 = 0.30
+/// Two steps: how far each reaches from the wall, and half the width of the lower one.
+const TREADS: [f32; 2] = [1.62, 1.25]
+const STEP_HALF: f32 = 1.95
+
+/// The bays of a wall of `n` that such doors take: for each bay the door, or 0xffff.
+pub fn gates_on(at: math.Transform, length: f32, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(n, 0xffff)
+    let list = gates()
+    for i in 0..list.len() {
+        let q = at.inverse().transform_point3(v3(list[i].at.x, at.translation.y, list[i].at.y))
+        if q.z.abs() > 1.3 || q.x < 0.0 || q.x >= length { continue }
+        out[(q.x / length * n.to_f32()).to_u64()] = i
+    }
+    out
+}
+
+test "a door takes one bay of its own wall" {
+    let g = gates()[1]
+    let q = gates_on(move_to(g.at.x - 9.0, 100.0, g.at.y), 40.0, 10)
+    assert q[2] == 1 && q[1] == 0xffff && q[3] == 0xffff
+    assert gates_on(move_to(g.at.x - 9.0, 100.0, g.at.y + 5.0), 40.0, 10)[2] == 0xffff
+}
+
+pub fn gate_door(id: str, d: u64) -> Build { if id == "diavolo" { devils_door(d) } else { church_door(d) } }
+
+/// A door fills its bay to the cornice above it and no higher.
+pub fn GateSite.fitted(g: GateSite) -> math.Transform {
+    let k = ((g.h - 0.04) / (if gates()[g.gate].id == "diavolo" { 4.66f32 } else { 5.02 })).min(1.0)
+    g.at.mul(math.Transform.from_scale(v3(k, k, k)))
+}
+
+/// The steps before a door as floors for the feet.
+pub fn gate_steps(mut out: str, id: str, at: math.Transform) {
+    if id == "diavolo" { return }
+    for i in 0..2u64 {
+        let (z, x) = (TREADS[i], STEP_HALF - 0.3 * i.to_f32())
+        let c = [at.transform_point3(v3(p.0, 0.15 * (i + 1).to_f32(), p.1)) for p in [(-x, z), (x, z), (x, 0.0f32), (-x, 0.0f32)]]
+        line_of(mut out, id, "floor", [c[0].x, c[0].z, c[1].x, c[1].z, c[2].x, c[2].z, c[3].x, c[3].z, c[0].y, c[0].y + 9.0])
+    }
+}
+
+/// A carved field of a door: a frame, a sunk ground and a pillow or a rose on it.
+priv fn Build.door_field(mut b: Build, mat: u16, r: Rect, z: f32, rose: bool, d: u64) {
+    b.framed(mat, mat, r, z, 0.055, d)
+    if d > 1 { return }
+    let (x, y, hx, hy) = ((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5, (r.x1 - r.x0) * 0.5, (r.y1 - r.y0) * 0.5)
+    if !rose { b.slab(mat, v3(x - hx + 0.09, y - hy + 0.09, z), v3(x + hx - 0.09, y + hy - 0.09, z + 0.028), 0.02); return }
+    let keep = b.xf
+    b.xf = keep.mul(move_to(0.0, 0.0, z + 0.002))
+    for k in 0..8 { let (s, c) = (k.to_f32() * std.f32.TAU / 8.0).sin_cos(); b.boss(mat, 7, x + c * hx * 0.42, y + s * hx * 0.42, hx * 0.24, hx * 0.24, 0.035) }
+    b.boss(mat, 9, x, y, hx * 0.24, hx * 0.24, 0.055)
+    b.xf = keep
+    for q in [-1.0f32, 1.0] { for u in [-1.0f32, 1.0] { b.tube(mat, [v3(x + u * hx * 0.2, y + q * hx * 0.75, z + 0.01), v3(x + u * hx * 0.62, y + q * (hx * 0.75 + hy) * 0.5, z + 0.028), v3(x + u * hx * 0.3, y + q * hy * 0.82, z + 0.012)], [0.016, 0.028, 0.012], 6) } }
+}
+
+/// San Lorenzo has no front of its own: a plain house on the square with a grey portal, tall leaves under a fan of iron and the name in the frieze.
+priv fn church_door(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..2u64 { let x = STEP_HALF - 0.3 * i.to_f32(); b.slab(M_STONE, v3(-x, -0.6, 0.0), v3(x, 0.15 * (i + 1).to_f32(), TREADS[i]), 0.018) }
+    b.xf = move_to(0.0, GATE_STEP, 0.0)
+    let (r, high, lid) = (0.98f32, 2.72f32, 3.42f32)
+    // Behind the leaves the wall is dark; the frame stands a hand before them.
+    b.cuboid(R_WALNUT, v3(-r, 0.0, 0.0), v3(r, high, GATE_LEAF - 0.03), F_BACK | F_BOTTOM)
+    for q in [-1.0f32, 1.0] {
+        let (x0, x1) = if q < 0.0 { (-r, -0.012f32) } else { (0.012f32, r) }
+        b.slab(R_WALNUT, v3(x0, 0.02, 0.02), v3(x1, high, GATE_LEAF), 0.008)
+        b.door_field(R_WALNUT, Rect { x0: x0 + 0.12, x1: x1 - 0.12, y0: 0.16, y1: 0.78 }, GATE_LEAF, false, d)
+        b.door_field(R_WALNUT, Rect { x0: x0 + 0.12, x1: x1 - 0.12, y0: 0.92, y1: 1.80 }, GATE_LEAF, true, d)
+        b.door_field(R_WALNUT, Rect { x0: x0 + 0.12, x1: x1 - 0.12, y0: 1.94, y1: high - 0.14 }, GATE_LEAF, false, d)
+        if d < 2 {
+            b.tube(R_BRASS, [v3(q * 0.075, 0.86, GATE_LEAF), v3(q * 0.075, 0.88, GATE_LEAF + 0.055), v3(q * 0.075, 1.16, GATE_LEAF + 0.055), v3(q * 0.075, 1.18, GATE_LEAF)], [0.013], 8)
+            b.slab(R_BRASS, v3(q * 0.075 - 0.028, 1.22, GATE_LEAF), v3(q * 0.075 + 0.028, 1.34, GATE_LEAF + 0.006), 0.002)
+        }
+        // Pilasters with a plain head and foot, and behind them a wider flat one.
+        b.cuboid(M_STONE, v3(q * 1.34 - 0.36, -0.3, 0.0), v3(q * 1.34 + 0.36, lid, 0.12), F_BACK | F_BOTTOM)
+        b.slab(M_STONE, v3(q * 1.27 - 0.20, 0.42, 0.11), v3(q * 1.27 + 0.20, lid - 0.22, 0.25), 0.012)
+        b.slab(M_STONE, v3(q * 1.27 - 0.25, -0.3, 0.11), v3(q * 1.27 + 0.25, 0.42, 0.31), 0.015)
+        if d < 2 {
+            b.frame(M_STONE, Rect { x0: q * 1.27 - 0.13, x1: q * 1.27 + 0.13, y0: 0.62, y1: lid - 0.42 }, 0.25, 0.03, 0.018)
+            for k in 0..3u64 { let e = 0.03 * k.to_f32(); b.slab(M_STONE, v3(q * 1.27 - 0.21 - e, lid - 0.22 + 0.07 * k.to_f32(), 0.11), v3(q * 1.27 + 0.21 + e, lid - 0.145 + 0.07 * k.to_f32(), 0.27 + e), 0.008) }
+        }
+    }
+    // The fan over the leaves: glass, a rail and rays.
+    b.quad(M_SHOP_BLACK, v3(-r, high, 0.03), v3(r, high, 0.03), v3(r, lid, 0.03), v3(-r, lid, 0.03))
+    b.slab(R_WALNUT, v3(-r, high, 0.02), v3(r, high + 0.12, 0.16), 0.01)
+    if d < 3 {
+        for i in 0..7u64 { let (s, c) = (std.f32.PI * (i.to_f32() + 0.5) / 7.0).sin_cos(); let far = (r / (c.abs() + 0.001)).min((lid - high - 0.14) / (s + 0.001)); b.tube(M_IRON, [v3(0.13 * c, high + 0.12 + 0.13 * s, 0.09), v3(far * c, high + 0.12 + far * s, 0.09)], [0.011], 5) }
+        for e in [0.14f32, 0.42] { let p: Vec<math.Vec3> = [{ let (s, c) = (std.f32.PI * i.to_f32() / 12.0).sin_cos(); v3(e * c * 1.6, high + 0.12 + e * s, 0.09) } for i in 0..13u64]; b.tube(M_IRON, p, [0.011], 5) }
+    }
+    // Frieze with the name, cornice and a flat arch with a cartouche.
+    b.cuboid(M_STONE, v3(-1.72, lid, 0.0), v3(1.72, lid + 0.52, 0.22), F_BACK)
+    b.slab(M_MARBLE, v3(-1.50, lid + 0.07, 0.21), v3(1.50, lid + 0.45, 0.24), 0.008)
+    if d < 2 { b.title(M_SHOP_BLACK, "REAL CHIESA DI SAN LORENZO", 0.0, lid + 0.26, 0.243, 0.118) }
+    let cornice: Vec<math.Vec2> = [v2(0.0, 0.0), v2(0.05, 0.02), v2(0.07, 0.07), v2(0.17, 0.10), v2(0.19, 0.17), v2(0.24, 0.21), v2(0.24, 0.24), v2(0.0, 0.26)]
+    b.run(M_STONE, [v3(-1.72, lid + 0.52, 0.22), v3(1.72, lid + 0.52, 0.22)], math.Vec3.Y, cornice)
+    b.cuboid(M_STONE, v3(-1.72, lid + 0.52, 0.0), v3(1.72, lid + 0.76, 0.22), F_BACK)
+    let n = segments(18, d)
+    let arch: Vec<math.Vec3> = [{ let a = -1.0 + 2.0 * i.to_f32() / n.to_f32(); v3(1.80 * a, lid + 0.76 + 0.46 * (1.0 - a * a), 0.0) } for i in 0..=n]
+    for i in 0..n { let (p, q) = (arch[i], arch[i + 1]); b.quad(M_STONE, v3(p.x, lid + 0.76, 0.12), v3(q.x, lid + 0.76, 0.12), v3(q.x, q.y, 0.12), v3(p.x, p.y, 0.12)) }
+    let over: Vec<math.Vec3> = [arch[n - i] for i in 0..=n]
+    b.sweep(M_STONE, over, false, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, 0.36), v2(-0.06, 0.38), v2(-0.10, 0.30), v2(-0.16, 0.22), v2(-0.18, 0.12)])
+    if d < 3 { b.boss(M_STONE, if d == 0 { 14 } else { 8 }, 0.0, lid + 0.99, 0.26, 0.20, 0.26); if d < 2 { b.frame(M_STONE, Rect { x0: -0.17, x1: 0.17, y0: lid + 0.89, y1: lid + 1.09 }, 0.21, 0.03, 0.04) } }
+    if d < 2 {
+        // A brass plate with the hours beside the door.
+        b.slab(R_BRASS, v3(1.78, 1.18, 0.0), v3(2.16, 1.68, 0.018), 0.004)
+        for (y, h, s) in [(1.60f32, 0.036f32, "SAN LORENZO"), (1.52, 0.026, "GUARINO GUARINI"), (1.46, 0.026, "1668 - 1687"), (1.36, 0.026, "APERTA"), (1.30, 0.032, "8 - 20"), (1.23, 0.022, "ENTRATA LIBERA")] { b.text(M_SHOP_BLACK, s, 1.97, y, 0.0185, h, h * 0.16) }
+    }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// The door that is said to have come in one night: walnut carved from top to bottom in a frame of stone, and in the middle the devil who
+/// holds two snakes for a knocker.
+priv fn devils_door(d: u64) -> Build {
+    let b = Build {}
+    let (r, high) = (1.22f32, 3.62f32)
+    b.slab(M_STONE, v3(-1.75, -0.6, 0.0), v3(1.75, 0.06, 0.52), 0.012)
+    if d == 0 { b.xf = math.Transform { x_axis: v3(1.0, 0.0, 0.0), y_axis: v3(0.0, 0.0, -1.0), z_axis: v3(0.0, 1.0, 0.0), translation: v3(0.98, 0.0604, 0.36) }; b.title(M_SHOP_BLACK, "6", 0.0, 0.0, 0.0, 0.09) }
+    b.xf = move_to(0.0, 0.06, 0.0)
+    b.cuboid(R_WALNUT, v3(-r, 0.0, 0.0), v3(r, high, 0.05), F_BACK | F_BOTTOM)
+    for q in [-1.0f32, 1.0] {
+        let (x0, x1) = if q < 0.0 { (-r, -0.014f32) } else { (0.014f32, r) }
+        let m = (x0 + x1) * 0.5
+        b.slab(R_WALNUT, v3(x0, 0.015, 0.02), v3(x1, high, GATE_LEAF), 0.01)
+        b.door_field(R_WALNUT, Rect { x0: x0 + 0.13, x1: x1 - 0.13, y0: 0.16, y1: 0.80 }, GATE_LEAF, true, d)
+        b.door_field(R_WALNUT, Rect { x0: x0 + 0.13, x1: x1 - 0.13, y0: 2.86, y1: high - 0.13 }, GATE_LEAF, true, d)
+        // The tall middle field: arms hung on a ribbon, a mask over them, fruit below.
+        b.framed(R_WALNUT, R_WALNUT, Rect { x0: x0 + 0.13, x1: x1 - 0.13, y0: 0.96, y1: 2.70 }, GATE_LEAF, 0.075, d)
+        if d < 3 {
+            let keep = b.xf
+            b.xf = keep.mul(move_to(m, 1.90, GATE_LEAF)).mul(math.Transform.from_scale(v3(1.0, 1.0, 0.32)))
+            b.trophy(R_WALNUT, 0.0, 0.0, 0.0, 0.62, 1.15, if q < 0.0 { 1 } else { 2 }, d)
+            b.xf = keep
+        }
+        if d < 2 {
+            b.garland(R_WALNUT, m - 0.32, m + 0.32, 1.28, GATE_LEAF + 0.02, 0.14, 0.045, d)
+            let keep = b.xf
+            b.xf = keep.mul(move_to(0.0, 0.0, GATE_LEAF - 0.002))
+            for k in 0..9u64 { b.boss(R_BRASS, 6, q * 0.065, 0.12 + 0.42 * k.to_f32(), 0.016, 0.016, 0.014); b.boss(R_BRASS, 6, q * (r - 0.06), 0.12 + 0.42 * k.to_f32(), 0.016, 0.016, 0.014) }
+            b.xf = keep
+        }
+        // Jambs: a rusticated pier and an inner moulding.
+        for k in 0..7u64 { let y = 0.56 * k.to_f32(); let e: f32 = if k % 2 == 0 { 0.0 } else { 0.05 }; b.slab(M_STONE, v3((q * (r + 0.42)).min(q * r), y, 0.0), v3((q * (r + 0.42)).max(q * r), y + 0.545, 0.26 - e), 0.022) }
+    }
+    b.cuboid(R_WALNUT, v3(-0.035, 0.015, 0.05), v3(0.035, high, GATE_LEAF + 0.035), F_BACK)
+    // Lintel with a keystone, a cornice on two brackets.
+    b.slab(M_STONE, v3(-r - 0.42, high + 0.26, 0.0), v3(r + 0.42, high + 0.72, 0.24), 0.015)
+    b.slab(M_STONE, v3(-r, high, 0.0), v3(r, high + 0.27, 0.22), 0.012)
+    b.run(M_STONE, [v3(-r - 0.42, high + 0.72, 0.0), v3(r + 0.42, high + 0.72, 0.0)], math.Vec3.Y, [v2(0.24, 0.0), v2(0.30, 0.03), v2(0.32, 0.08), v2(0.44, 0.12), v2(0.46, 0.20), v2(0.0, 0.24)])
+    for q in [-1.0f32, 1.0] { b.bracket(M_STONE, q * (r + 0.22), high + 0.72, 0.2, 0.42, 0.40, d) }
+    b.mask(M_STONE, 0.0, high + 0.40, 0.2, 0.34, d)
+    b.xf = b.xf.mul(move_to(0.0, 1.36, GATE_LEAF + 0.035))
+    b.knocker(R_BRASS, d)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// The devil's head, 30 cm from chin to horns, with a snake from either corner of its mouth; the two make the ring.
+priv fn Build.knocker(mut b: Build, mat: u16, d: u64) {
+    if d > 2 { b.boss(mat, 6, 0.0, 0.0, 0.11, 0.15, 0.10); return }
+    let n: u64 = if d == 0 { 16 } else { 9 }
+    let s: u64 = if d == 0 { 9 } else { 5 }
+    // A plate like a leaf, the skull, brow, cheeks, nose and chin.
+    b.boss(mat, n, 0.0, 0.0, 0.155, 0.20, 0.022)
+    b.boss(mat, n, 0.0, 0.03, 0.092, 0.115, 0.095)
+    b.boss(mat, n, 0.0, -0.075, 0.052, 0.05, 0.10)
+    b.tube(mat, [v3(0.0, 0.045, 0.09), v3(0.0, 0.0, 0.122), v3(0.0, -0.022, 0.128)], [0.013, 0.018, 0.024], s)
+    for q in [-1.0f32, 1.0] {
+        b.tube(mat, [v3(q * 0.008, 0.045, 0.106), v3(q * 0.045, 0.066, 0.102), v3(q * 0.082, 0.098, 0.066)], [0.013, 0.016, 0.008], s)
+        b.boss(M_SHOP_BLACK, 7, q * 0.036, 0.038, 0.017, 0.010, 0.1005)
+        b.boss(mat, 8, q * 0.052, -0.022, 0.032, 0.03, 0.092)
+        // Horns, ears, a pointed beard in two locks.
+        b.tube(mat, [v3(q * 0.045, 0.12, 0.05), v3(q * 0.085, 0.17, 0.062), v3(q * 0.125, 0.185, 0.05), v3(q * 0.135, 0.225, 0.035)], [0.024, 0.019, 0.013, 0.003], s)
+        b.tube(mat, [v3(q * 0.082, 0.03, 0.045), v3(q * 0.122, 0.05, 0.045), v3(q * 0.155, 0.085, 0.03)], [0.016, 0.018, 0.003], s)
+        b.tube(mat, [v3(q * 0.02, -0.10, 0.085), v3(q * 0.032, -0.135, 0.085), v3(q * 0.010, -0.175, 0.07)], [0.022, 0.016, 0.003], s)
+        // The snake: out of the corner of the mouth, round below and up to the other's head.
+        let m: u64 = if d == 0 { 26 } else { 10 }
+        let p: Vec<math.Vec3> = [{ let t = i.to_f32() / m.to_f32(); let a = 0.62 + t * 2.44; v3(q * (0.10 * a.sin() + 0.004 * (t * 40.0).sin()), -0.10 + 0.115 * (a.cos() - 0.55), 0.108 + 0.026 * (t * std.f32.PI).sin()) } for i in 0..=m]
+        let w: Vec<f32> = [{ let t = i.to_f32() / m.to_f32(); 0.0075 + 0.0075 * (t * std.f32.PI).sin().max(0.0).sqrt() } for i in 0..=m]
+        b.tube(mat, p, w, s)
+        let head = p[m]
+        b.tube(mat, [head, v3(head.x + q * 0.012, head.y - 0.016, head.z + 0.004), v3(head.x + q * 0.018, head.y - 0.036, head.z)], [0.010, 0.016, 0.005], s)
+    }
+    // An open mouth between lips.
+    b.boss(M_SHOP_BLACK, 8, 0.0, -0.056, 0.036, 0.012, 0.1035)
+    b.tube(mat, [v3(-0.045, -0.05, 0.088), v3(0.0, -0.040, 0.112), v3(0.045, -0.05, 0.088)], [0.006, 0.009, 0.006], s)
+    b.tube(mat, [v3(-0.045, -0.055, 0.088), v3(0.0, -0.074, 0.110), v3(0.045, -0.055, 0.088)], [0.006, 0.009, 0.006], s)
+}
+
+/// How far a point is from what is built, looked at every few centimetres.
+pub fn Build.gap_to(b: Build, p: math.Vec3) -> f32 {
+    let best: f32 = 9999.0
+    for q in b.parts { for t in 0..q.indices.len() / 3 {
+        let (i, j, k) = (q.positions[q.indices[t * 3].to_u64()], q.positions[q.indices[t * 3 + 1].to_u64()], q.positions[q.indices[t * 3 + 2].to_u64()])
+        // Far triangles need no closer look.
+        let size = i.distance(j).max(i.distance(k)).max(j.distance(k))
+        if i.distance(p) > best + size { continue }
+        let n = std.num.min((size / 0.08).to_u64() + 1, 40u64)
+        for u in 0..=n { for v in 0..=n - u { let (a, c) = (u.to_f32() / n.to_f32(), v.to_f32() / n.to_f32()); best = best.min(i.add(j.sub(i).scale(a)).add(k.sub(i).scale(c)).distance(p)) } }
+    } }
+    best
+}
+
+test "both doors stand where one knocks, and light enough" {
+    for g in gates() {
+        for d in 0..4u64 {
+            let b = gate_door(g.id, d)
+            assert b.gap_to(v3(0.0, 1.5, GATE_LEAF)) < 0.12
+            // One of each stands in the city, so a level may cost what a parked car does.
+            assert b.triangles() < [26000u64, 12500, 3500, 1200][d]
+        }
+    }
+}

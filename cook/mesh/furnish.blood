@@ -2,7 +2,7 @@
 /// looks along +z and comes at the detail `d`, 0 near and 2 far.
 namespace cook.mesh
 
-pub const SETS: [str; 27] = ["sofa", "pew", "candles", "table", "chair", "bench", "chandelier", "sconce", "coffee", "bicerin", "bottles", "books", "stool", "pendant", "barber_chair", "bed", "desk", "armchair", "jars", "lamp", "stove", "easel", "crates", "cabinet", "clock", "coat_stand", "chandelier_great"]
+pub const SETS: [str; 27] = ["booktable", "sofa", "pew", "candles", "table", "chair", "bench", "chandelier", "sconce", "coffee", "bicerin", "bottles", "books", "stool", "pendant", "barber_chair", "bed", "desk", "armchair", "jars", "lamp", "stove", "easel", "cabinet", "clock", "coat_stand", "chandelier_great"]
 
 pub fn set_part(name: str, d: u64) -> Build {
     match name {
@@ -17,6 +17,7 @@ pub fn set_part(name: str, d: u64) -> Build {
         "bicerin" => bicerin_glass(d)
         "bottles" => bottle_row(d)
         "books" => book_case(d)
+        "booktable" => book_table(d)
         "stool" => stool(d)
         "pendant" => pendant(d)
         "barber_chair" => barber_chair(d)
@@ -27,7 +28,6 @@ pub fn set_part(name: str, d: u64) -> Build {
         "lamp" => table_lamp(d)
         "stove" => stove(d)
         "easel" => easel(d)
-        "crates" => crates(d)
         "cabinet" => cabinet(d)
         "clock" => wall_clock(d)
         "coat_stand" => coat_stand(d)
@@ -429,30 +429,33 @@ priv fn easel(d: u64) -> Build {
     b
 }
 
-/// A stall: fruit in crates on two steps under a striped awning.
-priv fn crates(d: u64) -> Build {
+/// A low oak table 1.5 m long with new books in piles and some on stands, for both sides.
+priv fn book_table(d: u64) -> Build {
     let b = Build {}
-    let fill = [R_VELVET, R_AMBER, R_BOTTLE, R_GOLD_MARBLE]
-    for j in 0..2u64 { for i in 0..3u64 {
-        let (x, y, z) = (-0.52 + 0.52 * i.to_f32(), 0.62 + 0.26 * j.to_f32(), 0.24 - 0.42 * j.to_f32())
-        b.cuboid(R_CHERRY, v3(x - 0.25, y, z - 0.19), v3(x + 0.25, y + 0.03, z + 0.19), 0)
-        for s in [-1.0f32, 1.0] { b.cuboid(R_CHERRY, v3(x - 0.25, y + 0.03, z + s * 0.185 - 0.008), v3(x + 0.25, y + 0.15, z + s * 0.185 + 0.008), 0); b.cuboid(R_CHERRY, v3(x + s * 0.245 - 0.008, y + 0.03, z - 0.18), v3(x + s * 0.245 + 0.008, y + 0.15, z + 0.18), 0) }
-        for a in 0..(if d == 0 { 5u64 } else { 3u64 }) { for c in 0..(if d == 0 { 4u64 } else { 2u64 }) {
-            let (na, nc): (f32, f32) = if d == 0 { (5.0, 4.0) } else { (3.0, 2.0) }
-            let r = 0.225 / na
-            b.turn_at(fill[(i + j * 2) % 4], x - 0.225 + (a.to_f32() + 0.5) * 0.45 / na, y + 0.13, z - 0.165 + (c.to_f32() + 0.5) * 0.33 / nc, [v2(0.0, -r), v2(r * 0.8, -r * 0.6), v2(r, 0.0), v2(r * 0.75, r * 0.65), v2(0.0, r * 0.85)], seg(10, d))
-        } }
+    let covers = [R_BLUE_PAINT, R_RED_PAINT, R_CREAM, R_GREEN_PAINT, R_BLACK, R_ORANGE, R_SAGE, R_ROSE, R_PAPER, R_VELVET]
+    b.slab(R_OAK, v3(-0.76, 0.70, -0.42), v3(0.76, 0.74, 0.42), 0.006)
+    b.cuboid(R_OAK, v3(-0.70, 0.60, -0.37), v3(0.70, 0.70, 0.37), F_TOP)
+    legs(mut b, R_OAK, 0.68, 0.35, 0.60, 0.03)
+    b.cuboid(R_OAK, v3(-0.68, 0.18, -0.34), v3(0.68, 0.21, 0.34), 0)
+    for j in 0..3u64 { for i in 0..6u64 {
+        let q = dice(i.to_u32(), j.to_u32(), 97)
+        let (x, z) = (-0.625 + 0.25 * i.to_f32(), -0.27 + 0.27 * j.to_f32())
+        let n = 1 + (q % 5).to_u64()
+        let m = covers[(q >> 4).to_u64() % 10]
+        // A pile of one title; the top one lies a little askew.
+        if d >= 2 { b.cuboid(m, v3(x - 0.075, 0.74, z - 0.11), v3(x + 0.075, 0.74 + 0.026 * n.to_f32(), z + 0.11), F_BOTTOM); continue }
+        for k in 0..n {
+            let keep = b.xf
+            b.xf = keep.mul(turn_to(x, 0.74 + 0.026 * k.to_f32(), z, ((dice(q, k.to_u32(), 3) & 15).to_f32() - 7.5) * 0.012))
+            b.cuboid(R_PAPER, v3(-0.070, 0.002, -0.106), v3(0.072, 0.022, 0.106), F_BOTTOM | F_TOP | F_LEFT)
+            b.cuboid(m, v3(-0.075, 0.0, -0.11), v3(0.075, 0.003, 0.11), F_BOTTOM)
+            b.cuboid(m, v3(-0.075, 0.021, -0.11), v3(0.075, 0.0245, 0.11), 0)
+            b.cuboid(m, v3(-0.075, 0.003, -0.11), v3(-0.072, 0.021, 0.11), F_TOP | F_BOTTOM)
+            if k + 1 == n && d == 0 { let ink = if m == R_CREAM || m == R_PAPER { R_BLACK } else { R_CREAM }; for (y0, y1, w) in [(-0.075f32, -0.06f32, 0.045f32), (-0.05, -0.042, 0.03), (0.07, 0.076, 0.02)] { b.quad(ink, v3(-w, 0.0248, y1), v3(w, 0.0248, y1), v3(w, 0.0248, y0), v3(-w, 0.0248, y0)) } }
+            b.xf = keep
+        }
     } }
-    b.cuboid(R_CHERRY, v3(-0.8, 0.0, -0.4), v3(0.8, 0.62, 0.43), F_BOTTOM)
-    for x in [-0.78f32, 0.78] { b.tube(R_IRON, [v3(x, 0.0, -0.38), v3(x, 2.35, -0.38)], [0.016], 6); b.tube(R_IRON, [v3(x, 2.35, -0.38), v3(x, 2.05, 0.62)], [0.012], 6) }
-    for i in 0..8 {
-        let (a, c) = (-0.8 + 0.2 * i.to_f32(), -0.6 + 0.2 * i.to_f32())
-        let m = if i % 2 == 0 { R_LINEN } else { R_SAGE }
-        b.quad(m, v3(a, 2.07, 0.62), v3(c, 2.07, 0.62), v3(c, 2.37, -0.38), v3(a, 2.37, -0.38))
-        b.quad(m, v3(c, 2.062, 0.62), v3(a, 2.062, 0.62), v3(a, 2.362, -0.38), v3(c, 2.362, -0.38))
-        b.quad(m, v3(a, 1.92, 0.625), v3(c, 1.92, 0.625), v3(c, 2.07, 0.625), v3(a, 2.07, 0.625))
-        b.quad(m, v3(c, 1.92, 0.619), v3(a, 1.92, 0.619), v3(a, 2.07, 0.619), v3(c, 2.07, 0.619))
-    }
+    if d < 2 { for i in 0..5u64 { let x = -0.56 + 0.28 * i.to_f32(); b.cuboid([R_WALNUT, R_BLACK, R_CHERRY][i % 3], v3(x - 0.11, 0.21, -0.25), v3(x + 0.11, 0.21 + 0.06 + 0.05 * (i * 3 % 4).to_f32(), 0.25), F_BOTTOM) } }
     b
 }
 

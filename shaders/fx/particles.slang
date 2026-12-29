@@ -7,7 +7,7 @@
 //# pipe trails vert=trail_vert frag=trail_frag color=RGBA16F depth=D32F test=GREATER_EQUAL blend=PREMULTIPLIED
 
 static const uint PARTICLES = 16384;
-static const uint SMOKE = 0, SPRAY = 1, DUST = 2, SPARK = 3, LEAF = 4, EXHAUST = 5;
+static const uint SMOKE = 0, SPRAY = 1, DUST = 2, SPARK = 3, LEAF = 4, EXHAUST = 5, STEAM = 6;
 static const float2 CORNER[6] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(-1, 1), float2(1, -1), float2(1, 1) };
 float dice(uint seed, uint k) { return (hash(seed * 31 + k * 7919) & 0xffff) / 65535.0; }
 float3 dice3(uint seed, uint k) { return float3(dice(seed, k), dice(seed, k + 1), dice(seed, k + 2)) * 2 - 1; }
@@ -24,8 +24,8 @@ void particle_step(uint3 id: SV_DispatchThreadID) {
         if (k >= s.count) continue;
         uint seed = hash(id.x + f.frame * PARTICLES);
         float3 r = dice3(seed, 1), v = dice3(seed, 5);
-        float life = s.kind == SMOKE ? 2.6 : s.kind == SPRAY ? 0.8 : s.kind == DUST ? 1.8 : s.kind == SPARK ? 0.55 : s.kind == LEAF ? 4 : 1.1;
-        float spread = s.kind == SPARK ? 3.2 : s.kind == SPRAY ? 0.9 : s.kind == LEAF ? 1.2 : 0.35;
+        float life = s.kind == SMOKE ? 2.6 : s.kind == SPRAY ? 0.8 : s.kind == DUST ? 1.8 : s.kind == SPARK ? 0.55 : s.kind == LEAF ? 4 : s.kind == STEAM ? 0.9 : 1.1;
+        float spread = s.kind == SPARK ? 3.2 : s.kind == SPRAY ? 0.9 : s.kind == LEAF ? 1.2 : s.kind == STEAM ? 0.012 : 0.35;
         p.pos = s.pos + r * s.size * 0.5;
         p.vel = s.vel * (0.7 + 0.6 * dice(seed, 9)) + v * spread;
         // Born all through the picture's time.
@@ -43,9 +43,11 @@ void particle_step(uint3 id: SV_DispatchThreadID) {
     p.age += dt;
     uint kind = p.kind;
     float3 wind = float3(q.wind.x, 0, q.wind.y) * 0.45;
-    float drag = kind == SPARK ? 0.6 : kind == SPRAY ? 2.2 : kind == LEAF ? 2.4 : 1.7, fall = kind == SPARK ? -9.8 : kind == SPRAY ? -3.2 : kind == LEAF ? -1.9 : kind == DUST ? -0.15 : 0.35;
-    float3 air = wind;
+    float drag = kind == SPARK ? 0.6 : kind == SPRAY ? 2.2 : kind == LEAF ? 2.4 : 1.7, fall = kind == SPARK ? -9.8 : kind == SPRAY ? -3.2 : kind == LEAF ? -1.9 : kind == DUST ? -0.15 : kind == STEAM ? 0.10 : 0.35;
+    // A cup steams in a room, where no wind goes: a wisp of a hand's height that wavers.
+    float3 air = kind == STEAM ? 0 : wind;
     if (kind == LEAF) { float a = p.spin + p.age * 3.1; air += float3(cos(a), 0.4 * sin(a * 1.7), sin(a)) * 1.1; }
+    else if (kind == STEAM) air = float3(sin(f.seconds * 1.7 + p.pos.y * 34), 0, cos(f.seconds * 1.3 + p.pos.y * 29)) * 0.025;
     else if (kind != SPARK) { float3 w = (p.pos + f.seconds * 0.2) * 1.3; air += float3(sin(w.y + w.z), sin(w.x) * 0.4, cos(w.x + w.y)) * 0.35; }
     p.vel = lerp(p.vel, air, 1 - exp(-drag * dt)) + float3(0, fall * dt, 0);
     float3 next = p.pos + p.vel * dt;
@@ -112,7 +114,7 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         float3 tone = lerp(float3(0.30, 0.17, 0.035), float3(0.16, 0.075, 0.025), dice(p.seed, 3));
         o.colour = float4(tone * mist_light(f, at, 0) * 2.2, saturate((1 - t) * 6));
     } else {
-        float grow = p.kind == SMOKE ? 1 + 6 * sqrt(t) : p.kind == SPRAY ? 1.5 + 9 * t : p.kind == DUST ? 1 + 5 * sqrt(t) : 1 + 7 * sqrt(t);
+        float grow = p.kind == SMOKE ? 1 + 6 * sqrt(t) : p.kind == SPRAY ? 1.5 + 9 * t : p.kind == DUST ? 1 + 5 * sqrt(t) : p.kind == STEAM ? 1 + 1.6 * t : 1 + 7 * sqrt(t);
         float a = p.spin + p.age * (dice(p.seed, 4) - 0.5);
         float2 r = float2(c.x * cos(a) - c.y * sin(a), c.x * sin(a) + c.y * cos(a));
         size *= grow;
@@ -121,7 +123,7 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         float3 tone = p.kind == DUST ? float3(0.52, 0.44, 0.33) : p.kind == SPRAY ? float3(0.85, 0.9, 0.95) : 0.86;
         float alpha = dense * saturate(t * 12) * pow(1 - t, 1.4);
         // A card right in front of the eye would fill the picture.
-        alpha *= saturate((z - 0.5) / 1.5);
+        alpha *= p.kind == STEAM ? saturate((z - 0.2) / 0.3) : saturate((z - 0.5) / 1.5);
         o.colour = float4(tone * mist_light(f, p.pos - f.eye, 1) * 2.6, alpha);
     }
     o.colour.rgb *= f.exposure.now;

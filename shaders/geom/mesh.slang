@@ -26,7 +26,7 @@ Xform xform(float t[12], float3 eye) {
     return x;
 }
 // `GpuInstance.flags` of moving things, as in actors/scene.blood.
-static const uint INST_SWAY = 4, DYN_SKIN = 0x40000, DYN_OWN = 0x80000;
+static const uint INST_SWAY = 4, INST_TURF = 1024, DYN_SKIN = 0x40000, DYN_OWN = 0x80000;
 
 // Trees lean with the wind: a shear that grows with height, with gusts that run over the city.
 void sway(FrameData* f, inout Xform x, GpuInstance* it, float seconds) {

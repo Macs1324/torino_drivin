@@ -115,6 +115,13 @@ void lawn(FrameData* f, inout Surface s, float2 w, float up, float texel) {
 
 // The river: small waves from drifting noise at four sizes, each fading where a pixel cannot hold it, in calm lanes and ruffled ones.
 float water_height(float2 p, float t) { return tex3d[FX_NOISE].SampleLevel(samplers[WRAP], float3(p, t), 0).a; }
+// The same through a cubic spline (Sigg and Hadwiger): close by, the plain mean between two texels has a kink at each, and a lamp glints in steps.
+float water_soft(float2 p, float t) {
+    float2 q = p * 128 - 0.5, b = floor(q), a = q - b, a2 = a * a, a3 = a2 * a;
+    float2 w0 = (1 - a) * (1 - a) * (1 - a) / 6, w1 = (4 - 6 * a2 + 3 * a3) / 6, w3 = a3 / 6, w2 = 1 - w0 - w1 - w3;
+    float2 g0 = w0 + w1, g1 = w2 + w3, h0 = (b - 0.5 + w1 / g0) / 128, h1 = (b + 1.5 + w3 / g1) / 128;
+    return g0.y * (g0.x * water_height(h0, t) + g1.x * water_height(float2(h1.x, h0.y), t)) + g1.y * (g0.x * water_height(float2(h0.x, h1.y), t) + g1.x * water_height(h1, t));
+}
 // White water at the Michelotti weir: distance below its crest, and streaks that the stream draws out.
 float froth(FrameData* f, float2 w, bool steep) {
     static const float2 A = float2(1026, 721), ALONG = float2(0.703, 0.711), DOWN = float2(0.711, -0.703);
@@ -139,8 +146,10 @@ void ripple(FrameData* f, inout Surface s, float3 n, float2 at, float away, floa
         if (show <= 0) continue;
         float2 p = (at - stream * f.seconds * (1 + 0.25 * i)) / size;
         p = float2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) + i * 0.37;
-        float t = f.seconds * 0.05 * (i + 1), h = water_height(p, t), e = 1.5 / 128;
-        float2 g = float2(water_height(p + float2(e, 0), t) - h, water_height(p + float2(0, e), t) - h) / e / 6;
+        float t = f.seconds * 0.05 * (i + 1), e = 1.5 / 128;
+        float2 g;
+        if (away * 0.002 < texel) { float h = water_soft(p, t); g = float2(water_soft(p + float2(e, 0), t) - h, water_soft(p + float2(0, e), t) - h) / e / 6; }
+        else { float h = water_height(p, t); g = float2(water_height(p + float2(e, 0), t) - h, water_height(p + float2(0, e), t) - h) / e / 6; }
         slope += float2(g.x * 0.8 + g.y * 0.6, -g.x * 0.6 + g.y * 0.8) * power * 2.2 * show;
     }
     bool steep = n.y < 0.985;

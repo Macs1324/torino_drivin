@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh OUT_DIR: does anything flash? Moving cameras with and without culling, also while the picture size jumps, then still cameras
-# before Palazzo Reale at eight distances, and four views as large as a screen of today has them. About two minutes. BIN=path. Wants the dev shell.
+# before Palazzo Reale at eight distances, and four views as large as a screen of today has them. About two minutes. BIN=path.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd); cd "${root%/build/w2/*}"
 out=$(realpath -m "$1"); fail=0
@@ -13,8 +13,8 @@ before=$(cooked)
 go fixed glide.jsonl 256; go fixed_all glide.jsonl 260; go jump glide.jsonl 512; go jump_all glide.jsonl 516; go still still.jsonl 256
 export RES=3840x2160; go wide wide.jsonl 256 "--preset ultra"; go wide_all wide.jsonl 260 "--preset ultra"
 [ "$before" = "$(cooked)" ] || { echo "$data changed during the runs: nothing was compared, run again"; exit 2; }
-python3 -I "$here/check.py" culling "$out/fixed" "$out/fixed_all" || fail=1
-python3 -I "$here/check.py" culling "$out/jump" "$out/jump_all" || fail=1
-python3 -I "$here/check.py" culling "$out/wide" "$out/wide_all" || fail=1
-python3 -I "$here/check.py" still "$out/still" || fail=1
+bash build/shared.sh python3 -I "$here/check.py" culling "$out/fixed" "$out/fixed_all" || fail=1
+bash build/shared.sh python3 -I "$here/check.py" culling "$out/jump" "$out/jump_all" || fail=1
+bash build/shared.sh python3 -I "$here/check.py" culling "$out/wide" "$out/wide_all" || fail=1
+bash build/shared.sh python3 -I "$here/check.py" still "$out/still" || fail=1
 exit $fail

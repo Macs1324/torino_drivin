@@ -11,7 +11,11 @@
 static const float3 WORN[16] = {
     float3(0.012, 0.012, 0.014), float3(0.020, 0.026, 0.048), float3(0.055, 0.058, 0.062), float3(0.16, 0.16, 0.155), float3(0.56, 0.54, 0.50), float3(0.30, 0.235, 0.155), float3(0.062, 0.036, 0.020), float3(0.045, 0.055, 0.030),
     float3(0.060, 0.105, 0.19), float3(0.15, 0.022, 0.025), float3(0.025, 0.030, 0.034), float3(0.42, 0.36, 0.27), float3(0.018, 0.055, 0.060), float3(0.28, 0.10, 0.045), float3(0.24, 0.30, 0.38), float3(0.033, 0.030, 0.030) };
+// What a barber left, by number: black, chestnut, fair, copper, silver. It is in the seed of who has been there (`with_cut` in game/hook_places.blood).
+static const float3 CUT[5] = { float3(0.010, 0.009, 0.010), float3(0.070, 0.036, 0.018), float3(0.27, 0.175, 0.080), float3(0.105, 0.036, 0.015), float3(0.36, 0.36, 0.37) };
 void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
+    uint cut = seed >> 16 == 0x4a17 ? min(seed >> 8 & 255, 5u) : 0;
+    if (seed >> 16 == 0x4a17) seed &= 255;
     uint h = hash(seed * 7 + 5), kind = r.model;
     r.model = 0;
     float light = luma(r.base), dice = (h >> 8 & 255) / 255.0;
@@ -21,6 +25,11 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             if ((h >> 16) % 5 < 4) r.base = WORN[h >> 20 & 15] * clamp(pow(light / m.params[2], 0.9), 0.2, 2.2);
             else r.base *= 0.75 + 0.45 * dice;
         } else if (cloth > 0.5) r.base *= lerp(1, 0.7 + 0.6 * dice, 0.8);
+        else if (cloth > 0.17 && cut > 0) {
+            // The picture calls a little of brow and collar hair as well: what is skin by its colour, or bluish as the lining, keeps it.
+            float skin = saturate((light - 0.09) * 14) * saturate((r.base.r / max(r.base.b, 0.004) - 1.7) * 2.5), lining = saturate((r.base.b * 1.06 - r.base.r) * 60);
+            r.base = lerp(CUT[cut - 1] * clamp(pow(light / 0.05, 0.6), 0.45, 1.9), r.base, max(skin, lining));
+        }
         else if (cloth > 0.17) r.base *= (h >> 18 & 3) == 0 ? float3(0.55, 0.52, 0.50) : lerp(float3(0.85, 0.82, 0.8), float3(1.25, 1.12, 1.0), dice);
         else { r.model = 7; r.base *= m.params[3] > 0 ? 0.6 : 1; }
     } else if (kind == 8) {
@@ -217,6 +226,15 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         s.uv = float2(local.x, -local.y) * 0.5; s.dx = float2(wide, 0); s.dy = float2(0, wide);
         m.uv_scale = 0.5;
     }
+    if ((m.model & 2048) != 0 && m.model >> 16 == 41) {
+        // A film: one of sixteen pictures for five seconds, a little nearer all the time, trembling in its gate.
+        float turn = f.seconds / 5, k = frac(turn), t = floor(f.seconds * 18);
+        uint cell = uint(turn) % 16;
+        float2 q = (s.uv - 0.5) * lerp(0.90, 0.84, k) + 0.5 + float2(frac(sin(t * 12.9) * 43.7) - 0.5, frac(sin(t * 78.2) * 43.7) - 0.5) * 0.0022;
+        s.uv = (float2(cell % 4, cell / 4) + q) / 4;
+        s.dx *= 0.22; s.dy *= 0.22;
+        m.params[3] *= saturate(k * 9) * saturate((1 - k) * 9) * (0.93 + 0.07 * frac(sin(t * 37.7) * 43.7));
+    }
     if (r.model != 2 && m.albedo != 0) {
         float4 q = tap(m.albedo, s);
         r.base *= q.rgb;
@@ -249,7 +267,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         r.metal = 0;
         // Lamp groups of vehicles follow the instance; everything else burns from dusk on.
         uint group = m.model >> 16;
-        float on = group == 40 ? 1 : group > 4 ? 0 : group != 0 ? it.flags >> (7 + group) & 1 : dusk(f);
+        float on = group == 40 || group == 41 ? 1 : group > 4 ? 0 : group != 0 ? it.flags >> (7 + group) & 1 : dusk(f);
         if (group == 1 && (it.flags & CAR_HIGH) != 0) on = 1.8;
         // The same lens burns low as a rear lamp and high as a brake lamp.
         if (group == 2) on = (it.flags & CAR_BRAKE) != 0 ? 1 : on * 0.06;
@@ -258,10 +276,10 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         uint out_ = it.flags >> 24 & 15;
         if (out_ != 0 && group < 4 && group > 0 && (it.flags & 0x40000) == 0 && uint64_t(it) >= uint64_t(f.instances + f.static_count) && (out_ >> ((local.z < 0 ? 0 : 2) + (local.x < 0 ? 0 : 1)) & 1) != 0) { on = 0; gone = true; }
         // Classes 5 to 7 are the red, green and yellow of a signal.
-        if (group > 4 && group != 40 && (it.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : it.seed < f.signal_count && f.signals[it.seed] == group - 5);
+        if (group > 4 && group < 40 && (it.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : it.seed < f.signal_count && f.signals[it.seed] == group - 5);
         r.emission = m.params[3] * peak * on;
         // A signal must read against sunlit stone, and at night it must not dazzle. The dark ones are smoked glass.
-        if (group > 4 && group != 40) {
+        if (group > 4 && group < 40) {
             r.emission *= lerp(4.5, 0.012, dusk(f));
             r.base *= 0.07;
             r.rough = 0.16;

@@ -121,3 +121,34 @@ test "manual: one press is one gear, and a refused request is forgotten" {
     drive(mut r, contract.TickInput { brake: 60000, buttons: contract.BTN_SHIFT_DOWN }, 60)
     assert r.car.box.gear == 1
 }
+
+/// Full lock with keys from 50 km/h: degrees turned, the most the car slid, and how much it still slides after 4 s.
+priv fn swing(model: u16, wet: f32, surface: u8, steer: i16, steered: u32, pulled: u32) -> (f32, f32, f32) {
+    let p = vehicle.car_params(model)
+    let w = vehicle.TestWorld { surface: contract.SURF_ASPHALT }
+    let car = vehicle.Car { model, substeps: 4 }
+    vehicle.place(mut car, p, w, 0.0, 0.0, 1.0, 0.0, 14.0)
+    let road = vehicle.Road { wet }
+    let (turned, most, now): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for t in 0..480u32 {
+        w.surface = if t >= 120 && t < 190 { surface } else { contract.SURF_ASPHALT }
+        let i = contract.TickInput { steer: if t < steered { steer } else { 0i16 }, buttons: vehicle.BTN_KEYS | (if t < pulled { contract.BTN_HANDBRAKE } else { 0 }) }
+        let ctl = vehicle.assist(i, mut car, p, vehicle.Assist {}, road)
+        vehicle.step(mut car, p, w, ctl, road)
+        turned += car.rate.z * vehicle.TICK * 57.29578
+        now = if car.vel.length() > 2.0 { car.vel.dot(car.left).atan2(car.vel.dot(car.fore).abs()).abs() * 57.29578 } else { 0.0 }
+        most = std.f32.max(most, now)
+    }
+    (turned.abs(), most, now)
+}
+
+test "a short pull on the handbrake swings the car and lets it settle, and wet rails let it slip" {
+    for m in 0..4u16 {
+        let (turned, _, after) = swing(m, 0.0, contract.SURF_ASPHALT, 32767i16, 70, 42)
+        assert turned > 25.0 && turned < 170.0
+        assert after < 10.0
+        let (_, rail, _) = swing(m, 1.0, contract.SURF_RAIL, 14000i16, 240, 0)
+        let (_, road, _) = swing(m, 1.0, contract.SURF_ASPHALT, 14000i16, 240, 0)
+        assert rail > road + 3.0
+    }
+}

@@ -206,7 +206,10 @@ fn Cast.hang(c: Cast, q: CarShape, now: contract.VehicleView, car: contract.DynI
 /// The people in a vehicle. Who they are follows from its number. Beside the driver of a taxi there is nobody.
 fn Cast.crew(c: Cast, q: CarShape, taxi: bool, car: contract.DynInstance, mut s: contract.RenderScene) {
     let dice = car.seed.wrapping_mul(0x9e37_79b1) >> 7
-    let sit = seated(c.sitters[(if q.rides { 4 + dice % 3 } else { dice % 4 }).to_u64()], q.seat, q.lean, dice, car)
+    let sit = if taxi {
+        let (who, looks) = CABBIES[(dice % 6).to_u64()]
+        seated(c.sitters[who], q.seat, q.lean, looks, car)
+    } else { seated(c.sitters[(if q.rides { 4 + dice % 3 } else { dice % 4 }).to_u64()], q.seat, q.lean, dice, car) }
     if sit.mesh != NONE { s.instances.push(sit) }
     if q.rides { return }
     if q.rows == 0 {
@@ -221,6 +224,9 @@ fn Cast.crew(c: Cast, q: CarShape, taxi: bool, car: contract.DynInstance, mut s:
         if mesh != NONE { s.instances.push(seated(mesh, math.Vec3.new(x, q.seat.y - 0.12, q.seat.z + 1.5 + (i / 4).to_f32() * q.step), 0.0, h, car)) }
     }
 }
+
+/// Who drives a taxi: the body, and the seed of a brown, dark blue, grey or rust red coat. Never the green one of the hero.
+const CABBIES: [(u64, u32); 6] = [(0, 31), (2, 6), (2, 35), (0, 58), (2, 68), (0, 38)]
 
 fn seated(mesh: u32, at: math.Vec3, lean: f32, look: u32, car: contract.DynInstance) -> contract.DynInstance {
     let t = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(lean), at)

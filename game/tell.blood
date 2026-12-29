@@ -157,7 +157,14 @@ fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3
     let own = f.room != contract.OUTSIDE && flat_gap(f.pos, at) > 0.6
     let head = (if own { f.pos } else { feet }).add(math.Vec3.new(0.0, 1.62, 0.0))
     let pos = if own { head.sub(at.sub(head).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero().scale(0.7)) } else { head.add(ahead.scale(std.f32.min(0.4, flat_gap(at, feet) * 0.35))) }
-    let span = x.book.people[x.tale.talk.person.to_u64()].span
+    // Under the beak of a toret one looks with bent knees, from beside the water and past whoever drinks. Nearer than 2 m a post thins out.
+    if f.spout {
+        let out = walk.ahead(f.heading)
+        let to = feet.sub(at)
+        let side: f32 = if out.x * to.z - out.z * to.x > 0.0 { -0.6 } else { 0.6 }
+        pos = at.add(walk.ahead(f.heading + side).scale(2.1)).add(math.Vec3.new(0.0, 0.1, 0.0))
+    }
+    let span = if f.spout { 0.8 } else { x.book.people[x.tale.talk.person.to_u64()].span }
     // From a big thing one steps back, as far as there is room.
     let back = std.f32.min(span * 1.3 - flat_gap(at, pos), 14.0)
     if span > 3.0 && back > 0.5 {
@@ -455,8 +462,10 @@ const MARK_FROM: f32 = 40.0
 /// The small arch over the person or the door to go to. It leaves when the key can be pressed.
 fn Game.goal_mark(mut g: Game, dt: f32) {
     let m = g.v.mark
-    let near = if g.tell.mark is .Some(p) { g.f.ui.flow.screen is .Drive && !g.v.reach.on && flat_gap(p, g.town.sim.person_pos()) > 1.6 } else { false }
-    let at: Option<math.Vec2> = if near { g.on_picture(g.tell.mark ?? math.Vec3 {}) } else { .None }
+    let to = g.tell.mark
+    if g.town.sim.taxi_waits(g.town.net) is .Some(p) { to = .Some(p) }
+    let near = if to is .Some(p) { g.f.ui.flow.screen is .Drive && !g.v.reach.on && flat_gap(p, g.town.sim.person_pos()) > 1.6 } else { false }
+    let at: Option<math.Vec2> = if near { g.on_picture(to ?? math.Vec3 {}) } else { .None }
     if at is .Some(q) { m.x = q.x; m.y = q.y }
     m.shown += ((if at.is_some() { 1.0f32 } else { 0.0f32 }) - m.shown) * front.decay(dt, 0.08)
     g.v.mark = m

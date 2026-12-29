@@ -15,7 +15,9 @@ float open_sky(FrameData* f, float3 at, bool light = false) {
         uint2 c = uint2(int2(low) + int2(k & 1, k >> 1)) & (COVER_SIDE - 1);
         float top = f.light.cover[level * COVER_SIDE * COVER_SIDE + c.y * COVER_SIDE + c.x];
         if (light && top > UNDER_GLASS * 0.5) top = -UNDER_GLASS;
-        open += (top < at.y + 0.6 ? 1 : 0) * ((k & 1) != 0 ? t.x : 1 - t.x) * ((k >> 1) != 0 ? t.y : 1 - t.y);
+        // For light the limit is soft: close under a slope the squares of the map would draw their stairs on the wall.
+        float up = top - at.y, clear = light && level == 0 ? saturate((0.5 - up) / 0.4) : up < 0.6 ? 1 : 0;
+        open += clear * ((k & 1) != 0 ? t.x : 1 - t.x) * ((k >> 1) != 0 ? t.y : 1 - t.y);
     }
     return open;
 }

@@ -105,3 +105,26 @@ test "every free seat of every room has a place for the lens that is not in the 
     std.sys.Stdio.eprintln("$seats seats, $near too near")
     assert seats > 60 && near == 0
 } }
+
+test "the barber gives another colour of hair and leaves the coat alone, and a coat leaves the hair alone" {
+    for coat in COATS {
+        assert clothes_of(coat) == coat && with_cut(coat, 0) == coat
+        for k in 1..CUTS.len().to_u8() {
+            let t = with_cut(coat, k)
+            // It survives the way through a command, whose numbers have a sign.
+            assert t.to_i32() > 0 && clothes_of(t) == coat && t >> 8 & 255 == k.to_u32()
+            assert with_coat(t, 22) >> 8 == t >> 8 && clothes_of(with_coat(t, 22)) == 22
+            assert with_cut(with_cut(t, 0), k) == t && with_cut(t, 1) >> 8 & 255 == 1
+        }
+    }
+    // Everybody else's seed is his own.
+    assert clothes_of(0xdead_beef) == 0xdead_beef && with_cut(0xdead_beef, 3) == 0xdead_beef
+}
+
+test "whoever is in a room has a row of his own among all people of a picture" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0 })
+    let first = (GUEST_ID & 0xffff).to_u64()
+    assert first >= traffic.RIDERS_FROM.to_u64() + s.traffic.riders.len()
+    assert !s.life.places.guests.is_empty() && first + s.life.places.guests.len() <= actors.MAX_WALKERS
+} }

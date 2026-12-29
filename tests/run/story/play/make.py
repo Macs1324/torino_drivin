@@ -12,6 +12,8 @@ gaze X Y Z             look there
 photo NAME             a photograph of what is seen
 money N | sky MINUTE WEATHER
 fetch                  walk to the car and get in
+brief NAME | results NAME   the paper of a driving job is signed; the job is over
+chase N                the autopilot follows a goal that moves, N times five seconds
 drive N [NAME]         the autopilot drives to the next N places, stops at each and takes a picture on the way
 enter                  the key at a door, until one is inside
 taxi                   to the next kerb, hail one, leave out the wait, get in and ride to where the story leads
@@ -119,11 +121,32 @@ def step(a):
             put(do="autopilot", file="goal")
             wait(1200)
             put(do="shot", name=f"{r[1] if len(r) > 1 else 'drive'}{i + 1}", warmup=6)
+            put(do="dump", name=f"way{i + 1}")
             put(do="wait", until="autopilot.left < 12", timeout_ticks=60000)
-            put(do="autopilot", file="")
-            put(do="key", key="Down", hold_ticks=200)
-            wait(300)
+            wait(900)
             put(do="dump", name=f"at{i + 1}")
+    elif w == "brief":
+        put(do="wait", until="ui.screen == Brief", timeout_ticks=1200)
+        wait(60)
+        put(do="shot", name=r[0], warmup=6)
+        key("Return")
+        put(do="wait", until="rules.phase == 2", timeout_ticks=3000)
+        wait(120)
+        put(do="dump", name="job")
+    elif w == "results":
+        put(do="wait", until="ui.screen == Results", timeout_ticks=6000)
+        wait(200)
+        put(do="shot", name=r[0], warmup=10)
+        put(do="dump", name="end")
+        key("Return")
+        wait(90)
+        key("Return")
+        put(do="wait", until="ui.screen == Drive", timeout_ticks=1200)
+        wait(120)
+    elif w == "chase":
+        for _ in range(int(r[0])):
+            put(do="autopilot", file="goal")
+            wait(600)
     elif w == "taxi":
         put(do="walk", taxi=True)
         wait(1)

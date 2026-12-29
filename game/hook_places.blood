@@ -14,6 +14,8 @@ const PLACE_CHURCH: u8 = 7
 const PLACE_HOME: u8 = 8
 const PLACE_MOLE: u8 = 10
 const PLACE_WORKSHOP: u8 = 12
+const PLACE_LIBRARY: u8 = 13
+const PLACE_CINEMA: u8 = 14
 
 /// Ids within those of PLACES: the room times this, plus what is counted below.
 const ROOM_IDS: u32 = 0x1000
@@ -22,15 +24,20 @@ const ID_INNER: u32 = 2
 const ID_COUNTER: u32 = 16
 const ID_TABLE: u32 = 48
 const ID_SEAT: u32 = 256
-/// Guests and keepers among the people of a picture.
-const GUEST_ID: u32 = 0x5800_0000
-/// Rows of the crowd's memory that no walker, rider or worker has. A guest who shared one with a walker would vanish whenever that walker is near.
-const GUEST_ROWS: (u32, u32) = (0xbd0, 40)
+/// Guests and keepers among the people of a picture. Their low bits are rows of their own in the tables of `actors.MAX_WALKERS`: who shares
+/// a row with somebody of the crowd begins to fade in anew in every picture, and is never seen.
+const GUEST_ID: u32 = 0x5800_0c00
 
-fn guest_id(k: u64) -> u32 { GUEST_ID + (k.to_u32() / GUEST_ROWS.1 << 16) + GUEST_ROWS.0 + k.to_u32() % GUEST_ROWS.1 }
+fn guest_id(k: u64) -> u32 { GUEST_ID + k.to_u32() }
 /// Beyond this nobody inside can be made out.
 const GUESTS_SEEN: f32 = 70.0
 const COUNTER_HIGH: f32 = 1.10
+/// The high half of a person's seed once a barber has had him; the next byte is the cut, the last one the clothes. The crowd's seeds are
+/// all of 32 bits, and one in 65536 of them has this half.
+const CUT_MARK: u32 = 0x4a17
+const CUTS: [str; 6] = ["taglio", "nero", "castano", "biondo", "rame", "argento"]
+/// Seconds under the scissors; the hair changes in the middle of them.
+const CUT_S: f32 = 7.0
 /// Seconds over a cup, and until an empty one is cleared away.
 const CUP_S: f32 = 14.0
 const CLEARED_S: f32 = 90.0
@@ -61,9 +68,21 @@ pub struct Places {
     /// The facts that bring something into the flat, how much each needs, and a bit for each that is there.
     brings: Vec<(Option<u32>, i32)> = []
     pub kept: u32 = 0
+    /// What the barber is about to have done, 0 for nothing, and in how many seconds.
+    trim: u8 = 0
+    trim_s: f32 = 0.0
     /// Share of the chairs of each room that are taken now.
     taken: Vec<f32> = []
 }
+
+/// The clothes in a person's seed, without what a barber did.
+pub fn clothes_of(tint: u32) -> u32 { if tint >> 16 == CUT_MARK { tint & 255 } else { tint } }
+
+/// `tint` with the clothes `coat` and the hair it had.
+pub fn with_coat(tint: u32, coat: u32) -> u32 { if tint >> 16 == CUT_MARK { (tint & 0xffff_ff00) | (coat & 255) } else { coat } }
+
+/// `tint` after cut `k`; 0 gives back one's own colour.
+fn with_cut(tint: u32, k: u8) -> u32 { if k == 0 || clothes_of(tint) > 255 { clothes_of(tint) } else { CUT_MARK << 16 | k.to_u32() << 8 | clothes_of(tint) } }
 
 /// The rows of the cooked table.
 fn room_rows(text: str) -> Vec<RoomRow> {
@@ -154,7 +173,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 let p = math.Vec3.new(v[0], floor, v[2])
                 // The chairs of the terrace stand before the wall.
                 let within = if own_room.holds(p) { id } else { contract.OUTSIDE }
-                spots.push(contract.Spot { id: own + ID_SEAT + count, kind: contract.USE_SIT, name: 2090, room: within, at: math.Vec3.new(v[0], floor + 0.8, v[2]), reach: 1.2, stand: p, face: heading_of(v[3]), poised: true, flags: contract.SPOT_ANY_SIDE, arg: ((v[1] - floor) * 1000.0).to_u32() })
+                spots.push(contract.Spot { id: own + ID_SEAT + count, kind: contract.USE_SIT, name: 2090, room: within, at: math.Vec3.new(v[0], floor + 0.8, v[2]), reach: if trade == SHOP_BARBER || trade == PLACE_LIBRARY { 1.8 } else { 1.2 }, stand: p, face: heading_of(v[3]), poised: true, flags: contract.SPOT_ANY_SIDE, arg: ((v[1] - floor) * 1000.0).to_u32() })
             }
             "counter" => {
                 count += 1
@@ -179,7 +198,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
 }
 
 /// Houses that sell from a list in rules/tales (a test holds each to have one).
-fn lists(trade: u8) -> bool { trade == SHOP_CAFE || trade == SHOP_BAR || trade == SHOP_SWEETS || trade == PLACE_MOLE || trade == PLACE_WORKSHOP }
+fn lists(trade: u8) -> bool { trade == SHOP_MARKET || trade == SHOP_BARBER || trade == SHOP_CAFE || trade == SHOP_BAR || trade == SHOP_SWEETS || trade == PLACE_MOLE || trade == PLACE_WORKSHOP || trade == PLACE_LIBRARY || trade == PLACE_CINEMA }
 
 fn mix(x: u32) -> u32 { let h = x.wrapping_mul(0x9e37_79b1); (h ^ h >> 15).wrapping_mul(0x85eb_ca77) >> 7 }
 
@@ -219,6 +238,8 @@ fn Sim.places_start(mut s: Sim, save: rules.Save) {
         let look = mix(id.to_u32() * 7919 + p.guests.len().to_u32())
         let at = math.Vec3.new(v[0], p.list[k].door.y, v[2])
         if r.kind == "seat" && v[7] > 0.5 { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: if look % 3 == 0 { 4 } else { 9 }, look }) }
+        // Whoever looks at a stall of the market or at a drawing.
+        if r.kind == "stand" && (trade == SHOP_MARKET || trade == PLACE_LIBRARY) && look % 5 != 0 { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: 0, look }) }
         if r.kind == "keeper" { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: 0, look }) }
     }
     s.life.places = p
@@ -241,6 +262,10 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
         s.life.places.served.warm = ((s.life.places.clears - CLEARED_S) / CUP_S).clamp(0.0, 1.0)
         if s.life.places.clears <= 0.0 || s.life.walker.room == 0 { s.life.places.clears = 0.0; s.life.places.served = contract.ServedView {} }
     }
+    if s.life.places.trim > 0 {
+        s.life.places.trim_s -= walk.DT
+        if s.life.places.trim_s <= 0.0 { s.life.walker.tint = with_cut(s.life.walker.tint, s.life.places.trim - 1); s.life.places.trim = 0 }
+    }
     if s.life.story.tale.shop is .None { s.life.places.asked = 0 }
     if s.life.places.cup > 0.0 {
         s.life.places.cup -= walk.DT
@@ -261,10 +286,25 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
     if changed { s.life.spots.renew() }
 }
 
+fn Sim.at_barber(s: Sim, room: u32) -> bool { for p in s.life.places.list { if p.id.to_u32() == room { return p.trade == SHOP_BARBER } }; false }
+
 /// The list of what a house sells, if the stories have one for it.
 fn Sim.house_list(s: Sim, room: u32) -> Option<u32> {
     for p in s.life.places.list { if p.id.to_u32() == room { return p.shop } }
     .None
+}
+
+/// A cut from the barber's list: some seconds under the scissors, then the hair is another.
+fn Sim.sold_cut(mut s: Sim, key: str) -> bool {
+    for k in 0..CUTS.len() { if key.ends_with(".${CUTS[k]}") || key == CUTS[k] {
+        s.life.places.trim = k.to_u8() + 1
+        s.life.places.trim_s = CUT_S * 0.5
+        s.life.walker.begin(contract.DOING_WAIT)
+        s.life.places.cup = CUT_S
+        s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: s.life.using.id, tick: s.tick, pos: s.life.walker.pos, power: 0.5 })
+        return true
+    } }
+    false
 }
 
 /// Something was bought from the list of a shop. In a house of ours it is put before the guest, and the list closes; else false.
@@ -273,6 +313,7 @@ fn Sim.places_bought(mut s: Sim, key: str) -> bool {
     if q == 0 || s.life.walker.room == 0 { return false }
     s.life.story.tale.shop = .None
     s.life.places.asked = 0
+    if s.sold_cut(key) { return true }
     let what = served_as(key)
     for t in s.life.places.tops { if t.0 == q { s.life.places.served = contract.ServedView { what, at: t.1, yaw: s.life.walker.heading * -1.0 + 0.5, warm: 1.0 } } }
     s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q, other: what.to_u32(), tick: s.tick, pos: s.life.walker.pos, power: if what > 0 && what <= HOT { 1.0 } else { 0.5 } })
@@ -288,7 +329,7 @@ fn Sim.places_bought(mut s: Sim, key: str) -> bool {
 fn Sim.places_spots(mut s: Sim, net: traffic.Net) {
     let q = s.life.walker
     if q.stance != contract.IN_SEAT || q.room == 0 || q.doing == contract.DOING_CUP { return }
-    for p in s.life.places.list { if p.id == q.room && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR) {
+    for p in s.life.places.list { if p.id == q.room && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_BARBER || p.trade == PLACE_LIBRARY || p.trade == PLACE_CINEMA) {
         let at = q.pos.add(walk.ahead(q.heading).scale(0.5))
         at.y += 1.0
         s.life.spots.moving.push(contract.Spot { id: contract.SPOT_PLACES + p.id.to_u32() * ROOM_IDS + ID_TABLE, kind: contract.USE_ORDER, name: 2093, room: p.id, at, reach: 1.6, flags: contract.SPOT_SEATED | contract.SPOT_ANY_SIDE, arg: price(p.id, p.trade) })
@@ -300,8 +341,9 @@ fn Sim.places_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spo
     if q.kind == contract.USE_READ { s.life.walker.begin(contract.DOING_READ); s.life.places.cup = CUP_S; return }
     if q.kind != contract.USE_ORDER && q.kind != contract.USE_SHOP { return }
     let room = (q.id - contract.SPOT_PLACES) / ROOM_IDS
-    // At a table the cup comes to the seat.
-    s.life.places.asked = if q.id % ROOM_IDS == ID_TABLE { s.life.places.seat_near(room, s.life.walker.pos) } else { q.id }
+    // At a table the cup comes to the seat. A chair without a table asks for itself.
+    let seat = if q.id % ROOM_IDS == ID_TABLE && !s.at_barber(room) { s.life.places.seat_near(room, s.life.walker.pos) } else { 0 }
+    s.life.places.asked = if seat != 0 { seat } else { q.id }
     if s.story_order(w, net, q) { return }
     if s.house_list(room) is .Some(k) { s.life.story.tale.shop = .Some(k); return }
     let euro = if s.on_the_house(room) { 0u32 } else { q.arg }
@@ -329,7 +371,7 @@ fn Places.seat_near(x: Places, room: u32, p: math.Vec3) -> u32 {
 
 fn Places.hash(x: Places, h: u64) -> u64 {
     let out = h
-    for v in [x.cup.to_bits(), x.clears.to_bits(), x.asked, x.served.what.to_u32()] { out = (out ^ v.to_u64()).wrapping_mul(0x1_0000_01b3) }
+    for v in [x.cup.to_bits(), x.clears.to_bits(), x.asked, x.served.what.to_u32(), x.trim.to_u32(), x.trim_s.to_bits()] { out = (out ^ v.to_u64()).wrapping_mul(0x1_0000_01b3) }
     out
 }
 

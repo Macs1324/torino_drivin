@@ -35,8 +35,9 @@ void tone_table(uint3 id: SV_DispatchThreadID) {
 // So old lanterns are golden, new ones white and the last of the day is blue.
 // It follows the light of the sky: at 60 lux and more the dusk is still the white, under one lux the lamps are.
 float lamp_white(FrameData* f) { return saturate((7.2 - log2(max(f.sky.shade, 0.1))) / 6) * saturate((-0.02 - f.sun_dir.y) * 20); }
-// In the last hour of sun it is set for the day, so that even the shade is warm.
-float3 white(FrameData* f) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)) * lerp(1, float3(1.11, 0.995, 0.80), golden(f)); }
+// In the last hour of sun it is set for the day, so that even the shade is warm. The sky (`solid` 0) keeps most of its blue: under the
+// full measure it turned to a yellow green.
+float3 white(FrameData* f, float solid) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)) * lerp(1, float3(1.11, 0.995, 0.80), golden(f) * lerp(0.3, 1, solid)); }
 float3 tone(float3 c) {
     float3 t = saturate((log2(max(c, 0) + exp2(TONE_LOW)) - TONE_LOW) / TONE_SPAN);
     return tex3d[IMG_TONE].SampleLevel(samplers[CLAMP], (t * (TONE_SIZE - 1) + 0.5) / TONE_SIZE, 0).rgb;
@@ -59,11 +60,11 @@ static const Grade GRADES[8] = {
 float3 grey_shade(FrameData* f, float3 c, float solid) {
     float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c);
     float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(0.8, 0.2, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
-    return lerp(c, l * lerp(float3(1.0, 1.0, 1.04), float3(1.07, 1.0, 0.90), golden(f)), 0.65 * cool);
+    return lerp(c, l * lerp(float3(1.0, 1.0, 1.04), float3(1.07, 1.0, 0.90), golden(f)), lerp(0.65, 0.35, golden(f)) * cool);
 }
 // From exposed light to the display.
-float3 shown(FrameData* f, float3 c) {
-    c *= white(f);
+float3 shown(FrameData* f, float3 c, float solid = 1) {
+    c *= white(f, solid);
     // In the dark the eye loses colour, reds first.
     float l = luma(c), dim = saturate((-0.02 - f.sun_dir.y) * 9) * smoothstep(0.4, 0.01, l) * 0.5;
     c = lerp(c, l * float3(0.90, 1.0, 1.18), dim);
@@ -159,8 +160,9 @@ void final(uint3 id: SV_DispatchThreadID) {
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
     uint2 at = min(uint2(uv * f.size + f.jitter), f.size - 1);
     float d = tex2d[IMG_DEPTH][at].r;
-    c = grey_shade(f, c, d == 0 || unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300));
-    float3 o = shown(f, c);
+    float solid = d == 0 || unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300);
+    c = grey_shade(f, c, solid);
+    float3 o = shown(f, c, solid);
     float g = (hash(id.x + hash(id.y + hash(f.frame))) & 0xffff) / 65535.0 - 0.5;
     // Triangular noise of one step hides the bands of 8 bits.
     float n = ((hash(id.x * 3 + hash(id.y * 5 + f.frame)) & 0xffff) + (hash(id.x * 7 + hash(id.y * 11 + f.frame)) & 0xffff)) / 65535.0 - 1;

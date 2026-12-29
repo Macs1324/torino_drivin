@@ -53,17 +53,21 @@ float2 cloud_floor(Fx* q) { float k = deck_of(q); return float2(lerp(1.35, 0.95 
 
 float4 noise(float3 p) { return tex3d[FX_NOISE].SampleLevel(samplers[WRAP], p, 0); }
 
-// What the clouds are over one place of the ground: all that does not change with the height.
-struct Column { float2 span; float cover, tall, deck; };
-Column column_at(Fx* q, float2 at) {
-    float2 w = at + q.cloud_at.xz / 1000;
+// What the clouds are over one place of the ground. Only `heap` changes with the height: the same slice of noise all the way up would
+// draw every texel of it as a stripe.
+struct Column { float2 span; float cover, tall, deck, heap; };
+Column column_at(Fx* q, float3 at) {
+    float2 w = at.xz + q.cloud_at.xz / 1000;
     Column c;
     c.deck = deck_of(q);
     c.span = cloud_floor(q);
     // Under a deck hang rolls and rags, some hundred metres deep.
     if (c.deck > 0) c.span.x += (noise(float3(w.x / 5.3, 0.29, w.y / 3.7)).a * 0.7 + noise(float3(w.x / 1.7, 0.83, w.y / 1.25)).a * 0.3 - 0.35) * 0.5 * c.deck;
     float patches = noise(float3(w.x / 38, 0.37, w.y / 38)).b;
-    // Fair weather makes flat bases with towers; a front makes a deep even deck.
+    // Fair weather heaps up single clouds in loose herds, large ones with small ones about them: `heap` is how high they stand, in km.
+    c.heap = 0;
+    if (c.deck < 1) c.heap = (noise(float3(w.x / 9, 0.41 + at.y / 9, w.y / 9)).r * 0.62 + noise(float3(w.x / 3.7 + 0.3, 0.67 + at.y / 3.7, w.y / 3.7)).r * 0.38 + (patches - 0.5) * 0.35 - 0.475 + 0.55 * q.cover) * 3.2;
+    // A front makes a deep even deck.
     c.cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, c.deck));
     // The deck is thick and thin by turns, which is what gives a grey sky its folds.
     float folds = c.deck > 0 ? noise(float3(w.x / 13, 0.71, w.y / 8.5)).a * 0.65 + noise(float3(w.x / 3.9, 0.13, w.y / 2.9)).a * 0.35 : 0.5;
@@ -75,11 +79,21 @@ float density_in(Fx* q, Column c, float3 p, bool fine) {
     float3 w = p + q.cloud_at / 1000;
     float deck = c.deck, h = (p.y - c.span.x) / (c.span.y - c.span.x);
     if (h <= 0 || h >= 1) return 0;
+    // Widest at the base, which is flat, for there the damp of the rising air turns to drops.
+    float up = p.y - c.span.x, one = 0;
+    if (deck < 1 && c.heap > 0) {
+        // Balls of rising air on every side, or a heap would be a hill with straight slopes.
+        float ball = noise(w / 2.9).r - 0.3, small = noise(w / 1.13 + 0.4).r - 0.3;
+        one = saturate((min(c.heap, 0.95) - up * 1.05 + (ball * 0.85 + small * 0.4) * saturate(c.heap * 4) * saturate(0.35 + up * 3)) * 3.2) * smoothstep(0, 0.05, up);
+    }
+    if (deck <= 0 && one <= 0) return 0;
     float shape = smoothstep(0, 0.09, h) * (1 - smoothstep(c.tall * 0.45, c.tall, h)), least = (1 - c.cover) * 0.82;
-    if (shape <= 0) return 0;
-    float billow = noise(w / float3(7.5, 6, 7.5)).r * shape;
-    float d = saturate((billow - least) / max(1 - least, 0.05));
-    if (deck > 0) d = lerp(d, max(d, shape * 0.45 * (0.6 + 0.8 * noise(w / float3(11, 9, 11)).a)), deck);
+    float d = one;
+    if (deck > 0) {
+        float billow = noise(w / float3(7.5, 6, 7.5)).r * shape;
+        d = saturate((billow - least) / max(1 - least, 0.05));
+        d = lerp(one, max(d, shape * 0.45 * (0.6 + 0.8 * noise(w / float3(11, 9, 11)).a)), deck);
+    }
     if (d <= 0) return 0;
     if (fine) {
         float4 e = noise(w / 1.55 + float3(0, q.cloud_at.y / 3000, 0));
@@ -94,7 +108,7 @@ float density_in(Fx* q, Column c, float3 p, bool fine) {
 float cloud_density(Fx* q, float3 p, bool fine) {
     float2 span = cloud_floor(q);
     if (p.y >= span.y || deck_of(q) <= 0 && p.y <= span.x) return 0;
-    return density_in(q, column_at(q, p.xz), p, fine);
+    return density_in(q, column_at(q, p), p, fine);
 }
 
 float hg(float g, float c) { return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * c, 1e-4), 1.5)); }
@@ -119,8 +133,8 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
     float3 sum = 0;
     float through = 1, depth = 0, weight = 0;
     if (from > 0 && from < 90 && q.cover > 0.01) {
-        // Long steps through clear air; at the first cloud one step back and then short ones.
-        float dt = clamp((to - from) / (pc.a.y != 0 ? 200 : 110), 0.025, 0.11) * (level_of(f, 3) == 0 ? 1.7 : level_of(f, 3) == 1 ? 1.3 : 1), t = from + dt * 3 * jitter;
+        // Long steps through clear air, shorter ones where single heaps stand that such a step could miss: it would draw them as combs; at the first cloud one step back and then short ones.
+        float dt = clamp((to - from) / (pc.a.y != 0 ? 200 : 110), 0.025, lerp(0.065, 0.11, deck_of(q))) * (level_of(f, 3) == 0 ? 1.7 : level_of(f, 3) == 1 ? 1.3 : 1), t = from + dt * 3 * jitter, short_ = dt * lerp(0.4, 1, deck_of(q));
         float c = dot(d, key);
         float3 sun = night ? MOON * saturate(key.y * 4) : f.sun_colour * sun_through(GROUND + 2.2, key.y);
         // What the sky above and the ground below give the cloud.
@@ -139,14 +153,14 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             float up = sqrt(rr * rr + t * t + 2 * rr * t * d.y) - GROUND;
             p.y = up;
             if (near == 0) {
-                if (cloud_density(q, p, false) > 0) { t -= dt * 2.5; near = 6; }
-                t += dt * 3;
+                if (cloud_density(q, p, false) > 0) { t -= dt * 2.5; near = 9; }
+                t += dt * lerp(2.5, 3, deck_of(q));
                 continue;
             }
-            Column over = column_at(q, p.xz);
+            Column over = column_at(q, p);
             float e = density_in(q, over, p, true);
-            if (e <= 0) { near--; t += dt; continue; }
-            near = 6;
+            if (e <= 0) { near--; t += short_; continue; }
+            near = 9;
             float tau = 0, s = 0.04;
             // A whole deck does not ask for the way to the sun: its light comes from above.
             for (uint k = 0; k < 6 && deck < 1; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
@@ -159,12 +173,12 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             float powder = 1 - 0.6 * exp(-e * 0.35) * saturate(0.5 - 0.5 * c);
             float3 l = sun * lit * powder + top * (0.25 + 0.75 * h) * exp(-(1 - h) * e * 0.05) + low * (1 - h) * 0.8;
             if (deck > 0) l = lerp(l, (top + through_deck(q, sun) * max(key.y, 0.02) / PI) * (0.06 + 1.5 / (1 + 0.22 * above)) + low * (1 - h) * 0.4, deck);
-            float k = exp(-e * dt), w = through * (1 - k);
+            float k = exp(-e * short_), w = through * (1 - k);
             sum += l * w;
             depth += t * w;
             weight += w;
             through *= k;
-            t += dt;
+            t += short_;
         }
     }
     // High ice: thin streaks that never block the sun.

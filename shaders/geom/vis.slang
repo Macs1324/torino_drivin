@@ -9,7 +9,7 @@
 struct V { float4 pos: SV_Position; };
 struct P { nointerpolation uint id: ID; };
 struct VCut { float4 pos: SV_Position; float2 uv: UV; };
-struct PCut { nointerpolation uint id: ID; nointerpolation uint material: MATERIAL; nointerpolation uint thin: THIN; nointerpolation float fade: FADE; };
+struct PCut { nointerpolation uint id: ID; nointerpolation uint material: MATERIAL; nointerpolation uint thin: THIN; nointerpolation float fade: FADE; nointerpolation float lot: LOT; };
 
 struct Meshlet { FrameData* f; uint instance; GpuMeshlet* m; uint entry; uint verts; uint tris; uint thin; };
 
@@ -64,13 +64,16 @@ uint kind_of(Meshlet k) {
     uint bits = k.instance < k.f.static_count ? k.f.instances[k.instance].flags : 0;
     return ((bits & 2) != 0 ? MODULE_BIT : 0) | ((bits & 8) != 0 ? WALL_BIT : 0);
 }
+// A number of its own for every triangle, the same in every picture. With one dice for all, ten layers of leaves in a pixel would hide no
+// more than one, and the sky would shine through a whole crown.
+float lot_of(Meshlet k, uint i) { return (((k.instance * 977 + (k.thin & MESHLET_MASK)) * 64 + i) * 2654435769u >> 8) / 16777216.0; }
 [shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
 void mesh_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<VCut, 64> v, OutputIndices<uint3, 64> t, OutputPrimitives<PCut, 64> p) {
     Meshlet k = meshlet_of(g);
     SetMeshOutputCounts(k.verts, k.tris);
     GpuVertex raw;
     if (i < k.verts) { v[i].pos = clip(k, 0, i, raw); v[i].uv = vertex_uv(raw); }
-    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count && (kind_of(k) & MODULE_BIT) == 0 ? POST_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count && (kind_of(k) & MODULE_BIT) == 0 ? POST_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); p[i].lot = lot_of(k, i); }
 }
 // This pipeline draws both faces, for leaves and grilles. Whole things pass through it while they change their level: their backs stay hidden.
 bool one_sided(uint material) { uint m = pc.f.materials[material].model; return (m & (512 | 1024)) == 0 && (m & 255) != 3; }
@@ -90,7 +93,7 @@ void cut(uint material, float2 uv, float dice) {
     if (a < ((m.model & 32768) != 0 ? 0.03 : lerp(0.5, 0.04 + 0.92 * dice, far))) discard;
 }
 [shader("fragment")]
-uint frag_cut(VCut v, PCut p, bool front: SV_IsFrontFace): SV_Target { if (!front && one_sided(p.material) || gives_way(pc.f, v.pos, p.thin)) discard; if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv, ign(v.pos.xy + 31, pc.f.frame)); return p.id; }
+uint frag_cut(VCut v, PCut p, bool front: SV_IsFrontFace): SV_Target { if (!front && one_sided(p.material) || gives_way(pc.f, v.pos, p.thin)) discard; if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv, frac(ign(v.pos.xy + 31, pc.f.frame) + p.lot)); return p.id; }
 
 [shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
 void mesh_shadow(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> v, OutputIndices<uint3, 64> t) {
@@ -107,7 +110,7 @@ void mesh_shadow_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<
     SetMeshOutputCounts(k.verts, k.tris);
     GpuVertex raw;
     if (i < k.verts) { v[i].pos = clip(k, pc.a.x / BUCKETS, i, raw); v[i].uv = vertex_uv(raw); }
-    if (i < k.tris) { t[i] = corners(k, i); p[i].id = 0; p[i].material = k.m.counts >> 16; p[i].thin = k.thin; p[i].fade = fade_of(k.f, k.instance); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = 0; p[i].material = k.m.counts >> 16; p[i].thin = k.thin; p[i].fade = fade_of(k.f, k.instance); p[i].lot = 0; }
 }
 [shader("fragment")]
 void frag_shadow_cut(VCut v, PCut p) { if (thinned(v.pos.xy, 0, 0, p.fade)) discard; cut(p.material, v.uv, 0.5); }

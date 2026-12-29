@@ -172,7 +172,7 @@ struct FrameData {
     uint kept_views;              // bit i: shadow view i holds what stands from an earlier frame, only what moves is drawn
     uint shadow_layers;           // 4 bits a cascade: the layer of IMG_SHADOW that holds what stands
     float lamps_far;              // metres to which street lamps are lights of their own; 0 by day
-    uint pad;
+    float ease;                   // of detail: 1, less while the card is behind and the picture cannot get smaller
     LightData* light;
     uint* seen;                   // cell | view << 27
 };

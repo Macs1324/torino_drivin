@@ -49,6 +49,8 @@ static const float LAST = 2.2;
 // A crown is all edge: a little more error shows nowhere, and a wooded hill across the river costs a third less.
 static const float CROWN = 2.1;
 static const uint HANDFUL = 8;
+// Pixels a metre between which the blades of a lawn thin out until only the lawn is left.
+static const float TURF_ALL = 24, TURF_NONE = 15;
 
 // Texels by which the sun, half a degree wide, blurs the shadow of a thing at `c` on the ground near the camera. The filter does the
 // same (sun_shadow). A low sun reaches far: without this, whole avenues would be drawn leaf by leaf for the street at the car.
@@ -62,8 +64,14 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
     float s = x.scale(), away = v.ortho != 0 ? 1 : max(length(c) - r, f.near);
     float px = s * v.lod_scale / away;
     float most = view == 0 ? ((f.instances[instance].flags & INST_SWAY) != 0 && instance < f.static_count ? CROWN : 1) : max(2.5, 0.6 * blur(f, view, c));
-    uint level = 0;
-    for (uint l = 1; l < 4; l++) {
+    uint level = 0, last = 4;
+    if (view == 0 && instance < f.static_count && (f.instances[instance].flags & INST_TURF) != 0) {
+        if (px <= TURF_NONE) return;
+        most = CROWN;
+        last = 3;
+        if (px < TURF_ALL) { emit_level(f, view, phase, instance, m, 2, min(uint((TURF_ALL - px) / (TURF_ALL - TURF_NONE) * 16), 15) << 24); return; }
+    }
+    for (uint l = 1; l < last; l++) {
         float error = l == 3 ? LAST * m.lod_error[1] : m.lod_error[l - 1];
         uint n = m.meshlet_count[l / 2] >> (l % 2 * 16) & 0xffff;
         if (n != 0 && error * px < most) level = l;
@@ -73,11 +81,13 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
         bool wide = instance >= f.static_count || (f.instances[instance].flags & INST_SWAY) != 0;
         float error = (level == 3 ? LAST * m.lod_error[1] : m.lod_error[level - 1]) * px;
         if (error > most * (wide ? 0.75 : 0.9)) {
-            uint k = uint(clamp((1 - error / most) * (wide ? 64 : 160), 1, 15));
-            emit_level(f, view, phase, instance, m, level, (16 - k) << 24);
+            uint k = uint(clamp((1 - error / most) * (wide ? 64 : 160), 1, 15)), come = 16 - k, stay = 16 - k;
+            // Two crowns of half their leaves each let the sky through: the coarser one is all there before the finer one goes.
+            if (wide && instance < f.static_count) { come = k < 8 ? 16 - 2 * k : 0; stay = k > 8 ? 2 * (16 - k) : 0; }
+            emit_level(f, view, phase, instance, m, level, come << 24);
             uint finer = level - 1;
             while (finer > 0 && (m.meshlet_count[finer / 2] >> (finer % 2 * 16) & 0xffff) == 0) finer--;
-            emit_level(f, view, phase, instance, m, finer, (16 - k) << 24 | 1u << 28);
+            emit_level(f, view, phase, instance, m, finer, stay == 0 ? 0 : stay << 24 | 1u << 28);
             return;
         }
     }

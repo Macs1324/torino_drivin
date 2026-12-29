@@ -59,7 +59,7 @@ nives: Lines as in a talk, no choices. | ...
 @shop bicerin | Al Bicerin | Al Bicerin                  then: at SPOT hours, item KEY PRICE | it | en | it text | en text
 ```
 
-Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `way QUEST FROM-TO` (that quest is followed and its goal is so many metres away), `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `dress`, `car` (the own car waits in a free space near by), `say`.
+Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `day 1` (Monday), `way QUEST FROM-TO` (that quest is followed and its goal is so many metres away), `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `dress`, `car` (the own car waits in a free space near by), `say`.
 
 More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above the sea of the city, not above the ground), `span N` (its height in metres: the camera steps back until it fits), `y N` (its floor, for rooms), `snap 0` (exactly there), `turn DEG`. More for a person: `coat N`, `wave on` (raises a hand from 16 m), `look bed|wardrobe|cat`. A post may ask `near SPOT`: somebody who only stands there while the player is near.
 
@@ -67,7 +67,7 @@ More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above th
 - **The first talk in the order of the text wins** whose condition holds. Lines for one night therefore stand before the everyday ones.
 - **A talk can be left at any answer.** Whatever a line has set until then must leave a way on; a test walks off in the middle of talks and still ends every story.
 - **On the way** something happens on every stretch of more than a few hundred metres (`rules/tales/way.blood`): a call, a remark, a view. At
-  least 40 s lie between two, none begins in a talk, at a counter or in a pastime.
+  least 40 s lie between two, 100 s after a call, none begins in a talk, at a counter or in a pastime.
 - **The key knows what one came for.** The person, the door or the counter that the step means goes before whatever is nearer (`Spots.wish`).
 - **Inside a room** the goal says `Esci` with a door when it is elsewhere, and the small map is away. `Il 13 è qui: sali` stands for the
   distance when the tram waits with open doors.

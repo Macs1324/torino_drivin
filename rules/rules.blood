@@ -130,6 +130,8 @@ pub struct Rules {
     priv fast: f32 = 0.0
     pub in_zone: bool = false
     priv halt: u32 = 0
+    /// Where the tram to be caught is, for the map; it follows in steps, so that the way there is not sought anew all the time.
+    priv tram: Option<math.Vec3> = .None
     priv hidden: f32 = 0.0
     priv shaken: math.Vec3 = math.Vec3 {}
     priv pushed: math.Vec2 = math.Vec2 {}
@@ -586,6 +588,7 @@ priv fn Rules.missions_tick(mut r: Rules, w: world.World, seen: RulesInput, p: m
     let o = r.play.objectives[r.run.step.to_u64()]
     let inside = (p.x - o.x) * (p.x - o.x) + (p.z - o.z) * (p.z - o.z) < o.r * o.r
     let tram_gap = if seen.has_tram { flat(seen.tram, p) } else { 1.0e9 }
+    if !(o.goal is .CatchTram) || !seen.has_tram { r.tram = .None } else if r.tram is .Some(q) { if flat(q, seen.tram) > 30.0 { r.tram = .Some(seen.tram) } } else { r.tram = .Some(seen.tram) }
     r.halt = if speed < 0.6 && (inside || o.goal is .Lose) { r.halt + 1 } else { 0 }
     let met = match o.goal {
         .Pass => inside
@@ -781,6 +784,7 @@ pub fn Rules.view(r: Rules) -> contract.RulesView {
     v.objective = text_objective(r.play.id, o.text)
     v.has_target = o.x != 0.0 || o.z != 0.0
     v.target = math.Vec3 { x: o.x, y: 0.0, z: o.z }
+    if o.goal is .CatchTram { if r.tram is .Some(q) { v.has_target = true; v.target = math.Vec3 { x: q.x, y: 0.0, z: q.z } } }
     v.progress = if r.play.terms.gentle { r.rough } else { r.run.step.to_f32() / r.play.objectives.len().to_f32() }
     let driven = if r.run.phase is .Countdown { r.run.mark_clock } else { r.run.clock }
     let ticks = if r.play.limit_s > 0 { r.play.limit_s.to_u32() * 120 - std.num.min(driven, r.play.limit_s.to_u32() * 120) } else { driven }

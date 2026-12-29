@@ -42,6 +42,11 @@ void gather(uint3 id: SV_DispatchThreadID) {
     float3 from = at + n * (0.02 + away * 0.0015) - rel / away * (0.03 + away * 0.0005);
     // The ray scene knows no dents: start outside of what the lacquer was.
     if (s.model == 1) from += n * 0.12;
+    else {
+        // It knows trams and vans by a coarse shape: a ray from their ceiling would start behind it.
+        uint vis = tex_u[IMG_VIS][p], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
+        if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) == 0) from += n * 0.05;
+    }
     Rand rng = rand_at(id.xy, f.frame);
     // Cosine lobe about the shading normal.
     float2 u = spread_at(id.xy, f.frame / 2, 13);
@@ -139,6 +144,9 @@ void gi_blend(uint3 id: SV_DispatchThreadID) {
     if ((f.flags & FLAG_HISTORY) != 0 && fx_of(f).since >= 2 && all(uv > 0) && all(uv < 1)) {
         float3 rel = rel_at(f, (full + 0.5) / f.size, tex2d[IMG_DEPTH][full].r), was = rel + f.eye_step;
         float expect = dot(was, f.prev_ahead);
+        // What the eye rides in keeps its distance, whatever the eye does.
+        uint vis = tex_u[IMG_VIS][full];
+        bool rides = vis != 0xffffffff && f.visible[vis >> 6].instance >= f.static_count;
         // The last picture may have had another size.
         int2 before = int2((fx_of(f).prev_size + 1) / STEP);
         float2 g = uv * before - 0.5;
@@ -153,7 +161,7 @@ void gi_blend(uint3 id: SV_DispatchThreadID) {
             float3 n = oct_decode(m.zw);
             // Along a grazing surface the distance changes much from pixel to pixel.
             float slope = max(abs(dot(key.n, normalize(rel))), 0.05);
-            if (abs(m.x - expect) > expect * 0.01 / slope + 0.05 || dot(n, key.n) < 0.7) continue;
+            if (min(abs(m.x - expect), rides ? abs(m.x - key.z) : 1e9) > expect * 0.01 / slope + 0.05 || dot(n, key.n) < 0.7) continue;
             olda += tex2d[IMG_GI_OLD][q] * w;
             oldb += tex2d[IMG_GI_OLD2][q] * w;
             age += m.y * w;

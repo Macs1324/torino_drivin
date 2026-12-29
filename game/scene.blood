@@ -54,6 +54,8 @@ pub struct Scenery {
     pub at_wheel: bool = true
     /// The next picture has no past.
     pub fresh: bool = true
+    /// Share of the detail the renderer can afford (`Renderer.ease`).
+    pub ease: f32 = 1.0
 }
 
 pub fn Scenery.new() -> Scenery {
@@ -382,11 +384,13 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         if doing == DO_WALK || doing == DO_RUN || doing == DO_IDLE { doing = if speed < 0.2 { DO_IDLE } else if speed > 2.4 { DO_RUN } else { DO_WALK } }
         if doing == DO_PHONE && dice % 3 != 0 { doing = DO_TEXT }
         let lamp = q.clip & traffic.CLIP_LAMP != 0
-        let things = if lamp { Thing { mesh: c.goods[3], arms: c.acts.pick(sex, DO_BAG, 0), which: 1, hand: 0 } } else if (who == 12 || who == 16) && !wet { Thing {} } else { c.things(sex, dice, doing, wet) }
+        // Who keeps a shop or sits in it has put bags, dog and pram away.
+        let indoors = q.id >> 24 == GUEST_ID >> 24
+        let things = if lamp { Thing { mesh: c.goods[3], arms: c.acts.pick(sex, DO_BAG, 0), which: 1, hand: 0 } } else if (who == 12 || who == 16) && !wet || indoors { Thing {} } else { c.things(sex, dice, doing, wet) }
         // A hand on the rail: the arm that would hold an umbrella.
         if q.clip & traffic.CLIP_HOLD != 0 && dice % 4 != 0 { things = Thing { arms: c.acts.pick(sex, DO_UMBRELLA, 0), which: 2 } }
         if wet && doing != DO_WALK && doing != DO_RUN && doing != DO_SIT && doing != DO_TABLE { doing = DO_UMBRELLA }
-        let with = if doing == DO_SIT || doing == DO_TABLE || q.id & 0xffff >= traffic.RIDERS_FROM || wet || who == 16 { WITH_NOBODY } else { company(dice) }
+        let with = if doing == DO_SIT || doing == DO_TABLE || q.id & 0xffff >= traffic.RIDERS_FROM || wet || who == 16 || indoors { WITH_NOBODY } else { company(dice) }
         if with == WITH_PRAM { things = Thing { arms: c.wild.drives[sex], which: 3 } } else if with == WITH_DOG { things = Thing { arms: c.acts.pick(sex, DO_BAG, 0), which: 1, hand: 0 } }
         let seat = (q.id & 0xffff).to_u64() % c.gaits.len()
         let g = c.gaits[seat]
@@ -436,6 +440,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         if (far < 60.0 || things.mesh == c.goods[0]) && things.mesh != NONE { c.hand_over(things, v, fade * g.age, mut r) }
         if lamp && far < 120.0 { r.lights.push(lantern_light(c.crowd.grip[0], v.pose, fade * g.age)) }
     } }
+    c.reach.want = 105.0 + 90.0 * c.ease
     c.reach.step(short, r.dt)
 }
 

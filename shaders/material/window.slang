@@ -212,6 +212,8 @@ static const uint HOME_HANG[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14 };
 static const uint SHOP_FLOOR[16] = { 5, 1, 5, 4, 1, 1, 4, 3, 2, 1, 3, 7, 7, 1, 3, 4 };
 static const uint SHOP_TOP[16] = { 13, 11, 8, 8, 13, 12, 15, 14, 15, 12, 11, 11, 14, 11, 14, 15 };
 static const uint SHOP_HANG[16] = { 1, 10, 0, 3, 1, 9, 8, 9, 4, 5, 4, 9, 6, 14, 9, 11 };
+// What one of the two windows shows in some shops instead of the goods of the trade: something that is sold with them.
+static const uint SHOP_ALSO[16] = { 2, 9, 0, 12, 15, 15, 13, 14, 2, 1, 7, 5, 9, 1, 7, 5 };
 static const uint SHOP_WHO[16] = { 8, 9, 11, 10, 14, 14, 9, 8, 11, 13, 11, 13, 9, 13, 15, 9 };
 
 void hang(FrameData* f, inout Sum s, inout Room r, uint k) { card(f, s, r, 56 + k / 2, 1 + (k & 1), float4(r.lamp.x - 0.467, r.lamp.y - 0.35, 0.933, 1.4), r.lamp.z, false); }
@@ -255,7 +257,15 @@ void shop_in(FrameData* f, inout Sum s, Room r, uint h, uint trade, uint state) 
     float left = q.x < mid ? -1 : 1, plinth = 0.42 + 0.2 * share_of(h, 20), px = mid + left * 1.12;
     Room spot = r;
     if (state != 0) { spot.lit = true; spot.shop = false; spot.lamp = float3(px, plinth + 1.9, 0.15); }
-    card(f, s, spot, 32 + trade, 0, float4(px - 0.8, plinth, 1.6, 1.2), 0.42, false);
+    // No two windows are dressed alike: other goods, nearer or farther, mirrored, and a glass shelf over them in every other shop.
+    uint dress = dice(h, left > 0 ? 1 : 0, 77), goods = 32 + ((dress & 7) < 3 ? SHOP_ALSO[trade] : trade);
+    float big = 0.82 + 0.3 * share_of(dress, 4), gx = px + (share_of(dress, 12) - 0.5) * 0.3;
+    card(f, s, spot, goods, 0, float4(gx - 0.8 * big, plinth, 1.6 * big, 1.2 * big), 0.34 + 0.2 * share_of(dress, 20), (dress & 8) != 0);
+    if ((h >> 25 & 1) != 0) {
+        float y = plinth + 1.18;
+        if (s.left > 0.03 && abs(q.x - px) < 0.74 && abs(q.y - y + 0.012) < 0.012) add(s, spot, float4(0.5, 0.56, 0.54, 0.7), 0, float3(q, 0.35), float3(0, 0, -1));
+        card(f, s, spot, 32 + ((dress & 7) < 3 ? trade : SHOP_ALSO[trade]), 0, float4(px - 0.62, y, 1.24, 0.93), 0.36, (dress & 16) != 0);
+    }
     if (s.left > 0.03 && abs(q.x - px) < 0.84 && q.y < plinth) {
         // The drawers of the old pharmacy.
         float2 k = float2(0.34, -0.26 / plinth);

@@ -2,7 +2,7 @@
 #pragma once
 #include "light.slang"
 
-static const uint MASK_SHELL = 1, MASK_THING = 2, MASK_TREE = 4, MASK_MOVING = 8, MASK_ALL = 15, MASK_FIXED = 7, MASK_PANE = 16;
+static const uint MASK_SHELL = 1, MASK_THING = 2, MASK_TREE = 4, MASK_MOVING = 8, MASK_ALL = 15, MASK_FIXED = 7, MASK_PANE = 16, MASK_BODY = 32;
 
 struct Rand { uint s; [mutating] float next() { s = s * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return ((w >> 22 ^ w) & 0xffffff) / 16777216.0; } };
 Rand rand_at(uint2 p, uint salt) { Rand r; r.s = hash(p.x + hash(p.y + hash(salt))); return r; }
@@ -123,7 +123,12 @@ Stuff stuff_at(FrameData* f, Hit h, float spread) {
         return r;
     }
     if (model == 2 || model == 4) { r.base = 0.04; r.rough = 0.05; r.metal = 0; r.glass = true; return r; }
-    if (m.albedo != 0) r.base *= tex2d[NonUniformResourceIndex(m.albedo)].SampleLevel(samplers[WRAP], uv, lod).rgb;
+    if (m.albedo != 0) {
+        float4 c = tex2d[NonUniformResourceIndex(m.albedo)].SampleLevel(samplers[WRAP], uv, lod);
+        r.base *= c.rgb;
+        // Somebody in a mirror wears there what he wears before it.
+        if (model >= 8 && model <= 11) { Surface p = (Surface)0; p.base = r.base; p.rough = r.rough; p.model = model; person(p, m, h.seed, c.a); r.base = p.base; }
+    }
     if (m.arm != 0) {
         float3 a = tex2d[NonUniformResourceIndex(m.arm)].SampleLevel(samplers[WRAP], uv, max(lod, 4)).rgb;
         r.rough *= a.g;
@@ -134,9 +139,9 @@ Stuff stuff_at(FrameData* f, Hit h, float spread) {
         float peak = max(c.r, max(c.g, c.b));
         r.metal = 0;
         uint group = m.model >> 16;
-        float on = group == 40 ? 1 : group > 4 ? 0 : group != 0 ? h.flags >> (7 + group) & 1 : dusk(f);
-        if (group > 4 && group != 40 && (h.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : h.seed < f.signal_count && f.signals[h.seed] == group - 5);
-        r.emission = c * m.params[3] * on;
+        float on = group == 40 || group == 41 ? 1 : group > 4 ? 0 : group != 0 ? h.flags >> (7 + group) & 1 : dusk(f);
+        if (group > 4 && group < 40 && (h.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : h.seed < f.signal_count && f.signals[h.seed] == group - 5);
+        r.emission = c * m.params[3] * on * (group == 41 ? 0.25 : 1);
         r.lamp = m.params[3] > 400;
     }
     // Rain darkens what it reaches.

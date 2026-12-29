@@ -1,6 +1,6 @@
 # Places one can enter
 
-Twenty rooms behind doors in the street, four stages behind a fade, four glass-roofed galleries. Everything is cooked by `build/cook-mesh places data/cooked game/rooms.blood`; nothing loads during play.
+Twenty-three rooms behind doors in the street, four stages behind a fade, four glass-roofed galleries. Everything is cooked by `build/cook-mesh places data/cooked game/rooms.blood`; nothing loads during play.
 
 | File | What it holds |
 |---|---|
@@ -11,11 +11,15 @@ Twenty rooms behind doors in the street, four stages behind a fade, four glass-r
 | `cook/mesh/stair.blood`, `home.blood` | the house door and stair in Via Po, the attic flat and its keepsakes |
 | `cook/mesh/tower.blood` | foyer and lift of the Mole, the gallery round the lantern |
 | `cook/mesh/workshop.blood` | Beppe's workshop in Vanchiglia |
+| `cook/mesh/market.blood` | the market hall: its stalls, whole, and what lies on them |
+| `cook/mesh/culture.blood` | the Biblioteca Reale and the Cinema Romano |
+| `cook/mesh/doors.blood` | the portals of San Lorenzo and of the devil; the check that every door row has a door within 0.5 m |
+| `cook/mesh/names.blood` | names of shops, real ones at their addresses; a test keeps equal names 300 m apart |
 | `cook/mesh/trade.blood` | trades of the painted shops; neighbours never share one. `shaders/material/window.slang` has the same rule: change both |
 | `cook/mesh/hall.blood` | the glass-roofed galleries: Subalpina, San Federico, Umberto I (two wings) |
 | `cook/mesh/furnish.blood` | furniture, one mesh for each name in `SETS` |
 | `cook/mesh/places.blood` | what stands where, lamps, seats; writes `places.geo` and the table |
-| `cook/mesh/room_mat.blood`, `tools/tex/places.py` | materials 240 to 303 and their pictures, 32 sign boards |
+| `cook/mesh/room_mat.blood`, `tools/tex/places.py` | materials 240 to 313 and their pictures, 32 sign boards |
 | `game/rooms.blood` | the table, written by the cook. Do not edit |
 | `game/hook_places.blood` | doors, seats, orders, opening hours, keepers and guests |
 
@@ -52,7 +56,7 @@ Tab-separated: room, kind, then numbers. World frame; angles are turns about y w
 | `clock` | where the hands turn; the game sets them to its hour |
 | `thing` | FACT:MESH, x, y, z, angle: shown once the story knows the fact |
 
-Trades: 0 cafe, 1 books, 2 antiques, 3 sweets, 4 barber, 5 bar, 6 market, 7 church, 8 home, 9 house stair, 10 foyer of the Mole, 11 its gallery, 12 workshop. `lists` in `game/hook_places.blood` says which sell from a list;
+Trades: 0 cafe, 1 books, 2 antiques, 3 sweets, 4 barber, 5 bar, 6 market, 7 church, 8 home, 9 house stair, 10 foyer of the Mole, 11 its gallery, 12 workshop, 13 library, 14 cinema. `lists` in `game/hook_places.blood` says which sell from a list;
 the list is an `@shop` of `rules/tales/` with a `@spot` within reach of the counter.
 
 ## Rules of the renderer for rooms
@@ -64,3 +68,13 @@ the list is an `@shop` of `rules/tales/` with a `@spot` within reach of the coun
 - A lamp with direction (0, -0.1, 0) burns by day as well and has its own range.
 - Floors of rooms are private and covered ground: the crowd gets no ways there.
 - Arcade ribs near a room's front end on brackets (`X/hung`) so that nothing stands before sign or door.
+- People stand in mirrors: `render/light/rays.blood` cuts every body into one rigid piece for each bone and places those within 14 m, 20 at most,
+  when an indoor lamp is near. Only the rays of mirrors meet them (`MASK_BODY`).
+- Material group 41 (`R_FILM`) is the screen of the cinema: 16 stills of five seconds each in `shaders/material/surface.slang`.
+
+## What brings one back
+
+- The barber cuts and dyes: sit down, take a line of the list. The fact stays in the save and the shader colours the hair.
+- The herbalist has a tea, the library a drawing for each day of the week (`only day 1` is Monday). Seven of them earn a jar or a reader's card.
+- A cinema ticket is bought from the seat; the film takes 95 minutes of the day.
+- Library and cinema sell to those who sit, as cafes do.
