@@ -92,6 +92,7 @@ struct Exposure {
     float ev;
     float grey;  // metered luminance, cd/m2
     uint bins[128];
+    float4 white; // what makes the light under this roof white, and how much of a roof there is
 };
 
 struct SkyState {

@@ -64,7 +64,11 @@ float3 multiple(float rr, float mu) { return tex2d[IMG_MULTI].SampleLevel(sample
 // How closed the sky is: 0 with single clouds, 1 under a front's deck.
 float deck_of(Fx* q) { return smoothstep(0.7, 0.95, q.cover); }
 // Light that came down through a deck has met so many drops that it is white, whatever the sun's colour.
-float3 through_deck(Fx* q, float3 c) { return lerp(c, luma(c) * float3(0.93, 1, 1.09), 0.85 * deck_of(q)); }
+// As the sun goes down behind it only the blue of the high air still comes through, and less of it than the bare sky would give.
+float3 through_deck(Fx* q, float3 c) {
+    float late = smoothstep(0.13, 0.01, pc.f.sun_dir.y);
+    return lerp(c, luma(c) * lerp(float3(0.93, 1, 1.09), float3(0.27, 0.41, 0.72), late), 0.85 * deck_of(q));
+}
 
 // The sky-view map: azimuth from the sun, more rows near the horizon.
 float2 skyview_uv(float3 d, float3 sun) {
@@ -79,15 +83,42 @@ float3 skyview_dir(float2 uv, float3 sun) {
 float3 sky_clear(float3 d, float3 sun) { return tex2d[IMG_SKYVIEW].SampleLevel(samplers[WRAP_U], skyview_uv(d, sun), 0).rgb; }
 
 float2 dome_uv(float3 d) { return float2(frac(atan2(d.z, d.x) / (2 * PI)), sqrt(asin(saturate(d.y)) / (PI / 2))); }
-// Light of the clouds towards the eye and, in w, what they let through.
-float4 clouds(float3 d) {
+// A texel of the dome is several pixels of the screen: a smooth curve through sixteen of them, in four looks, leaves no stairs.
+float4 dome(uint i, float3 d, bool soft) {
+    Texture2D<float4> t = tex2d[NonUniformResourceIndex(FX_CLOUD + i)];
+    if (!soft) return t.SampleLevel(samplers[WRAP_U], dome_uv(d), 0);
+    static const float2 SIZE = float2(2560, 640);
+    float2 p = dome_uv(d) * SIZE - 0.5, c = floor(p), x = p - c, y = 1 - x;
+    float2 w0 = y * y * y / 6, w1 = (4 - 6 * x * x + 3 * x * x * x) / 6, w3 = x * x * x / 6, w2 = 1 - w0 - w1 - w3, a = w0 + w1, b = w2 + w3;
+    float2 lo = (c - 0.5 + w1 / a) / SIZE, hi = (c + 1.5 + w3 / b) / SIZE;
+    return (t.SampleLevel(samplers[WRAP_U], lo, 0) * a.x + t.SampleLevel(samplers[WRAP_U], float2(hi.x, lo.y), 0) * b.x) * a.y
+         + (t.SampleLevel(samplers[WRAP_U], float2(lo.x, hi.y), 0) * a.x + t.SampleLevel(samplers[WRAP_U], hi, 0) * b.x) * b.y;
+}
+// Finer than a texel of the dome: the rims of water clouds are torn and their flanks have knots, all of which ride with them.
+float4 torn(Fx* q, float3 d, float4 c) {
+    float o = 1 - c.w, much = smoothstep(0.2, 0.55, o) * smoothstep(0.04, 0.12, d.y) * (1 - 0.8 * deck_of(q));
+    if (much <= 0) return c;
+    // Not laid flat like a carpet, or it would lie in streaks far away.
+    float3 at = d * (2.1 / (d.y + 0.25)) + (q.cloud_at - q.cloud_step * (2 - q.cloud_mix)) / 1000;
+    // Threads as wide as some pixels at every height.
+    float blur = 2.1 / (d.y + 0.25) * 0.0006 * 128;
+    float2 n = float2(tex3d[FX_NOISE].SampleLevel(samplers[WRAP], at / 0.83, 0).g, tex3d[FX_NOISE].SampleLevel(samplers[WRAP], at / 0.31 + 0.3, 0).g);
+    n = saturate((n - 0.28) * 2.4) - 0.5;
+    n *= saturate(1.5 - blur / float2(8, 5));
+    float m = n.x * 0.6 + n.y * 0.4, k = saturate(o + m * 1.5 * o * (1 - o) * 2);
+    k = lerp(o, k, much);
+    return float4(c.rgb * k / o * (1 + 0.18 * m * much), 1 - k);
+}
+// Light of the clouds towards the eye and, in w, what they let through. `soft` is for who looks at them.
+float4 clouds(float3 d, bool soft = false) {
     if (d.y <= 0) return float4(0, 0, 0, 1);
     Fx* q = fx_of(pc.f);
-    if (q.cloud_mix <= 0) return tex2d[NonUniformResourceIndex(FX_CLOUD + q.cloud_a)].SampleLevel(samplers[WRAP_U], dome_uv(d), 0);
+    if (q.cloud_mix <= 0) { float4 a = dome(q.cloud_a, d, soft); return soft ? torn(q, d, a) : a; }
     // Both pictures ride along with the wind to where the clouds are now.
     float3 ride = q.cloud_step * max(d.y, 0.05) / 2200;
-    float4 a = tex2d[NonUniformResourceIndex(FX_CLOUD + q.cloud_a)].SampleLevel(samplers[WRAP_U], dome_uv(normalize(d + ride * q.cloud_mix)), 0);
-    return lerp(a, tex2d[NonUniformResourceIndex(FX_CLOUD + q.cloud_b)].SampleLevel(samplers[WRAP_U], dome_uv(normalize(d - ride * (1 - q.cloud_mix))), 0), q.cloud_mix);
+    float4 a = dome(q.cloud_a, normalize(d + ride * q.cloud_mix), soft);
+    a = lerp(a, dome(q.cloud_b, normalize(d - ride * (1 - q.cloud_mix)), soft), q.cloud_mix);
+    return soft ? torn(q, d, a) : a;
 }
 // The sky as it is seen, without the sun's disc.
 float3 sky_light(float3 d, float3 sun) {

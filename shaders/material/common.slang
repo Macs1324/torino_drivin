@@ -92,6 +92,14 @@ void rain_on(FrameData* f, GpuMaterial m, inout Surface r, float3 n, float3 at, 
     // Walls catch little; feet of walls get the splash.
     float wet = f.wet * open * lerp(0.35, 1, up);
     if (wet <= 0.002) return;
+    // When the rain has stopped stone dries in patches: high places first, then the hollows, the joints and the foot of the kerb last.
+    float dries = ground && up > 0 ? saturate(1 - fx_of(f).rain * 8) * smoothstep(0.95, 0.75, f.wet) : 0;
+    if (dries > 0) {
+        float high = settled_ground(at.xz) * 0.7 + blobs(at.xz * 3.7 + 13) * 0.2 + blobs(at.xz * 11) * 0.1 - gutter(f, at) * 0.25 - saturate(r.low / 9) * 0.12 * saturate(1 - length(at.xz - f.eye.xz) / 60);
+        // `f.wet` falls evenly; the share of the ground that is still wet falls with it.
+        wet = lerp(wet, open * smoothstep(-0.07, 0.07, 0.22 + f.wet * 0.62 - high), dries);
+        if (wet <= 0.002) return;
+    }
     float dark = dot(r.base, float3(0.3, 0.6, 0.1)), soak = wet * m.porosity;
     r.base *= lerp(1, 0.5, soak);
     r.base = lerp(dot(r.base, float3(0.3, 0.6, 0.1)), r.base, 1 + 0.35 * soak);

@@ -77,12 +77,13 @@ void shade(uint3 id: SV_DispatchThreadID) {
     float passing = 0;
     if (d == 0) {
         float3 ray = ray_at(f, uv);
-        c = sky_light(ray, f.sun_dir);
+        float4 over = clouds(ray, true);
+        c = sky_clear(ray, f.sun_dir) * over.a + over.rgb;
         float3 disc = sun_through(GROUND + 0.24, f.sun_dir.y) * f.sun_colour / (2 * PI * (1 - f.cos_sun));
         // Soft at the rim, and never so bright that the temporal filter keeps it for seconds.
-        c += min(disc, 5e7) * smoothstep(f.cos_sun - 2e-6, f.cos_sun + 2e-6, dot(ray, f.sun_dir)) * pow(clouds(ray).a, 2);
-        c += 2500 * smoothstep(0.99998, 0.999985, dot(ray, f.moon_dir)) * pow(clouds(ray).a, 2) * (1 - smoothstep(0.55, 0.85, fx_of(f).cover));
-        c += stars(f, ray) * clouds(ray).a;
+        c += min(disc, 5e7) * smoothstep(f.cos_sun - 2e-6, f.cos_sun + 2e-6, dot(ray, f.sun_dir)) * over.a * over.a;
+        c += 2500 * smoothstep(0.99998, 0.999985, dot(ray, f.moon_dir)) * over.a * over.a * (1 - smoothstep(0.55, 0.85, fx_of(f).cover));
+        c += stars(f, ray) * over.a;
         c = through_mist(f, c, uv);
         if ((f.flags & FLAG_FURNACE) != 0) c = 1000;
     } else {
@@ -92,6 +93,11 @@ void shade(uint3 id: SV_DispatchThreadID) {
         // A wire is too thin to show its roundness: one mean light along it, or its strands glitter as dots.
         if (s.model == 6) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
+        // In a cab or a tram the rays for the light of the sky find every nook already, and a slice as wide as the screen brings streaks.
+        if (dot(p, f.ahead) < 14) {
+            uint vis = tex_u[IMG_VIS][id.xy], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
+            if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) == 0) ao = lerp(1, ao, 0.35);
+        }
         Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal));
         c = lit.colour;
         // Whoever stands near keeps a faint edge of sky at night, or a dark coat is lost before dark trees.
@@ -162,7 +168,8 @@ float4 frag_glass(V v, P p): SV_Target {
     Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, e.instance < f.static_count ? MASK_SHELL | MASK_MOVING : MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
     // Seen from the seat a pane mirrors the cabin, which lies in its own shade: the probes only know the light of the street.
-    if (within && h.found && h.t < 2.5) seen *= 0.06;
+    // What lies beyond the panes across comes through two of them, and its rims are grain against the street.
+    if (within) seen *= 0.06;
     float3 c = seen * k;
     // Rays know small things only roughly, so a shop window leaves them out. It shows what is on sale: what it mirrors stays a hint, and dims the more the
     // brighter it is.

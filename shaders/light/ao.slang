@@ -64,8 +64,8 @@ void ao_blur(uint3 id: SV_DispatchThreadID) {
         sum += raw[q].r * w;
         weight += w;
     }
-    // Within some three metres a slice reaches so far that neighbours disagree: ask a wider ring as well.
-    float close_ = smoothstep(3.0, 2.0, f.near / d);
+    // Within some metres a slice reaches so far that neighbours disagree: ask a wider ring as well.
+    float close_ = smoothstep(8.0, 4.0, f.near / d);
     if (close_ > 0) for (uint i = 0; i < 16; i++) {
         int2 q = clamp(low + (int2(i & 3, i >> 2) - 1) * 3 - int2(1, 1), 0, last);
         float w = close_ * exp(-abs(depth[half_pixel(f, q)].r / d - 1) * 40);

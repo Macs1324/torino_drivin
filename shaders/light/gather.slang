@@ -204,6 +204,11 @@ void gi_clean(uint3 id: SV_DispatchThreadID) {
     if (key.z == 0) { rw2d[pc.a.z][id.xy] = a; rw2d[pc.a.z + 1][id.xy] = b; return; }
     float3 rel = rel_at(f, (full_of(f, id.xy) + 0.5) / f.size, f.near / key.z);
     float weight = 1, wl = 1, young = 1 - b.w, pixel = 2 * key.z / (f.focal_y * f.size.y) * 2;
+    // The lining of a cab or a tram is lit through its windows by whatever goes by: few rays find them, so it takes the mean of a wider part.
+    if (key.z < 14) {
+        uint vis = tex_u[IMG_VIS][full_of(f, id.xy)], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
+        if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) == 0) young = max(young, 0.85);
+    }
     float4 sa = a;
     float3 sb = b.xyz;
     int gap = int(pc.a.x);

@@ -48,18 +48,39 @@ void expose() {
     want = max(want, lerp(want, bright + log2(4.0 / 1.5), 0.36));
     // Under a roof the eye is set for the light around it too: a bright door or window may not turn who sits before it into a shadow.
     float roof = 1 - open_sky(f, f.eye, true);
+    float4 white = float4(1, 1, 1, roof);
     if (roof > 0) {
         float3 here = 0;
         for (uint i = 0; i < 4; i++) { float3 n = normalize(float3(i == 0 ? 1 : i == 1 ? -1 : 0, 0.3, i == 2 ? 1 : i == 3 ? -1 : 0)); here += probe_light(f, f.eye, n, n) * 0.25; }
         // What a grey thing sends back in that light, and no more than ROOM_STOPS above it.
         want = lerp(want, min(want, log2(max(luma(here) * 0.3, 1e-3) / 0.125) + ROOM_STOPS), roof);
+        // And by three fifths it takes the colour of that light for white: of what the walls send back and of the lamps themselves.
+        Lamps lamps = lamps_at(f, f.eye);
+        for (uint i = 0; i < min(lamps.count, 64); i++) {
+            LightRec* q = lamp_of(f, lamps, i);
+            float3 d = q.pos - f.eye;
+            float d2 = max(dot(d, d), 0.5);
+            here += lamp_light(q, d / sqrt(d2), d2) * 0.25 / PI;
+        }
+        float3 hue = clamp(here / max(luma(here), 1e-4), 0.12, 4);
+        white.rgb = pow(hue, -0.6) * float3(1, 0.96, 1);
+        white.rgb = clamp(white.rgb / luma(white.rgb), 0.55, 2.2);
+    }
+    // Slower than the opening of the pupil.
+    bool leapt = (f.flags & FLAG_HISTORY) == 0 || fx_of(f).since < 12 && fx_of(f).since > 0;
+    if (roof > 0 || leapt || e.white.w > 0) {
+        if (roof == 0) white.rgb = e.white.w > 0 && !leapt ? e.white.rgb : 1;
+        e.white = leapt || e.white.w <= 0 ? white : lerp(e.white, white, 1 - exp(-f.dt / 1.6));
+        if (e.white.w < 0.002) e.white.w = 0;
     }
     if (f.exposure_fixed != 0) want = f.exposure_fixed;
     // The eye had its time while the clock jumped.
     float ev = (f.flags & FLAG_HISTORY) == 0 || fx_of(f).since < 12 && fx_of(f).since > 0 || f.exposure_fixed != 0 ? want : lerp(e.ev, want, 1 - exp(-f.dt / (want > e.ev ? 0.5 : 1.3)));
     // Night stays darker than day, and the last hour of sun is meant to be deep, not bright.
     float gold = smoothstep(0.30, 0.10, f.sun_dir.y) * smoothstep(-0.12, 0.02, f.sun_dir.y);
-    float key = 6.6 * exp2(-0.17 * max(9 - ev, 0) - 0.25 * gold) * (1 - 0.32 * smoothstep(0.75, 1, fx_of(f).cover)) * f.exposure_scale, next = key / exp2(ev);
+    // Blue hour under a front: lamps and wet stone carry the picture, not the sky.
+    float dusk = smoothstep(0.02, -0.06, f.sun_dir.y) * smoothstep(-0.24, -0.12, f.sun_dir.y) * smoothstep(0.75, 1, fx_of(f).cover);
+    float key = 6.6 * exp2(-0.17 * max(9 - ev, 0) - 0.25 * gold) * (1 - 0.32 * smoothstep(0.75, 1, fx_of(f).cover)) * exp2(-0.55 * dusk) * f.exposure_scale, next = key / exp2(ev);
     e.ratio = next / e.now;
     e.now = next;
     e.ev = ev;

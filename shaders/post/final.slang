@@ -37,7 +37,11 @@ void tone_table(uint3 id: SV_DispatchThreadID) {
 float lamp_white(FrameData* f) { return saturate((7.2 - log2(max(f.sky.shade, 0.1))) / 6) * saturate((-0.02 - f.sun_dir.y) * 20); }
 // In the last hour of sun it is set for the day, so that even the shade is warm. The sky (`solid` 0) keeps most of its blue: under the
 // full measure it turned to a yellow green.
-float3 white(FrameData* f, float solid) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)) * lerp(1, float3(1.11, 0.995, 0.80), golden(f) * lerp(0.3, 1, solid)); }
+// Under a roof the light of the place itself decides, by day as by night: a sheet is white in a room of lamps too.
+float3 white(FrameData* f, float solid) {
+    float3 street = lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)) * lerp(1, float3(1.11, 0.995, 0.80), golden(f) * lerp(0.3, 1, solid));
+    return lerp(street, f.exposure.white.rgb, saturate(f.exposure.white.w));
+}
 float3 tone(float3 c) {
     float3 t = saturate((log2(max(c, 0) + exp2(TONE_LOW)) - TONE_LOW) / TONE_SPAN);
     return tex3d[IMG_TONE].SampleLevel(samplers[CLAMP], (t * (TONE_SIZE - 1) + 0.5) / TONE_SIZE, 0).rgb;
@@ -59,8 +63,8 @@ static const Grade GRADES[8] = {
 // the far hills, which stay blue, and what is blue or green by itself keeps its colour too.
 float3 grey_shade(FrameData* f, float3 c, float solid) {
     float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c);
-    float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(0.8, 0.2, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
-    return lerp(c, l * lerp(float3(1.0, 1.0, 1.04), float3(1.07, 1.0, 0.90), golden(f)), lerp(0.65, 0.35, golden(f)) * cool);
+    float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(1.4, 0.4, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
+    return lerp(c, l * lerp(float3(1.0, 1.0, 1.04), float3(1.13, 1.0, 0.83), golden(f)), lerp(0.80, 0.60, golden(f)) * cool);
 }
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c, float solid = 1) {
@@ -131,6 +135,19 @@ float local_base(FrameData* f, float2 uv, float l) {
     return a.y > 1e-4 ? clamp(a.x / a.y, l - 2.5, l + 1.5) : l;
 }
 
+// How much of what lies about a place is sky, from four by four points of the small picture. One point alone jumps with the jitter: rims of
+// roofs and wires took now the white of the sky and now that of the wall, and stood in steps and dots.
+float sky_about(FrameData* f, float2 uv) {
+    Texture2D<float4> t = tex2d[IMG_DEPTH];
+    float2 px = 1.0 / f.size, at = min(uv, 1 - 0.5 * px) + f.jitter * px;
+    float n = 0;
+    for (uint i = 0; i < 4; i++) {
+        float4 g = t.GatherRed(samplers[CLAMP], at + (float2(i & 1, i >> 1) * 2 - 1) * px);
+        n += dot(float4(g == 0), 1);
+    }
+    return n / 16;
+}
+
 // a.x: the filtered picture, a.y: the falling rain, or 0.
 [shader("compute")] [numthreads(8, 8, 1)]
 void final(uint3 id: SV_DispatchThreadID) {
@@ -139,8 +156,9 @@ void final(uint3 id: SV_DispatchThreadID) {
     float2 uv = (id.xy + 0.5) / f.out_size;
     // Metering of this frame applies at once: the picture was lit with the last exposure.
     Fx* fx = fx_of(f);
-    float3 c;
-    c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * 1.1);
+    // A moving picture was taken from between the points of the last one, again and again, and is the softer for it.
+    float speed = length(tex2d[IMG_MOTION][uint2(uv * f.size)].rg * f.out_size);
+    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.65, saturate(speed)));
     if (fx.wet_lens > 0.02) {
         float drop;
         float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
@@ -152,15 +170,16 @@ void final(uint3 id: SV_DispatchThreadID) {
         float4 r = tex2d[pc.a.y].SampleLevel(samplers[CLAMP], min(uv * f.size, f.size - 0.5) / room, 0);
         c = c * (1 - r.a) + r.rgb * f.exposure.ratio;
     }
-    float l = luma(c);
-    c *= exp2(local_stops(f, local_base(f, uv, log2(max(l, 1e-4)))));
+    uint2 at = min(uint2(uv * f.size + f.jitter), f.size - 1);
+    float open = sky_about(f, uv), d = tex2d[IMG_DEPTH][at].r, l = log2(max(luma(c), 1e-4)), base = local_base(f, uv, l);
+    // A cloud has no edge that its neighbourhood could end at: half of what holds it back is its own brightness, or its rim would shine.
+    base = lerp(base, min(base, l), 0.6 * saturate(open * 2 - 1));
+    c *= exp2(local_stops(f, base));
     // The glow lies over the picture in the lens: it follows no neighbourhood.
     c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, 0.035 * fx.lens);
     float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
-    uint2 at = min(uint2(uv * f.size + f.jitter), f.size - 1);
-    float d = tex2d[IMG_DEPTH][at].r;
-    float solid = d == 0 || unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300);
+    float solid = saturate(1 - 2 * open) * (d == 0 ? 1 : unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300));
     c = grey_shade(f, c, solid);
     float3 o = shown(f, c, solid);
     float g = (hash(id.x + hash(id.y + hash(f.frame))) & 0xffff) / 65535.0 - 0.5;

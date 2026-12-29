@@ -5,6 +5,9 @@
 
 float3 fog_ray(FrameData* f, float2 uv) { return normalize(f.ahead + f.right * (uv.x * 2 - 1) / f.focal_x + f.up * (1 - uv.y * 2) / f.focal_y); }
 
+// Slow curls of dust in still air, 0 to 1.
+float swirled(FrameData* f, float3 p) { return saturate(tex3d[FX_NOISE].SampleLevel(samplers[WRAP], (p + f.eye + float3(0.05, 0.02, 0.03) * f.seconds) / 11, 0).a * 2.2 - 0.6); }
+
 // a.x: picture to write, a.y: the last one.
 [shader("compute")] [numthreads(4, 4, 4)]
 void fog_scatter(uint3 id: SV_DispatchThreadID) {
@@ -34,7 +37,9 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     k = cascade_of(f, p, uvz);
     float sun = k == CASCADES ? 1 : tex_layers[IMG_SHADOW].SampleCmpLevelZero(compare[SHADOW_BORDER], float3(uvz.xy, still_layer(f, k)), uvz.z);
     float phase = 0.75 * phase_mie(c) + 0.25 / (4 * PI);
-    float3 l = f.sky.sun * sun * cloud_shade(f, p) * phase;
+    // What little dust hangs under an arcade shows where a low sun reaches in between the pillars.
+    float shafts = 1 + 7 * roof * smoothstep(0.55, 0.15, f.sun_dir.y) * (0.5 + swirled(f, p));
+    float3 l = f.sky.sun * sun * cloud_shade(f, p) * phase * shafts;
     // Isotropic light of the sky, half of it hidden by the houses.
     l += irradiance(f.sky, float3(0, 1, 0)) * 0.55 * (1 - 0.35 * saturate(1 - height / 25)) * (1 - 0.92 * roof);
     l += f.sky.sun * float3(1.15, 1, 0.72) * 0.012 * gold * (1 - roof);

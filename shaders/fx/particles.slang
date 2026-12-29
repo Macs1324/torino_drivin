@@ -108,11 +108,14 @@ float3 mist_light(FrameData* f, float3 p, float forward) {
     return l;
 }
 
+// a.x: 0 all, 1 without the water of jets, 2 that water alone, for the picture that `final` lays over the filtered one: it does not shake
+// from frame to frame.
 [shader("vertex")]
 V particle_vert(uint i: SV_VulkanVertexID) {
     FrameData* f = pc.f;
     Particle p = fx_of(f).particles[i / 6];
     if (p.age >= p.life || p.life <= 0) return nothing();
+    if (pc.a.x != 0 && (p.kind == WATER) != (pc.a.x == 2)) return nothing();
     float2 c = CORNER[i % 6];
     float3 at = p.pos - f.eye;
     float t = p.age / p.life, z = dot(at, f.ahead);
@@ -129,12 +132,12 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         at += y * c.y * (length(v) * 0.006 + size) + x * c.x * max(size * 0.25, z / (f.focal_y * f.size.y) * 1.2);
         o.colour = float4(float3(1, 0.42 - 0.25 * t, 0.10 * (1 - t)) * 60000 * (1 - t) * (1 - t), 0);
     } else if (p.kind == WATER) {
-        // As long as the shutter is open, never thinner than a pixel, and then the paler.
+        // Long enough to run into the next one, or a jet is a row of dashes; never thinner than a pixel, and then the paler.
         float3 v = p.vel - f.eye_step / max(f.dt, 1e-3), along = normalize(v + 1e-6), side = normalize(cross(along, at) + 1e-6);
         float wide = max(size, z / (f.focal_y * f.size.y) * 1.2);
         float3 l = mist_light(f, at, 1) * 2.4 + sky_light(normalize(float3(at.x, abs(at.y) + 2, at.z)), f.sun_dir) * 0.8;
-        o.colour = float4(l, 0.55 * size / wide * saturate((1 - t) * 20) * saturate((z - 0.3) / 0.7));
-        at += along * c.y * (length(v) * 0.017 + size) + side * c.x * wide;
+        o.colour = float4(l, lerp(0.08, 0.34, dice(p.seed, 5) * dice(p.seed, 6)) * size / wide * saturate((1 - t) * 20) * saturate((z - 0.3) / 0.7));
+        at += along * c.y * (length(v) * 0.042 + size) + side * c.x * wide;
         size = wide;
     } else if (p.kind == LEAF) {
         float a = p.spin + p.age * 4, b = p.spin * 1.7 + p.age * 5.3;
@@ -156,7 +159,7 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         o.colour = float4(tone * mist_light(f, p.pos - f.eye, 1) * 2.6, alpha);
     }
     o.colour.rgb *= f.exposure.now;
-    o.pos = mul(f.clip_from_rel, float4(at, 1));
+    o.pos = mul(pc.a.x == 2 ? f.clip_from_rel_flat : f.clip_from_rel, float4(at, 1));
     o.depth = float2(dot(at, f.ahead), max(size, 0.02));
     return o;
 }

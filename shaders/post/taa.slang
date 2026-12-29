@@ -61,7 +61,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
     float3 sum = 0, m1 = 0, m2 = 0, lo = 1e9, hi = -1e9;
     float3 soft = 0;
     float4 hot = 0;
-    float weight = 0, soft_weight = 0, best = -1, passing = 0;
+    float weight = 0, soft_weight = 0, best = -1, deep = 1e9, passing = 0;
     int2 front = near;
     for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
         int2 q = clamp(near + int2(x, y), 0, last);
@@ -82,6 +82,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         lo = min(lo, c);
         hi = max(hi, c);
         float d = tex2d[IMG_DEPTH][q].r;
+        deep = min(deep, d);
         if (d > best) { best = d; front = q; }
     }
     float3 now = weight > 1e-4 ? sum / weight : m1 / 9;
@@ -93,7 +94,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
     float2 motion = tex2d[IMG_MOTION][front].rg, old = uv + motion;
     float4 result = float4(calm, 1);
     // What something hid a picture ago has no past here: taking it would drag a ghost behind every car.
-    bool fresh = false;
+    bool fresh = false, stands = false;
     float strays = best > 0 ? 1e6 : 0; // pixels that the thing itself moved
     if (best > 0 && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float2 half = float2(fx_of(f).prev_size + 1) / 2, g = old * half;
@@ -103,7 +104,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // What stands still was as far away before, to a hand's breadth. A car that drives off was nearer.
         float4 k4 = mul(f.prev_clip_from_rel, float4(then, 1));
         if (k4.w > 0) strays = length((k4.xy / k4.w * 0.5 + 0.5 - mid + f.jitter / f.size - motion) * f.out_size);
-        bool stands = strays < 0.3;
+        stands = strays < 0.3;
         for (uint k = 0; k < 5; k++) {
             float2 o = k == 0 ? 0 : float2(k == 1 ? 0.6 : k == 2 ? -0.6 : 0, k == 3 ? 0.6 : k == 4 ? -0.6 : 0);
             float z = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(clamp(g + o, 0, half - 1))].x;
@@ -139,7 +140,10 @@ void taa(uint3 id: SV_DispatchThreadID) {
             turned = tex2d[IMG_AO_RAW][max(near, 0) / 3].r;
             still *= 1 - turned;
         }
-        float3 span = dev * lerp(lerp(2.2, 1.35, saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(0.25, 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
+        // Bars and leaves before something farther off come and go between two pictures: what stands still there keeps its past for longer,
+        // or railings break into dots under a walking eye.
+        float slender = stands ? smoothstep(0.03, 0.12, 1 - deep / best) * smoothstep(12, 6, speed) : 0;
+        float3 span = dev * lerp(lerp(2.2, lerp(1.35, 2.2, slender), saturate(speed / 4)), 5, still) + 0.7 * still * max(mean.x, c.x) + 1e-5, slack = (hi - lo) * lerp(lerp(0.25, 0.6, slender), 1.2, still) + 0.7 * still * max(mean.x, c.x), a = max(mean - span, lo - slack), b = min(mean + span, hi + slack);
         // Clip towards the mean.
         float3 e = (b + a) * 0.5, r = max((b - a) * 0.5, 1e-5), v = c - e, k = abs(v / r);
         float m = max(k.x, max(k.y, k.z));

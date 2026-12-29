@@ -19,7 +19,7 @@ Twenty-three rooms behind doors in the street, four stages behind a fade, four g
 | `cook/mesh/hall.blood` | the glass-roofed galleries: Subalpina, San Federico, Umberto I (two wings) |
 | `cook/mesh/furnish.blood` | furniture, one mesh for each name in `SETS` |
 | `cook/mesh/places.blood` | what stands where, lamps, seats; writes `places.geo` and the table |
-| `cook/mesh/room_mat.blood`, `tools/tex/places.py` | materials 240 to 323 and their pictures, 32 sign boards |
+| `cook/mesh/room_mat.blood`, `tools/tex/places.py` | materials 240 to 324 and their pictures, 32 sign boards |
 | `game/rooms.blood` | the table, written by the cook. Do not edit |
 | `game/hook_places.blood` | doors, seats, orders, opening hours, keepers and guests |
 

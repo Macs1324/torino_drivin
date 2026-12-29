@@ -148,7 +148,7 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
         return (diffuse * front + s.base * float3(1.3, 1.2, 0.4) * 0.75 * behind + glint) / PI * share;
     }
     // Under skin light spreads, red the farthest, and it leaks past the edge of the shade.
-    float3 soft = s.model == 7 ? pow(saturate((nl + float3(0.32, 0.12, 0.07)) / (1 + float3(0.32, 0.12, 0.07))), float3(1.35, 1.12, 1.06)) : nl;
+    float3 soft = s.model == 7 ? pow(saturate((nl + float3(0.24, 0.11, 0.07)) / (1 + float3(0.24, 0.11, 0.07))), float3(1.27, 1.11, 1.06)) : nl;
     if (nl <= 0) return s.model == 7 ? diffuse / PI * soft * share : 0;
     float3 h = normalize(v + l);
     // The sun is a disc: widen the highlight a little.

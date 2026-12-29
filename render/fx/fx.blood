@@ -24,9 +24,9 @@ const MAX_ALL_DENTS: u64 = 1024
 const CLOUD_ROWS: u32 = 640
 /// Steps of a new place in which its clouds are drawn, a fifth of them in each.
 const CLOUD_STEPS: u32 = 5
-/// The cloud dome is drawn 8 rows a frame. Below this row, where rays run long, half of their width a frame.
+/// The cloud dome is drawn half of 8 rows a frame. Below this row, where rays run long, a quarter of them.
 const CLOUD_LOW_ROWS: u32 = 320
-const CLOUD_TURNS: u32 = 120
+const CLOUD_TURNS: u32 = 240
 const RINGS: u32 = 192
 const SPOKES: u32 = 2048
 const SECTORS: u32 = 64
@@ -71,6 +71,8 @@ struct Effects {
     spawns: u32 = 0
     segments: u32 = 0
     drops: u32 = 0
+    /// Seconds for which water of a fountain or a tap is still in the air.
+    jets: f32 = 0.0
     blur: bool = false
     coc: f32 = 0.0
     prev_seconds: f32 = 0.0
@@ -166,6 +168,17 @@ test "lamps follow the light, not the clock" {
     assert dusk(0.12, rain) == 1.0 && dusk(0.21, rain) > 0.3 && dusk(-0.05, clear) == 1.0
 }
 
+/// Where the field of clouds stands at an hour of a day, in metres: each day begins at a place of its own, and the high wind does 7 m/s.
+fn sky_of(day: u16, minute: f32) -> math.Vec3 {
+    let d = day.to_u32()
+    math.Vec3.new(unit_hash(d * 31 + 7) * 38000.0 + minute * 390.0, 0.0, unit_hash(d * 17 + 3) * 38000.0 + minute * 150.0)
+}
+
+test "no two hours and no two days have the same clouds" {
+    assert sky_of(290, 600.0).distance(sky_of(290, 660.0)) > 20000.0
+    for d in 1..366u16 { assert sky_of(d, 600.0).distance(sky_of(d + 1, 600.0)) > 100.0 }
+}
+
 /// Metres above the sea where snow begins on the Alps.
 fn snow_line(day: u16) -> f32 {
     let marks: [(f32, f32); 7] = [(0.0, 1050.0), (45.0, 1000.0), (105.0, 1800.0), (165.0, 2700.0), (235.0, 3050.0), (295.0, 2250.0), (366.0, 1050.0)]
@@ -213,6 +226,7 @@ fn Renderer.fx_lists(mut r: Renderer, s: contract.RenderScene) {
     align(mut r.ring)
     r.fx.spawn_at = r.ring.len()
     r.fx.spawns = 0
+    r.fx.jets = std.num.max(r.fx.jets - s.dt, 0.0f32)
     for i in 0..s.emitters.len() { r.spawn(s.emitters[i], s.dt, i.to_u32()) }
     r.fall_leaves(s)
     align(mut r.ring)
@@ -230,6 +244,7 @@ fn Renderer.spawn(mut r: Renderer, e: contract.Emitter, dt: f32, k: u32) {
     push_f(mut r.ring, e.size)
     r.ring.push_u32_le(r.fx.head)
     r.ring.push_u32_le(n)
+    if e.kind == contract.EMIT_WATER { r.fx.jets = std.num.max(r.fx.jets, e.life + 0.7) }
     r.fx.head = (r.fx.head + n) % PARTICLES
     r.fx.spawns += 1
 }
@@ -262,6 +277,8 @@ fn Renderer.fx_constants(mut r: Renderer, s: contract.RenderScene, base: u64, ah
     // Clouds ride in faster air than the street has.
     r.fx.drift = r.fx.drift.add(math.Vec3.new(wind.x * 2.2 + 3.0, 0.0, wind.y * 2.2 + 1.0).scale(s.dt))
     let jumped = r.fx.jumps(s)
+    // With the clock they are elsewhere: no two hours and no two days have the same sky.
+    if r.fx.blank || jumped { r.fx.drift = sky_of(s.time.day_of_year, s.time.minute) }
     r.fx.since = std.num.min(r.fx.since + 1.0, 1000.0f32)
     if r.fx.blank || jumped || r.cold != 0 {
         r.fx.refill = true
@@ -330,8 +347,8 @@ fn Effects.jumps(q: Effects, s: contract.RenderScene) -> bool { (s.weather.cloud
 
 /// First row, first column and width of what turn `k` draws.
 fn cloud_part(k: u32) -> (u32, u32, u32) {
-    let low = CLOUD_LOW_ROWS / 8 * 2
-    if k < low { (k / 2 * 8, k % 2 * 1280, 1280) } else { ((k - low / 2) * 8, 0, 2560) }
+    let low = CLOUD_LOW_ROWS / 8 * 4
+    if k < low { (k / 4 * 8, k % 4 * 640, 640) } else { (CLOUD_LOW_ROWS + (k - low) / 2 * 8, k % 2 * 1280, 1280) }
 }
 
 test "the turns of the clouds cover the dome once" {
@@ -416,11 +433,14 @@ fn Renderer.particles(mut r: Renderer) {
     r.g.buffer(BUF_GRID, READ)
     for i in [IMG_DEPTH, IMG_SHADOW, IMG_SKYVIEW, FX_NOISE, FX_CLOUD_SHADOW, FX_CLOUD + r.fx.a, FX_CLOUD + r.fx.b, IMG_GB0, IMG_GB1, IMG_GB2] { r.g.image(i, GFX) }
     r.g.raster_begin(gpuabi.PassTargets { color: [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
-    r.g.draw(r.fx.p.cards, 0, [0, 0, 0, 0], PARTICLES * 6, 1, 0)
-    // Falling drops get a picture of their own for `final`: the temporal filter would average them away.
-    if r.fx.drops != 0 && r.fx.coc <= 0.0 {
+    // Falling drops and jets get a picture of their own for `final`: the temporal filter knows no motion of theirs and would average them
+    // away or cut them to blocks.
+    let apart = r.fx.has_drops() && r.fx.coc <= 0.0
+    r.g.draw(r.fx.p.cards, 0, [if apart { 1 } else { 0 }, 0, 0, 0], PARTICLES * 6, 1, 0)
+    if apart {
         r.g.raster_end()
         r.g.raster_begin(gpuabi.PassTargets { color: [FX_LENS, gpuabi.LOAD_CLEAR, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
+        if r.fx.jets > 0.0 { r.g.draw(r.fx.p.cards, 0, [2, 0, 0, 0], PARTICLES * 6, 1, 0) }
     }
     if r.fx.drops != 0 {
         r.g.draw(r.fx.p.splash, 0, [0, 0, 0, 0], r.fx.drops / 2 * 6, 1, 0)
@@ -430,6 +450,9 @@ fn Renderer.particles(mut r: Renderer) {
     r.g.end()
     r.fx.fresh = false
 }
+
+/// Whether `final` has a picture of falling water to lay over the filtered one.
+fn Effects.has_drops(e: Effects) -> bool { e.drops != 0 || e.jets > 0.0 }
 
 /// How bright each neighbourhood is, for `final`. After the exposure.
 fn Renderer.local_exposure(mut r: Renderer, from: u32) {

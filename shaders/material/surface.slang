@@ -31,7 +31,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             r.base = lerp(CUT[cut - 1] * clamp(pow(light / 0.05, 0.6), 0.45, 1.9), r.base, max(skin, lining));
         }
         else if (cloth > 0.17) r.base *= (h >> 18 & 3) == 0 ? float3(0.55, 0.52, 0.50) : lerp(float3(0.85, 0.82, 0.8), float3(1.25, 1.12, 1.0), dice);
-        else { r.model = 7; r.base *= m.params[3] > 0 ? 0.6 : 1; }
+        else r.model = 7;
     } else if (kind == 8) {
         float above = saturate(cloth * 4 - 2.5), worn = saturate(cloth * 4 - 0.6);
         if (m.params[2] > 0) {
@@ -56,6 +56,8 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     }
     // No two skins are alike.
     if (r.model == 7) r.base *= kind == 11 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);
+    // In a cab the light comes through panes on every side. There the wrap about an ear or a hand has no dark side to end on and glows red.
+    if (r.model == 7 && kind == 11 && m.params[3] > 0) { r.model = 0; r.base = lerp(luma(r.base), r.base, 0.65) * 0.85; }
 }
 
 // A far wall draws its windows: surround, sill, shutters, sashes, string courses and shop fronts, each as soft as a pixel is wide.

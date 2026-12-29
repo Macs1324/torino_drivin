@@ -17,8 +17,9 @@ float2 street_at(FrameData* f, float2 at) {
     return float2(cos(a), sin(a));
 }
 
-// One stone: where the place lies in it, half its size, its number.
-struct Stone { float2 q, half; uint id; };
+// One stone: where the place lies in it, half its size, its number. `lean` turns a step over the ground into one in the stone's own
+// axes: how much longer the ring of an arc is than its chord, and how far the row climbs a metre.
+struct Stone { float2 q, half; uint id; float2 lean; };
 // How stones of a class are laid: size along x and y, joint, rounding of the corners, depth of the joints, width of the worn rim; metres.
 struct Laying { float2 size; float joint, corner, deep, rim; bool arcs; };
 Laying laying_of(uint kind) {
@@ -34,9 +35,12 @@ static const float ARC_WIDE = 1.30, ARC_R = 0.9192;   // 1.3 / (2 sin 45)
 // `p` in metres, y along the street. Courses lie across it, each stone with its own length.
 Stone stone_at(Laying l, float2 p) {
     Stone s;
+    s.lean = float2(1, 0);
     if (l.arcs) {
-        float col = floor(p.x / ARC_WIDE + 0.5), x = p.x - col * ARC_WIDE;
-        float a = asin(clamp(x / ARC_R, -1, 1)) / (PI / 2) * 16 + 8 + col * 16, y = (p.y - sqrt(ARC_R * ARC_R - x * x)) / l.size.y;
+        float col = floor(p.x / ARC_WIDE + 0.5), x = p.x - col * ARC_WIDE, rise = sqrt(ARC_R * ARC_R - x * x);
+        // Every strip of arcs was begun by another man, at another place.
+        float a = asin(clamp(x / ARC_R, -1, 1)) / (PI / 2) * 16 + 8 + col * 16, y = (p.y - rise) / l.size.y + 7 * unit(cell_of(int(col), 5, 17));
+        s.lean = float2(ARC_R / rise, x / rise);
         float row = floor(y);
         a += 0.5 * (int(row) & 1);
         float k = floor(a);
@@ -136,25 +140,54 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         float near = saturate(2 - far / (kind == SETT ? 5.5 : 9)) * (kind == MARBLE ? 0 : 1);
         float3 e = float3(dot(v.xz, across), dot(v.xz, along), v.y);
         float2 q = p;
-        // Laid by eye along a string: the arcs swim a little.
-        if (kind == SETT) q += (float2(blobs(p * 0.9), blobs(p * 0.9 + 31)) - 0.5) * 0.09 + (float2(blobs(p * 5), blobs(p * 5 + 17)) - 0.5) * 0.018;
+        float lid = 0, seam = 0, relaid = 0;
+        if (kind == SETT) {
+            // Laid by eye along a string: the arcs swim, over a stone and over a whole square.
+            q += (float2(blobs(p * 0.9), blobs(p * 0.9 + 31)) - 0.5) * 0.09 + (float2(blobs(p * 5), blobs(p * 5 + 17)) - 0.5) * 0.018;
+            q += (float2(blobs(p * 0.17 + 9), blobs(p * 0.15 + 53)) - 0.5) * 0.9;
+            // Where a pipe was mended the stones went back in straight rows, in fresh sand.
+            float2 g = p / float2(8.7, 13.1), c = floor(g);
+            uint h = cell_of(int(c.x), int(c.y), 37);
+            if (unit(h) < 0.38) {
+                h = hash(h);
+                bool lies = (h >> 27 & 1) != 0;
+                float2 half_ = float2(lerp(0.45, 1.1, unit(h)), lerp(1.2, 4.6, unit(h >> 9)));
+                if (lies) half_ = float2(min(half_.y, 3.6), half_.x);
+                float2 d2 = abs((g - c - 0.5) * float2(8.7, 13.1) + (float2(unit(h >> 4), unit(h >> 13)) - 0.5) * 1.2) - half_ - (blobs(p * 2.3) - 0.5) * 0.10;
+                float d = max(d2.x, d2.y);
+                lid = saturate(-d / max(texel, 1e-4) + 0.5);
+                seam = saturate((0.03 - abs(d)) / max(texel, 0.012) + 0.5) * saturate(0.06 / max(texel, 1e-4));
+                relaid = lid * lerp(0.4, 1, unit(h >> 6));
+                if (lid > 0.5) {
+                    l.arcs = false;
+                    l.size = float2(0.098, 0.0903);
+                    if (lies) { q = float2(q.y, -q.x); e.xy = float2(e.y, -e.x); up_n.z = -1; sx = float2(sx.y, -sx.x); sy = float2(sy.y, -sy.x); wide = wide.yx; }
+                }
+            }
+        }
         if (near > 0 && e.z > 0.05) q += sink(l, q, e, ign(float2(pixel), f.frame), near);
         Stone s = stone_at(l, q);
+        // The pixel in the axes of this stone. Along the flanks of an arc the rows run at a slant, and what is narrow across the street is wide there.
+        float2 px = float2(sx.x * s.lean.x, sx.y + sx.x * s.lean.y), py = float2(sy.x * s.lean.x, sy.y + sy.x * s.lean.y), size = s.half * 2;
+        float2 own = max(sqrt(px * px + py * py), 1e-4), over = own / size;
+        // What the pixel still tells of single stones: all of it up to a seventh of one, nothing from two fifths of one on, where only waves of the pattern would be left.
+        float2 clear = 1 - smoothstep(0.14, 0.38, over);
+        float most = max(own.x, own.y);
         // The wear of rims: chips where the clouds of a fine mask eat in.
         float4 fine = wear(f, q / 1.37, sx / 1.37, sy / 1.37);
         float rim = rim_at(l, s) - (kind == MARBLE ? 0.001 : 0.007) * smoothstep(0.45, 0.95, fine.a) * smoothstep(0.03, 0, rim_at(l, s));
         // Share of the pixel that is stone: exact near by, the mean of the pattern where a pixel holds whole stones.
-        float2 inside = s.half - l.joint / 2 - abs(s.q), size = s.half * 2;
-        float2 box = lerp(saturate(inside / wide + 0.5), 1 - l.joint / size, smoothstep(0.25, 0.8, wide / size));
-        float stone = lerp(box.x * box.y, saturate(rim / max(texel, 1e-4) + 0.5), saturate(2 - max(wide.x, wide.y) / l.joint));
+        float2 inside = s.half - l.joint / 2 - abs(s.q);
+        float2 box = lerp(1 - l.joint / size, saturate(inside / own + 0.5), clear);
+        float stone = lerp(box.x * box.y, saturate(rim / max(texel, 1e-4) + 0.5), saturate(2 - most / l.joint));
         // Rims and tilt.
-        float step = clamp(texel * 0.7, 0.0008, 0.01), show = saturate(1.8 - max(wide.x, wide.y) / l.rim);
+        float step = clamp(texel * 0.7, 0.0008, 0.01), show = saturate(1.6 - most / l.rim) * min(clear.x, clear.y);
         float h = height_at(l, q);
         if (show > 0) {
             float2 slope = (float2(height_at(l, q + float2(step, 0)), height_at(l, q + float2(0, step))) - h) * l.deep / step;
             up_n.xy -= clamp(slope, -1.2, 1.2) * show * 0.8;
         }
-        float solo = 1 - smoothstep(0.2, 1.5, max(wide.x / size.x, wide.y / size.y) * 0.6);
+        float solo = 1 - smoothstep(0.3, 1.1, max(over.x, over.y));
         up_n.xy += (float2(unit(s.id >> 3), unit(s.id >> 9)) - 0.5) * (kind == SETT ? 0.07 : kind == MARBLE ? 0.004 : 0.022) * solo;
         // The grain, cut from another place and turned for each stone.
         uint g = hash(s.id);
@@ -170,6 +203,8 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         #undef TURN
         r.rough = arm.g * (kind == MARBLE ? 0.62 : kind == PAVE ? 1.08 : 1.0);
         r.metal = 0;
+        // Relief too fine for the pixel still scatters: what the normal loses the roughness gets.
+        r.rough = lerp(sqrt(saturate(r.rough * r.rough + (kind == SETT ? 0.16 : kind == MARBLE ? 0 : 0.03))), r.rough, show);
         // Tones: most stones agree, some are warm, some dark, a few new.
         float a = unit(s.id >> 2), w = unit(s.id >> 15);
         float3 tone = lerp(0.80, 1.16, a) * lerp(float3(0.975, 0.995, 1.02), float3(1.045, 1.0, 0.94), w);
@@ -179,6 +214,11 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         } else if (kind == MARBLE) tone = lerp(0.90, 1.08, a) * lerp(float3(0.98, 1.0, 1.02), float3(1.05, 1.0, 0.93), w);
         else if ((s.id >> 11 & 31) == 0) tone *= 0.68;
         r.base *= lerp(kind == SETT ? float3(1.03, 0.93, 0.87) : 1, tone, solo);
+        if (kind == SETT) {
+            r.base *= lerp(1, (frac(relaid * 7.3) < 0.5 ? float3(0.72, 0.76, 0.82) : float3(1.30, 1.24, 1.14)), relaid);
+            // Feet keep some ways pale; what nobody treads goes dark.
+            r.base *= lerp(0.72, 1.20, smoothstep(0.30, 0.70, blobs(p * 0.11 + 23) * 0.6 + wide_cloud.a * 0.4));
+        }
         // Tyres and shoes polish the tops; dirt stays where nobody treads.
         r.rough = lerp(r.rough, r.rough * 0.60, track * 0.85 * h);
         r.base *= lerp(1, 0.86, track * 0.7);
@@ -192,14 +232,17 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         float3 fill = lerp(float3(0.060, 0.052, 0.043), float3(0.115, 0.098, 0.076), fine.a) * lerp(1, 0.55, used);
         float moss = open && kind != MARBLE ? smoothstep(0.50, 0.78, cloud.a * 0.6 + fine.a * 0.4) * saturate(1 - used * 1.3) * smoothstep(0.35, 0.7, wide_cloud.a) : 0;
         fill = lerp(fill, float3(0.040, 0.058, 0.016) * (0.6 + 0.9 * fine.g + 0.5 * fine.a), moss * (kind == SETT ? 0.5 : 0.85));
-        if (kind == SETT) fill *= 0.62;
+        if (kind == SETT) fill *= lerp(1.05, 2.0, relaid * 0.7);
         if (kind == MARBLE) fill = float3(0.10, 0.095, 0.088) * (0.6 + 0.6 * fine.a);
         // Grime clings to the rim.
         r.base *= 1 - (kind == MARBLE ? 0.18 : 0.38) * (1 - saturate(rim / 0.028)) * show * stone;
         r.base = lerp(fill, r.base, stone);
         r.rough = lerp(0.95, r.rough, stone);
         r.occlusion = lerp(lerp(0.45, 1, stone), 1, 0.3 * (1 - show));
+        r.base *= 1 - 0.42 * seam;
         up_n.xy *= lerp(0.5, 1, stone);
+        // Turned back from the axes of the straight rows.
+        if (up_n.z < 0) { up_n = float3(-up_n.y, up_n.x, 1); sx = float2(-sx.y, sx.x); sy = float2(-sy.y, sy.x); }
         r.low = (1 - h) * l.deep * 1000 * stone + (1 - stone) * l.deep * 1000;
     } else {
         // Asphalt and river cobbles: two cuts of the scan, turned against each other, in patches.

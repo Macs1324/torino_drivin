@@ -66,7 +66,7 @@ Column column_at(Fx* q, float3 at) {
     float patches = noise(float3(w.x / 38, 0.37, w.y / 38)).b;
     // Fair weather heaps up single clouds in loose herds, large ones with small ones about them: `heap` is how high they stand, in km.
     c.heap = 0;
-    if (c.deck < 1) c.heap = (noise(float3(w.x / 9, 0.41 + at.y / 9, w.y / 9)).r * 0.62 + noise(float3(w.x / 3.7 + 0.3, 0.67 + at.y / 3.7, w.y / 3.7)).r * 0.38 + (patches - 0.5) * 0.35 - 0.475 + 0.55 * q.cover) * 3.2;
+    if (c.deck < 1) c.heap = (noise(float3(w.x / 9, 0.41 + at.y / 9, w.y / 9)).r * 0.80 + noise(float3(w.x / 3.7 + 0.3, 0.67 + at.y / 3.7, w.y / 3.7)).r * 0.20 + (patches - 0.5) * 0.5 - 0.475 + 0.55 * q.cover) * 3.2;
     // A front makes a deep even deck.
     c.cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, c.deck));
     // The deck is thick and thin by turns, which is what gives a grey sky its folds.
@@ -97,14 +97,16 @@ float density_in(Fx* q, Column c, float3 p, bool fine) {
     if (d <= 0) return 0;
     if (fine) {
         float4 e = noise(w / 1.55 + float3(0, q.cloud_at.y / 3000, 0));
-        float bite = lerp(1 - e.g, e.g, saturate(h * 5));
         float4 e2 = noise(w / 0.47 + e.a * 0.2);
-        bite = bite * 0.75 + (1 - e2.g) * 0.25;
-        d = saturate((d - bite * 0.42 * (1 - deck * 0.6)) / (1 - bite * 0.42 * (1 - deck * 0.6)));
+        // Round heads above, torn threads below. The noise lies close about its mean: stretched, or every rim would be smooth.
+        float2 cell = saturate((float2(e.g, e2.g) - 0.28) * 2.4), bites = lerp(cell, 1 - cell, saturate(up * 8));
+        // A small cloud is a rag that the dry air about it is eating.
+        float bite = (bites.x * 0.58 + bites.y * 0.42) * lerp(0.52 + 0.2 * (1 - smoothstep(0.15, 0.7, c.heap)), 0.17, deck);
+        d = saturate((d - bite) / (1 - bite));
     }
-    // Tall water clouds have hard rims; a small one is a thin rag that the dry air about it is eating.
-    float grown = smoothstep(0.15, 0.85, c.heap);
-    return lerp(smoothstep(0, lerp(1.1, 0.42, grown), d) * lerp(7, 40, grown), d * (18 + 26 * q.storm), deck);
+    // Tall water clouds have hard rims.
+    float grown = smoothstep(0.1, 0.7, c.heap);
+    return lerp(smoothstep(0, lerp(0.8, 0.42, grown), d) * lerp(14, 40, grown), d * (18 + 26 * q.storm), deck);
 }
 float cloud_density(Fx* q, float3 p, bool fine) {
     float2 span = cloud_floor(q);
@@ -148,20 +150,26 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         low = low * 0.35 + (top * PI + sun * max(key.y, 0)) * 0.13 / PI * (1 - 0.75 * smoothstep(0.5, 1, q.cover));
         // The city lights the clouds from below.
         low += float3(1, 0.62, 0.32) * 0.22 * saturate(0.1 - f.sun_dir.y * 4);
+        float dark = saturate(-f.sun_dir.y * 6 - 0.25);
         int near = 0;
-        for (uint i = 0; i < 220 && t < to && through > 0.01; i++) {
+        float leap = 0;
+        for (uint i = 0; i < 300 && t < to && through > 0.01; i++) {
             float3 p = d * t;
             float up = sqrt(rr * rr + t * t + 2 * rr * t * d.y) - GROUND;
             p.y = up;
             if (near == 0) {
-                if (cloud_density(q, p, false) > 0) { t -= dt * 2.5; near = 9; }
-                t += dt * lerp(2.5, 3, deck_of(q));
+                Column under = column_at(q, p);
+                // Over a heap the tops are thin and full of gaps: there the look goes slower.
+                bool above_heap = deck < 1 && under.heap > 0 && up > under.span.x && up < under.span.x + min(under.heap, 0.95) + 0.5;
+                if (density_in(q, under, p, false) > 0) { t = max(t - leap, from); near = int(leap / short_) + 3; continue; }
+                leap = dt * (above_heap ? 0.8 : lerp(2.5, 3, deck));
+                t += leap;
                 continue;
             }
             Column over = column_at(q, p);
             float e = density_in(q, over, p, true);
             if (e <= 0) { near--; t += short_; continue; }
-            near = 9;
+            near = max(near, 9);
             float tau = 0, s = 0.04;
             // A whole deck does not ask for the way to the sun: its light comes from above.
             for (uint k = 0; k < 6 && deck < 1; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
@@ -170,10 +178,12 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             if (deck > 0) { for (uint k = 0; k < 4; k++) above += density_in(q, over, float3(p.x, up + (k + 0.5) * 0.35, p.z), false) * 0.35; }
             // Many bounces as weaker, wider and deeper copies of one (Wrenninge).
             float lit = 0, a = 1, b = 1, g = 1;
-            for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.82 * g, c), 0.55) * exp(-tau * b); a *= 0.62; b *= 0.26; g *= 0.5; }
+            for (uint k = 0; k < 4; k++) { lit += a * lerp(hg(-0.25 * g, c), hg(0.82 * g, c), 0.55) * exp(-tau * b); a *= 0.55; b *= 0.26; g *= 0.5; }
             float powder = 1 - 0.6 * exp(-e * 0.35) * saturate(0.5 - 0.5 * c);
             float3 l = sun * lit * powder + top * (0.25 + 0.75 * h) * exp(-(1 - h) * e * 0.05) + low * (1 - h) * 0.8;
             if (deck > 0) l = lerp(l, (top + through_deck(q, sun) * max(key.y, 0.02) / PI) * (0.06 + 1.5 / (1 + 0.22 * above)) + low * (1 - h) * 0.4, deck);
+            // The town's glow and a moon behind haze: darker than the sum of what falls on them, or they would hang there as lamps.
+            l *= 1 - 0.55 * dark;
             float k = exp(-e * short_), w = through * (1 - k);
             sum += l * w;
             depth += t * w;
@@ -192,6 +202,12 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         float3 l = (night ? MOON : f.sun_colour * sun_through(GROUND + 8.5, key.y)) * (hg(0.75, c) * 0.55 + 0.06) + sky_clear(float3(0, 1, 0), f.sun_dir) * 0.5;
         sum += l * thin * through;
         through *= 1 - thin;
+    }
+    // Rain does not fall from a sky with holes: above the rags of a front lies another layer.
+    float lid = 0.85 * deck_of(q) * smoothstep(0.1, 0.5, q.rain);
+    if (lid > 0) {
+        sum += through_deck(q, sky_clear(normalize(d + float3(0, 0.6, 0)), f.sun_dir)) * 0.8 * lid * through;
+        through *= 1 - lid;
     }
     // Air in front of far clouds takes their contrast.
     if (weight > 0) {
