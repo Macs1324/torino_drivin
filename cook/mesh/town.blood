@@ -105,6 +105,8 @@ pub fn Town.landmark(w: Town, volume: u32) -> Option<u64> {
     if v.mid.distance(v2(-34.4, -422.7)) < 4.0 { return .Some(17) }
     if v.flags & 64 != 0 && v.mid.distance(v2(-26.0, -102.6)) < 1.5 && v.eaves > 30.0 { return .Some(8) }
     if v.landmark == 8 && v.eaves > 40.0 { return .Some(9) }
+    // The house over the gateway beside San Carlo carries the church's tag, but not the mark of a church.
+    if (v.landmark == 4 || v.landmark == 5) && v.flags & 64 == 0 { return .None }
     let i: u64 = match v.landmark { 0 => 0, 1 => 1, 3 => 4, 4 => 2, 5 => 3, 6 => 5, _ => return .None }
     if i == 5 {
         let q = site(5).inverse().transform_point3(v3(v.mid.x, 0.0, v.mid.y))
@@ -628,4 +630,11 @@ pub fn instance_sphere(g: Geo, i: gpuabi.GpuInstance) -> (math.Vec3, f32) {
     let big: f32 = 0.0
     for k in 0..3u64 { big = big.max((t[k] * t[k] + t[4 + k] * t[4 + k] + t[8 + k] * t[8 + k]).sqrt()) }
     (c, mesh_radius(m) * big)
+}
+
+test "a house beside a church that carries its tag stays a house" {
+    let w = Town {}
+    w.bodies.push(Body { ring: 0, eaves: 18.1, area: 264.0, building: 4423, landmark: 4, flags: 23, seed: 1, mid: v2(-282.0, 446.5) })
+    w.bodies.push(Body { ring: 1, eaves: 16.0, area: 553.0, building: 1100, landmark: 4, flags: 80, seed: 1, mid: v2(-270.5, 463.0) })
+    assert w.landmark(0).is_none() && w.landmark(1) is .Some(2)
 }
