@@ -125,6 +125,9 @@ static const uint WIRE_BIT = 1u << 29;
 // Parts of a wall never do: no camera goes through them, and plates and bells are there to be read.
 static const uint POST_BIT = 1u << 30;
 static const float POST_FAR = 1.6;
+// Leaves are gone altogether that close: a branch before the lens would fill the picture with dots.
+static const uint TREE_BIT = 1u << 31;
+static const float LEAVES_NEAR = 2.4, LEAVES_FAR = 2.8;
 float wire_width(FrameData* f, float away) { return max(WIRE, 1.2 * away / (f.focal_y * f.size.y)); }
 float wire_share(FrameData* f, float away) { float k = WIRE / wire_width(f, away); return k < 0.08 ? 0 : k; }
 bool is_wire(FrameData* f, uint instance) { return instance < f.static_count && f.instances[instance].mesh == fx_of(f).wire; }

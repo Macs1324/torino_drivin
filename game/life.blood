@@ -68,9 +68,19 @@ fn Life.new(w: world.World) -> Life {
     l
 }
 
+/// The posts of boards and pots before the shops.
+const STAND: u32 = world.POST_PROP | 0x3fff_ffff
+
 /// What the other parts of the game build into the map before anybody walks in it: floors, walls and furniture of rooms.
-pub fn furnish(mut w: world.World) {
+/// `stands` is the text of `stands.tsv`: boards and pots before the shops.
+pub fn furnish(mut w: world.World, stands: str) {
     let (tris, walls) = (w.map.tris.len(), w.map.walls.len())
+    for line in stands.split("\n") {
+        let v: [f32; 4] = [0.0; 4]
+        let n: u64 = 0
+        for q in line.split("\t") { if n < 4 { v[n] = (std.num.parse_f64(q) ?? 0.0).to_f32() }; n += 1 }
+        if n == 4 && v[3] > 0.0 { w.map.add_post(v[0], v[1], v[2], v[3], 0.9, STAND) }
+    }
     places_build(mut w.map)
     map_build(mut w.map)
     if w.map.tris.len() != tris { w.map.index() } else if w.map.walls.len() != walls { w.map.index_walls() }
@@ -295,6 +305,7 @@ fn Sim.offer(mut s: Sim, net: traffic.Net) {
 
 /// A press of the key on `q`. The feet go first where the spot asks for a place to stand.
 fn Sim.use_spot(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
+    if q.flags & contract.SPOT_SHUT != 0 { return }
     s.life.using = q
     s.life.there = false
     s.events.push(contract.SimEvent { kind: contract.EVT_USE, id: q.id, other: q.kind.to_u32(), tick: s.tick, pos: q.at, power: 1.0 })

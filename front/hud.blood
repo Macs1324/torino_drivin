@@ -85,7 +85,7 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.alpha = base * m.shown[SHOW_PROMPT]
     if p.alpha > 0.004 { prompt(mut p, s, h, r, dev, v.spoken()) }
     p.alpha = base * v.reach.shown
-    if p.alpha > 0.004 { within(mut p, s, v.reach, r, dev, v.spoken()) }
+    if p.alpha > 0.004 { within(mut p, mut m, s, v.reach, r, dev, v.spoken()) }
     p.alpha = base * v.mark.shown
     if p.alpha > 0.004 { beacon(mut p, v.mark) }
     p.alpha = base * v.tip_shown * (1.0 - v.dress)
@@ -518,27 +518,91 @@ priv fn choice(mut p: Pen, dev: u8, code: u16, words: Words, x: f32, y: f32) {
 }
 
 /// The key and what it does, close under the thing itself; at the foot of the picture when the thing is out of sight.
-priv fn within(mut p: Pen, s: UiState, q: Within, r: Rect, dev: u8, talking: bool) {
+priv fn within(mut p: Pen, mut m: Motion, s: UiState, q: Within, r: Rect, dev: u8, talking: bool) {
     let size: f32 = 32.0
     let code = s.binds.get(ACT_USE, dev)
-    let gw = p.symbol_width(dev, code, size)
+    let gw = if q.shut { -14.0 } else { p.symbol_width(dev, code, size) }
     let verb = p.wide_raw(T_BODY, q.verb.b[0..q.verb.n])
     let name = if q.name.n > 0 { p.wide_raw(T_LABEL, q.name.b[0..q.name.n]) + 16.0 } else { 0.0 }
     let w = 16.0 + gw + 14.0 + verb + name + 20.0
     let h: f32 = 50.0
-    let rise = 10.0 * (1.0 - ease(q.age / 0.18))
-    let (x, y) = if q.floats && q.seen { ((q.x * p.w - w * 0.5).clamp(r.x, r.right() - w), (q.y * p.h + 26.0 + rise).clamp(r.y, r.bottom() - (if talking { 330.0f32 } else { h }))) } else { (r.x + (r.w - w) * 0.5, r.bottom() - (if talking { 330.0f32 } else { 50.0f32 }) + rise) }
-    if q.floats && q.seen {
-        let (cx, cy) = (q.x * p.w, q.y * p.h)
+    let low = r.bottom() - (if talking { 330.0f32 } else { 50.0f32 })
+    let floats = q.floats && q.seen
+    let (cx, cy) = if floats { (q.x * p.w, q.y * p.h) } else { (r.x + r.w * 0.5, low + h * 0.5) }
+    let at = m.beside(q, math.Vec2.new(cx, cy), math.Vec2.new(p.w, p.h), w, h, Rect { x: r.x, y: r.y, w: r.w, h: low + h - r.y }, floats)
+    let (x, y) = (at.x, at.y + 10.0 * (1.0 - ease(q.age / 0.18)))
+    // A mark on the thing, but never on somebody.
+    if floats && q.wide == 0.0 {
         p.disc(cx, cy, 7.0, fade(NOTTE, 0.55))
-        p.disc(cx, cy, 4.0, CALCE)
+        p.disc(cx, cy, 4.0, if q.shut { PIETRA } else { CALCE })
     }
     p.round_rect(Rect { x, y, w, h }, 3.0, plate(p))
-    p.rect(x, y + h - 2.0, w, 2.0, fade(p.pal.accent, 0.85))
+    p.rect(x, y + h - 2.0, w, 2.0, if q.shut { fade(PIETRA, 0.5) } else { fade(p.pal.accent, 0.85) })
     let line = y + h * 0.5 + p.cap(T_BODY) * 0.5 - 1.0
-    let g = p.symbol(dev, code, x + 16.0, y + h * 0.5 - 1.0, size, CALCE)
+    let g = if q.shut { -14.0 } else { p.symbol(dev, code, x + 16.0, y + h * 0.5 - 1.0, size, CALCE) }
     let _ = p.raw(q.verb.b[0..q.verb.n], x + 16.0 + g + 14.0, line, T_BODY, CALCE, LEFT)
     if q.name.n > 0 { let _ = p.raw(q.name.b[0..q.name.n], x + 16.0 + g + 14.0 + verb + 16.0, line, T_LABEL, PIETRA, LEFT) }
+}
+
+/// The corner of a plate of `w` by `h` beside the thing at `c`: clear of the player's body and of faces, near the thing, and on the side
+/// where it was. `page` is the size of the picture.
+fn Motion.beside(mut m: Motion, q: Within, c: math.Vec2, page: math.Vec2, w: f32, h: f32, r: Rect, floats: bool) -> math.Vec2 {
+    let gap: f32 = 20.0
+    let wide = q.wide * page.x
+    let (left, top, right) = (q.hero[0] * page.x, q.hero[1] * page.y, q.hero[2] * page.x)
+    let y = c.y - h * 0.5
+    let places = [
+        math.Vec2.new(c.x + wide + gap, y), math.Vec2.new(c.x - wide - gap - w, y), math.Vec2.new(c.x - w * 0.5, c.y + 26.0), math.Vec2.new(right + gap, y), math.Vec2.new(left - gap - w, y)
+        math.Vec2.new(c.x - w * 0.5, std.f32.min(top, y) - h - gap), math.Vec2.new(r.x + (r.w - w) * 0.5, r.bottom() - h), math.Vec2.new(right + gap, r.bottom() - h), math.Vec2.new(left - gap - w, r.bottom() - h),
+    ]
+    let fresh = m.beside_id != q.id || q.age == 0.0
+    let best: u8 = 0
+    let least: f32 = 1.0e9
+    let to = math.Vec2.ZERO
+    for i in 0..places.len() {
+        // Below the thing is its own body if it has one, and there are other places than at a hero who is not there.
+        if (i == 2 && wide > 0.0) || (left > page.x && (i == 3 || i == 4 || i > 6)) { continue }
+        let a = math.Vec2.new(places[i].x.clamp(r.x, std.f32.max(r.right() - w, r.x)), places[i].y.clamp(r.y, r.bottom() - h))
+        let cost = i.to_f32() * 0.02 + a.sub(places[i]).length() / 200.0 + a.add(math.Vec2.new(w * 0.5, h * 0.5)).sub(c).length() / 700.0
+        cost += 6.0 * overlap(a.x, a.x + w, left, right) * overlap(a.y, a.y + h, top, q.hero[3] * page.y)
+        for k in 0..q.head_n.to_u64() {
+            let e = q.heads[k]
+            let (x, y, s) = (e[0] * page.x, e[1] * page.y, e[2] * page.y)
+            cost += 5.0 * overlap(a.x - 6.0, a.x + w + 6.0, x - s * 0.8, x + s * 0.8) * overlap(a.y - 4.0, a.y + h + 4.0, y - s, y + s)
+        }
+        if wide > 0.0 { cost += 3.0 * overlap(a.x, a.x + w, c.x - wide, c.x + wide) }
+        if !fresh && i.to_u8() == m.beside_at { cost -= 0.45 }
+        if cost < least { least = cost; best = i.to_u8(); to = a }
+    }
+    let off = to.sub(c)
+    if !floats { off = to }
+    if fresh || m.beside_id == 0 { m.beside_off = off }
+    m.near(mut m.beside_off.x, off.x, 0.06)
+    m.near(mut m.beside_off.y, off.y, 0.06)
+    m.beside_id = q.id
+    m.beside_at = best
+    if floats { c.add(m.beside_off) } else { m.beside_off }
+}
+
+/// The share of the shorter of two stretches that both have.
+fn overlap(a: f32, b: f32, c: f32, d: f32) -> f32 { std.f32.max(std.f32.min(b, d) - std.f32.max(a, c), 0.0) / std.f32.max(std.f32.min(b - a, d - c), 1.0) }
+
+test "the words of a prompt keep off the player and off faces" {
+    let m = Motion {}
+    let (page, r) = (math.Vec2.new(1920.0, 1080.0), Rect { x: 48.0, y: 48.0, w: 1824.0, h: 984.0 })
+    // Somebody ahead, half behind the player who stands to the left of the middle.
+    let q = Within { id: 7, floats: true, seen: true, wide: 0.02, hero: [0.36, 0.45, 0.48, 1.1], head_n: 1, heads: [[0.51, 0.46, 0.03]; 10] }
+    let c = math.Vec2.new(0.51 * page.x, 0.52 * page.y)
+    let a = m.beside(q, c, page, 220.0, 50.0, r, true)
+    assert a.x > 0.48 * page.x && a.x >= c.x + 38.0
+    // The player comes to stand on the right: the words go to the other side.
+    q.hero = [0.53, 0.45, 0.65, 1.1]
+    for _ in 0..1u32 { a = m.beside(q, c, page, 220.0, 50.0, r, true) }
+    assert m.beside_at == 1 || m.beside_at >= 3
+    // Nobody there: right beside the thing.
+    let o = Motion {}
+    let b = o.beside(Within { id: 1, floats: true, seen: true }, c, page, 220.0, 50.0, r, true)
+    assert (b.x - c.x).abs() < 240.0 && (b.y - c.y).abs() < 80.0
 }
 
 /// The arch of the map's goal, small, with its foot over the head or the door.

@@ -1,0 +1,81 @@
+/// Sleep and waking in the attic: the pictures of it. The city knows only that somebody was put down beside the bed.
+namespace game
+
+/// The attic flat: its number, and its frame as `stages()` of cook/mesh/stage.blood has it: x along the windows, z from them into the room.
+const HOME_ROOM: u16 = 42
+const HOME_AT: math.Vec3 = math.Vec3.new(425.0, 17.75, 351.6)
+const HOME_TURN: f32 = 2.384
+
+fn home_place(p: math.Vec3) -> math.Vec3 { HOME_AT.add(math.Quat.from_rotation_y(HOME_TURN).mul_vec3(p)) }
+
+/// A lens in the flat that moves from `a` to `b` and looks at `at`.
+@derive(Copy)
+struct HomeShot { a: math.Vec3, b: math.Vec3, at: math.Vec3, vfov: f32 }
+
+/// Beside the bed in the evening, in bed in the morning, and up.
+const BED_SHOT: HomeShot = HomeShot { a: math.Vec3.new(-0.55, 1.50, -1.75), b: math.Vec3.new(-0.55, 1.50, -1.75), at: math.Vec3.new(-2.35, 0.95, -4.35), vfov: 44.0 }
+const SLEEP_SHOT: HomeShot = HomeShot { a: math.Vec3.new(-1.35, 1.18, -3.05), b: math.Vec3.new(-1.62, 1.10, -3.42), at: math.Vec3.new(-2.86, 0.74, -4.72), vfov: 40.0 }
+const RISE_SHOT: HomeShot = HomeShot { a: math.Vec3.new(-0.40, 1.52, -1.70), b: math.Vec3.new(-0.52, 1.52, -1.92), at: math.Vec3.new(-1.62, 1.22, -4.19), vfov: 42.0 }
+/// He comes in at the door: the whole flat from the corner by the windows, until he walks.
+const ENTER_SHOT: HomeShot = HomeShot { a: math.Vec3.new(-2.75, 1.80, -0.75), b: math.Vec3.new(-2.35, 1.70, -1.05), at: math.Vec3.new(1.9, 1.05, -4.1), vfov: 50.0 }
+const ENTERS: f32 = 6.0
+
+fn home_shot(s: HomeShot, t: f32) -> contract.Camera {
+    look_at(home_place(s.a.lerp(s.b, t)), home_place(s.at), s.vfov)
+}
+
+priv fn look_at(pos: math.Vec3, at: math.Vec3, vfov: f32) -> contract.Camera {
+    let d = at.sub(pos)
+    contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-d.x.atan2(-d.z)).mul(math.Quat.from_rotation_x(d.y.atan2(d.x.hypot(d.z)))) }, vfov, near: 0.06 }
+}
+
+/// The stairs of the house, and its door to the street: on the ground of it, and the way in.
+const HALL_ROOM: u16 = 19
+const HALL_DOOR: math.Vec3 = math.Vec3.new(418.275, -4.53, 348.182)
+const HALL_IN: math.Vec3 = math.Vec3.new(0.687, 0.0, -0.727)
+/// How long the lens in the hall stays once he is in.
+const HALLS: f32 = 1.2
+
+/// Whoever comes in from the street is seen from the back of the hall; behind him the lens would have to pass through the door too.
+fn hall_shot(me: math.Vec3) -> contract.Camera {
+    let right = math.Vec3.new(-HALL_IN.z, 0.0, HALL_IN.x)
+    look_at(HALL_DOOR.add(HALL_IN.scale(3.3)).add(right.scale(0.75)).add(math.Vec3.new(0.0, 1.7, 0.0)), math.Vec3.new(me.x, HALL_DOOR.y + 1.15, me.z), 56.0)
+}
+
+/// How far somebody is past the door of the house, on the way in.
+fn past_door(me: math.Vec3) -> f32 { me.sub(HALL_DOOR).dot(HALL_IN) }
+
+/// Seconds in bed, seconds beside it, and of the black between the two.
+const ASLEEP: f32 = 4.4
+const RISEN: f32 = 3.4
+const BLINK: f32 = 0.35
+const WAKING: f32 = ASLEEP + RISEN
+
+/// The frame of the body in bed: on its back, the head on the pillow, the face up.
+fn bed_pose() -> contract.Pose {
+    let half = std.f32.HALF_PI
+    contract.Pose { pos: home_place(math.Vec3.new(-2.81, 0.66, -3.17)), rot: math.Quat.from_rotation_y(HOME_TURN).mul(math.Quat.from_rotation_x(-half)).mul(math.Quat.from_rotation_y(std.f32.PI)) }
+}
+
+/// The blanket: x across the bed, y to its head, z up, from under the heels.
+fn quilt_turn() -> math.Quat { math.Quat.from_rotation_y(HOME_TURN).mul(math.Quat.from_rotation_x(-std.f32.HALF_PI)) }
+const QUILT: u32 = 0x5a3a34
+
+/// The picture at `t` seconds of the waking: the camera, how black it is, and whether he still lies in bed.
+fn waking(t: f32) -> (contract.Camera, f32, bool) {
+    let bed = t < ASLEEP
+    let c = if bed { home_shot(SLEEP_SHOT, smooth((t / ASLEEP).clamp(0.0, 1.0))) } else { home_shot(RISE_SHOT, smooth(((t - ASLEEP) / RISEN).clamp(0.0, 1.0))) }
+    (c, 1.0 - smooth(((t - ASLEEP).abs() / BLINK).clamp(0.0, 1.0)), bed)
+}
+
+test "the body in bed lies on its back with the head to the wall" {
+    let q = bed_pose()
+    assert q.rot.mul_vec3(math.Vec3.NEG_Z).y > 0.99
+    let head = q.pos.add(q.rot.mul_vec3(math.Vec3.new(0.0, 1.7, 0.0)))
+    assert (head.y - q.pos.y).abs() < 0.01 && head.distance(home_place(math.Vec3.new(-2.81, 0.66, -4.87))) < 0.02
+}
+
+test "the waking shows him in bed first, is black at the cut, and is over in its time" {
+    assert waking(1.0).2 && !waking(ASLEEP + 1.0).2
+    assert waking(ASLEEP).1 > 0.99 && waking(2.0).1 < 0.01 && waking(WAKING).1 < 0.01
+}

@@ -89,9 +89,19 @@ fn gait_mix(v: f32) -> [f32; 4] {
     [1.0 - walk, walk * (1.0 - jog), jog * (1.0 - run), run]
 }
 
+/// In the attic, but not before its wardrobe, the coat is off: the same person has a second body for that, as far behind the one with the
+/// coat as there are coats.
+fn Scenery.at_home(c: Scenery, w: contract.WalkerView) -> contract.WalkerView {
+    let other = w.model + traffic.PERSON_MODELS.to_u16() - FIRST_COAT
+    if w.room != HOME_ROOM || c.shows_coats || w.model < FIRST_COAT || other.to_u64() >= c.persons.len() { return w }
+    contract.WalkerView { model: other, ..w }
+}
+const FIRST_COAT: u16 = 35
+
 /// Makes the body of this picture. `w` is the ground that the feet look for.
 pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contract.WalkerView, alpha: f32, dt0: f32, rain: f32, w: world.World) {
     c.figure.shown = false
+    let now = c.at_home(now)
     let who = now.model.to_u64()
     if who >= c.persons.len() || c.person_mesh.len() <= who || now.stance == contract.IN_CAR { c.figure.model = 0xffff; return }
     let f = c.figure
@@ -103,6 +113,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     let pose = if near { blend(was.pose, now.pose, alpha) } else { now.pose }
     let cycle = if c.stands.now.id == now.vehicle && now.stance == contract.IN_RIDE { c.stands.now } else { contract.CycleView {} }
     if cycle.ridden { pose = cycle.pose }
+    if c.in_bed { pose = bed_pose(); near = false }
     if f.ridden != cycle.id { f.slide = if first || f.at.distance(pose.pos) > 1.6 { math.Vec3.ZERO } else { f.at.sub(pose.pos) }; f.ridden = cycle.id }
     f.slide = f.slide.scale((-dt / 0.14).exp())
     pose.pos = pose.pos.add(f.slide)
@@ -150,6 +161,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
             }
         }
     }
+    if c.in_bed { afoot = false; want = Going {}; speed = 0.0 }
     // The newest movement comes in on top of what is leaving.
     let top = f.going[2]
     if want.clip != top.clip {
@@ -236,7 +248,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
         let g = world.ground(w, at.x, at.z, ground)
         let rise: f32 = 0.0
         let normal = math.Vec3.Y
-        if g.found && now.stance != contract.IN_RIDE && (g.y - pose.pos.y).abs() < 0.42 { rise = g.y - pose.pos.y; normal = g.normal }
+        if g.found && now.stance != contract.IN_RIDE && !c.in_bed && (g.y - pose.pos.y).abs() < 0.42 { rise = g.y - pose.pos.y; normal = g.normal }
         toward(mut f.rise[k], if first { 0.0 } else { rise }, dt, 0.055)
         f.normal[k] = f.normal[k].lerp(seen.mul_vec3(normal), 1.0 - (-dt / 0.08).exp()).normalize_or_zero()
         b.feet[k] = actors.Tread { rise: f.rise[k], normal: if f.normal[k].y > 0.5 { f.normal[k] } else { math.Vec3.Y } }
@@ -248,7 +260,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     if c.playing.kind == contract.PLAY_BUSK && now.stance == contract.IN_SEAT { b.which = 3; b.arms = actors.Layer { clip: m.drive, phase: 0.0, w: 1.0 }; b.bank += 0.03 * c.playing.sway; b.nod = -0.12 + 0.05 * c.playing.sway }
     if c.playing.kind == contract.PLAY_BAR && c.playing.stage != 0 { bar_hands(c.playing, pose, mut b) }
     // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
-    let open = rain > 0.12 && now.stance == contract.ON_FOOT && now.room == contract.OUTSIDE && now.doing == contract.DOING_NOTHING && !roofed(w, pose.pos)
+    let open = rain > 0.12 && now.stance == contract.ON_FOOT && now.room == contract.OUTSIDE && dry_hands(now.doing) && !roofed(w, pose.pos)
     f.dry = if first { if open { 1.0f32 } else { 0.0f32 } } else if open { std.f32.min(f.dry + dt / 0.5, 1.0) } else { std.f32.max(f.dry - dt / 0.35, 0.0) }
     toward(mut f.call, if f.calls && f.dry == 0.0 && now.stance == contract.ON_FOOT && now.doing == contract.DOING_NOTHING { 1.0 } else { 0.0 }, dt, 0.14)
     if f.dry > 0.0 {
@@ -313,12 +325,15 @@ fn Figure.hold_on(mut f: Figure, mut b: actors.Bearing, q: contract.CycleView, p
     b.nod = 0.06
 }
 
+/// Whether an umbrella stays up with this: one hand is enough for it.
+fn dry_hands(doing: u8) -> bool { doing == contract.DOING_NOTHING || doing == contract.DOING_TALK || doing == contract.DOING_LISTEN || doing == contract.DOING_WAIT || doing == contract.DOING_READ || doing == contract.DOING_GREET }
+
 /// A vault, a balcony or a bridge within nine metres overhead.
 fn roofed(w: world.World, p: math.Vec3) -> bool { world.ray(w, p.add(math.Vec3.new(0.0, 2.2, 0.0)), p.add(math.Vec3.new(0.0, 9.0, 0.0))).is_some() }
 
 /// Puts the body into the picture; `fade` 0 leaves it out, as in a view through its own eyes.
 fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
-    if !c.figure.shown || fade <= 0.0 { return }
+    if !c.figure.shown || fade <= 0.0 || c.person_mesh[c.figure.view.model.to_u64()] == NONE { return }
     let _ = c.crowd.add_bones(c.figure.bones, c.figure.view, c.person_mesh[c.figure.view.model.to_u64()], fade, mut r)
     let f = c.figure
     let at = math.Transform.from_rotation_translation(f.view.pose.rot, f.view.pose.pos)
@@ -326,5 +341,9 @@ fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
     if f.dry > 0.4 && c.goods[0] != NONE { c.hand_over(Thing { mesh: c.goods[0], which: 2, colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r) }
     else if f.lamp && c.goods[3] != NONE { c.hand_over(Thing { mesh: c.goods[3], hand: 0 }, f.view, fade, mut r) }
     else if f.call > 0.5 && c.goods[2] != NONE { c.hand_over(Thing { mesh: c.goods[2], colour: 0x8010_1012 }, f.view, fade, mut r) }
+    if c.in_bed && c.goods[4] != NONE {
+        let at = math.Transform.from_rotation_translation(quilt_turn(), bed_pose().pos.add(math.Vec3.new(0.0, 0.05, 0.0)))
+        r.instances.push(contract.DynInstance { mesh: c.goods[4], material: 0x8000_0000u32 | rgb_linear(QUILT), seed: 5, fade: 1.0, now: at, prev: at })
+    }
     if f.lamp { r.lights.push(lantern_light(c.crowd.grip[0], f.view.pose, 1.0)) }
 }

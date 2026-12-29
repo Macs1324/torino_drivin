@@ -299,3 +299,41 @@ test "a bicycle nose-on to a wall goes back and turns, and one that throws its r
     let last = s.life.rides.park[there - 1]
     assert last.lean.abs() > 1.0 && flat_gap(last.at, s.life.walker.pos) < 4.0
 } }
+
+test "a taxi is called from a pavement beside its lane, and never from the middle of a square or the road" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    for p in [math.Vec3.new(-225.0, 0.0, 372.0), math.Vec3.new(-47.0, 0.0, 14.0), math.Vec3.new(418.0, 0.0, 372.0)] { assert !s.traffic.beside_lane(net, p) }
+    // Along the lanes of the middle of the city there is nearly always a pavement to call from.
+    let (kerbs, asked) = (0u32, 0u32)
+    let first = math.Vec3.ZERO
+    for i in 0..net.lanes.len() {
+        let l = net.lanes[i]
+        if l.is_link() || l.len < 40.0 || l.kind != traffic.LANE_CAR || l.flags & traffic.LANE_CLOSED != 0 || l.right != 0xffff_ffff { continue }
+        let q = net.at(i.to_u32(), l.len * 0.5)
+        if flat_gap(q.pos, math.Vec3.new(100.0, 0.0, 200.0)) > 600.0 { continue }
+        asked += 1
+        let out = l.width * 0.5 + 1.0
+        let p = math.Vec3.new(q.pos.x - q.dir.z * out, q.pos.y, q.pos.z + q.dir.x * out)
+        if s.traffic.beside_lane(net, p) && s.traffic.kerb(net, p, 7.0).is_some() { kerbs += 1; if kerbs % 8 == 1 { std.sys.Stdio.eprintln("kerb at ${p.x} ${p.z}, along ${q.dir.x} ${q.dir.z}") } }
+    }
+    std.sys.Stdio.eprintln("$kerbs of $asked lanes")
+    assert asked > 20 && kerbs * 10 > asked * 7
+} }
+
+test "a greeting that is offered to the player stays long enough to be taken" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 10, people: 1400, trams: 2 })
+    s.minute = 700.0
+    let (offers, shortest) = (0u32, 0xffffu32)
+    for (x, z, h) in [(-171.3f32, 288.0f32, 3.65f32), (410.0, 346.0, 1.57), (400.0, 335.0, 2.3)] {
+        s.set_down(w, x, z, 0.5, h)
+        let run: u32 = 0
+        for _ in 0..120u32 * 60 {
+            pass_by(mut s, w, net, 1, h, 0.0)
+            if s.life.reach.id == R_GREET { run += 1 } else if run > 0 { offers += 1; shortest = std.num.min(shortest, run); run = 0 }
+        }
+    }
+    std.sys.Stdio.eprintln("$offers offers in three minutes, the shortest $shortest ticks")
+    assert offers < 20 && shortest > 90
+} }

@@ -13,6 +13,10 @@ struct Held { id: u32 = 0, turn: u32 = 0, at: math.Transform = math.Transform {}
 /// What the picture needs beside the simulation: meshes and memories of the last picture.
 pub struct Scenery {
     /// Time stands: nobody walks on the spot in a pause or a photo.
+    /// The player lies in the bed of the attic.
+    in_bed: bool = false
+    /// The player tries on coats, and wears one at home too.
+    shows_coats: bool = false
     pub frozen: bool = false
     /// The camera sits where the driver would.
     pub from_seat: bool = false
@@ -30,7 +34,7 @@ pub struct Scenery {
     /// Who is seen in this picture: how far, how solid, and the row now and a tick ago.
     priv seen: Vec<Seen>
     /// Umbrella, bag, telephone.
-    priv goods: [u32; 4] = [0xffff_ffff; 4]
+    priv goods: [u32; 5] = [0xffff_ffff; 5]
     priv held: Vec<Held> = []
     priv turn: u32 = 1
     priv clips: actors.Clips = actors.Clips {}
@@ -81,7 +85,7 @@ pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo
     c.acts = repertoire(c.clips)
     c.wild.find(g, c.clips)
     c.river.find(g, c.acts)
-    c.goods = [g.mesh("thing_umbrella") ?? NONE, g.mesh("thing_bag") ?? NONE, g.mesh("thing_phone") ?? NONE, g.mesh("thing_lantern") ?? NONE]
+    c.goods = [g.mesh("thing_umbrella") ?? NONE, g.mesh("thing_bag") ?? NONE, g.mesh("thing_phone") ?? NONE, g.mesh("thing_lantern") ?? NONE, g.mesh("thing_quilt") ?? NONE]
 }
 
 /// Takes most of the round back out of a clip of sitting: the three joints of the spine share the lean, and the chest keeps its own direction.
@@ -428,6 +432,10 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
             let turn = walk.turn_to(walk.heading_of(fore), walk.heading_of(d))
             if gap < 4.5 && gap > 0.4 && turn.abs() < 1.5 { look = turn.clamp(-1.1, 1.1) }
         }
+        if q.clip & traffic.CLIP_HEED != 0 && far < 45.0 && now.player.vel.length() > 1.0 {
+            let d = now.player.pose.pos.sub(v.pose.pos)
+            look = walk.turn_to(walk.heading_of(v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))), walk.heading_of(d)).clamp(-1.1, 1.1)
+        }
         g.look += (look - g.look) * (1.0 - (-dt / 0.28).exp())
         c.gaits[seat].look = g.look
         let act = actors.Act { look: g.look, low: if with == WITH_PRAM { 0.80 } else { 0.0 }, clip, phase: g.phase, from: g.from, from_phase: g.from_phase, mix: g.mix, arms: things.arms, arms_phase: g.phase * 0.3 + (dice & 255).to_f32() / 255.0, which: things.which, size }
@@ -477,9 +485,9 @@ fn Scenery.hand_over(mut c: Scenery, t: Thing, v: contract.ActorView, fade: f32,
     let palm = grip.transform_point3(math.Vec3.new(0.08, 0.02, 0.0))
     let at = if t.mesh == c.goods[2] { grip } else if t.mesh == c.goods[0] {
         // The canopy hangs over the head, a little to the side of the hand.
-        let over = v.pose.pos.lerp(math.Vec3.new(palm.x, v.pose.pos.y, palm.z), 0.35).add(math.Vec3.new(0.0, 2.08, 0.0)).sub(palm)
+        let over = v.pose.pos.lerp(math.Vec3.new(palm.x, v.pose.pos.y, palm.z), 0.35).add(math.Vec3.new(0.0, 2.20, 0.0)).sub(palm)
         let lean = math.Quat.from_rotation_arc(math.Vec3.Y, over.normalize_or_zero())
-        math.Transform.from_rotation_translation(lean.mul(v.pose.rot), palm).mul(math.Transform.from_scale(math.Vec3.new(1.0, std.f32.clamp(over.length() / 0.80, 0.9, 1.35), 1.0)))
+        math.Transform.from_rotation_translation(lean.mul(v.pose.rot), palm).mul(math.Transform.from_scale(math.Vec3.new(1.0, std.f32.clamp(over.length() / 0.80, 0.9, 1.45), 1.0)))
     } else { math.Transform.from_rotation_translation(v.pose.rot, palm) }
     let seat = (v.id & 0xffff).to_u64() % c.gaits.len()
     let old = if c.held[seat].id == v.id && c.held[seat].turn + 1 == c.turn { c.held[seat].at } else { at }

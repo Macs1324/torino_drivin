@@ -83,19 +83,36 @@ fn Sim.street_spots(mut s: Sim) {
         if s.life.play.coined > 0.0 || s.life.play.words[W_BITS] & LIFE_FRIEND != 0 { continue }
         s.life.spots.moving.push(contract.Spot { id: R_TIP + k.to_u32(), kind: contract.USE_RIDE, verb: 3050, name: 3051, flags: contract.SPOT_ANY_SIDE, reach: 1.9, at: c.add(math.Vec3.new(0.0, 0.35, 0.0)), stand: c.add(walk.ahead(b.heading + 1.5707964).scale(0.62)).add(walk.ahead(b.heading).scale(0.34)), face: b.heading - 2.07, poised: true })
     } }
-    if s.life.walker.vel.x.hypot(s.life.walker.vel.z) > 2.4 { return }
+    // A greeting is for somebody who stands, or comes and looks at the player who stands: in a street full of people nobody greets all.
+    let pace = s.life.walker.vel.x.hypot(s.life.walker.vel.z)
     let to = walk.ahead(s.life.walker.heading)
     let best: u64 = 0xffff
-    let least: f32 = 3.0
-    for k in 0..s.life.near.len() {
+    let least: f32 = 4.6
+    if pace < 0.7 { for k in 0..s.life.near.len() {
         let q = s.life.near[k]
         if q.id & 0xffff >= traffic.RIDERS_FROM || !s.traffic.greets(q.id) { continue }
         let d = q.pose.pos.sub(p)
         let far = d.x.hypot(d.z)
-        if far < least && (d.x * to.x + d.z * to.z) > far * 0.75 && d.y.abs() < 1.0 { least = far; best = k }
-    }
-    if best < s.life.near.len() { let q = s.life.near[best]; s.life.spots.moving.push(contract.Spot { id: R_GREET, kind: contract.USE_RIDE, verb: 3052, flags: contract.SPOT_ANY_SIDE, reach: 3.0, arg: q.id, at: q.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)) }) }
+        // Once the two have looked at each other he stays the one until he has passed; whoever walks up steps aside in the end.
+        if q.id == s.life.rides.eyed && s.life.rides.eyed_s >= EYED && far < 3.4 && (d.x * to.x + d.z * to.z) > far * 0.3 { least = far; best = k; break }
+        if far >= least || (d.x * to.x + d.z * to.z) < far * 0.82 || d.y.abs() > 1.0 { continue }
+        let on = q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+        let looks = (d.x * on.x + d.z * on.z) < far * -0.86
+        if q.vel.length() > 0.2 && !(looks && pace < 0.3) { continue }
+        least = far
+        best = k
+        // Who was looked at stays the one.
+        if q.id == s.life.rides.eyed { break }
+    } }
+    if best >= s.life.near.len() { s.life.rides.eyed = 0; s.life.rides.eyed_s = 0.0; return }
+    let q = s.life.near[best]
+    s.life.rides.eyed_s = if q.id == s.life.rides.eyed { std.f32.min(s.life.rides.eyed_s + walk.DT, 9.0) } else { 0.0 }
+    s.life.rides.eyed = q.id
+    if s.life.rides.eyed_s >= EYED && least < 3.4 { s.life.spots.moving.push(contract.Spot { id: R_GREET, kind: contract.USE_RIDE, verb: 3052, flags: contract.SPOT_ANY_SIDE | contract.SPOT_LAST, reach: 3.5, arg: q.id, at: q.pose.pos.add(math.Vec3.new(0.0, 1.35, 0.0)) }) }
 }
+
+/// Seconds that two look at each other before one says hello.
+const EYED: f32 = 0.6
 
 /// Which of the spoken greetings suits the hour: 0 good day, 1 a plain hello, 2 good evening, 3 between friends.
 fn greeting(minute: f32, dice: u32) -> u32 { if dice % 4 == 0 { 3 } else if dice % 4 == 1 { 1 } else if minute >= 1020.0 || minute < 240.0 { 2 } else { 0 } }
@@ -113,7 +130,7 @@ fn Sim.street_used(mut s: Sim, q: contract.Spot) {
         s.life.walker.begin(contract.DOING_GREET)
         s.life.rides.met = q.arg
         s.life.rides.answer = 0.75
-        s.life.rides.met_at = q.at
+        s.life.rides.met_at = q.at.add(math.Vec3.new(0.0, 0.27, 0.0))
         return
     }
     let k = (q.id - R_TIP).to_u64()

@@ -105,6 +105,9 @@ pub struct Rides {
     /// Seconds in which a busker still thanks; who was greeted, and seconds until the answer.
     thanks: f32 = 0.0
     met: u32 = 0
+    /// Who and the player look at each other, and for how long.
+    eyed: u32 = 0
+    eyed_s: f32 = 0.0
     met_at: math.Vec3 = math.Vec3 {}
     answer: f32 = 0.0
     pub tips: u32 = 0
@@ -165,7 +168,7 @@ fn Sim.wait_at_kerb(mut s: Sim, net: traffic.Net) {
     if s.life.rides.kind != RIDE_NONE || q.stance != contract.ON_FOOT || q.room != contract.OUTSIDE || q.vel.x.hypot(q.vel.z) > 0.2 { s.life.rides.still = 0.0; s.life.rides.at_kerb = false; return }
     let was = s.life.rides.still
     s.life.rides.still = std.f32.min(was + walk.DT, 60.0)
-    if was < 1.2 && s.life.rides.still >= 1.2 { s.life.rides.at_kerb = s.traffic.kerb(net, q.pos, KERB).is_some() }
+    if was < 1.2 && s.life.rides.still >= 1.2 { s.life.rides.at_kerb = s.traffic.beside_lane(net, q.pos) && s.traffic.kerb(net, q.pos, KERB).is_some() }
 }
 
 /// Whether nobody sees what stands at `p`.
@@ -429,9 +432,9 @@ fn Sim.rides_spots(mut s: Sim, net: traffic.Net) {
                     s.life.spots.moving.push(contract.Spot { id: R_WAIT, kind: contract.USE_RIDE, verb: 3030, name: 3400 + (s.life.rides.line - 13) * 100 + std.num.clamp((s.life.rides.due / 60.0).round().to_i32(), 0, 99).to_u16(), flags: last, reach: 2.2, at: front })
                 }
             }
-            if s.life.rides.at_kerb && !s.life.rides.called && s.life.rides.waits == 0xffff_ffff { s.life.spots.moving.push(contract.Spot { id: R_CALL, kind: contract.USE_RIDE, verb: 3013, flags: contract.SPOT_ANY_SIDE | contract.SPOT_LAST, reach: 2.2, at: p.add(walk.ahead(s.life.walker.heading).scale(1.7)).add(up) }) }
             s.cycle_spots(net)
             s.street_spots()
+            if s.life.rides.eyed_s < EYED && s.life.rides.at_kerb && !s.life.rides.called && s.life.rides.waits == 0xffff_ffff { s.life.spots.moving.push(contract.Spot { id: R_CALL, kind: contract.USE_RIDE, verb: 3013, flags: contract.SPOT_ANY_SIDE | contract.SPOT_LAST, reach: 2.2, at: p.add(walk.ahead(s.life.walker.heading).scale(1.7)).add(up) }) }
         }
         _ => ()
     }

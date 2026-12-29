@@ -43,7 +43,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             r.base = lerp(r.base, other, worn * (1 - above));
         }
         r.rough = lerp(0.5, 0.86, worn);
-        if (worn < 0.5) r.model = 7;
+        if (worn < 0.5) { r.model = 7; r.base *= m.params[3] > 0 ? m.params[3] : 1; }
     } else {
         float hair = kind == 10 ? 1 : cloth;
         if (m.params[2] > 0) {
@@ -52,7 +52,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             r.base = lerp(r.base, tone, hair);
         }
         r.rough = lerp(0.52, 0.70, hair);
-        if (hair < 0.5) r.model = 7;
+        if (hair < 0.5) { r.model = 7; r.base *= m.params[3] > 0 ? m.params[3] : 1; }
     }
     // No two skins are alike.
     if (r.model == 7) r.base *= kind == 11 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);

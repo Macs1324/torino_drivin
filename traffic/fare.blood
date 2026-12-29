@@ -86,6 +86,21 @@ pub fn Traffic.kerb(mut t: Traffic, net: Net, p: math.Vec3, r: f32) -> Option<Hi
     best
 }
 
+/// Whether `p` is on the pavement beside a lane where a taxi stops: a few steps from its edge at most, and not on it.
+pub fn Traffic.beside_lane(mut t: Traffic, net: Net, p: math.Vec3) -> bool {
+    let hits = std.mem.take(mut t.hits)
+    net.near(p, 5.0, LANE_CAR, mut hits)
+    let (near, on) = (false, false)
+    for h in hits {
+        let l = net.lanes[h.lane.to_u64()]
+        let edge = h.dist - l.width * 0.5
+        if edge < 0.1 { on = true }
+        if !l.is_link() && l.len >= 24.0 && l.flags & LANE_CLOSED == 0 && edge < 3.6 { near = true }
+    }
+    t.hits = hits
+    near && !on
+}
+
 /// Gives car `i` the errand to go to `goal`.
 priv fn send(mut t: Traffic, net: Net, i: u64, goal: Hit) {
     t.fare = Fare { id: t.cars.id[i], lane: goal.lane, s: goal.s, left: ways_to(net, goal.lane) }

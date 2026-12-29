@@ -2,11 +2,12 @@
 """people.py [PERSON ...]: gives the generated people of tools/gen/people.tsv the skeleton of the Rocketbox avatars.
 
 Reads data/raw/gen/people and data/cooked/work/people, writes build/people/PERSON.glb and PERSON.1.glb to .3.glb (coarser levels) for
-`cook-asset actors`, build/people/levels.tsv with the error of each level in metres, and the pictures in build/people/tex for `cook-asset people`.
+`cook-asset actors`, PERSON.face.glb (the head alone) and build/people/homes.tsv for the same people without a coat, build/people/levels.tsv with the error of each level in metres, and the pictures in build/people/tex for `cook-asset people`.
 
 The joints of the donor avatar move into the new body: arms and legs along the middle of what is seen of them, spine and head as deep in the
 body as in the donor. Each vertex then takes the weights of the nearest donor skin that faces the same way. Skirts of coats hang between the thighs.
-Columns: metres tall; faces = where the raw model looks; bulk = degrees the arms hang further out than the donor's, for thick clothes.
+Columns: metres tall; faces = where the raw model looks; bulk = degrees the arms hang further out than the donor's, for thick clothes;
+wears = what tells hair, skin, scarf and coat apart where their colours do not: scarf, long (hair on the shoulders), bob (to the jaw), fair, bald, bearded.
 """
 import json, os, struct, sys
 from concurrent.futures import ProcessPoolExecutor
@@ -23,6 +24,8 @@ from texlib import blur, chain, colour_mips, lin, normal_arm_mips, save, to8
 OUT = os.path.join(ROOT, "build/people")
 texlib.OUT = os.path.join(OUT, "tex")
 TRIANGLES = 30000
+# Without the coat: the avatar whose clothes one has on at home, and how light its skin is.
+HOME = {False: ("Male_Adult_02", .31), True: ("Female_Adult_14", .27)}
 SIDES = ("L", "R")
 FINGERS = [f"Finger{k}{e}" for k in range(5) for e in ("", "1", "2")]
 CHAIN = ["Clavicle", "UpperArm", "Forearm", "Hand", *FINGERS, "Thigh", "Calf", "Foot", "Toe0"]
@@ -328,7 +331,39 @@ def placed(src, metres, faces):
     return p, n, uv, t, q
 
 
-def kinds(q, p, uv, t, w, at, hem, long, size):
+def tidy(P, k, among, cell=.006, least=60):
+    """Spots of one kind in the midst of another, on the points `among`: each becomes what surrounds it. Works on cells of 6 mm; a patch of
+    fewer than `least` cells that hang together is a spot."""
+    lo = P[among].min(0) - 2 * cell
+    at = ((P[among] - lo) / cell).astype(int); n = at.max(0) + 3
+    flat = np.ravel_multi_index(at.T, n)
+    votes = np.stack([np.bincount(flat[k[among] == v], minlength=n.prod()) for v in (0, 85, 170, 255)], -1).astype(np.float32).reshape(*n, 4)
+    full = votes.sum(-1) > 0
+    kind = np.where(full, votes.argmax(-1), -1)
+    mark = np.where(full, np.arange(n.prod()).reshape(n), -1)
+    sides = [(a, d) for a in range(3) for d in (-1, 1)]
+    while True:
+        old = mark
+        for a, d in sides: mark = np.where(full & (np.roll(kind, d, a) == kind), np.maximum(mark, np.roll(mark, d, a)), mark)
+        if (mark == old).all(): break
+    count = np.bincount(mark[full], minlength=n.prod())
+    small = full & (count[np.maximum(mark, 0)] < least)
+    good = np.eye(4, dtype=np.float32)[np.maximum(kind, 0)] * (full & ~small)[..., None]
+    for _ in range(60):
+        if not small.any(): break
+        near = sum(np.roll(good, d, a) for a, d in sides)
+        done = small & (near.sum(-1) > 0)
+        if not done.any(): break
+        kind = np.where(done, near.argmax(-1), kind); small &= ~done
+        good = np.where(done[..., None], np.eye(4, dtype=np.float32)[np.maximum(kind, 0)], good)
+    # And edges without teeth.
+    soft = np.eye(4, dtype=np.float32)[np.maximum(kind, 0)] * full[..., None]
+    for a in range(3): soft = soft + np.roll(soft, 1, a) + np.roll(soft, -1, a)
+    kind = np.where(full, soft.argmax(-1), kind)
+    k[among] = np.array([0, 85, 170, 255], np.uint8)[kind.reshape(-1)[flat]]
+
+
+def kinds(q, p, uv, t, w, at, hem, long, size, wears=""):
     """What each texel shows, as the alpha of the colour map: 0 skin, 1/3 hair, 2/3 other clothes, 1 the coat or whatever is worn on top."""
     rng = np.random.default_rng(5)
     a = np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1) + 1e-7
@@ -371,6 +406,35 @@ def kinds(q, p, uv, t, w, at, hem, long, size):
     k[(F[:, 0] > .6) & (k > 85) & (far(skin, (0, 1, 1)) < np.minimum(far(coat, (0, 1, 1)), 16))] = 0
     # On top of a dark head there is only hair, white as a spot may be.
     if mane[0] < 90: k[(F[:, 0] > .75) & (P[:, 1] > head[1] + .74 * tall)] = 85
+    front = np.quantile(P[face, 2], .5) if face.any() else head[2]
+    oval = (F[:, 0] > .5) & (((P[:, 0] / .068) ** 2 + ((P[:, 1] - head[1] - .30 * tall) / (.40 * tall)) ** 2) < 1) & (P[:, 2] < front + .055)
+    if "fair" in wears:
+        # Fair hair has the colour of skin: only the oval of the face is a face.
+        k[(F[:, 0] > .75) & (P[:, 1] > head[1] - .02) & (k == 0) & ~oval] = 85
+        k[oval & (far(skin, (.6, 1, 1)) < 26)] = 0
+    if "bald" in wears: k[(F[:, 0] > .6) & (k == 85)] = 0
+    if "bearded" in wears: k[(F[:, 0] > .4) & (P[:, 1] > head[1] - .03) & (P[:, 2] < front + .09) & (k > 85) & (C[:, 0] < skin[0] - 35)] = 85
+    # Hair ends at the nape; only long hair goes on.
+    low = P[:, 1] < head[1] + (.02 if "long" in wears else -.055 if "bob" in wears else .035)
+    dress = np.where(far(coat, (.45, 1, 1)) < 22, 255, 170).astype(np.uint8)
+    if "long" not in wears: k = np.where(low & ((P[:, 2] > front + .09) | (P[:, 1] < head[1] + .02)) & (k == 85) & ("bearded" not in wears or P[:, 2] > front + .09), dress, k)
+    else:
+        back = (P[:, 2] > front + .07) & (P[:, 1] > head[1] - .05) & (P[:, 1] < head[1] + .25 * tall) & (F[:, 0] + F[:, 1] > .1)
+        k[back & (k != 0) & (far(mane, (.45, 1, 1)) < 30)] = 85
+    if "bob" in wears: k[(P[:, 1] < head[1] + .045) & ~low & (P[:, 2] > front + .035) & (k > 85) & (far(mane, (.45, 1, 1)) < np.minimum(far(coat, (.45, 1, 1)), 32))] = 85
+    if "scarf" in wears:
+        # What is wound about the neck is one thing, whichever of its folds looks like the coat, the hair or a chin.
+        ring = (P[:, 1] > head[1] - .30) & (P[:, 1] < head[1] + .05) & (np.abs(P[:, 0]) < .13)
+        knot = ring & (np.abs(P[:, 0]) < .035) & (P[:, 1] < head[1] - .05) & (P[:, 1] > head[1] - .15) & (P[:, 2] < front + .06)
+        wool = np.median(C[knot], 0)
+        mine = ring & (far(wool, (.6, 1.6, 1.6)) < far(coat, (.6, 1.6, 1.6))) & (far(wool, (.4, 1, 1)) < 30)
+        mine &= ~((k == 0) & (P[:, 1] > head[1] - .03)) & ~(("long" in wears) & (far(mane, (.45, 1, 1)) < far(wool, (.45, 1, 1))))
+        k[mine & ((k != 85) | (P[:, 1] < head[1] + .02))] = 170
+        k[ring & (k == 0) & (P[:, 1] < head[1] - .06)] = 170
+        # The collar behind it is the coat's.
+        k[ring & (k == 170) & ~mine & (P[:, 2] > front + .07) & (P[:, 1] < head[1] + .03) & (far(coat, (.3, 1.6, 1.6)) < far(wool, (.3, 1.6, 1.6)))] = 255
+        k[ring & (k == 255) & (P[:, 1] > head[1] - .07) & (np.abs(P[:, 0]) < .055) & (P[:, 2] < front + .1)] = 170
+    tidy(P, k, np.nonzero((P[:, 1] > head[1] - .36) & (F[:, 2] < .6))[0])
     m = np.zeros((size * size, 4), np.float32)
     for i, v in enumerate((0, 85, 170, 255)): m[:, i] = np.bincount(ix[k == v], minlength=size * size)
     m = m.reshape(size, size, 4)
@@ -383,6 +447,7 @@ def kinds(q, p, uv, t, w, at, hem, long, size):
 def dyed(rgb, kind):
     """The painter left white spots where curls overlap: in dark hair they take the colour of the hair around them. Returns how many texels did."""
     hair = kind == 85
+    if not hair.any(): return rgb, 0
     luma = rgb @ np.array([.2126, .7152, .0722], np.float32)
     mean = np.median(luma[hair])
     if mean > .10: return rgb, 0
@@ -396,9 +461,9 @@ def dyed(rgb, kind):
     return np.where(wide[..., None], fill, rgb).astype(np.float32), int(wide.sum())
 
 
-def paint(name, src, q, p, uv, t, w, at, hem, long, size=2048):
+def paint(name, src, q, p, uv, t, w, at, hem, long, wears, size=2048):
     """The pictures of one person: colour with what it shows in alpha, normals, and occlusion, roughness, metal."""
-    kind, _ = kinds(q, p, uv, t, w, at, hem, long, size)
+    kind, _ = kinds(q, p, uv, t, w, at, hem, long, size, wears)
     fit_ = lambda im: np.asarray(im.convert("RGB").resize((size, size), Image.LANCZOS))
     row = [f"gen/people/{src}.glb"]
     rgb = lin(fit_(q["col"]))
@@ -417,14 +482,36 @@ def paint(name, src, q, p, uv, t, w, at, hem, long, size=2048):
     save(f"{name}.arm", "bc7", a[1:], row)
 
 
+def face_of(g, w, G, kind, long):
+    """The triangles of the head alone, down to where a collar begins, with long hair as far as it falls: for the same person without the coat."""
+    size = len(kind); f = g["t"]
+    k = kind[(g["uv"][:, 1] * size).astype(int).clip(0, size - 1), (g["uv"][:, 0] * size).astype(int).clip(0, size - 1)][f]
+    y = g["p"][f][:, :, 1].min(1)
+    neck = G["Head"][1, 3]
+    mid = g["p"][f].mean(1)
+    # From the chin up along the jaw to the ears.
+    jaw = neck - .012 + .09 * ((mid[:, 2] - G["Head"][2, 3] + .055) / .06).clip(0, 1)
+    falls = long & (k == 85).all(1) & ((np.abs(mid[:, 0]) > .06) | (mid[:, 2] > G["Head"][2, 3]))
+    keep = f[(k < 170).all(1) & (y > np.where(falls, neck - .5, np.where((k == 0).any(1), jaw, neck + (.02 if long else .078)))) | (y > neck + .16)]
+    # One piece: what hangs loose below it was a fold of the scarf.
+    _, same = np.unique((g["p"] * 1e5).round(), axis=0, return_inverse=True); same = same.reshape(-1)
+    t = same[keep]; mark = np.arange(same.max() + 1)
+    while True:
+        old = mark.copy(); low = mark[t].min(1)
+        for c in range(3): np.minimum.at(mark, t[:, c], low)
+        if (mark == old).all(): break
+    part = mark[t[:, 0]]
+    return keep[part == np.bincount(part).argmax()]
+
+
 def person(row):
-    name, src, don, metres, faces, bulk, top = row
+    name, src, don, metres, faces, bulk, top, wears = row
     p, n, uv, t, q = placed(src, float(metres), faces)
     D, Dn, W, F, skin = donor(don)
     at, hem, k = fit(spray(p, t), float(metres), skin, F)
     G = frames(at, F, k, float(bulk))
     w = weigh(p, n, t, hem, D, Dn, W, F, G, at, k)
-    paint(name, src, q, p, uv, t, w, at, float(top) if top != "-" else hem, "Female" in name)
+    paint(name, src, q, p, uv, t, w, at, float(top) if top != "-" else hem, "Female" in name, wears)
     path = os.path.join(OUT, f"{name}.glb")
     full = path + ".full.glb"
     write_glb(full, p, n, uv, t)
@@ -438,11 +525,19 @@ def person(row):
             if i: errors.append(max([e, *errors]))
         g = glb(tmp)[0]; os.remove(tmp)
         P = g["p"].astype(np.float64)
-        write(file, P, g["n"], g["uv"], g["t"], w[nearest(P, p)], G)
+        W1 = w[nearest(P, p)]
+        write(file, P, g["n"], g["uv"], g["t"], W1, G)
+        if i == 0:
+            kind, _ = kinds(q, p, uv, t, w, at, float(top) if top != "-" else hem, "Female" in name, 1024, wears)
+            keep = face_of({**g, "p": P}, W1, G, kind, "long" in wears or "bob" in wears)
+            used, new = np.unique(keep, return_inverse=True)
+            write(path.replace(".glb", ".face.glb"), P[used], g["n"][used], g["uv"][used], new.reshape(-1, 3), W1[used], G)
+            flesh = lin(np.asarray(q["col"].convert("RGB").resize((1024, 1024), Image.LANCZOS)))[kind == 0] @ np.array([.2126, .7152, .0722], np.float32)
+            light = float(np.median(flesh))
         note += f" {len(g['t'])}"
     os.remove(full)
     print(f"{name}: hem {hem:.2f} hip {at['Pelvis'][1]:.2f}; triangles{note}; errors {[round(e * 1000, 1) for e in errors]} mm", flush=True)
-    return name, errors
+    return name, errors, light
 
 
 def main():
@@ -453,7 +548,10 @@ def main():
         done = list(pool.map(person, [r for r in rows if not want or r[0] in want]))
     if not want:
         with open(os.path.join(OUT, "levels.tsv"), "w") as f:
-            f.write("person\tlod1\tlod2\tlod3\n" + "".join("\t".join([n, *(f"{v:.4f}" for v in e)]) + "\n" for n, e in done))
+            f.write("person\tlod1\tlod2\tlod3\n" + "".join("\t".join([n, *(f"{v:.4f}" for v in e)]) + "\n" for n, e, _ in done))
+        # The same people at home: whose body they have there, and how light their skin is beside its own.
+        with open(os.path.join(OUT, "homes.tsv"), "w") as f:
+            f.write("person\tdonor\tskin\n" + "".join(f"{n}\t{HOME['Female' in n][0]}\t{s / HOME['Female' in n][1]:.3f}\n" for n, _, s in done))
 
 
 if __name__ == "__main__":

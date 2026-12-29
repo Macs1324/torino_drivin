@@ -26,6 +26,8 @@ struct Tell {
     wait: f32 = 0.0
     /// The camera of a talk: 1 over the right shoulder, -1 over the left, 0 outside a talk. It stays until the talk is over.
     side: f32 = 0.0
+    /// Which of the places of front/pair.blood the lens has in this talk.
+    place: u8 = 0
     /// The stop that was called last, and the minutes in the goal.
     called: u32 = 0xffff_ffff
     minutes: u8 = 255
@@ -103,6 +105,7 @@ fn Game.hear_tale(mut g: Game, n: rules.News) {
         .Go(spot) => {
             g.town.jumped = true
             g.dusk = DUSK
+            if b.find("spot", "risveglio") == .Some(spot) && !g.f.ui.set.on(front.SET_REDUCE) { g.rest = 0.0; g.hurry = false }
             if b.find("spot", "accanto") == .Some(spot) && !g.f.ui.set.on(front.SET_REDUCE) { g.closing = 0.0; g.hurry = false }
             return
         }
@@ -113,40 +116,47 @@ fn Game.hear_tale(mut g: Game, n: rules.News) {
     g.queue_tale(text, words, euro)
 }
 
-/// The camera of a talk: over the player's shoulder, with the other's face clear of the player and above the words.
+/// The camera of a talk: both heads, from the free side, above the words. It is chosen when the talk begins and stays.
 fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
     let w = g.town.now.walker
+    let x = g.town.sim.life.story
+    let bed = x.tale.talk.on && w.room == HOME_ROOM && !w.minded && x.book.people[x.tale.talk.person.to_u64()].act == ACT_BED
     let to = w.mind.sub(w.pose.pos)
     let far = to.x.hypot(to.z)
-    let thing = w.minded && g.town.sim.life.story.of_thing()
-    if !w.minded || g.stroll.eyes || far < 0.5 || (far > 3.2 && !thing) {
+    let thing = w.minded && x.of_thing()
+    if !(w.minded || bed) || g.stroll.eyes || !bed && (far < 0.3 || (far > 3.2 && !thing)) {
         if g.tell.side != 0.0 { g.tell.side = 0.0; let c = g.cam; g.stroll.leave(c) }
         return .None
     }
-    let ahead = math.Vec3.new(to.x / far, 0.0, to.z / far)
-    if thing { return .Some(g.thing_look(w.mind, w.pose.pos, ahead)) }
-    let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
-    let head = w.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0))
-    let back = ahead.scale(-1.35)
-    let a = head.add(back).add(right.scale(TALK_SIDE))
-    let b = head.add(back).add(right.scale(-TALK_SIDE))
-    if g.tell.side == 0.0 {
-        let l = g.cam
-        g.stroll.leave(l)
-        // The free side; of two free ones the side where the camera already is.
-        let (p, q) = (g.town.probe.sweep_piers(head, a, 0.2), g.town.probe.sweep_piers(head, b, 0.2))
-        let near = l.pose.pos.sub(head).dot(right) >= 0.0
-        g.tell.side = if p > q + 0.05 || (q <= p + 0.05 && near) { 1.0 } else { -1.0 }
+    let cat = thing && x.book.people[x.tale.talk.person.to_u64()].act == rules.ACT_CAT
+    if thing && !cat { return .Some(g.thing_look(w.mind, w.pose.pos, math.Vec3.new(to.x / far, 0.0, to.z / far))) }
+    let fresh = g.tell.side == 0.0
+    if fresh { let l = g.cam; g.stroll.leave(l); g.tell.side = 1.0 }
+    if bed { return .Some(home_shot(BED_SHOT, 0.0)) }
+    let me = w.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0))
+    // From below the umbrellas.
+    let low = math.Vec3.new(0.0, if g.scenery.figure.dry > 0.4 { -0.22 } else { 0.0 }, 0.0)
+    if fresh {
+        let crowd = [math.Vec3 { x: 1.0e6, y: 0.0, z: 0.0 }; 24]
+        let n: u64 = 0
+        for p in g.town.now.people {
+            let far = flat_gap(p.pose.pos, w.mind)
+            if n < crowd.len() && far > 0.35 && far < 6.0 && flat_gap(p.pose.pos, me) > 0.3 { crowd[n] = p.pose.pos; n += 1 }
+        }
+        let best: f32 = -1.0e9
+        for i in 0..12u64 {
+            let v = front.pair_worth(i, me, w.mind, mut g.town.probe, crowd)
+            // Of two that are as good, the one near where the camera is.
+            v -= 0.06 * front.pair_place(i, me, w.mind).distance(g.cam.pose.pos)
+            if v > best { best = v; g.tell.place = i.to_u8() }
+        }
     }
-    let full = if g.tell.side > 0.0 { a } else { b }
-    let pos = head.lerp(full, g.town.probe.sweep_piers(head, full, 0.17))
-    let d = w.mind.sub(pos)
-    // The other a little off the middle, away from the player's back, at a third of the height.
-    let yaw = d.x.atan2(-d.z) - 0.12 * g.tell.side
-    let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.17).clamp(-0.6, 0.55)
-    .Some(contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-yaw).mul(math.Quat.from_rotation_x(pitch)) }, vfov: 38.0, near: 0.06, cut: g.rig_fresh })
+    let full = front.pair_place(g.tell.place.to_u64(), me, w.mind).add(low)
+    let pos = me.lerp(full, g.town.probe.sweep_piers(me, full, 0.17))
+    let c = front.pair_shot(pos, me, w.mind, g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0))
+    c.cut = g.rig_fresh
+    .Some(c)
 }
-const TALK_SIDE: f32 = 0.95
 
 /// The camera while one reads about a thing: from the eyes, as close as the thing deserves, and the thing above the words.
 fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3) -> contract.Camera {

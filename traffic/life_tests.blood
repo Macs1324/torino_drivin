@@ -313,3 +313,24 @@ test "a walker goes round a standing car and on" {
     dbg("fastest $most past $past")
     assert past > 60 && most < 4.2
 }
+
+test "near each other no face comes twice while there are others, and those of the story never" (seed: u64) {
+    let t = Traffic.new(square_net(false), seed, 4, 0, 16)
+    t.people.cast[0] = 37
+    t.people.cast[1] = 14
+    for i in 0..16u64 {
+        new_person(mut t, i)
+        t.people.state[i] = WALK_ON
+        t.people.px[i] = (i % 4).to_f32() * 2.0
+        t.people.pz[i] = (i / 4).to_f32() * 2.0
+        stand_out(mut t, i)
+    }
+    let twice: u32 = 0
+    for i in 0..16u64 {
+        let m = person_model(t.people.look[i])
+        assert m != 37 && m != 14
+        for k in 0..i { if m == person_model(t.people.look[k]) { twice += 1 } }
+    }
+    // Fifteen or so faces are left, of which those in coats count three times.
+    assert twice <= 4
+}

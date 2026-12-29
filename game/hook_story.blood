@@ -31,7 +31,7 @@ const SPOUT_AT: f32 = 0.95
 
 /// Somebody of the stories as he stands in the city.
 @derive(Copy)
-struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false, wave: bool = false, post: f32 = 0.0, room: u16 = 0, berth: f32 = 0.9, spout: bool = false }
+struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false, wave: bool = false, post: f32 = 0.0, room: u16 = 0, berth: f32 = 0.9, spout: bool = false, dry: bool = false }
 
 /// What STORY has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
 pub struct Story {
@@ -104,6 +104,7 @@ fn Sim.story_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
         if s.at_goal_shop(n) { s.life.spots.wish = s.counter_near() }
     }
     s.turn_folk()
+    s.turn_to_folk()
     s.carry_news(w, net)
 }
 
@@ -119,7 +120,7 @@ priv fn Sim.carry_news(mut s: Sim, w: world.World, net: traffic.Net) {
                 s.pass_minutes(if next || to >= 1440 || ahead < 0.0 { ahead + 1440.0 } else { ahead })
                 if next && s.sky != rules.SKY_CLEAR { s.sky = rules.SKY_CLEAR; s.weather = sky_of(s.sky) }
                 // The streets as they are at that hour.
-                if s.density > 0.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+                if s.density > 0.0 { s.refill(net) }
                 for f in 0..s.life.story.folk.len() { s.life.story.folk[f].on = false }
                 s.life.story.fresh = true
             }
@@ -195,7 +196,8 @@ pub fn place_by(w: world.World, net: traffic.Net, x: f32, z: f32, beside: bool) 
                 if !g.found || g.y > 500.0 { continue }
                 let q = math.Vec3.new(x + a.sin() * r, g.y, z - a.cos() * r)
                 if world.lane_near(w, q, math.Vec3 {}) is .Some(l) { if flat_gap(l.pos, q) < 2.6 && (l.pos.y - q.y).abs() < 3.0 { continue } }
-                if !walk.fits(w, q, mut walls) || walk.gap(w, q, 0.5, mut walls) < 0.3 { continue }
+                // Beside a board there is room, on it there is none.
+                if !walk.fits(w, q, mut walls) || walk.gap_but(w, q, 0.5, STAND, mut walls) < 0.3 { continue }
                 if strict && paths { if net.nearest(q, 7.0, traffic.LANE_FOOT, mut hits) is .Some(h) { if h.dist < 1.3 { continue } } else { continue } }
                 if strict && crowded(net, q) { continue }
                 // In the middle of a pillar there is room too, but no way out.
@@ -218,7 +220,9 @@ fn crowded(net: traffic.Net, p: math.Vec3) -> bool {
 fn free_way(w: world.World, p: math.Vec3, heading: f32, mut walls: Vec<world.Wall>) -> f32 {
     let free: f32 = 0.0
     while free < 5.0 {
-        if !walk.fits(w, p.add(walk.ahead(heading).scale(free + 0.25)), mut walls) { break }
+        let q = p.add(walk.ahead(heading).scale(free + 0.25))
+        // A board on the pavement shuts nobody in.
+        if !walk.fits_but(w, q, STAND, mut walls) { break }
         free += 0.25
     }
     free
@@ -280,7 +284,7 @@ priv fn Sim.at_post(s: Sim, w: world.World, net: traffic.Net, p: rules.Post, at:
         let out = walk.heading_of(q.stand.sub(q.at))
         return Folk { on: true, berth, spot: p.spot, pos: q.at.sub(math.Vec3.new(0.0, SPOUT_AT, 0.0)), heading: out, post: out, clip: p.clip, thing, spout: true }
     } } }
-    Folk { on: true, berth, spot: p.spot, pos: at, heading: h, post: h, clip: p.clip, thing, lamp: p.lamp, wave: p.wave, room: s.room_at(at) }
+    Folk { on: true, berth, spot: p.spot, pos: at, heading: h, post: h, clip: p.clip, thing, lamp: p.lamp, wave: p.wave, room: s.room_at(at), dry: roofed(w, at) }
 }
 
 /// Whoever is waited for turns to the player who comes near, and back when he has gone. The ones with lanterns look at the city.
@@ -296,6 +300,16 @@ priv fn Sim.turn_folk(mut s: Sim) {
         let by = (to - f.heading).sin().atan2((to - f.heading).cos())
         s.life.story.folk[k].heading += by.clamp(-2.4 * walk.DT, 2.4 * walk.DT)
     }
+}
+/// In a talk the player's person turns to the other, and takes a step back from somebody too close.
+priv fn Sim.turn_to_folk(mut s: Sim) {
+    if !s.life.story.tale.talk.on || s.life.walker.stance != contract.ON_FOOT || s.life.using.id >> 12 != SPOT_PERSON >> 12 { return }
+    let f = s.life.story.folk[s.life.story.tale.talk.person.to_u64()]
+    let d = f.pos.sub(s.life.walker.pos)
+    let far = d.x.hypot(d.z)
+    if !f.on || f.thing || far < 0.05 { return }
+    s.life.walker.heading = (s.life.walker.heading + walk.turn_to(s.life.walker.heading, walk.heading_of(d)).clamp(-4.0 * walk.DT, 4.0 * walk.DT)).rem_euclid(std.f32.TAU)
+    if far < 1.0 { let v = d.scale(-0.6 / far); s.life.walker.vel.x = v.x; s.life.walker.vel.z = v.z }
 }
 /// From here somebody who waits for the player raises a hand.
 const WAVES: f32 = 16.0
@@ -535,7 +549,7 @@ fn Story.won(mut x: Story, mission: u8) {
 fn Story.carries_lamp(x: Story) -> bool { let k = x.tale.of(x.book, "q.monte"); k >= 3 && k <= 6 }
 
 /// The people of the stories among those of the streets.
-fn Story.views(x: Story, me: math.Vec3, tick: u32, dark: bool, mut out: Vec<contract.ActorView>) {
+fn Story.views(x: Story, me: math.Vec3, tick: u32, dark: bool, wet: bool, mut out: Vec<contract.ActorView>) {
     for k in 0..x.folk.len() {
         let f = x.folk[k]
         if !f.on || f.thing { continue }
@@ -544,7 +558,20 @@ fn Story.views(x: Story, me: math.Vec3, tick: u32, dark: bool, mut out: Vec<cont
         // A hand goes up every other time.
         let far = flat_gap(f.pos, me)
         if f.wave && !on && far > 2.5 && far < WAVES && tick / 480 % 2 == 0 { clip = traffic.CLIP_GREET }
-        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip: clip | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: if x.book.people[k].coat > 0 { x.book.people[k].coat } else { 0x3b17u32 + k.to_u32() * 0x2f5 } })
+        // Out in the rain they have an umbrella like everybody else.
+        let rained = wet && f.room == contract.OUTSIDE && !f.dry
+        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip: clip | (if rained { traffic.CLIP_WET } else { 0 }) | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: if x.book.people[k].coat > 0 { x.book.people[k].coat } else { 0x3b17u32 + k.to_u32() * 0x2f5 } })
+    }
+}
+
+/// The faces of those who are about here, for `traffic.People.cast`.
+fn Story.cast(x: Story, me: math.Vec3, own: u16, mut out: [u16; 8]) {
+    out = [0xffff; 8]
+    out[0] = own
+    let n: u64 = 1
+    for k in 0..x.folk.len() {
+        if n == 8 { return }
+        if x.folk[k].on && !x.folk[k].thing && flat_gap(x.folk[k].pos, me) < 140.0 { out[n] = x.book.people[k].look; n += 1 }
     }
 }
 

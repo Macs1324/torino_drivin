@@ -637,9 +637,9 @@ priv fn Traffic.person_view(t: Traffic, net: Net, i: u64) -> contract.ActorView 
     let k = t.people.nook[i]
     let roofed = if k != NONE { net.nooks[k.to_u64()].roofed } else { net.lanes[t.people.lane[i].to_u64()].flags & LANE_COVERED != 0 }
     contract.ActorView {
-        id: i.to_u32() | t.people.turn[i].to_u32() << 16, model: person_model(t.people.look[i]), clip: t.people.clip[i] | (if t.rain > 0.15 && !roofed { CLIP_WET } else { 0 }), phase: t.people.phase[i]
+        id: i.to_u32() | t.people.turn[i].to_u32() << 16, model: person_model(t.people.look[i]), clip: t.people.clip[i] | (if t.people.alarm[i] > 0.0 { CLIP_HEED } else { 0 }) | (if t.rain > 0.15 && !roofed { CLIP_WET } else { 0 }), phase: t.people.phase[i]
         pose: contract.Pose { pos: t.person_at(net, i).pos, rot: math.Quat.from_rotation_y(f) }
-        vel: if t.people.state[i] == WALK_DODGE { math.Vec3 { x: t.people.vx[i], y: 0.0, z: t.people.vz[i] } } else { d.scale(t.people.v[i]) }, tint: t.people.look[i] >> 8
+        vel: if t.people.state[i] == WALK_DODGE { t.flight(i, t.person_at(net, i).dir) } else { d.scale(t.people.v[i]) }, tint: t.people.look[i] >> 8
     }
 }
 

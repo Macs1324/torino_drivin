@@ -52,6 +52,38 @@ pub fn cook_things(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
     let _ = g.add("thing_phone", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
 }
 
+/// How high the blanket lies: feet stand up, knees and belly are low hills, and to the sides it falls to the mattress.
+priv fn quilt_high(x: f32, y: f32) -> f32 {
+    let body = 0.16 + 0.10 * bump(y, 0.10, 0.10) + 0.15 * bump(y, 0.98, 0.30) + 0.02 * bump(y, 0.5, 0.1)
+    let half = 0.22 + 0.12 * bump(y, 0.98, 0.35)
+    let side = 1.0 / (1.0 + (x.abs() / half).pow(5.0))
+    -0.105 + (body + 0.105) * side + 0.012 * (x * 11.0 + y * 4.0).sin() * (y * 7.0 - x * 3.0).cos() + 0.009 * ((y * 13.0 + x * 17.0 + 1.5 * (x * 9.0).sin()).sin().abs().sqrt() - 0.7) + 0.006 * (y * 24.0 - x * 13.0).sin() * side
+}
+priv fn bump(v: f32, at: f32, wide: f32) -> f32 { (-((v - at) / wide) * ((v - at) / wide)).exp() }
+
+/// A woollen blanket over somebody who lies on the back in a bed 1.4 m wide: x across, y from the feet to the head, z up from the back.
+/// The body lies at x 0; the bed goes from -1.0 to 0.40 beside it, 0.13 m below its middle.
+pub fn quilt(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
+    let wool = material_index(mut g, "thing_wool", plain([1.0, 1.0, 1.0], 0.9, 0.0, cook.mesh.MODEL_TINT | cook.mesh.MODEL_TWO_SIDED))
+    let hem = material_index(mut g, "thing_linen", plain([0.62, 0.60, 0.55], 0.85, 0.0, cook.mesh.MODEL_TWO_SIDED))
+    let b = cook.mesh.Build {}
+    b.sheet(wool, 96, 84) { s, t =>
+        let x = -1.09 + 1.58 * s
+        let y = -0.06 + 1.36 * t
+        // What hangs over the edges of the bed.
+        let over = std.f32.max(std.f32.max(-0.99 - x, x - 0.36), 0.0)
+        cook.mesh.v3(x.clamp(-1.02, 0.39), y, quilt_high(x, y) - 2.4 * over)
+    }
+    // The sheet folded back over its end.
+    b.sheet(hem, 96, 8) { s, t =>
+        let x = -1.09 + 1.58 * s
+        let y = 1.12 + 0.19 * t
+        let over = std.f32.max(std.f32.max(-0.99 - x, x - 0.36), 0.0)
+        cook.mesh.v3(x.clamp(-1.03, 0.40), y, quilt_high(x, y) - 2.4 * over + 0.012 * (1.0 - (2.0 * t - 1.0).pow(4.0)) + 0.002)
+    }
+    let _ = g.add("thing_quilt", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+}
+
 priv fn squarish(x: f32) -> f32 { if x < 0.0 { -(-x).pow(0.45) } else { x.pow(0.45) } }
 
 /// A small lamp to carry, lit: glass between a dark foot and cap, hanging from the hand by a wire.

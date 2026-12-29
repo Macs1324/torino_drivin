@@ -146,7 +146,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 // A flower pot or a post before the door: stand beside it.
                 let side = walk.ahead(heading_of(v[4]) + std.f32.HALF_PI)
                 for d in [0.0f32, 0.35, -0.35, 0.7, -0.7] { let p = out.add(side.scale(d)); if walk.gap(w, p, 0.3, mut walls) >= 0.02 { out = p; break } }
-                let door = contract.Spot { kind: contract.USE_DOOR, name: 2000 + id, at: sill, reach: 1.7, poised: true, flags: contract.SPOT_ANY_SIDE }
+                let door = contract.Spot { kind: contract.USE_DOOR, name: 2000 + id, at: sill, reach: 2.0, poised: true, flags: contract.SPOT_ANY_SIDE }
                 spots.push(contract.Spot { id: own + ID_OUTER, stand: out, face: heading_of(v[4] + std.f32.PI), arg: own + ID_INNER, ..door })
                 spots.push(contract.Spot { id: own + ID_INNER, verb: 2, room: id, stand: before(v, -1.35, 0.0), face: heading_of(v[4]), arg: own + ID_OUTER, ..door })
             }
@@ -279,8 +279,9 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
         let q = s.life.spots.fixed[k]
         if q.id >> 28 != 2 || q.id % ROOM_IDS != ID_OUTER { continue }
         for p in s.life.places.list { if p.id.to_u32() == (q.id - contract.SPOT_PLACES) / ROOM_IDS {
-            let flags = if p.open(s.minute) { q.flags & (0xffff - contract.SPOT_OFF) } else { q.flags | contract.SPOT_OFF }
-            if flags != q.flags { s.life.spots.fixed[k].flags = flags; changed = true }
+            let open = p.open(s.minute)
+            let flags = if open { q.flags & (0xffff - contract.SPOT_SHUT) } else { q.flags | contract.SPOT_SHUT }
+            if flags != q.flags { s.life.spots.fixed[k].flags = flags; s.life.spots.fixed[k].verb = if open { 0 } else { SHUT_TILL + p.from.to_u16() }; changed = true }
         } }
     }
     if changed { s.life.spots.renew() }
@@ -402,8 +403,12 @@ fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<
     }
 }
 
+/// The words over a shut door: this and the hour at which it opens.
+const SHUT_TILL: u16 = 2200
+
 /// Words with numbers from 2000 to 2999, Italian and English. 2000 on are the rooms by number.
 fn places_word(id: u16) -> (str, str) {
+    if id >= SHUT_TILL && id < SHUT_TILL + 24 { let h = id - SHUT_TILL; return (if h == 1 { "Chiuso, apre all'una" } else { "Chiuso, apre alle $h" }, "Closed, opens at $h") }
     match id {
         2090 => ("Sedia", "Chair")
         2093 => ("La lista", "The list")

@@ -17,6 +17,8 @@ const SHIFT: f32 = 6.0
 const STREET: f32 = 2.1
 /// What a door or a face is worth to somebody who looks straight at it: more than anything else that counts.
 const FACED: f32 = 2.6
+/// What can be used goes before what is shut.
+const SHUT: f32 = 1.2
 /// More than what the last choice is favoured by, and less than a look at another door.
 const WISHED: f32 = 1.4
 
@@ -45,8 +47,10 @@ pub fn Spots.pick(mut s: Spots, p: Walker, last: u32) -> contract.Spot {
     let least: f32 = 1.0e9
     for k in 0..s.near.len() + s.moving.len() {
         let q = if k < s.near.len() { s.near[k] } else { s.moving[k - s.near.len()] }
-        let score = rank(p, q) - (if q.id == last { 0.35 } else { 0.0 }) - (if q.kind == contract.USE_TALK { 0.6 } else { 0.0 }) - (if q.kind == contract.USE_DOOR || q.kind == contract.USE_TALK { FACED * faces(p, q) } else { 0.0 }) + (if q.kind == contract.USE_SHOP && q.room == 0 { STREET } else { 0.0 })
+        let score = rank(p, q) - (if q.id == last { 0.35 } else { 0.0 }) - (if q.kind == contract.USE_TALK { 0.6 } else { 0.0 }) - (if q.kind == contract.USE_DOOR || q.kind == contract.USE_TALK { FACED * faces(p, q) } else { 0.0 }) + (if q.kind == contract.USE_SHOP && q.room == 0 { STREET } else { 0.0 }) + (if q.flags & contract.SPOT_SHUT != 0 { SHUT } else { 0.0 })
         if q.id == s.wish && q.id != 0 { score -= WISHED }
+        // The door on the way does not take the key from a person who is looked at.
+        else if q.kind == contract.USE_TALK { score -= WISHED * faces(p, q) }
         if score < least { least = score; best = q }
     }
     best
@@ -108,4 +112,26 @@ test "the door that is faced wins over whoever stands beside it, and he over the
     assert s.pick(p, 2).id == 1
     p.heading = 1.0
     assert s.pick(p, 0).id == 2
+}
+
+test "whoever is looked at before the door on the way is talked to" {
+    let s = Spots.new()
+    let p = Walker {}
+    s.moving.push(contract.Spot { id: 1, kind: contract.USE_DOOR, flags: contract.SPOT_ANY_SIDE, at: math.Vec3.new(0.5, 1.2, -1.0), reach: 1.7 })
+    s.moving.push(contract.Spot { id: 2, kind: contract.USE_TALK, at: math.Vec3.new(0.0, 1.5, -0.94), reach: 2.2 })
+    s.wish = 1
+    assert s.pick(p, 0).id == 2 && s.pick(p, 1).id == 2
+    p.heading = 0.46
+    assert s.pick(p, 0).id == 1
+}
+
+test "a shut door is named, but anything that can be used beside it goes first" {
+    let s = Spots.new()
+    let p = Walker {}
+    let any = contract.SPOT_ANY_SIDE
+    s.moving.push(contract.Spot { id: 1, kind: contract.USE_DOOR, flags: any | contract.SPOT_SHUT, at: math.Vec3.new(0.0, 1.2, -1.2), reach: 2.0 })
+    s.moving.push(contract.Spot { id: 2, kind: contract.USE_RIDE, flags: any | contract.SPOT_LAST, at: math.Vec3.new(0.0, 1.6, -0.6), reach: 3.0 })
+    assert s.pick(p, 2).id == 1
+    s.moving.push(contract.Spot { id: 3, kind: contract.USE_DOOR, flags: any, at: math.Vec3.new(0.15, 1.2, -1.2), reach: 2.0 })
+    assert s.pick(p, 1).id == 3
 }

@@ -195,7 +195,7 @@ pub fn Sim.look_from(mut s: Sim, net: traffic.Net, e: contract.Pose) -> bool {
     if flat_gap(was, e.pos) < 30.0 && (crowd - s.crowd).abs() < 0.2 && wet == s.crowd_wet { return false }
     s.crowd = crowd
     s.crowd_wet = wet
-    if s.density > 0.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+    if s.density > 0.0 { s.refill(net) }
     s.traffic.views(net, s.dark, mut s.raw)
     s.traffic.tram_views(net, mut s.trams)
     s.see_parked(net)
@@ -208,7 +208,7 @@ pub fn Sim.look_after_driver(mut s: Sim, net: traffic.Net) -> bool {
     s.watch = .None
     if s.density <= 0.0 || flat_gap(o.pos, s.person_pos()) < 80.0 { return false }
     s.crowd = s.clock().crowd
-    traffic.move_to(mut s.traffic, net, s.focus(), s.clock())
+    s.refill(net)
     s.traffic.views(net, s.dark, mut s.raw)
     s.traffic.tram_views(net, mut s.trams)
     s.see_parked(net)
@@ -225,6 +225,12 @@ fn Sim.see_parked(mut s: Sim, net: traffic.Net) {
     if f.keep == 0.0 { return }
     let k: u64 = 0
     while k < s.parked.len() { if flat_gap(s.parked[k].pose.pos, f.eye) < 3.4 { let _ = s.parked.try_remove(k) } else { k += 1 } }
+}
+
+/// The streets around whoever watches, as busy as they would be.
+fn Sim.refill(mut s: Sim, net: traffic.Net) {
+    s.life.story.cast(s.focus().pos, s.life.walker.model, mut s.traffic.people.cast)
+    traffic.move_to(mut s.traffic, net, s.focus(), s.clock())
 }
 
 fn Sim.focus(s: Sim) -> traffic.Focus {
@@ -262,7 +268,7 @@ fn Sim.stand(mut s: Sim, w: world.World, at: math.Vec3, heading: f32) {
 
 /// After a jump the new streets are as busy as the old ones were.
 fn Sim.settle_in(mut s: Sim, net: traffic.Net, from: math.Vec3) {
-    if s.density > 0.0 && s.watch.is_none() && flat_gap(from, s.person_pos()) > 60.0 { traffic.move_to(mut s.traffic, net, s.focus(), s.clock()) }
+    if s.density > 0.0 && s.watch.is_none() && flat_gap(from, s.person_pos()) > 60.0 { s.refill(net) }
     s.make_room(net)
 }
 
@@ -778,7 +784,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         let c = s.cars[k]
         let h = c.heading()
         let q = s.params[c.model.to_u64()]
-        s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y })
+        s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y, skids: c.vel.length() > 4.0 && (c.drift().abs() > 0.22 || (k == 0 && s.drives() && s.held & contract.BTN_HORN != 0)) })
     }
     if s.present && (s.life.walker.stance == contract.ON_FOOT || s.life.walker.stance == contract.FALLEN || s.life.rides.kind == RIDE_CYCLE) && s.life.walker.room == contract.OUTSIDE {
         let q = s.life.walker
@@ -791,6 +797,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     s.life.story.block(s.life.walker.pos, mut s.obstacles)
     s.busk_block()
     s.work_around(s.person_pos())
+    if s.tick % 120 == 0 { s.life.story.cast(s.focus().pos, s.life.walker.model, mut s.traffic.people.cast) }
     for v in s.others { s.obstacles.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
     traffic.step(mut s.traffic, net, s.focus(), s.obstacles, s.clock(), mut s.events)
     s.traffic.views(net, s.dark, mut s.raw)
@@ -948,7 +955,7 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     s.traffic.people_views(net, mut v.people)
     s.traffic.rider_views(net, s.focus().eye, mut v.people)
     s.rules.people(mut v.people)
-    s.life.story.views(s.person_pos(), s.tick, s.dark, mut v.people)
+    s.life.story.views(s.person_pos(), s.tick, s.dark, s.weather.rain > 0.15, mut v.people)
     s.life.places.views(s.focus().eye, s.tick, s.minute, mut v.people)
     s.life.story.relieve(mut v.people)
     s.bar_people(mut v.people)

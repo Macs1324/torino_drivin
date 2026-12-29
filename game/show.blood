@@ -66,7 +66,16 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             let look = g.f.input.look(set)
             let afoot = !g.town.sim.drives()
             g.f.ui.afoot = afoot
-            g.scenery.play_now(g.town.was.play, now.play, alpha); g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city)
+            g.scenery.play_now(g.town.was.play, now.play, alpha)
+            g.scenery.cycle_now(g.town.was, now, alpha)
+            // The screen of the talk goes first; then he wakes.
+            if g.rest >= 0.0 && flow.ticks() {
+                g.rest += if g.hurry && g.rest > 1.6 { dt * 4.0 } else { dt }
+                if g.rest >= WAKING || now.walker.room != HOME_ROOM { g.rest = -1.0; let c = g.cam; g.stroll.leave(c) }
+            }
+            g.scenery.shows_coats = g.dressing
+            g.scenery.in_bed = g.rest >= 0.0 && waking(g.rest).2
+            g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city)
             if afoot { cam = g.stroll_look(alpha, look, dt, flow.ticks()) }
             else if flow.ticks() || g.rig_fresh {
                 if !g.drove && !g.rig_fresh { g.rig.snap(); let c = g.cam; g.stroll.leave(c) }
@@ -88,8 +97,44 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 g.say_coda(g.closing)
                 if g.closing >= CLOSING { g.closing = -1.0 }
             }
+            let me = now.walker
+            if me.room == HOME_ROOM && g.room_was != HOME_ROOM && g.rest < 0.0 && !set.on(front.SET_REDUCE) { g.enters = 0.0; g.enters_at = me.pose.pos }
+            g.room_was = me.room
+            let door = g.town.sim.life.using.id == contract.SPOT_PLACES + HALL_ROOM.to_u32() * ROOM_IDS + ID_OUTER
+            if g.hall < 0.0 && door && afoot && !g.stroll.eyes && !set.on(front.SET_REDUCE) && past_door(me.pose.pos) > -0.35 && flat_gap(me.pose.pos, HALL_DOOR) < 1.5 { g.hall = 0.0; g.enters_at = me.pose.pos }
+            if g.hall >= 0.0 {
+                let c = hall_shot(me.pose.pos)
+                if door { g.enters_at = me.pose.pos } else if flow.ticks() { g.hall += dt }
+                if !afoot || g.stroll.eyes || (!door && (me.room != HALL_ROOM || me.minded || g.hall >= HALLS || flat_gap(me.pose.pos, g.enters_at) > 0.35)) {
+                    g.hall = -1.0
+                    if afoot && me.room == HALL_ROOM { g.stroll.leave(c) }
+                }
+                c.cut = g.cam.pose.pos.distance(c.pose.pos) > 0.5
+                cam = c
+                g.scenery.body = 1.0
+            }
+            if g.enters >= 0.0 {
+                let c = home_shot(ENTER_SHOT, smooth((g.enters / ENTERS).clamp(0.0, 1.0)))
+                if flow.ticks() { g.enters += dt }
+                if !afoot || me.room != HOME_ROOM || me.minded || g.rest >= 0.0 || g.stroll.eyes || g.enters >= ENTERS || flat_gap(me.pose.pos, g.enters_at) > 0.35 {
+                    g.enters = -1.0
+                    if afoot && me.room == HOME_ROOM && g.rest < 0.0 { g.stroll.leave(c) }
+                }
+                c.cut = g.cam.pose.pos.distance(c.pose.pos) > 0.5
+                cam = c
+                g.scenery.body = 1.0
+            }
+            if g.rest >= 0.0 && afoot {
+                let (c, dark, _) = waking(g.rest)
+                let was = g.cam
+                cam = c
+                cam.cut = g.scenery.fresh || was.pose.pos.distance(c.pose.pos) > 0.5
+                g.scenery.body = 1.0
+                g.v.veil = dark
+                g.v.hud_on = 0.0
+            }
             if g.dusk > 0.0 {
-                g.v.veil = smooth((g.dusk / DUSK).clamp(0.0, 1.0))
+                g.v.veil = std.f32.max(if g.rest >= 0.0 { g.v.veil } else { 0.0 }, smooth((g.dusk / DUSK).clamp(0.0, 1.0)))
                 if flow.ticks() { g.dusk -= dt }
             }
             if g.opening >= 0.0 {

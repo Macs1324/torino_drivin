@@ -5,7 +5,7 @@ fn test_city() -> Option<(world.World, traffic.Net, Vec<CarShape>)> needs { std.
     let dir = "data/cooked"
     if !std.sys.Fs.exists("$dir/torino.world")? || !std.sys.Fs.exists("$dir/actors.geo")? { return .None }
     let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
-    furnish(mut w)
+    furnish(mut w, if std.sys.Fs.exists("$dir/stands.tsv")? { std.text.from_utf8_lossy(std.sys.Fs.read("$dir/stands.tsv")?) } else { "" })
     let net = the_city(w)
     let shapes = car_shapes(std.sys.Fs.read("$dir/actors.geo")?)?
     .Some((move w, move net, move shapes))
@@ -132,7 +132,8 @@ test "a player who stands in Via Po is boxed in by four police cars and never hi
 
 test "a chase leaves the autopilot on its way" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
     // From the middle of Via Po: the points behind the car are done.
-    // Eight of them, for one red light more or less is a third of the way.
+    // Eight of them, for one red light more or less is a third of the way: 72 drives reached 122 to 380 m, 287 in the mean, 85 the spread,
+    // so the mean of eight lies above 200 unless something is wrong.
     let sum: f32 = 0.0
     for seed in 1..9u64 {
         let .Some((p, hurt, metres)) = driven(.Some(math.Vec3.new(470.0, 0.0, 420.2)), 2.33, 3, false, 4800, seed)? else { return }
@@ -140,7 +141,7 @@ test "a chase leaves the autopilot on its way" { provide { std.sys.SystemFs, std
         assert p.off < 4.0 && hurt < 0.3
         sum += metres
     }
-    assert sum / 8.0 > 250.0
+    assert sum / 8.0 > 200.0
 } }
 
 test "a recorded drive replays with the same hashes, twice" { provide { std.sys.SystemFs } {

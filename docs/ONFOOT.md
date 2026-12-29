@@ -101,9 +101,17 @@ by model in `Sim.worn`, and only the paid repair takes them away.
 - `EVT_NEAR_MISS` with `other` 1: somebody leapt from the player's car (2: from another one). Three leaps within a few seconds, by people in the path of the car (1.5 m to each side of its middle) and from more than 5 m/s, are a crowd: `rules` takes `CROWD_FINE`, adds `OFFENCE_CROWD` and says `.Crowd`. **SOUND: a short cry belongs to this event; it has none yet.**
 - Test: `blood test ./game --release -k 'busy hour'` walks from Piazza Castello to the bridge at 12:30 and 18:00; nobody may hold the walker for 2 s.
 
+- A car that drives wildly (`Traffic.wildness`: skidding, hooting, over 49 km/h, or off the lanes) frightens people (`take_fright`): within 20 m they turn their heads (`CLIP_HEED`), within 8.5 m walkers hurry and those who stand step back, within 5 m they run. Nobody is hurt; `dodge` still clears the path of the car.
+- New people take the look that is seen least within 32 m (`stand_out`), and never the face of somebody of the stories who is near, nor the player's (`People.cast`, filled by `Story.cast`).
+- Boards and pots before the shops are in `data/cooked/stands.tsv` (`cook-mesh stands DIR`, also written by `cook-mesh city DIR`); `furnish` puts a post at each. Pots of the city's map have theirs already.
+
 ## What the key would use
 
 `walk/reach.blood` ranks by distance and angle. Doors and people get up to `FACED` more the straighter they are looked at, so the prompt names the thing in the middle of the view. People of the story do not wait in doorways (`Sim.standing`).
+
+- `SPOT_SHUT`: the spot is named but cannot be used, and anything usable beside it goes first. Shut doors say when they open ("Chiuso, apre alle 9").
+- `SPOT_LAST`: only when there is nothing else: a taxi, a tram to wait for, a greeting. A greeting needs a player who stands and somebody who stands or comes and looks at him for `EYED` seconds. A taxi needs a pavement beside a lane (`Traffic.beside_lane`).
+- The words stand beside the thing: `Motion.beside` in `front/hud.blood` tries nine places and takes the one that covers neither the player nor a face (`Within.hero`, `Within.heads`).
 
 ## Camera, body and prompt
 
@@ -111,6 +119,10 @@ by model in `Sim.worn`, and only the paid repair takes them away.
 - Seated, `front/seat.blood` looks for the one good place: 336 candidates, 8 a picture, weighed by what is free between lens, face and room. The mouse still turns it; 7 s without a hand and it goes back.
 - The camera behind the car (`front/camera.blood`) goes round to the side with room when the car is slow and the place behind is taken, and looks down over the roof if there is none.
 - `front/stroll.blood` is the camera on foot: over a shoulder (it changes sides at a wall), or through the eyes with the camera key. Left alone it comes round behind a walker; seated it looks out; in a talk (`WalkerView.minded`) it stands aside of the two. A change of rig is a glide, never a cut.
+- Within 6.5 m of somebody of the story the lens goes over the shoulder that leaves him in view (`stroll.meet`, `lean_for`). When it starts anew it looks for the side with room (`seek`).
+- Talks are two-shots (`front/pair.blood`): `pair_shot` weighs places by both heads in the picture, nobody and nothing between, and goes low for a cat. The bed has a place of its own.
+- Waking up (`game/wake.blood`): `Game.rest` counts seconds of the picture, not of the simulation; a script needs `"pace","ticks":2` while it runs. At home (`HOME_ROOM`) the player wears the body `Home_...`: his head from the coat's mesh on a body in a jumper (`cook_home` in `cook/asset/people.blood`, heads from `tools/gen/people.py`).
+- Leaves less than about 2.5 m before the lens are not drawn (`TREE_BIT` in `shaders/geom/vis.slang`).
 - `game/figure.blood` makes the body: gaits by speed with one step cycle, feet put on the ground, an umbrella in the rain. A new `DOING_*` gets its clip in the `match now.doing` of `figure_step`.
 - The prompt comes from `walker.reach` and the words of `game/words.blood`; nobody draws one by hand. `EVT_STEP`, `EVT_DOOR` and `EVT_FALL` have sounds in `sound/mixer.blood`.
 - Clips from Mesh2Motion (CC0) come in through `cook/asset/moves.blood`: add a row to `MOVES`, run `build/cook-asset anim`.
@@ -126,3 +138,12 @@ by model in `Sim.worn`, and only the paid repair takes them away.
     {"do":"wait","until":"foot.busy == false"}
 
 Facts: `foot.stance x y z heading speed gait metres room reach kind using doing over_ground model stuck missed left car_m rooms spots drives busy there done dressing`. `missed` counts goals with no way to them, `over_ground` is metres above the floor below.
+
+## Greeting, boards and arrivals
+
+- "Saluta" is offered once somebody ahead has stood or looked at the player for `EYED` seconds, counted from 4.6 m, and stays until he has passed (`game/buskers.blood`). Nobody who walks past is offered.
+- A person who is looked at outranks the door on the way (`walk/reach.blood`). When the goal lies behind the door, the door goes first.
+- Boards and pots have posts of one id, `STAND`. When the stories look for a place for somebody, a board counts only if he would stand on it (`walk.fits_but`, `walk.gap_but`).
+- `ENTER_SHOT` in `game/wake.blood` shows the whole attic on entering, until the player walks.
+- `hall_shot` in the same file shows him from the back of the stairs while he comes in from the street: a lens behind him would pass through the door, and through him.
+- Whoever dodges a car moves by the step aside and by his way on; `Traffic.flight` adds both, for legs, face and speed.

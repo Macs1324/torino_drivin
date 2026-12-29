@@ -73,7 +73,7 @@ void mesh_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<VCut, 6
     SetMeshOutputCounts(k.verts, k.tris);
     GpuVertex raw;
     if (i < k.verts) { v[i].pos = clip(k, 0, i, raw); v[i].uv = vertex_uv(raw); }
-    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count && (kind_of(k) & MODULE_BIT) == 0 ? POST_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); p[i].lot = lot_of(k, i); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count && (kind_of(k) & MODULE_BIT) == 0 ? POST_BIT : 0) | (k.instance < k.f.static_count && (k.f.instances[k.instance].flags & INST_SWAY) != 0 ? TREE_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); p[i].lot = lot_of(k, i); }
 }
 // This pipeline draws both faces, for leaves and grilles. Whole things pass through it while they change their level: their backs stay hidden.
 bool one_sided(uint material) { uint m = pc.f.materials[material].model; return (m & (512 | 1024)) == 0 && (m & 255) != 3; }
@@ -93,7 +93,7 @@ void cut(uint material, float2 uv, float dice) {
     if (a < ((m.model & 32768) != 0 ? 0.03 : lerp(0.5, 0.04 + 0.92 * dice, far))) discard;
 }
 [shader("fragment")]
-uint frag_cut(VCut v, PCut p, bool front: SV_IsFrontFace): SV_Target { if (!front && one_sided(p.material) || gives_way(pc.f, v.pos, p.thin)) discard; if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv, frac(ign(v.pos.xy + 31, pc.f.frame) + p.lot)); return p.id; }
+uint frag_cut(VCut v, PCut p, bool front: SV_IsFrontFace): SV_Target { if (!front && one_sided(p.material) || gives_way(pc.f, v.pos, p.thin)) discard; if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if ((p.thin & TREE_BIT) != 0 && (pc.f.materials[p.material].model & 255) == 3) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - LEAVES_NEAR) / (LEAVES_FAR - LEAVES_NEAR)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv, frac(ign(v.pos.xy + 31, pc.f.frame) + p.lot)); return p.id; }
 
 [shader("mesh")] [numthreads(64, 1, 1)] [outputtopology("triangle")]
 void mesh_shadow(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<V, 64> v, OutputIndices<uint3, 64> t) {

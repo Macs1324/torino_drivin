@@ -1,0 +1,25 @@
+namespace cook.mesh
+
+/// Where the boards and pots before the shops stand in the written city, one line each: x, y, z and radius. The game puts posts there
+/// (`stands.tsv`), so that nobody walks through them.
+fn stands(g: Geo) -> str {
+    let r: Vec<f32> = []
+    for n in g.mesh_names { r.push(if n.starts_with("chalk/") { 0.24 } else if n == "prop/lemon" { 0.34 } else { 0.0 }) }
+    let out = std.bytes.Bytes.new()
+    for i in g.instances {
+        let m = i.transform
+        let wide = r[i.mesh.to_u64()] * std.f32.hypot(m[0], m[8])
+        // Pots of full size are in the map of the city, with posts of their own.
+        if wide > 0.0 && wide < 0.33 { out.push_str("${m[3]}\t${m[7]}\t${m[11]}\t$wide\n") }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+test "boards and pots are written down where they stand" {
+    let g = Geo.new()
+    g.mesh_names = ["wall", "chalk/menu", "prop/lemon"]
+    g.instances = [instance(0, move_to(1.0, 2.0, 3.0), 0, 0, 0), instance(1, move_to(4.0, 5.0, 6.0), 0, 0, 0), instance(2, move_to(7.0, 8.0, 9.0).mul(math.Transform.from_scale(v3(0.5, 1.0, 0.5))), 0, 0, 0)]
+    let lines = [l.clone() for l in stands(g).split("\n") if l != ""]
+    assert lines.len() == 2
+    assert lines[0].starts_with("4") && lines[1].contains("0.17")
+}

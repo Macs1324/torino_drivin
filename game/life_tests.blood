@@ -281,3 +281,40 @@ test "at a busy hour one walks from the square to the river without being held" 
         assert longest < 2.0 && left < 6.0 && by < 6.0
     }
 } }
+
+test "people mind a car that crosses a square at speed: they turn to it, hurry and run" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 1400, trams: 0 })
+    s.set_down(w, -225.0, 372.0, 0.0, 2.0)
+    let along = math.Vec3.new(-0.457, 0.0, 0.889)
+    let y = world.ground(w, -217.0, 345.0, 1000.0).y + 0.6
+    let (near, heed, quick, idle, closest) = (0u32, 0u32, 0u32, 0u32, 1.0e9f32)
+    for t in 0..600u32 + 300 * 5 {
+        // Down Piazza San Carlo at 45 km/h on screaming tyres, once everybody is there: five times, 7 m apart, for nobody stands at a known place.
+        let past = std.num.max(t, 600) - 600
+        let k = (past % 300).to_f32() / 120.0
+        let at = math.Vec3.new(-188.0, y, 324.0).add(math.Vec3.new(0.889, 0.0, 0.457).scale((past / 300).to_f32() * 7.0 - 14.0)).add(along.scale(k * 12.5))
+        let car = traffic.Obstacle { pos: at, dir: along, vel: along.scale(12.5), skids: true }
+        let ev: Vec<contract.SimEvent> = []
+        let clock = s.clock()
+        clock.tick = t
+        traffic.step(mut s.traffic, net, s.focus(), if t < 600 { [traffic.Obstacle { pos: math.Vec3.new(0.0, -90.0, 0.0) }] } else { [car] }, clock, mut ev)
+        if t < 640 || past % 300 < 40 || t % 12 != 0 { continue }
+        let list: Vec<contract.ActorView> = []
+        s.traffic.people_near(net, at, 15.0, mut list)
+        for q in list {
+            near += 1
+            if q.clip & traffic.CLIP_HEED != 0 { heed += 1 }
+            let to = q.pose.pos.sub(at)
+            if to.dot(along) > 0.0 && (to.x * along.z - to.z * along.x).abs() < 4.5 {
+                // Whoever leans at a wall or a monument stays there.
+                let j = (q.id & 0xffff).to_u64()
+                if q.vel.length() < 1.9 && s.traffic.people.nook[j] == traffic.NONE { idle += 1 }
+            }
+            if q.vel.length() > 1.9 { quick += 1 }
+            closest = std.f32.min(closest, flat_gap(q.pose.pos, at))
+        }
+    }
+    std.sys.Stdio.eprintln("$near within 15 m, $heed mind it, $quick hurry, $idle walk on in its way, the closest at $closest m")
+    assert near > 10 && heed * 10 > near * 8 && quick * 8 > near && idle * 50 < near && closest > 1.2
+} }

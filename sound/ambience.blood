@@ -39,7 +39,8 @@ pub fn bed_levels(zone: u8, minute: f32, w: contract.Weather, covered: f32, insi
     g[7] = tables * out * (if zone == ZONE_ARCADE { 1.0 } else { dry * (0.35 + 0.65 * mild) }) * (1.0 + 0.6 * covered)
     g[8] = if zone == ZONE_STREET { 0.07 * ramp01(minute, 540.0, 600.0) * (1.0 - ramp01(minute, 1080.0, 1170.0)) * dry } else { 0.0 }
     g[9] = if zone == ZONE_RIVER { 0.24 } else { 0.0 }
-    g[10] = if zone == ZONE_PIAZZA { 0.05 * dry } else { 0.0 }
+    // Falling water comes from `HearCue.fountain`, see `control`.
+    g[10] = 0.0
     g[11] = (if zone == ZONE_PARK { 0.16 } else if zone == ZONE_RIVER { 0.05 } else { 0.0 }) * (0.25 + 0.75 * ramp01(w.wind.length(), 1.0, 9.0))
     g[12] = if minute >= 719.0 && minute < 724.0 && zone != ZONE_PARK { 0.16 } else { 0.0 }
     g[13] = 0.12 * ramp01(rain, 0.6, 1.0) * (1.0 - day)
@@ -53,8 +54,9 @@ pub fn Ambience.new() -> Ambience {
     Ambience { beds: Vec.filled(BEDS, Voice {}), gain: [0.0; 14], l: zeros(BLOCK), r: zeros(BLOCK), lp_l: Lp {}, lp_r: Lp {}, hush: Ramp { v: 1.0 }, started: false, rng: seeded(404) }
 }
 
-pub fn Ambience.control(mut a: Ambience, bank: Bank, zone: u8, minute: f32, w: contract.Weather, cover: f32, inside: bool) {
+pub fn Ambience.control(mut a: Ambience, bank: Bank, zone: u8, minute: f32, w: contract.Weather, cover: f32, inside: bool, fountain: f32) {
     let want = bed_levels(zone, minute, w, cover, inside)
+    want[10] = 0.62 * unit(fountain) * (if inside { 0.3 } else { 1.0 - 0.6 * cover })
     // The first block starts in place; later changes take about a second and a half, rain on a roof far less.
     let slow: f32 = if a.started { follow(1.0, BLOCK_S) } else { 1.0 }
     a.started = true

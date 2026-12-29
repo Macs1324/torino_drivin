@@ -53,6 +53,13 @@ pub struct Stroll {
     out_s: f32 = 9.0
     /// How close the walls have brought the lens, 0 to 1: then it looks past the ear.
     priv tight: f32 = 0.0
+    /// Somebody of a story close by: on the last metres the lens goes to where the player's person does not hide them, and they not him.
+    pub meet: Option<math.Vec3> = .None
+    priv lean: f32 = 0.0
+    /// Where a lens with a wall behind it turns to.
+    priv seek: f32 = 0.0
+    priv seek_s: f32 = 0.0
+    priv sought: bool = false
 }
 
 pub fn Stroll.new() -> Stroll { Stroll {} }
@@ -193,8 +200,17 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     if placed { back = shot.back }
     r.back += (back - r.back) * decay(dt, 0.35)
     r.high += ((if seated { SEAT_HIGH } else if b.stance == contract.FALLEN { 0.7f32 } else { 1.52f32 }) - r.high) * decay(dt, 0.35)
-    let dir = math.Vec3.new(r.yaw.sin() * r.pitch.cos(), r.pitch.sin(), -r.yaw.cos() * r.pitch.cos())
-    let right = math.Vec3.new(r.yaw.cos(), 0.0, r.yaw.sin())
+    // On the last metres to somebody of a story, the lens moves aside.
+    let lean: f32 = 0.0
+    if r.meet is .Some(m) && !seated && !cycles {
+        let (dx, dz) = (m.x - pos.x, m.z - pos.z)
+        let far = dx.hypot(dz)
+        if far > 0.3 { lean = lean_for(angle_between(r.yaw, dx.atan2(-dz)), r.hand) * (1.0 - smooth(4.5, 6.5, far)) }
+    }
+    r.lean += (lean - r.lean) * (if cut { 1.0 } else { decay(dt, 0.45) })
+    let view = r.yaw + r.lean
+    let dir = math.Vec3.new(view.sin() * r.pitch.cos(), r.pitch.sin(), -view.cos() * r.pitch.cos())
+    let right = math.Vec3.new(view.cos(), 0.0, view.sin())
     let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high + 0.08 * r.tight, r.foot.z)
     // A wall on this side: over the other shoulder, if there is more room.
     r.hand_s += dt
@@ -205,6 +221,26 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
             if other > mine + 0.18 { r.hand = -r.hand; r.hand_s = 0.0 }
         } else if r.hand < 0.0 && r.hand_s > 4.0 && behind(mut w, pivot, right, dir, 0.5, r.back) > 0.97 { r.hand = 1.0; r.hand_s = 0.0 }
     }
+    // No room behind at all, as with the back to a door: the lens goes round to where there is some, so that the person stays in the picture.
+    r.seek_s += dt
+    if !placed && !b.minded && (cut || r.seek_s > 0.25 && r.rest > 0.6 && speed < 1.0) {
+        r.seek_s = 0.0
+        r.seek = 0.0
+        if std.f32.max(behind(mut w, pivot, right, dir, 0.4, r.back), behind(mut w, pivot, right, dir, -0.4, r.back)) * r.back < (if cut { 1.7f32 } else { 1.15 }) {
+            // Room enough to have the whole person, for as little of a turn as it takes.
+            let best: f32 = 1.0
+            for k in 1..13u32 {
+                let turn = 0.4 * ((k + 1) / 2).to_f32() * (if k % 2 == 0 { -1.0f32 } else { 1.0f32 })
+                let (y, p) = (view + turn, r.pitch)
+                let d = math.Vec3.new(y.sin() * p.cos(), p.sin(), -y.cos() * p.cos())
+                let v = std.f32.min(behind(mut w, pivot, math.Vec3.new(y.cos(), 0.0, y.sin()), d, 0.4 * r.hand, r.back) * r.back, 2.3) - 0.3 * turn.abs()
+                if v > best { best = v; r.seek = turn }
+            }
+            // On a cut the picture begins there.
+            if cut && r.seek != 0.0 && !r.sought { r.yaw = view + r.seek; r.seek = 0.0; return stroll_again(mut r, mut w, a, b, eye, alpha, set, mouse, dt) }
+        }
+    }
+    if r.seek != 0.0 && r.rest > 0.6 && !placed { let by = r.seek * decay(dt, 0.5); r.yaw += by; r.seek -= by }
     // No room behind: close beside the ear, never through the back of the head.
     r.tight += ((if placed { 0.0f32 } else { 1.0 - smooth(0.75, 1.5, std.f32.min(r.arm, r.pier) * r.back) }) - r.tight) * (if cut { 0.0 } else { decay(dt, 0.2) })
     r.side += ((if placed { shot.side } else { (if speed > 2.6 { 0.24f32 } else { 0.40f32 + 0.16 * r.tight }) * r.hand }) - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
@@ -228,9 +264,48 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     r.pier += (open - r.pier) * (if cut { 1.0 } else { decay(dt, if open > r.pier { 0.7 } else if speed > 0.7 { 0.32 } else { 0.14 }) })
     let at = start.lerp(full, std.f32.min(r.arm, r.pier))
     let gap = at.distance(pivot)
-    r.solid = smooth(0.47, NEAR_BODY, gap)
-    let c = r.settle(contract.Camera { pose: aim(at, r.yaw, r.pitch, 0.0), vfov: r.fov + 5.0 * r.tight, near: 0.06, cut, shutter }, 0.8, dt)
+    // There or not there: a body that stays half gone is a ghost.
+    let there = gap > (if r.solid > 0.5 { 0.50f32 } else { NEAR_BODY })
+    r.solid = if cut { if there { 1.0f32 } else { 0.0f32 } } else { (r.solid + (if there { dt } else { -dt }) / 0.14).clamp(0.0, 1.0) }
+    // Close by he would stand half out of the picture: then the look turns to him.
+    let to = pivot.sub(at)
+    let aside = angle_between(view, to.x.atan2(-to.z))
+    let turn = if placed { 0.0f32 } else { std.f32.copysign(std.f32.max(aside.abs() - room_beside(to.x.hypot(to.z)), 0.0), aside) }
+    let c = r.settle(contract.Camera { pose: aim(at, view + turn, r.pitch, 0.0), vfov: r.fov + 5.0 * r.tight, near: 0.06, cut, shutter }, 0.8, dt)
     r.thread(mut w, r.foot, c, dt)
+}
+
+/// The first picture once more, from the side that was found to have room.
+priv fn stroll_again<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b: contract.WalkerView, eye: math.Vec3, alpha: f32, set: Settings, mouse: bool, dt: f32) -> contract.Camera {
+    r.turn_to = r.yaw
+    r.turned = true
+    r.fresh = true
+    r.sought = true
+    let c = stroll_step(mut r, mut w, a, b, eye, alpha, Look {}, set, mouse, dt)
+    r.sought = false
+    c
+}
+
+/// How far beside the middle of the picture a person can be who is this near, and still be whole in it.
+fn room_beside(gap: f32) -> f32 { std.f32.max(0.74 - (0.27 / std.f32.max(gap, 0.2)).atan(), 0.1) }
+
+/// How far the view turns about the player's person so that somebody at `off` from its middle is not hidden: those ahead go to the side of
+/// the lens, and those behind keep out of its way.
+fn lean_for(off: f32, hand: f32) -> f32 {
+    let ahead: f32 = 0.5
+    let behind: f32 = std.f32.PI - 1.15
+    let s: f32 = if off.abs() < 0.12 { hand } else { std.f32.copysign(1.0, off) }
+    // The view turns one way, and all in it goes the other.
+    if off.abs() < ahead { off - ahead * s } else if off.abs() > behind { off - behind * std.f32.copysign(1.0, off) } else { 0.0 }
+}
+
+test "somebody met is neither behind the player's back nor before the lens" {
+    for k in 0..63 {
+        let off = (k.to_f32() - 31.0) * 0.1
+        let left = angle_between(lean_for(off, 1.0), off).abs()
+        assert left > 0.49 && left < std.f32.PI - 1.14
+        assert lean_for(off, 1.0).abs() < 1.17
+    }
 }
 
 /// The free share of the way back from the shoulder `side` metres to the right.
