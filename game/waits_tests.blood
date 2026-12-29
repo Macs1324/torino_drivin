@@ -138,3 +138,39 @@ test "cars at the light behind a stop do not keep the guest's tram from it" { pr
         assert took > 0 && took < 150 && worst < 120 * 26
     }
 } }
+
+test "whoever walks off after the key at a stop is not left in the dark" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let asked: u32 = 0
+    for n in 0..8u32 {
+        let way = n.to_f32() * std.f32.TAU / 8.0
+        let s = Sim.new(w, net, shapes, Start { cars: 60, people: 40, trams: 8, save: rules.Save { minute: 600.0 } })
+        let stop = at_pole(mut s, w, net, 14.0, 86.0)
+        // Out to the edge of what counts as waiting there.
+        let from = s.life.walker.pos
+        for _ in 0..120 * 8u32 { if flat_gap(from, s.life.walker.pos) > 11.5 { break }; pass_by(mut s, w, net, 1, way, 1.0) }
+        pass_by(mut s, w, net, 70, way, 0.0)
+        if s.life.reach.id != R_WAIT || s.life.rides.waits != stop { continue }
+        asked += 1
+        use_it(mut s, w, net, 1)
+        pass_by(mut s, w, net, 120 * 3, way, 1.0)
+        std.sys.Stdio.eprintln("way $n: ${flat_gap(from, s.life.walker.pos)} m off, dark ${s.life.walker.dark}")
+        assert s.life.walker.dark == 0.0
+    }
+    assert asked >= 3
+} }
+
+test "the key that lets the taxi come does so beside a tram stop too" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 120, people: 40, trams: 8, save: rules.Save { minute: 600.0 } })
+    let _ = at_pole(mut s, w, net, 14.0, 86.0)
+    pass_by(mut s, w, net, 240, 0.0, 0.0)
+    assert s.life.rides.waits != 0xffff_ffff
+    assert s.call_taxi(net)
+    pass_by(mut s, w, net, 60, 0.0, 0.0)
+    assert s.life.reach.id == R_NEAR
+    let before = s.traffic.fare_left(net)
+    use_it(mut s, w, net, 60 * 4)
+    std.sys.Stdio.eprintln("the taxi was $before m away, is ${s.traffic.fare_left(net)} m away, arrived ${s.traffic.fare.arrived}")
+    assert s.traffic.fare.arrived || s.traffic.fare_left(net) < 40.0
+} }
