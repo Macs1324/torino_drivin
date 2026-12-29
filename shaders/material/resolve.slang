@@ -93,15 +93,17 @@ void lawn(FrameData* f, inout Surface s, float2 w, float up, float texel) {
     float wide = blobs(w / 23) * 0.5 + blobs(w / 7 + 13) * 0.5, near = blobs(w / 1.6 + 3), fine = blobs(w / 0.31);
     float3 c = lerp(float3(0.026, 0.050, 0.013), float3(0.062, 0.088, 0.022), saturate(wide * 0.7 + near * 0.5 - 0.1));
     c = lerp(c, float3(0.150, 0.125, 0.052), smoothstep(0.50, 0.80, wide * 0.5 + near * 0.35 + fine * 0.15) * 0.75);
-    s.base = c * clamp(luma(s.base) / 0.16, 0.5, 1.8) * (up < 0 ? float3(0.74, 0.92, 0.55) : 1);
-    // Blades take the light of the ground they stand on, whichever way they face.
-    if (up >= 0) { s.occlusion *= lerp(0.5, 1, saturate(up / 0.07)); s.normal = normalize(float3(near - 0.5, 1.6, fine - 0.5)); } else { s.occlusion *= 0.5; s.base *= 1.2; }
+    c = lerp(c, luma(c) * float3(1.15, 1, 0.5), 0.25) * 0.78;
+    s.base = c * clamp(luma(s.base) / 0.16, 0.5, 1.8) * lerp(float3(0.80, 0.90, 0.66), 1, saturate(up / 0.09));
+    // Blades take the light of the ground they stand on, whichever way they face, and start in its colour: the ground stands for the thick of
+    // the grass. Were it earth in shade, each tuft would lie on black like a twig.
+    if (up >= 0) { s.occlusion *= lerp(0.6, 1, saturate(up / 0.09)); s.normal = normalize(float3(near - 0.5, 1.6, fine - 0.5)); } else { s.occlusion *= 0.6; s.normal = normalize(lerp(s.normal, float3(near - 0.5, 1.6, fine - 0.5), 0.5)); }
     float season = fx_of(f).season, falls = fall_at(f, w).r;
     Litter leaf = litter(w, saturate(season * 1.2 - 0.15) * (0.03 + falls * lerp(0.6, 1.8, smoothstep(0.3, 0.7, blobs(w / 3.1 + 57)))), texel);
     s.base = lerp(s.base * (1 - 0.4 * leaf.shade), leaf.base, leaf.cover);
     s.rough = 1;
-    // Blades let the sun through, so they are not black against the light.
-    s.model = up >= 0 ? 3 : 0;
+    // Grass lets the sun through, so it is not black against the light.
+    s.model = 3;
 }
 
 // The river: small waves from drifting noise at four sizes, each fading where a pixel cannot hold it, in calm lanes and ruffled ones.
