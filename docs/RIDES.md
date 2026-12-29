@@ -25,6 +25,10 @@ The save keeps five numbers in `save.rides`: trams, stops, taxis, metres cycled,
 
 * **Tram.** Stand at a stop; the board shows real minutes. Doors open, the key gets in. Stamp the ticket, take a seat or stand, press the red
   button to ask for the stop, get out at any stop. A tram comes within about a minute; the key skips the wait, and the ride to the next stop.
+  The free seat is by the window (`window_seat` in `traffic/cabin.blood`); it, its neighbour and the two seats before it stay empty, so that
+  a lens sees the guest in profile with the street behind him. The camera key goes on: window, front of the tram, outside, his own eyes
+  (`front/ride_view.blood`). Whoever moves the mouse looks about as ever. Out of the door one looks along the street.
+  The tram with the guest has a clear run (`call_early`, `held_green`, `open_way`, `tram_comes`): Castello to Via Po takes 70 to 80 s.
   Where the map leaves more than 480 m without a stop, `more_stops` in `traffic/city.blood` adds one.
 * **Taxi.** Stand still at a kerb and call one. In the taxi left and right leaf through the places, the key sets off; the key again leaves
   out the rest of the way, and the clock goes on by what it would have taken. 4 euros and one for every 700 m.

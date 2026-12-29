@@ -44,6 +44,13 @@ pub struct Stroll {
     priv own_way: bool = false
     /// How far a move between two rigs is free of walls.
     priv clip: f32 = 1.0
+    /// Aboard: the view chosen, how far the hand has turned it, and where the outer lens stands and since when.
+    ride: u8 = 0
+    priv pane: u8 = 0
+    aside: f32 = 0.0
+    outer: f32 = 0.62
+    shown_at: f32 = 0.0
+    out_s: f32 = 9.0
     /// How close the walls have brought the lens, 0 to 1: then it looks past the ear.
     priv tight: f32 = 0.0
 }
@@ -107,13 +114,18 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let carried = a.carried + angle_between(a.carried, b.carried) * alpha
     if b.aboard && r.aboard { r.yaw += angle_between(r.carried, carried) }
     r.carried = carried
-    if b.aboard != r.aboard { if !cut { let last = r.shown; r.leave(last) }; r.aboard = b.aboard; r.pitch = -0.10; if b.aboard && b.seat > 0.1 { r.yaw = carried }; r.drop = 0.0; r.rest = 10.0 }
+    if b.aboard != r.aboard { if b.aboard { if !cut { let last = r.shown; r.leave(last) } } else { cut = true; r.glide = 1.0; r.yaw = body; r.arm = 1.0; r.pier = 1.0; r.hand = 1.0 }; r.aboard = b.aboard; r.pitch = -0.10; if b.aboard && b.seat > 0.1 { r.yaw = carried }; r.drop = 0.0; r.rest = 10.0 }
+    if b.aboard && b.pane != r.pane { let last = r.shown; r.leave(last); r.pitch = -0.10; r.aside = 0.0 }
+    r.pane = b.pane
     let eyes = r.eyes || b.aboard
     let cycles = b.stance == contract.IN_RIDE && !b.aboard
     let turned = look.x.abs() + look.y.abs() > 0.02 || look.mouse_x.abs() + look.mouse_y.abs() > 0.0005
     r.rest = if turned { 0.0 } else { std.f32.min(r.rest + dt, 60.0) }
     r.yaw += look.x * look.x.abs() * 3.4 * look.speed * dt + look.mouse_x
     r.pitch = (r.pitch - look.y * look.y.abs() * 2.2 * look.speed * dt - look.mouse_y).clamp(-1.25, if eyes { 1.3 } else { 0.75 })
+    // Whoever comes in looks where the body turns, until he looks about himself.
+    if b.aboard && b.seat == 0.0 && b.tall > 2.0 && b.since < 4.5 && r.rest > 0.4 { r.yaw += angle_between(r.yaw, body) * decay(dt, 0.4) }
+    if r.aboard_look(mut w, a, b, alpha, look, set, cut, dt) is .Some(c) { r.foot = pos; r.drop = 0.0; return c }
     let seated = b.stance == contract.IN_SEAT || b.stance == contract.AT_DOOR
     let wait: f32 = if cycles { 0.7 } else if mouse { 3.0 } else { 1.1 }
     if !eyes && r.rest > wait && speed > 0.7 {

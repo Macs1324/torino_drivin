@@ -180,6 +180,23 @@ fn Sim.clock(s: Sim) -> traffic.Clock {
     traffic.Clock { tick: s.tick, night, density: s.density * s.mission_density * tide(s.minute), crowd: footfall(s.minute, s.day, s.weather.rain), rain: s.weather.rain }
 }
 
+/// A viewpoint as an order that a replay can store. It counts at once and takes no time.
+pub fn watch_order(e: Option<contract.Pose>) -> contract.TickInput {
+    let .Some(p) = e else { return contract.TickInput { cmd: contract.CMD_UNWATCH, buttons: BTN_STILL } }
+    let d = p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let turn = 65536.0f32 / std.f32.TAU
+    let (yaw, pitch) = ((d.x.atan2(-d.z) * turn).round().to_i32() & 0xffff, (d.y.atan2(d.x.hypot(d.z)) * turn).round().to_i32() & 0xffff)
+    contract.TickInput { cmd: contract.CMD_WATCH, buttons: BTN_STILL, a: (p.pos.x * 1000.0).round().to_i32(), b: (p.pos.y * 1000.0).round().to_i32(), c: (p.pos.z * 1000.0).round().to_i32(), d: (yaw << 16) | pitch }
+}
+
+/// Carries out such an order. Returns whether the streets in view are other ones now.
+pub fn Sim.watch_by(mut s: Sim, net: traffic.Net, i: contract.TickInput) -> bool {
+    if i.cmd == contract.CMD_UNWATCH { return s.look_after_driver(net) }
+    let turn = std.f32.TAU / 65536.0f32
+    let (yaw, pitch) = ((i.d >> 16 & 0xffff).to_f32() * turn, (i.d & 0xffff).to_f32() * turn)
+    s.look_from(net, contract.Pose { pos: math.Vec3.new(i.a.to_f32(), i.b.to_f32(), i.c.to_f32()).scale(0.001), rot: math.Quat.from_rotation_y(-yaw).mul(math.Quat.from_rotation_x(pitch)) })
+}
+
 /// Somebody watches from `e` from now on. After a cut the streets there are as busy as they would be.
 /// Returns whether anything changed at once.
 pub fn Sim.look_from(mut s: Sim, net: traffic.Net, e: contract.Pose) -> bool {
@@ -388,6 +405,7 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
             s.life.walker.model = std.num.clamp(i.a, 0, 255).to_u16()
             s.life.walker.tint = std.num.max(i.b, 0).to_u32()
         }
+        contract.CMD_WATCH | contract.CMD_UNWATCH => { let _ = s.watch_by(net, i) }
         contract.CMD_STORY => s.story_command(w, net, i)
         contract.CMD_PLACES => s.places_command(w, net, i)
         contract.CMD_RIDE => s.ride_command(w, net, i)
@@ -891,6 +909,11 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.walker = s.life.walker.view()
     v.walker.aboard = v.walker.stance == contract.IN_RIDE && v.walker.room == ABOARD
     v.walker.carried = s.life.rides.ahead
+    if v.walker.aboard {
+        v.walker.pane = s.pane()
+        v.walker.nose = s.life.rides.nose
+        v.walker.tall = if s.life.rides.kind == RIDE_TRAM { 3.1 } else { 1.5 }
+    }
     v.walker.reach = s.life.reach
     v.walker.lamp = s.dark && s.life.story.carries_lamp()
     if s.life.story.mind() is .Some(m) { v.walker.mind = m; v.walker.minded = true }

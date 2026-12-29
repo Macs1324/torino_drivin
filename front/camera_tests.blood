@@ -235,3 +235,26 @@ test "with a wall at the tail the camera of a standing car goes round to the sid
     for _ in 0..240u32 { c = camera_step(mut r, mut w, v, v, 0.0, Look {}, Settings.new(), 1.0 / 60.0) }
     assert c.pose.pos.z < 2.0 && c.pose.pos.x.abs() > 3.0 && r.solid > 0.9
 }
+
+test "the key goes round the views of a tram: the window, the front, outside, the eyes" {
+    let r = Stroll.new()
+    let p = Open {}
+    let set = Settings.new()
+    // Facing north at the window on the left; the front of the tram is ten metres ahead.
+    let w = contract.WalkerView { aboard: true, pane: 1, tall: 3.1, seat: 1.0, nose: contract.Pose { pos: math.Vec3.new(0.9, 2.2, -10.0) } }
+    let head = math.Vec3.new(0.0, 1.2, 0.0)
+    let views: Vec<contract.Camera> = []
+    for _ in 0..5u32 {
+        let c = contract.Camera {}
+        for _ in 0..300u32 { c = stroll_step(mut r, mut p, w, w, head, 1.0, Look {}, set, false, 0.016) }
+        views.push(c)
+        r.next_view(w)
+    }
+    let north = math.Vec3.new(0.0, 0.0, -1.0)
+    // Across the aisle to the left window, with the sitter between.
+    assert views[0].pose.pos.x > 1.0 && views[0].pose.rot.mul_vec3(north).x < -0.9
+    assert views[1].pose.pos.distance(w.nose.pos) < 0.05 && views[1].pose.rot.mul_vec3(north).z < -0.95
+    assert views[2].pose.pos.distance(w.pose.pos) > 6.0
+    assert views[3].pose.pos.distance(head) < 0.3
+    assert views[4].pose.pos.distance(views[0].pose.pos) < 0.02
+}

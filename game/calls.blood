@@ -26,14 +26,22 @@ fn Game.call_stops(mut g: Game) {
     if call_of(r.stop_names[stop.to_u64()], g.town.net.at(q.lane, q.s).pos) is .Some(k) { g.talk.say(tram_line(k)) }
 }
 
+/// It is there with open doors, in place of the minutes; and how far off its nearest door may be.
+const STANDS: u8 = 254
+const BESIDE: f32 = 16.0
+
 /// The minutes until the tram comes for which the person waits at a stop; 255 elsewhere.
 fn Game.tram_minutes(g: Game) -> u8 {
     let r = g.town.sim.life.rides
-    if r.waits == 0xffff_ffff || r.due > 6000.0 { 255 } else { (r.due / 60.0).round().to_u8() }
+    if r.waits == 0xffff_ffff { return 255 }
+    if g.town.sim.traffic.doorway(g.town.net, g.town.sim.person_pos(), BESIDE) is .Some(d) { if d.line == r.line && d.ajar >= 0.8 { return STANDS } }
+    if r.due > 6000.0 { 255 } else { (r.due / 60.0).round().to_u8() }
 }
 
 fn tram_words(line: u16, minutes: u8, en: bool) -> str {
     match (en, minutes) {
+        (false, STANDS) => "Il $line è qui: sali"
+        (true, STANDS) => "The $line is here: get in"
         (false, 0) => "Il tram $line sta arrivando"
         (false, _) => "Il tram $line arriva tra $minutes min"
         (true, 0) => "Tram $line is coming in"
@@ -43,5 +51,5 @@ fn tram_words(line: u16, minutes: u8, en: bool) -> str {
 
 test "stops that have a voice are called" {
     assert call_of("VIA PO", math.Vec3.ZERO) == .Some(4) && call_of("P. GRAN MADRE DI DIO", math.Vec3.ZERO) == .Some(6) && call_of("VIA CERNAIA", math.Vec3.ZERO).is_none()
-    assert tram_words(13, 2, false) == "Il tram 13 arriva tra 2 min"
+    assert tram_words(13, 2, false) == "Il tram 13 arriva tra 2 min" && tram_words(13, STANDS, true) == "The 13 is here: get in"
 }

@@ -54,6 +54,7 @@ pub fn step(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: Cl
     step_people(mut t, net, f, obstacles, clock, mut ev)
     stock(mut t, net, f, obstacles, clock)
     if clock.tick % 240 == 7 { return_trams(mut t, net, f) }
+    if clock.tick % DECIDE == 5 && t.guest_tram != 0 { open_way(mut t, net, f) }
     if clock.tick % 4 == 0 { stock_people(mut t, net, f, clock, false, 8) }
 }
 
@@ -139,6 +140,26 @@ priv fn stock(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], clock: 
         t.next_unpark = 1.0
         if t.live < come { leave_slot(mut t, net, f, obstacles) }
     }
+}
+
+/// Cars and other trams on the rails before the player's tram, as far as its next stop, turn off while nobody looks: a queue there would hold him up.
+priv fn open_way(mut t: Traffic, net: Net, f: Focus) {
+    let .Some(i) = t.tram_row(t.guest_tram) else { return }
+    let .Some((_, left)) = t.next_stop(net, t.guest_tram) else { return }
+    let far = std.f32.min(left + 25.0, 170.0)
+    let (at, off) = (t.cars.lane[i], -t.cars.s[i])
+    let lead = NO_LEAD
+    for k in 0..AHEAD.to_u64() {
+        lead = lead_on(t, net, i.to_u32(), at, off, lead)
+        off += net.lanes[at.to_u64()].len
+        if off > far || lead.who != NONE { break }
+        at = t.cars.route[i * AHEAD.to_u64() + k]
+        if at == NONE { break }
+    }
+    if lead.gap > far || lead.who >= OBSTACLE { return }
+    let j = lead.who.to_u64()
+    if t.cars.mode[j] == MODE_FREE || t.cars.id[j] == t.fare.id || (t.cars.line[j] != NO_LINE && sees(f, t.point_at(net, j, t.cars.len[j]).pos)) || sees(f, net.at(t.cars.lane[j], t.cars.s[j]).pos) { return }
+    drop_car(mut t, j)
 }
 
 priv fn free_row(t: Traffic) -> u64 {

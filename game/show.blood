@@ -124,8 +124,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         for q in g.town.now.trams { if q.clip == 0 { if n == k.tram { if g.tram_between(q.id | k.part << 12, alpha) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }; n += 1 } }
     } }
     // Life goes on around the driver, or around a camera that looks at another place than his.
-    if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0) { g.town.look_after_driver() } else { g.town.look_from(cam.pose) }
-    if g.held && g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0 { g.town.sim.watch = .None }
+    if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0) { g.watch(.None) } else { g.watch(.Some(cam.pose)) }
     let now = g.town.now
     let cut = cam.cut || g.scenery.fresh || garage != g.in_garage
     g.in_garage = garage
@@ -159,6 +158,14 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.blows.clear()
     g.r.signals.clear()
     for s in now.signals { g.r.signals.push(s) }
+}
+
+/// The eye of the city, which moves its streets, so it is on the tape like everything else; a replay has it from there.
+fn Game.watch(mut g: Game, from: Option<contract.Pose>) {
+    if g.tape.playing || from.is_none() && g.town.sim.watch.is_none() { return }
+    let i = watch_order(from)
+    g.tape.keep(i)
+    g.town.watch_by(i)
 }
 
 /// Fills the scene of the ears. Events and presses were collected while the ticks ran.

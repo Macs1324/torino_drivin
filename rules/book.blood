@@ -15,9 +15,9 @@ pub struct Span { pub at: u32 = 0, pub n: u32 = 0 }
 pub struct Spot { pub x: f32 = 0.0, pub z: f32 = 0.0, pub y: Option<f32> = .None, pub turn: f32 = 0.0, pub snap: bool = true, pub r: f32 = 8.0, pub name: Text = Text {}, pub shown: u32 = 0 }
 
 @derive(Copy, Eq, Show)
-pub enum Ask { Fact, Near, Hour, Money, Night, Rain, Mode, Talked }
+pub enum Ask { Fact, Near, Hour, Money, Night, Rain, Mode, Talked, Way }
 
-/// One condition: `a` is a fact, a spot or a mode; `lo` to `hi` what it may be.
+/// One condition: `a` is a fact, a spot, a mode or a quest; `lo` to `hi` what it may be.
 @derive(Copy)
 pub struct Term { pub ask: Ask = .Fact, pub a: u32 = 0, pub lo: i32 = 1, pub hi: i32 = 0x7fff_ffff, pub not: bool = false }
 
@@ -39,6 +39,8 @@ pub struct Person {
     pub coat: u32 = 0
     /// What one looks at who reads about this thing.
     pub gaze: Option<math.Vec3> = .None
+    /// Metres of it from top to bottom that the picture shows then.
+    pub span: f32 = 1.4
     pub name: Text = Text {}, pub look: u16 = 0, pub posts: Span = Span {}, pub mood: u32 = 0, pub met: u32 = 0
 }
 
@@ -95,6 +97,14 @@ pub struct Shop { pub name: Text = Text {}, pub spot: u32 = 0, pub from: u16 = 0
 @derive(Copy)
 pub struct Sight { pub x: f32 = 0.0, pub z: f32 = 0.0, pub r: f32 = 15.0, pub at: math.Vec3 = math.Vec3 {}, pub fact: u32 = 0, pub cond: Span = Span {} }
 
+/// Something said on the way, once, while the player goes on: a call when `phone`, else whoever is near or the player to himself.
+@derive(Copy)
+pub struct Aside { pub fact: u32 = 0, pub cond: Span = Span {}, pub phone: bool = false, pub said: Span = Span {} }
+
+/// `who` as in `Op.Say`.
+@derive(Copy)
+pub struct Said { pub who: u32 = NOBODY, pub text: Text = Text {} }
+
 pub struct Book {
     priv pool: str = ""
     pub facts: Vec<str> = []
@@ -108,6 +118,8 @@ pub struct Book {
     pub steps: Vec<Step> = []
     pub talks: Vec<Speech> = []
     pub ops: Vec<Op> = []
+    pub asides: Vec<Aside> = []
+    pub said: Vec<Said> = []
     pub choices: Vec<Choice> = []
     pub shops: Vec<Shop> = []
     pub items: Vec<Item> = []
@@ -130,7 +142,7 @@ pub struct Book {
 pub fn Book.blank() -> Book { Book { keys: Map.new<str, u32>() } }
 
 /// Everything there is to tell.
-pub fn Book.torino() -> Book { Book.read([PLACES_TEXT, MAIN_A_TEXT, MAIN_B_TEXT, SIDE_TEXT, HOUSES_TEXT]) }
+pub fn Book.torino() -> Book { Book.read([PLACES_TEXT, MAIN_A_TEXT, MAIN_B_TEXT, WAY_TEXT, SIDE_TEXT, HOUSES_TEXT]) }
 
 pub fn Book.text(b: Book, t: Text, english: bool) -> view str {
     let (at, n) = if english { (t.en.to_u64(), t.en_n.to_u64()) } else { (t.it.to_u64(), t.it_n.to_u64()) }
@@ -172,7 +184,7 @@ pub fn Book.fact(b: Book, name: str) -> Option<u32> { b.find("fact", name) }
 
 /// Blocks in the order they are read; the state of the reader between two lines.
 @derive(Copy, Eq)
-priv enum In { Nothing, Person, Page, Quest, Talk, Shop }
+priv enum In { Nothing, Person, Page, Quest, Talk, Shop, Aside }
 
 priv struct Reader { b: Book, inside: In = .Nothing, line: u64 = 0, file: str = "", now: u64 = 0, labels: Map<str, u32>, jumps: Vec<(u32, bool, str)> = [], asking: bool = false }
 
@@ -329,6 +341,11 @@ priv fn Reader.take(mut r: Reader, t: str) {
         .Quest => r.in_quest(t)
         .Talk => r.in_talk(t)
         .Shop => r.in_shop(t)
+        .Aside => {
+            let x = r.says(t)
+            r.b.said.push(x)
+            r.b.asides[r.now].said.n += 1
+        }
         .Nothing => r.fault("a line outside any block: $t")
     }
 }
@@ -392,6 +409,15 @@ priv fn Reader.head(mut r: Reader, t: str) {
             if rest.starts_with("if ") { s.cond = r.cond(after(rest, 1)) } else if !rest.is_empty() { r.fault("@talk PERSON [if ...], not $rest") }
             r.b.talks.push(s)
         }
+        "@aside" => {
+            // @aside KEY [phone] if COND
+            r.inside = .Aside
+            let a = Aside { fact: r.fact("heard.$key", true), phone: word(t, 2) == "phone", said: Span { at: r.b.said.len().to_u32() } }
+            let rest = after(t, if a.phone { 3 } else { 2 })
+            if rest.starts_with("if ") { a.cond = r.cond(after(rest, 1)) } else { r.fault("@aside KEY [phone] if ...") }
+            r.now = r.b.asides.len()
+            r.b.asides.push(a)
+        }
         "@shop" => {
             r.inside = .Shop
             r.now = r.known("shop", key).to_u64()
@@ -437,6 +463,7 @@ priv fn Reader.in_person(mut r: Reader, t: str) {
         }
         "coat" => r.b.people[i].coat = r.whole(word(t, 1)).to_u32()
         "gaze" => r.b.people[i].gaze = .Some(math.Vec3 { x: r.number(word(t, 1)), y: r.number(word(t, 2)), z: r.number(word(t, 3)) })
+        "span" => r.b.people[i].span = r.number(word(t, 1))
         "at" => {
             let (left, cond) = part_if(t)
             let p = Post { spot: r.known("spot", word(left, 1)) }
@@ -459,7 +486,7 @@ priv fn Reader.in_person(mut r: Reader, t: str) {
             r.b.posts.push(p)
             r.b.people[i].posts.n += 1
         }
-        _ => r.fault("a person has look, coat, gaze and at, not $t")
+        _ => r.fault("a person has look, coat, gaze, span and at, not $t")
     }
 }
 
@@ -586,11 +613,16 @@ priv fn Reader.in_talk(mut r: Reader, t: str) {
         r.b.ops.push(.Jump(0))
         return
     }
+    let x = r.says(t)
+    r.b.ops.push(.Say { who: x.who, text: x.text })
+}
+
+/// "person: it | en".
+priv fn Reader.says(mut r: Reader, t: str) -> Said {
     let k = t.find(":") ?? 0
     let key = t[0..k].clone()
     let who = if key == "you" { YOU } else if key == "note" { NOBODY } else { r.known("person", key) }
-    let x = r.both(t[std.num.min(k + 1, t.len())..].clone())
-    r.b.ops.push(.Say { who, text: x })
+    Said { who, text: r.both(t[std.num.min(k + 1, t.len())..].clone()) }
 }
 
 /// The end of a block: labels are known only inside their own talk.
@@ -629,6 +661,14 @@ priv fn Reader.cond(mut r: Reader, s: str) -> Span {
                 q.ask = .Hour
                 q.lo = h.0.to_i32()
                 q.hi = h.1.to_i32()
+            }
+            "way" => {
+                // way QUEST 300-900: this quest is followed, and its goal is so many metres off.
+                let m = word(t, 2)
+                let k = m.find("-") ?? 0
+                q.ask = .Way
+                q.a = r.known("quest", word(t, 1))
+                if k == 0 { r.fault("way QUEST 300-900, not $t") } else { q.lo = r.whole(m[0..k].clone()); q.hi = r.whole(m[k + 1..].clone()) }
             }
             "night" => q.ask = .Night
             "rain" => q.ask = .Rain
@@ -707,8 +747,8 @@ priv fn Reader.effects(mut r: Reader, s: str) -> Span {
 }
 
 /// Facts that the program itself writes; the stories may read them.
-const GIVEN: [str; 27] = [
-    "carry", "torets", "parcels", "sights", "tastes", "days", "won.1", "won.2", "won.3", "won.4", "won.5", "won.6", "won.7", "won.8", "won.9", "won.10", "won.11", "won.12", "own.1", "own.2", "own.3", "fares", "rode.tram", "rode.bike", "slept", "late", "fast",
+const GIVEN: [str; 30] = [
+    "carry", "torets", "parcels", "sights", "tastes", "days", "won.1", "won.2", "won.3", "won.4", "won.5", "won.6", "won.7", "won.8", "won.9", "won.10", "won.11", "won.12", "own.1", "own.2", "own.3", "fares", "rode.tram", "rode.bike", "slept", "late", "fast", "busked", "rowed", "served",
 ]
 
 /// Whether everything that is asked for can ever be true.

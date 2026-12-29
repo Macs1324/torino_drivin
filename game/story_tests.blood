@@ -246,6 +246,16 @@ test "the way to the bed leads through the house door, up the stairs, and out ag
     s.life.walker.room = up.room
     assert (s.aim(q) ?? math.Vec3 {}).distance(up.at) < 0.01
     s.life.walker.room = attic
+    assert flat_gap(s.standing(w, net, b.find("spot", "armadio") ?? 0) ?? math.Vec3 {}, math.Vec3.new(421.5, 0.0, 353.45)) < 0.01
+    // First the coat, with a little money in its pocket; it can be left there and found another night.
+    let coat = b.spots[(b.find("spot", "armadio") ?? 0).to_u64()]
+    let who = b.find("person", "armadio") ?? 0
+    assert flat_gap(s.aim(q) ?? math.Vec3 {}, math.Vec3.new(coat.x, 0.0, coat.z)) < 1.0
+    for take in [false, true] {
+        assert s.life.story.tale.speak(b, who, s.moment(), mut money, 1) && money == 0
+        for _ in 0..4u32 { let _ = s.life.story.tale.answer(b, if s.life.story.tale.talk.n > 1 && !take { 1 } else { 0 }, s.moment(), mut money, 1) }
+        assert !s.life.story.tale.talk.on && money == (if take { 15 } else { 0 })
+    }
     assert flat_gap(s.aim(q) ?? math.Vec3 {}, math.Vec3.new(bed.x, 0.0, bed.z)) < 1.0
     // The next chapter lies in the city: down, then out.
     s.life.story.tale.begin(b, away)

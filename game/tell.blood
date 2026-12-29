@@ -16,6 +16,7 @@ struct Tell {
     lang: i16 = -1
     money: u32 = 0
     page: u32 = 0xffff_ffff
+    /// What stands behind the lines of the open screen: quests, or rows of the counter.
     ids: Vec<u32> = []
     goal: math.Vec2 = math.Vec2 { x: 1.0e9, y: 0.0 }
     step: u32 = 0xffff_ffff
@@ -28,6 +29,11 @@ struct Tell {
     /// The stop that was called last, and the minutes in the goal.
     called: u32 = 0xffff_ffff
     minutes: u8 = 255
+    /// What is said on the way: the lines to come, whether they come over the phone, and seconds until the next one.
+    said: rules.Span = rules.Span {}
+    phone: bool = false
+    rings: u32 = 0
+    say_s: f32 = 0.0
 }
 
 fn Game.english(g: Game) -> bool { g.f.ui.set.get(front.SET_LANG) == 1 }
@@ -37,7 +43,7 @@ fn tale_order(what: i32, b: i32) -> contract.TickInput { contract.TickInput { cm
 /// `front.Fx.Story`.
 fn Game.order_tale(mut g: Game, what: u8, item: u8) {
     if what == front.TALK_LEAVE || what == front.TALK_SHUT { g.tell.left = true }
-    let b = if what == front.TALK_FOLLOW { if item.to_u64() < g.tell.ids.len() { g.tell.ids[item.to_u64()].to_i32() } else { return } } else { item.to_i32() }
+    let b = if what == front.TALK_FOLLOW || what == front.TALK_BUY { if item.to_u64() < g.tell.ids.len() { g.tell.ids[item.to_u64()].to_i32() } else { return } } else { item.to_i32() }
     g.town.order(tale_order(what.to_i32(), b))
     g.tell.page = 0xffff_ffff
 }
@@ -84,6 +90,16 @@ fn Game.hear_tale(mut g: Game, n: rules.News) {
         .Sight(_) => (front.S_TOAST_SIGHT, " ", 0u32)
         .Parcel { late, euro } => (if late { front.S_TOAST_LATE } else { front.S_TOAST_ONTIME }, "", euro)
         .Job(id) => { g.tell.job = id; return }
+        .Aside(i) => {
+            let a = b.asides[i.to_u64()]
+            g.tell.said = a.said
+            g.tell.phone = a.phone
+            g.tell.rings = a.said.at
+            // It rings first.
+            g.tell.say_s = if a.phone { RING_S } else { 0.6 }
+            if a.phone { g.speak.line = contract.SpokenLine { turn: g.speak.line.turn + 1 } }
+            return
+        }
         .Go(spot) => {
             g.town.jumped = true
             g.dusk = DUSK
@@ -108,9 +124,10 @@ fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
         return .None
     }
     let ahead = math.Vec3.new(to.x / far, 0.0, to.z / far)
+    if thing { return .Some(g.thing_look(w.mind, w.pose.pos, ahead)) }
     let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
     let head = w.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0))
-    let back = ahead.scale(if thing { -1.9f32 } else { -1.35 })
+    let back = ahead.scale(-1.35)
     let a = head.add(back).add(right.scale(TALK_SIDE))
     let b = head.add(back).add(right.scale(-TALK_SIDE))
     if g.tell.side == 0.0 {
@@ -127,9 +144,24 @@ fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
     // The other a little off the middle, away from the player's back, at a third of the height.
     let yaw = d.x.atan2(-d.z) - 0.12 * g.tell.side
     let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.17).clamp(-0.6, 0.55)
-    .Some(contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-yaw).mul(math.Quat.from_rotation_x(pitch)) }, vfov: if thing { 52.0 } else { 38.0 }, near: 0.06, cut: g.rig_fresh })
+    .Some(contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-yaw).mul(math.Quat.from_rotation_x(pitch)) }, vfov: 38.0, near: 0.06, cut: g.rig_fresh })
 }
 const TALK_SIDE: f32 = 0.95
+
+/// The camera while one reads about a thing: from the eyes, as close as the thing deserves, and the thing above the words.
+fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3) -> contract.Camera {
+    if g.tell.side == 0.0 { let c = g.cam; g.stroll.leave(c); g.tell.side = 1.0 }
+    let x = g.town.sim.life.story
+    let f = x.folk[x.tale.talk.person.to_u64()]
+    // In a room its place is the one from which it is best seen, wherever the player stands.
+    let own = f.room != contract.OUTSIDE && flat_gap(f.pos, at) > 0.6
+    let head = (if own { f.pos } else { feet }).add(math.Vec3.new(0.0, 1.62, 0.0))
+    let pos = if own { head.sub(at.sub(head).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero().scale(0.7)) } else { head.add(ahead.scale(std.f32.min(0.4, flat_gap(at, feet) * 0.35))) }
+    let d = at.sub(pos)
+    let half = (x.book.people[x.tale.talk.person.to_u64()].span / std.f32.max(d.length(), 0.3)).atan().clamp(0.10, 0.52)
+    let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.42 * half).clamp(-1.1, 1.1)
+    contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-d.x.atan2(-d.z)).mul(math.Quat.from_rotation_x(pitch)) }, vfov: half * 114.59156, near: 0.06, cut: g.rig_fresh }
+}
 
 /// Once a picture, before the devices are read.
 fn Game.tell_tale(mut g: Game, dt: f32) {
@@ -193,6 +225,43 @@ fn Game.tell_tale(mut g: Game, dt: f32) {
         g.note_s = 5.0
     }
     if flow.ticks() { g.follow_tale(dt, en) }
+    g.say_aside(en, if flow.ticks() { dt } else { 0.0 })
+}
+
+/// Seconds that the phone buzzes before somebody speaks.
+const RING_S: f32 = 1.6
+
+/// What is said on the way goes on, a line at a time, unless something else is said.
+fn Game.say_aside(mut g: Game, en: bool, dt: f32) {
+    let x = g.town.sim.life.story
+    let over = x.tale.talk.on || g.town.sim.rules.run.phase is .Run | .Countdown
+    if over && (g.tell.said.n > 0 || g.tell.say_s > 0.0) { g.tell.said = rules.Span {}; g.tell.say_s = 0.0 }
+    let calls = g.tell.phone && (g.tell.said.n > 0 || g.tell.say_s > 0.0)
+    g.scenery.figure.calls = calls
+    if g.tell.say_s <= 0.0 && g.tell.said.n == 0 { if g.v.tale.said != "" { g.v.tale.said.clear(); g.v.tale.sayer.clear() }; return }
+    // The voice goes along with the player.
+    g.speak.line.pos = g.town.sim.person_pos().add(math.Vec3.new(0.0, 1.6, 0.0)).add(g.cam.pose.rot.mul_vec3(math.Vec3.new(0.35, 0.0, -0.3)))
+    if g.talk.now.line != 0 { return }
+    let was = g.tell.say_s
+    g.tell.say_s -= dt
+    // The phone hums twice in its pocket.
+    if g.tell.phone && g.tell.said.at == g.tell.rings && (was * 45.0).to_i32() != (g.tell.say_s * 45.0).to_i32() && (was > 1.1 || was > 0.3 && was < 0.8) { g.ears.events.push(contract.SimEvent { kind: contract.EVT_TICK, tick: g.town.now.tick, pos: g.speak.line.pos, power: 1.0 }) }
+    if g.tell.say_s > 0.0 || dt == 0.0 { return }
+    if g.tell.said.n == 0 { return }
+    let b = x.book
+    let q = b.said[g.tell.said.at.to_u64()]
+    g.tell.said = rules.Span { at: g.tell.said.at + 1, n: g.tell.said.n - 1 }
+    let line = b.text(q.text, false)
+    g.v.tale.said = b.text(q.text, en).to_owned()
+    g.v.tale.sayer = if q.who == rules.NOBODY { "" } else if q.who == rules.YOU { if en { "You" } else { "Tu" } } else {
+        let name = b.text(b.people[q.who.to_u64()].name, en)
+        if g.tell.phone { if en { "$name, on the phone" } else { "$name, al telefono" } } else { name.to_owned() }
+    }
+    let read = 1.4 + g.v.tale.said.len().to_f32() * 0.055
+    g.tell.say_s = read
+    if q.who.to_u64() >= b.people.len() { return }
+    let (key, at) = (sound.voice_key("", line), g.speak.line.pos)
+    if g.speak.say(key, at) { if sound.spoken(key) is .Some(v) { g.tell.say_s = std.f32.max(read * 0.8, v.1 + 0.5) } }
 }
 
 fn Game.write_talk(mut g: Game, en: bool) {
@@ -217,8 +286,11 @@ fn Game.write_counter(mut g: Game, en: bool) {
     g.tell.page = 0
     g.v.tale.counter = b.text(s.name, en).to_owned()
     g.v.tale.wares.clear()
+    g.tell.ids.clear()
     for i in s.items.at..s.items.at + s.items.n {
+        if !x.tale.listed(b, k, i, n) { continue }
         let q = b.items[i.to_u64()]
+        g.tell.ids.push(i - s.items.at)
         g.v.tale.wares.push(front.Ware { name: b.text(q.name, en).to_owned(), about: b.text(q.text, en).to_owned(), price: q.price, state: if !x.tale.sold(b, i, n) { 2 } else if q.price > n.money { 1 } else { 0 }, asked: x.tale.asks(b, i) })
     }
 }
@@ -321,9 +393,12 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
     let to = math.Vec2 { x: 1.0e9, y: 0.0 }
     let step: u32 = 0xffff_ffff
     g.tell.mark = .None
+    g.v.out = front.Words {}
     if x.tale.track is .Some(q) { if x.tale.goal(b, q, g.town.sim.moment()) is .Some(s) {
         step = q * 256 + x.tale.fact(b.quests[q.to_u64()].fact).to_u32()
         // At a stop the goal tells the minutes as well, but only to somebody who has far to go.
+        let mine = g.town.sim.life.walker.room
+        if mine != contract.OUTSIDE && mine != ABOARD && g.town.sim.life.spots.wish == contract.SPOT_PLACES + mine.to_u32() * ROOM_IDS + ID_INNER { g.v.out = front.Words.of(if en { "Way out" } else { "Esci" }) }
         let minutes = if flat_gap(math.Vec3.new(g.tell.goal.x, 0.0, g.tell.goal.y), g.town.sim.person_pos()) > 600.0 && g.tell.goal.x < 1.0e8 { g.tram_minutes() } else { 255 }
         // Somebody who is not there yet: the goal says from what hour he is.
         let hour: Option<u32> = if s.to is .Person(p) { x.tale.back_at(b, p, g.town.sim.moment()) } else { .None }

@@ -100,6 +100,9 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Sol
 /// The line on the map as corners to walk along, up to arm's length of the person or the door at its end.
 fn Game.line_to_goal(g: Game, mut out: Vec<math.Vec2>) -> bool {
     let me = g.town.sim.person_pos()
+    // In a room straight to where one stands to use the door.
+    let l = g.town.sim.life
+    if l.walker.room != contract.OUTSIDE { if l.spots.find(l.spots.wish) is .Some(d) { if d.kind == contract.USE_DOOR { out.push(math.Vec2.new(d.stand.x, d.stand.z)); return true } } }
     let end = if g.tell.goal.x < 1.0e8 { g.tell.goal } else { if g.guide.to is .Some(q) { q } else { return false } }
     corners(if g.guide.on { g.guide.way } else { Way {} }, g.guide.at, me, end, 1.1, mut out)
     true
@@ -216,7 +219,8 @@ fn Game.within_reach(mut g: Game, dt: f32) {
         r.on = true
         r.verb = front.Words.of(verb)
         r.name = front.Words.of(name)
-        r.floats = q.id != 0
+        // Aboard, what the key does stands at the lower edge: the thing itself is the person's own seat or tram.
+        r.floats = q.id != 0 && !w.aboard
         r.at = q.at
     } else { r.on = false }
     r.age += dt

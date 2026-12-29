@@ -55,6 +55,9 @@ pub struct Figure {
     pub view: contract.ActorView = contract.ActorView {}
     pub shown: bool = false
     lamp: bool = false
+    /// Somebody is on the phone, and how far it is at the ear.
+    pub calls: bool = false
+    call: f32 = 0.0
     /// The head in the world, for a view through the person's eyes.
     pub head: math.Vec3 = math.Vec3 {}
 }
@@ -204,7 +207,12 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
         look = walk.turn_to(walk.heading_of(on), walk.heading_of(to)).clamp(-1.1, 1.1)
         nod = to.y.atan2(std.f32.max(to.x.hypot(to.z), 0.3)).clamp(-0.5, 0.5)
     }
-    toward(mut f.look, look, dt, 0.16)
+    if now.pane != 0 {
+        // The street goes by: now and then the eyes follow it.
+        let k = (f.idle * std.f32.TAU + now.tint.to_f32()).sin() * 0.5 + 0.5
+        look = (0.12 + 0.62 * k * k) * (if now.pane == 1 { -1.0 } else { 1.0 })
+    }
+    toward(mut f.look, look, dt, if now.pane != 0 { 0.9 } else { 0.16 })
     toward(mut f.nod, nod, dt, 0.16)
     toward(mut f.down, if afoot && now.doing == contract.DOING_PICK { 1.0 } else { 0.0 }, dt, 0.24)
     if f.down > 0.01 {
@@ -240,9 +248,13 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
     let open = rain > 0.12 && now.stance == contract.ON_FOOT && now.room == contract.OUTSIDE && now.doing == contract.DOING_NOTHING && !roofed(w, pose.pos)
     f.dry = if first { if open { 1.0f32 } else { 0.0f32 } } else if open { std.f32.min(f.dry + dt / 0.5, 1.0) } else { std.f32.max(f.dry - dt / 0.35, 0.0) }
+    toward(mut f.call, if f.calls && f.dry == 0.0 && now.stance == contract.ON_FOOT && now.doing == contract.DOING_NOTHING { 1.0 } else { 0.0 }, dt, 0.14)
     if f.dry > 0.0 {
         b.which = 2
         b.arms = actors.Layer { clip: m.umbrella, phase: f.idle, w: smooth_to(f.dry) }
+    } else if f.call > 0.01 {
+        b.which = 2
+        b.arms = actors.Layer { clip: m.phone, phase: f.idle, w: f.call }
     } else if f.gait[3] * hold > 0.01 && !cycle.ridden {
         // At a run the elbows stay by the ribs: the clip alone rows with wide arms.
         b.which = 3
@@ -310,5 +322,6 @@ fn Scenery.figure_put(mut c: Scenery, fade: f32, mut r: contract.RenderScene) {
     c.crowd.grip = [at.mul(f.grip[0]), at.mul(f.grip[1])]
     if f.dry > 0.4 && c.goods[0] != NONE { c.hand_over(Thing { mesh: c.goods[0], which: 2, colour: 0x8000_0000u32 | rgb_linear(THING_COLOURS[3]) }, f.view, fade, mut r) }
     else if f.lamp && c.goods[3] != NONE { c.hand_over(Thing { mesh: c.goods[3], hand: 0 }, f.view, fade, mut r) }
+    else if f.call > 0.5 && c.goods[2] != NONE { c.hand_over(Thing { mesh: c.goods[2], colour: 0x8010_1012 }, f.view, fade, mut r) }
     if f.lamp { r.lights.push(lantern_light(c.crowd.grip[0], f.view.pose, 1.0)) }
 }

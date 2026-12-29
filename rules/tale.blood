@@ -29,6 +29,8 @@ pub enum News {
     /// Somebody has left the player's car round the corner.
     Car
     Parcel { late: bool, euro: u32 }
+    /// Somebody says something on the way.
+    Aside(u32)
 }
 
 /// A talk as it stands: what is being said, or what may be answered.
@@ -62,10 +64,14 @@ pub struct Tale {
     priv after: Option<News> = .None
     /// How often the small talk of each person was heard.
     priv turns: Vec<u32> = []
-    priv names: [u32; 27] = [0; 27]
+    priv names: [u32; 30] = [0; 30]
     priv first_toret: u32 = 0
     priv clock: u32 = 0
     priv last_door: u32 = NOBODY
+    /// Metres to where the followed quest leads.
+    priv togo: f32 = 1.0e9
+    /// Seconds before anybody says something on the way again.
+    priv quiet: f32 = 0.0
 }
 
 pub fn Tale.blank() -> Tale { Tale {} }
@@ -97,6 +103,9 @@ pub fn Tale.owns(mut t: Tale, car: u32) { t.give("own.$car", 1) }
 
 pub fn Tale.rode(mut t: Tale, mode: u32) { t.give(if mode == MODE_TRAM { "rode.tram" } else { "rode.bike" }, 1) }
 
+/// The player has finished a round of a pastime: `busked`, `rowed` or `served`.
+pub fn Tale.lived(mut t: Tale, what: view str) { t.give(what, 1) }
+
 // ---- conditions -------------------------------------------------------------------------------------
 
 /// Whether minute `m` lies between `from` and `to`, over midnight as well.
@@ -124,6 +133,7 @@ pub fn Tale.holds(t: Tale, b: Book, c: Span, n: Now) -> bool {
             .Rain => n.rain
             .Mode => n.mode == q.a
             .Talked => false
+            .Way => t.track == .Some(q.a) && t.togo >= q.lo.to_f32() && t.togo <= q.hi.to_f32()
         }
         if v == q.not { return false }
     }
@@ -376,6 +386,16 @@ pub fn Tale.counter(t: Tale, b: Book, n: Now) -> Option<u32> {
 /// Item `i` of the open shop can be had now.
 pub fn Tale.sold(t: Tale, b: Book, i: u32, n: Now) -> bool { t.holds(b, b.items[i.to_u64()].cond, n) }
 
+/// Whether item `i` stands on the list: what is not to be had now only when it was bought before, and nothing else took its place.
+pub fn Tale.listed(t: Tale, b: Book, shop: u32, i: u32, n: Now) -> bool {
+    if t.sold(b, i, n) { return true }
+    let key = b.items[i.to_u64()].key
+    if t.fact(key) == 0 { return false }
+    let s = b.shops[shop.to_u64()].items
+    for k in s.at..s.at + s.n { if b.items[k.to_u64()].key == key && (t.sold(b, k, n) || k < i) { return false } }
+    true
+}
+
 /// Whether the step that the display shows waits for item `i`: the thing itself, or a fact that buying it sets.
 pub fn Tale.asks(t: Tale, b: Book, i: u32) -> bool {
     let .Some(k) = t.track else { return false }
@@ -438,6 +458,7 @@ pub fn Tale.step(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32, rng: u32
         if (p.x - n.pos.x).hypot(p.z - n.pos.z) > p.r + 10.0 { t.shop = .None }
     }
     if t.parcel.on { t.deliver(b, n, dt, mut money) }
+    t.remark(b, n, dt)
     // Quests take turns, so that a tick never looks at more than a few.
     for _ in 0..8u32 {
         if b.quests.is_empty() { break }
@@ -456,6 +477,24 @@ pub fn Tale.step(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32, rng: u32
         }
     }
 }
+
+/// What is said on the way: each once, with a pause in between, and never into a sale.
+priv fn Tale.remark(mut t: Tale, b: Book, n: Now, dt: f32) {
+    t.togo = 1.0e9
+    if t.track is .Some(q) { if t.target(b, q, n) is .Some(p) { t.togo = (p.x - n.pos.x).hypot(p.y - n.pos.z) } }
+    t.quiet = std.f32.max(t.quiet - dt, 0.0)
+    if t.quiet > 0.0 || t.shop.is_some() { return }
+    for i in 0..b.asides.len() {
+        let a = b.asides[i]
+        if t.fact(a.fact) != 0 || !t.holds(b, a.cond, n) { continue }
+        t.facts[a.fact.to_u64()] = 1
+        t.quiet = QUIET_S
+        t.tell(.Aside(i.to_u32()))
+        return
+    }
+}
+/// From the beginning of one to the next.
+const QUIET_S: f32 = 40.0
 
 priv fn Tale.deliver(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32) {
     t.parcel.left -= dt

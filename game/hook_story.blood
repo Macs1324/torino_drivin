@@ -90,6 +90,11 @@ fn Sim.story_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
         for c in 1..4u32 { if s.rules.save.cars[c.to_u64()].owned && !s.life.story.has("own.$c") { s.life.story.tale.owns(c) } }
         s.purse(money)
         s.cast(w, net)
+        // The door that the way leads through, or whoever it leads to, goes before what is next to it.
+        let mine = s.life.walker.room
+        s.life.spots.wish = 0
+        if s.life.story.tale.track is .Some(q) { if s.life.story.tale.goal(s.life.story.book, q, n) is .Some(o) { if o.to is .Person(p) { s.life.spots.wish = SPOT_PERSON + p } } }
+        if s.life.story.tale.track is .Some(q) { if s.aim(q) is .Some(p) { for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && d.room == mine && d.at == p { s.life.spots.wish = d.id } } } }
     }
     s.turn_folk()
     s.carry_news(w, net)
@@ -153,15 +158,15 @@ fn Sim.standing(mut s: Sim, w: world.World, net: traffic.Net, k: u32) -> Option<
     if s.life.story.ground[i] is .Some(p) { return .Some(p) }
     let q = s.life.story.book.spots[i]
     let p = if q.y is .Some(y) { .Some(math.Vec3.new(q.x, y, q.z)) } else if !q.snap { .Some(math.Vec3.new(q.x, world.ground(w, q.x, q.z, 1000.0).y, q.z)) } else { place_by(w, net, q.x, q.z, s.life.story.book.manned(k)) }
-    // Nobody waits in a doorway: beside it there is room too.
-    for d in s.life.spots.fixed {
+    // Nobody waits in a doorway: beside it there is room too. In a room the book knows the place exactly.
+    if q.y.is_none() { for d in s.life.spots.fixed {
         if p is .Some(at) { if d.kind == contract.USE_DOOR && flat_gap(d.stand, at) < 1.5 && (d.stand.y - at.y).abs() < 2.0 {
             for side in [2.3f32, -2.3, 3.4, -3.4] {
                 let to = d.stand.sub(walk.ahead(d.face).scale(0.3)).add(walk.ahead(d.face + 1.5707964).scale(side))
                 if place_by(w, net, to.x, to.z, false) is .Some(b) { if flat_gap(b, d.stand) >= 1.5 { p = .Some(b); break } }
             }
         } }
-    }
+    } }
     s.life.story.ground[i] = p
     p
 }
@@ -407,7 +412,7 @@ fn Story.mind(x: Story) -> Option<math.Vec3> {
     if !f.on { return .None }
     if f.thing {
         let q = x.book.people[x.tale.talk.person.to_u64()]
-        if q.act == ACT_BED || q.act == ACT_CLOTHES { return .None }
+        if (q.act == ACT_BED || q.act == ACT_CLOTHES) && q.gaze.is_none() { return .None }
         return if q.gaze is .Some(p) { .Some(p) } else { .Some(f.pos.add(math.Vec3.new(0.0, if q.act == ACT_LOOK { 1.0 } else { 0.4 }, 0.0))) }
     }
     .Some(f.pos.add(math.Vec3.new(0.0, 1.6, 0.0)))

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""make.py FILE.play > FILE.jsonl: writes a script that plays with the keys, from lines such as
+
+new                    a new game through the menu, until the player stands in Piazza Castello
+at X Z DEG MINUTE [weather]   stand there at that minute
+quest KEY STEP         for a script that begins in the middle
+go [run]               walk to the goal and up to it
+here                   the key would now do what the step asks for
+use                    the key at whatever is within reach
+talk NAME [KEYS]       the key, a picture of the talk, then e for Return and d for Down; without KEYS on to the end
+key K [TIMES]          a key
+wait N | until COND [TICKS] | assert COND | shot NAME | dump NAME
+"""
+import json, sys
+
+out, n = [], 0
+
+
+def put(**k):
+    global n
+    n += 1
+    out.append(json.dumps({"id": n, **k}))
+
+
+def wait(t): put(do="wait", ticks=t)
+def key(k): put(do="key", key=k, hold_ticks=8)
+
+
+def step(a):
+    w, r = a[0], a[1:]
+    if w == "new":
+        for screen, more in (("Title", 0), ("Main", 40), ("Slots", 40)):
+            put(do="wait", until=f"ui.screen == {screen}", timeout_ticks=600)
+            if more: wait(more)
+            key("Return")
+            wait(36)
+        put(do="wait", until="ui.screen == Drive", timeout_ticks=2400)
+        wait(900)
+        put(do="pace", ticks=8)
+    elif w == "at":
+        put(do="foot", pose=[float(x) for x in r[:3]])
+        wait(30)
+        put(do="ui", on=True)
+        put(do="world", minute=int(r[3]), weather=r[4] if len(r) > 4 else "clear")
+        put(do="pace", ticks=8)
+    elif w == "quest":
+        put(do="story", quest=r[0], step=int(r[1]))
+        wait(60)
+    elif w == "go":
+        for run in ("run" in r, False):
+            put(do="walk", goal=True, run=run)
+            wait(1)
+            put(do="wait", until="foot.busy == false", timeout_ticks=60000)
+            wait(40)
+    elif w == "here":
+        put(do="assert", that="story.here == true")
+    elif w == "use":
+        key("F")
+        wait(60)
+    elif w == "talk":
+        key("F")
+        put(do="wait", until="ui.screen == Talk", timeout_ticks=900)
+        put(do="pace", ticks=2)
+        wait(220)
+        put(do="shot", name=r[0], warmup=10)
+        put(do="pace", ticks=8)
+        for k in r[1] if len(r) > 1 else "e" * 14:
+            key({"e": "Return", "d": "Down"}[k])
+            wait(30)
+        put(do="wait", until="story.talking == false", timeout_ticks=240)
+        wait(30)
+        put(do="dump", name="after_" + r[0])
+    elif w == "key":
+        for _ in range(int(r[1]) if len(r) > 1 else 1):
+            key(r[0])
+            wait(30)
+    elif w == "wait": wait(int(r[0]))
+    elif w == "until": put(do="wait", until=" ".join(r[:3]), timeout_ticks=int(r[3]) if len(r) > 3 else 6000)
+    elif w == "assert": put(do="assert", that=" ".join(r))
+    elif w == "shot": put(do="shot", name=r[0], warmup=6)
+    elif w == "dump": put(do="dump", name=r[0])
+    else: sys.exit(f"no step {w}")
+
+
+for l in open(sys.argv[1]):
+    l = l.split("#")[0].split()
+    if l: step(l)
+put(do="quit")
+print("\n".join(out))

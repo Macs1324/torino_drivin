@@ -44,7 +44,7 @@ test "a ride to the next stop can be left out" { provide { std.sys.SystemFs, std
         if n % 10 == 0 { std.sys.Stdio.eprintln("reach ${s.life.reach.id & 0xff} next ${s.traffic.next_stop(net, s.life.rides.id)}") }
         pass_by(mut s, w, net, 120, 0.0, 0.0)
         assert s.life.rides.kind == RIDE_TRAM
-        if s.life.reach.id == R_STAMP || s.life.reach.id == R_ASK { use_it(mut s, w, net, 1) }
+        if s.life.reach.id == R_STAMP || s.life.reach.id == R_ASK || s.life.reach.id == R_SEAT { use_it(mut s, w, net, 1) }
         if s.life.reach.id == R_HOP && hops < 2 {
             let (id, stops) = (s.life.rides.id, s.life.rides.stops)
             use_it(mut s, w, net, 1)
@@ -119,7 +119,7 @@ test "a cycle gets away from a wall" { provide { std.sys.SystemFs, std.sys.Syste
 
 test "cars at the light behind a stop do not keep the guest's tram from it" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
-    for seed in [6u64, 8] {
+    for seed in [6u64, 11, 13] {
         let s = Sim.new(w, net, shapes, Start { seed, people: 1400, trams: 12, save: rules.Save { foot: true, fx: 8.5, fz: 86.5, fy: 0.0, minute: 1085.0 } })
         let (stood, worst): (u32, u32) = (0, 0)
         let (left, took): (u32, u32) = (0, 0)
@@ -127,6 +127,8 @@ test "cars at the light behind a stop do not keep the guest's tram from it" { pr
             let press = s.life.reach.id == R_TRAM && s.life.reach.name == 3113 && t % 60 == 0 && s.life.rides.kind == 0
             s.step(w, net, contract.TickInput { buttons: if press { contract.BTN_FEET | contract.BTN_INTERACT } else { contract.BTN_FEET } }, { => 0u64 })
             if s.life.rides.kind != 1 { continue }
+            // The lens at the window looks across the tram.
+            let _ = s.look_from(net, contract.Pose { pos: s.life.walker.pos.add(math.Vec3.new(0.0, 1.3, 0.0)), rot: math.Quat.from_rotation_y(-s.life.rides.ahead + 1.7) })
             let .Some(i) = s.traffic.tram_row(s.life.rides.id) else { continue }
             let rolls = s.traffic.cars.mode[i] != traffic.MODE_DWELL
             if rolls && left == 0 { left = t }
@@ -135,7 +137,7 @@ test "cars at the light behind a stop do not keep the guest's tram from it" { pr
             if left > 0 && !rolls && t > left + 2400 { took = (t - left) / 120; break }
         }
         std.sys.Stdio.eprintln("seed $seed: from Castello to the next stop in $took s, stood ${worst / 120} s at most")
-        assert took > 0 && took < 150 && worst < 120 * 26
+        assert took > 0 && took < 100 && worst < 120 * 10
     }
 } }
 

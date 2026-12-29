@@ -172,6 +172,36 @@ test "a recorded drive replays with the same hashes, twice" { provide { std.sys.
     }
 } }
 
+test "a game that begins with a shot from elsewhere replays with the same hashes" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let tape = Trep { on: true }
+    let start = Start { seed: 5, cars: 80, people: 200, trams: 4, player: true }
+    let s = Sim.new(w, net, shapes, start)
+    tape.begin(start)
+    for t in 0..1200u32 {
+        // The opening flies over the square, then the player has the picture; later a camera far off.
+        let k = t.to_f32()
+        let from: Option<contract.Pose> = if t < 420 { .Some(contract.Pose { pos: math.Vec3.new(400.0 - k * 0.9, 30.0 - k * 0.05, 330.0 - k * 0.5), rot: math.Quat.from_rotation_y(k * 0.01) }) } else if t >= 800 && t < 900 { .Some(contract.Pose { pos: math.Vec3.new(-215.0, 9.0, 380.0) }) } else { .None }
+        if t % 2 == 0 && (from.is_some() || s.watch.is_some()) {
+            let i = watch_order(from)
+            tape.keep(i)
+            let _ = s.watch_by(net, i)
+        }
+        let i = contract.TickInput { buttons: contract.BTN_KEYS }
+        tape.keep(i)
+        s.step(w, net, i, { => 0u64 })
+        tape.mark(s)
+    }
+    assert tape.hashes.len() == 10
+    let r = Trep.read(tape.write())?
+    let again = Sim.new(w, net, shapes, Start { save: copy_save(r.start.save), ..r.start })
+    while r.next() is .Some(i) {
+        again.step(w, net, i, { => 0u64 })
+        r.mark(again)
+    }
+    assert r.broke.is_none() && r.checked == 10 && again.fingerprint() == s.fingerprint()
+} }
+
 test "a cut shows a busy street at once, and nobody stands before the camera" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
     let s = Sim.new(w, net, shapes, Start {})

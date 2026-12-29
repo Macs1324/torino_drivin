@@ -23,6 +23,8 @@ pub const NO_LINE: u16 = 0xffff
 pub const AHEAD: u32 = 16
 /// Metres before a junction at which a tram asks for its green: as long as the shortest green of the others and their yellow take.
 const TRAM_CALLS: f32 = 95.0
+/// The same for the tram that carries the player, whose road ahead is kept clear as well.
+const GUEST_CALLS: f32 = 170.0
 const BEHIND: u32 = 16
 /// `Entry.who` at or above this is an obstacle, not a vehicle.
 const OBSTACLE: u32 = 0x4000_0000
@@ -180,6 +182,8 @@ pub struct Traffic {
     /// Who rides in the trams, `CABIN` places each, by row; `kept` is the player's place among them.
     pub riders: Vec<Rider> = []
     pub kept: u64 = 0xffff_ffff
+    /// The tram that carries the player; 0 for none.
+    pub guest_tram: u32 = 0
     /// The crossing that the player on foot is on or waits at, and for how long he has waited.
     guest: u32 = NONE
     guest_wait: f32 = 0.0
@@ -206,6 +210,8 @@ pub struct Traffic {
     priv entries: Vec<Entry> = []
     priv favours: Vec<Favour> = []
     priv calls: Vec<SignalAct> = []
+    /// Lights that stay green until the player's tram is through.
+    priv held_green: Vec<bool> = []
     /// The junction that each controller serves, and how long its all-red has been drawn out.
     priv serves: Vec<u32> = []
     priv drawn: Vec<u8> = []
@@ -241,6 +247,7 @@ pub fn Traffic.new(net: Net, seed: u64, max_cars: u32, trams: u32, people: u32) 
         blocks: Vec.filled(net.junctions.to_u64(), Block {})
         favours: Vec.filled(net.junctions.to_u64(), NO_FAVOUR)
         calls: Vec.filled(net.signals.len(), SignalAct {})
+        held_green: Vec.filled(net.signals.len(), false)
         serves: Vec.filled(net.signals.len(), NONE)
         drawn: Vec.filled(net.signals.len(), 0)
         road_asked: Vec.filled(net.junctions.to_u64(), 100.0)
@@ -504,11 +511,23 @@ priv fn way_clear(t: Traffic, net: Net, me: u32, link: u32, wait: f32) -> bool {
             if !o.is_link() && !merge && x.front + x.v * x.v / (2.0 * SOFT_STOP) < r.b0 && !(x.who < OBSTACLE && t.cars.held[x.who.to_u64()] > 0) { continue }
             // A parked obstacle beside my path is no reason to wait; one in my path is my leader. Who drives up to it goes first.
             if x.who >= OBSTACLE && (x.v.abs() < 0.5 || x.front + 3.0 * x.v < r.b0) { continue }
+            // Two that wait for each other: he stands short of my way and gets no further before I am gone.
+            if x.who < OBSTACLE && x.front + 1.0 < r.b0 && t.cars.still[x.who.to_u64()] > 6.0 && waits_for(t, net, x.who, me) { continue }
             return false
         }
         if o.prio > l.prio && !gives_way(t, net, me, r.other, wait) { return false }
     }
     true
+}
+
+/// Whether `me` is the next thing in the way of `who`, here or on the lane after.
+priv fn waits_for(t: Traffic, net: Net, who: u32, me: u32) -> bool {
+    let i = who.to_u64()
+    let (at, off) = (t.cars.lane[i], -t.cars.s[i])
+    let lead = lead_on(t, net, who, at, off, NO_LEAD)
+    let next = t.cars.route[i * AHEAD.to_u64()]
+    if next != NONE { lead = lead_on(t, net, who, next, off + net.lanes[at.to_u64()].len, lead) }
+    lead.who == me && lead.gap < 6.0
 }
 
 /// Whether the player or the police drive up to where `link` crosses their way, soon enough to meet whoever turns there.
@@ -871,6 +890,25 @@ priv fn call_rails(mut t: Traffic, net: Net, group: u32) {
     for r in 0..s.plan.time.roads { if (s.plan.green[r.to_u64()] >> (group - s.first)) & 1 == 1 { t.calls[k].rails = t.calls[k].rails | (1u8 << r) } }
 }
 
+/// The tram with the player asks every light on its next stretch for its green, even while its doors still close, and has the
+/// rails of the next junction cleared before it comes.
+priv fn call_early(mut t: Traffic, net: Net, i: u64) {
+    if t.guest_tram == 0 || t.cars.id[i] != t.guest_tram { return }
+    let off = net.lanes[t.cars.lane[i].to_u64()].len - t.cars.s[i]
+    for k in 0..AHEAD.to_u64() {
+        let n = t.cars.route[i * AHEAD.to_u64() + k]
+        if n == NONE || off > GUEST_CALLS { return }
+        let l = net.lanes[n.to_u64()]
+        if l.is_link() && k >= t.cars.held[i].to_u64() {
+            call_signal(mut t, net, l.group)
+            call_rails(mut t, net, l.group)
+            if l.group != NONE && t.colours[l.group.to_u64()] == contract.SIG_GREEN { t.held_green[net.group_signal[l.group.to_u64()].to_u64()] = true }
+            if off < 50.0 && l.junction != NONE && net.blocked[l.junction.to_u64()] { if block_step(t.blocks[l.junction.to_u64()], .TramAsk) is .Some(b) { t.blocks[l.junction.to_u64()] = b } }
+        }
+        off += l.len
+    }
+}
+
 /// Whether a car is on a link of junction `j`. A wide crossing takes longer to clear than any plan allows.
 priv fn someone_inside(t: Traffic, net: Net, j: u32) -> bool {
     if j == NONE { return false }
@@ -885,6 +923,9 @@ priv fn someone_inside(t: Traffic, net: Net, j: u32) -> bool {
 priv fn step_signals(mut t: Traffic, net: Net, night: bool) {
     for k in 0..net.signals.len() {
         let s = net.signals[k]
+        let held = t.held_green[k] && t.signals[k].phase is .Green
+        t.held_green[k] = false
+        if held { t.calls[k] = SignalAct {}; continue }
         // The next stage starts once whoever is still inside has left, or after a few seconds.
         if t.signals[k].phase is .AllRed && t.signals[k].t + 1 >= s.plan.time.all_red && t.drawn[k] < 40 && someone_inside(t, net, t.serves[k]) {
             t.drawn[k] += 1
@@ -920,8 +961,10 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
         t.cars.timer[i] -= 0.1
         t.cars.lights[i] = contract.LAMP_BRAKE | (if t.cars.timer[i] > 2.0 { contract.LAMP_RIGHT } else { contract.LAMP_LEFT })
         if t.cars.timer[i] <= 0.0 { t.cars.mode[i] = MODE_DRIVE }
+        if t.cars.timer[i] < 7.0 { call_early(mut t, net, i) }
         return
     }
+    call_early(mut t, net, i)
     if t.cars.mode[i] == MODE_DELIVER {
         t.cars.a[i] = 0.0
         t.cars.timer[i] -= 0.1
@@ -941,6 +984,7 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
     let lane = t.cars.lane[i]
     let l = net.lanes[lane.to_u64()]
     let look = v * v / (2.0 * b.brake) * 1.4 + v * b.headway + 25.0
+    if t.guest_tram != 0 && t.cars.id[i] == t.guest_tram { look = std.f32.max(look, GUEST_CALLS) }
     let v0 = l.speed * zeal
     let lead = NO_LEAD
     let acc = b.accel

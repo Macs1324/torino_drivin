@@ -40,10 +40,10 @@ test "in at a stop, a stamp, a seat, and out at another stop" { provide { std.sy
     let (stamped, sat) = (false, false)
     for _ in 0..90u32 {
         if s.life.reach.id == R_STAMP { stamped = true }
-        if s.life.reach.id == R_SEAT { sat = true; use_it(mut s, w, net, 60); break }
+        if s.life.reach.id == R_SEAT { sat = true; use_it(mut s, w, net, 600); break }
         if s.life.reach.id != 0 && s.life.reach.id != R_HOP { use_it(mut s, w, net, 30) } else {
             let r = s.life.rides.at
-            let .Some(seat) = s.traffic.free_seat(riding, r.part, r.x, r.z, 40.0) else { break }
+            let seat = traffic.window_seat(s.life.rides.model, r.part)
             let .Some((pose, _)) = s.traffic.section_pose(net, riding, r.part) else { break }
             let q = traffic.place_in(s.life.rides.model, seat)
             pass_by(mut s, w, net, 12, walk.heading_of(pose.rot.mul_vec3(math.Vec3.new((if (q.z - r.z).abs() > 0.4 { 0.15f32 } else { q.x }) - r.x, 0.0, q.z - r.z))), 1.0)
@@ -107,15 +107,18 @@ test "a taxi comes, asks where to, and gets there both ways" { provide { std.sys
         use_it(mut s, w, net, 20)
         assert s.life.rides.kind == RIDE_TAXI
         let money = s.rules.save.money
-        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 2, b: 3, buttons: contract.BTN_FEET }, { => 0u64 })
+        // The first place it offers is where the story goes.
+        assert s.life.rides.goal.to_u64() == GOALS.len()
+        let to = if skips { s.goal_at() } else { math.Vec3.new(GOALS[3][0], 0.0, GOALS[3][1]) }
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 2, b: if skips { GOALS.len().to_i32() } else { 3 }, buttons: contract.BTN_FEET }, { => 0u64 })
         assert s.life.rides.under_way
         let far = s.traffic.fare_left(net)
         pass_by(mut s, w, net, 240, 0.0, 0.0)
         if skips { assert s.life.reach.id == R_SKIP; use_it(mut s, w, net, 1) }
         t = 0
         while t < 60000 && s.life.rides.kind == RIDE_TAXI { pass_by(mut s, w, net, 1, 0.0, 0.0); t += 1 }
-        let gap = flat_gap(s.life.walker.pos, math.Vec3.new(GOALS[3][0], 0.0, GOALS[3][1]))
-        std.sys.Stdio.eprintln("${far} m in ${t / 120} s, $gap m from Porta Nuova, ${money - s.rules.save.money} euros")
+        let gap = flat_gap(s.life.walker.pos, to)
+        std.sys.Stdio.eprintln("${far} m in ${t / 120} s, $gap m from the goal, ${money - s.rules.save.money} euros")
         assert s.life.rides.kind == RIDE_NONE && gap < 125.0 && s.life.walker.stance == contract.ON_FOOT
         assert !skips || t < 400
     }

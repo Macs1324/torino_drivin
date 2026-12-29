@@ -33,6 +33,7 @@ const WAIT_MOST: f32 = 40.0
 const HOP_LEAST: f32 = 80.0
 
 /// Where a taxi can be sent: x, z.
+/// Behind these come the player's own car and where the story goes.
 const GOALS: [[f32; 2]; 7] = [[620.0, 262.0], [70.0, 60.0], [-250.0, 420.0], [-500.0, 930.0], [1040.0, 950.0], [800.0, 735.0], [0.0, 0.0]]
 
 /// What RIDE has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
@@ -44,8 +45,12 @@ pub struct Rides {
     pub at: traffic.Footing = traffic.Footing {}
     /// Seat of the tram, counted from 1; 0 stands.
     pub seat: u32 = 0
+    /// The seat that the body walks to by itself, counted the same way.
+    priv bound: u32 = 0
     /// Seconds in which the body still walks in by itself.
     priv come: f32 = 0.0
+    /// Where the front of the tram or taxi is.
+    nose: contract.Pose = contract.Pose {}
     /// The ticket of this ride is stamped; the bell for the stop was rung.
     pub stamped: bool = false
     pub asked: bool = false
@@ -215,9 +220,11 @@ fn Sim.fades(mut s: Sim) -> bool {
 fn Sim.forget_ride(mut s: Sim) {
     s.traffic.give_place()
     if s.life.rides.kind == RIDE_TAXI { s.traffic.end_fare() }
+    s.traffic.guest_tram = 0
     s.life.rides.kind = RIDE_NONE
     s.life.rides.id = 0
     s.life.rides.seat = 0
+    s.life.rides.bound = 0
     s.life.rides.under_way = false
 }
 
@@ -249,6 +256,7 @@ fn Sim.board_tram(mut s: Sim, net: traffic.Net, least: f32) {
     s.life.rides.model = d.model
     s.life.rides.at = traffic.Footing { part, x: traffic.body_of(d.model).width * 0.5 + 0.5, y: 0.12, z }
     s.life.rides.seat = 0
+    s.life.rides.bound = 0
     s.life.rides.come = 2.6
     s.life.rides.stamped = false
     s.life.rides.asked = false
@@ -273,6 +281,8 @@ fn Sim.tram_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     let on = pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
     let ahead = walk.heading_of(on)
     s.life.rides.ahead = ahead
+    s.traffic.guest_tram = id
+    s.life.rides.nose = s.traffic.nose_of(net, id) ?? pose
     let ajar = s.traffic.ajar(id)
     let go = contract.stride_of(i)
     let at = s.life.rides.at
@@ -292,7 +302,7 @@ fn Sim.tram_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
             s.life.rides.seat = 0
             s.traffic.give_place()
             // Up and into the aisle.
-            at.x = if at.x > 0.1 && model == traffic.MODEL_TRAM { 0.25 } else { 0.10 }
+            at.x = traffic.aisle(model, at.part)
             s.life.walker.since = 0.0
         }
     } else {
@@ -300,17 +310,37 @@ fn Sim.tram_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
         let step = math.Vec3.ZERO
         if s.life.rides.come > 0.0 {
             s.life.rides.come -= walk.DT
-            let far = 0.20 - at.x
+            let far = traffic.aisle(model, at.part) - at.x
             step.x = far.clamp(-1.15 * walk.DT, 1.15 * walk.DT)
-            head = ahead - 1.5707964
-            if far.abs() < 0.03 { s.life.rides.come = 0.0 }
+            // In from the door, then round to where the free seat is.
+            let q = traffic.place_in(model, traffic.window_seat(model, at.part))
+            head = if far.abs() > 0.45 { ahead - 1.5707964 } else if q.z > at.z + 1.2 { ahead + std.f32.PI } else { ahead }
+            if far.abs() < 0.03 { s.life.rides.come = std.f32.min(s.life.rides.come, 0.25) }
+        } else if s.life.rides.bound != 0 && go.push < 0.5 {
+            // Along the aisle to the row, then in between the seats.
+            let q = traffic.place_in(model, (s.life.rides.bound - 1).to_u64())
+            let v = 1.15 * walk.DT
+            let on_z = q.z - at.z
+            if on_z.abs() > 0.02 {
+                let to_aisle = (traffic.aisle(model, at.part) - at.x).clamp(-v, v)
+                step = math.Vec3.new(to_aisle, 0.0, if to_aisle.abs() < v * 0.9 { on_z.clamp(-v, v) } else { 0.0 })
+                head = ahead + (if on_z > 0.0 { std.f32.PI } else { 0.0 })
+            } else {
+                let on_x = q.x - at.x
+                at.x += on_x.clamp(-v, v)
+                s.life.walker.gone += v
+                head = ahead - q.yaw
+                if on_x.abs() < 0.04 { s.life.rides.seat = s.life.rides.bound; s.life.rides.bound = 0; s.life.walker.since = 0.0 }
+            }
         } else if go.push > 0.02 {
+            if s.life.rides.bound != 0 { s.life.rides.bound = 0; s.traffic.give_place(); at.x = traffic.aisle(model, at.part) }
             let turn = walk.turn_to(ahead, go.heading)
             let v = 1.25 * go.push * walk.DT
             step = math.Vec3.new(turn.sin() * v, 0.0, -turn.cos() * v)
             head = go.heading
         }
-        let new = traffic.walk_in(model, at, at.x + step.x, at.z + step.z, ajar)
+        let sits = s.life.rides.bound != 0 && step.x == 0.0 && step.z == 0.0 || s.life.rides.seat != 0
+        let new = if sits { at } else { traffic.walk_in(model, at, at.x + step.x, at.z + step.z, ajar) }
         walked = math.Vec3.new(new.x - at.x, 0.0, if new.part == at.part { new.z - at.z } else { step.z })
         at = new
         if new.in_door || s.life.rides.come > 0.0 { s.traffic.hold_doors(id, 2.2) }
@@ -327,7 +357,18 @@ fn Sim.tram_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     s.life.walker.shown = p.y
     s.life.walker.vel = vel
     s.life.walker.room = ABOARD
-    if at.x > traffic.body_of(model).width * 0.5 + 0.62 { s.leave_tram(w, p, walk.heading_of(math.Vec3.new(-on.z, 0.0, on.x))) }
+    if at.x > traffic.body_of(model).width * 0.5 + 0.62 { s.leave_tram(w, p, ahead + OUT_OF_TRAM) }
+}
+
+/// Whoever gets out looks along the street, half towards the houses, and not back at the tram.
+const OUT_OF_TRAM: f32 = 0.55
+
+/// On which side of somebody who sits in the tram's free window seat the window is: 1 left, 2 right; 0 for any other place.
+fn Sim.pane(s: Sim) -> u8 {
+    let r = s.life.rides
+    if r.kind != RIDE_TRAM || r.seat == 0 { return 0 }
+    let q = traffic.place_in(r.model, (r.seat - 1).to_u64())
+    if (q.x < 0.0) == (q.yaw.abs() < 1.0) { 1 } else { 2 }
 }
 
 /// What can be used aboard and at the kerb.
@@ -346,18 +387,19 @@ fn Sim.rides_spots(mut s: Sim, net: traffic.Net) {
             let ajar = s.traffic.ajar(s.life.rides.id)
             // At a stop with open doors the key takes one out from any seat, too.
             if ajar >= 1.0 && s.life.rides.moved && s.life.rides.come <= 0.0 { s.life.spots.moving.push(contract.Spot { id: R_OFF, kind: contract.USE_BOARD, verb: 3, room: ABOARD, flags: contract.SPOT_ANY_SIDE | contract.SPOT_LAST, reach: 3.0, at: p.add(up) }) }
-            if s.life.rides.seat != 0 || s.life.rides.come > 0.0 { return }
+            if s.life.rides.seat != 0 || s.life.rides.bound != 0 || s.life.rides.come > 0.0 { return }
             let old = traffic.is_old(model)
             for d in 0..traffic.door_count(model) {
                 let (part, z) = traffic.door_in(model, d)
                 if part != r.part { continue }
                 // The machine hangs on the pole behind the door.
                 if !s.life.rides.stamped { s.life.spots.moving.push(contract.Spot { id: R_STAMP, kind: contract.USE_RIDE, verb: 3000, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 1.25, at: pose.pos.add(pose.rot.mul_vec3(if old { math.Vec3.new(0.52, 1.88, z + 0.70) } else { math.Vec3.new(0.64, 1.12, z - 0.78) })) }) }
-                if ajar >= 1.0 && s.life.rides.moved { s.life.spots.moving.push(contract.Spot { id: R_OFF, kind: contract.USE_BOARD, verb: 3, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 1.1, at: pose.pos.add(pose.rot.mul_vec3(math.Vec3.new(0.9, traffic.floor_of(model) + 1.1, z))) }) } else if !s.life.rides.asked && s.life.rides.stamped { s.life.spots.moving.push(contract.Spot { id: R_ASK, kind: contract.USE_RIDE, verb: 3002, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 1.0, at: pose.pos.add(pose.rot.mul_vec3(math.Vec3.new(0.7, traffic.floor_of(model) + 1.15, z + 0.78))) }) }
+                if ajar >= 1.0 && s.life.rides.moved { s.life.spots.moving.push(contract.Spot { id: R_OFF, kind: contract.USE_BOARD, verb: 3, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 1.1, at: pose.pos.add(pose.rot.mul_vec3(math.Vec3.new(0.9, traffic.floor_of(model) + 1.1, z))) }) } else if !s.life.rides.asked && s.life.rides.stamped && s.life.rides.moved { s.life.spots.moving.push(contract.Spot { id: R_ASK, kind: contract.USE_RIDE, verb: 3002, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 1.0, at: pose.pos.add(pose.rot.mul_vec3(math.Vec3.new(0.7, traffic.floor_of(model) + 1.15, z + 0.78))) }) }
             }
-            if s.traffic.free_seat(s.life.rides.id, r.part, r.x, r.z, 1.0) is .Some(k) {
+            let k = traffic.window_seat(model, r.part)
+            if s.traffic.place_free(s.life.rides.id, k) {
                 let q = traffic.place_in(model, k)
-                s.life.spots.moving.push(contract.Spot { id: R_SEAT, kind: contract.USE_RIDE, verb: 3001, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 1.6, arg: k.to_u32() + 1, at: pose.pos.add(pose.rot.mul_vec3(math.Vec3.new(q.x, q.y + 0.6, q.z))) })
+                s.life.spots.moving.push(contract.Spot { id: R_SEAT, kind: contract.USE_RIDE, verb: 3001, room: ABOARD, flags: contract.SPOT_ANY_SIDE, reach: 5.5, arg: k.to_u32() + 1, at: pose.pos.add(pose.rot.mul_vec3(math.Vec3.new(q.x, q.y + 0.6, q.z))) })
             }
         }
         RIDE_TAXI => {
@@ -397,10 +439,10 @@ fn Sim.rides_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot
         R_TRAM => s.board_tram(net, 0.8)
         R_STAMP => { s.life.rides.stamped = true; s.ride_event(contract.EVT_STAMP, 1, q.at, 1.0) }
         R_ASK => { s.life.rides.asked = true; s.ride_event(contract.EVT_GONG, 1, q.at, 1.0) }
-        R_SEAT => if q.arg > 0 && s.traffic.take_place(s.life.rides.id, (q.arg - 1).to_u64()) { s.life.rides.seat = q.arg; s.life.walker.since = 0.0 }
+        R_SEAT => if q.arg > 0 && s.traffic.take_place(s.life.rides.id, (q.arg - 1).to_u64()) { s.life.rides.bound = q.arg }
         R_OFF => {
             // Through the open door to the kerb.
-            if s.traffic.doorway(net, p, 9.0) is .Some(d) { if d.id == s.life.rides.id { s.traffic.give_place(); s.leave_tram(w, d.pos.add(d.out.scale(0.65)), walk.heading_of(d.out)) } }
+            if s.traffic.doorway(net, p, 9.0) is .Some(d) { if d.id == s.life.rides.id { s.traffic.give_place(); s.leave_tram(w, d.pos.add(d.out.scale(0.65)), walk.heading_of(math.Vec3.new(d.out.z, 0.0, -d.out.x)) + OUT_OF_TRAM) } }
         }
         R_TAXI => s.board_taxi(net)
         R_CALL => { let _ = s.call_taxi(net) }
@@ -468,11 +510,21 @@ fn Sim.board_taxi(mut s: Sim, net: traffic.Net) {
     s.life.rides.ahead = s.life.walker.heading
     s.ride_event(contract.EVT_DOOR, s.life.rides.id, q.pos, 1.0)
     // Not the place where one is already.
+    if s.ride_to_story() { s.life.rides.goal = GOALS.len().to_u32(); return }
+    if s.life.rides.goal.to_u64() == GOALS.len() { s.life.rides.goal = 0 }
     for _ in 0..GOALS.len() { if flat_gap(s.goal_at(), q.pos) < 160.0 { s.life.rides.goal = (s.life.rides.goal + 1) % GOALS.len().to_u32() } }
+}
+
+/// Whether the story that is followed leads somewhere worth a ride.
+fn Sim.ride_to_story(s: Sim) -> bool {
+    let .Some(q) = s.life.story.tale.track else { return false }
+    let .Some(p) = s.life.story.tale.target(s.life.story.book, q, s.moment()) else { return false }
+    flat_gap(math.Vec3.new(p.x, 0.0, p.y), s.life.walker.pos) > 160.0
 }
 
 /// The place that the guest has chosen; the last one is his own car.
 fn Sim.goal_at(s: Sim) -> math.Vec3 {
+    if s.life.rides.goal.to_u64() == GOALS.len() { if s.life.story.tale.track is .Some(q) { if s.life.story.tale.target(s.life.story.book, q, s.moment()) is .Some(p) { return math.Vec3.new(p.x, 0.0, p.y) } } }
     let k = s.life.rides.goal.to_u64() % GOALS.len()
     if k + 1 == GOALS.len() { s.cars[0].position() } else { math.Vec3.new(GOALS[k][0], 0.0, GOALS[k][1]) }
 }
@@ -496,7 +548,7 @@ fn Sim.taxi_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     let side = if go.push > 0.5 { walk.turn_to(ahead, go.heading) } else { 0.0 }
     let asks = side.abs() > 0.8 && side.abs() < 2.4
     if asks && !s.life.rides.swing && !s.life.rides.under_way {
-        let n = GOALS.len().to_u32()
+        let n = GOALS.len().to_u32() + (if s.ride_to_story() { 1 } else { 0 })
         for _ in 0..n {
             s.life.rides.goal = (s.life.rides.goal + (if side > 0.0 { 1 } else { n - 1 })) % n
             if flat_gap(s.goal_at(), q.pos) > 160.0 { break }
@@ -508,6 +560,7 @@ fn Sim.taxi_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     s.life.walker.pos = q.pos.add(q.rot.mul_vec3(math.Vec3.new(0.14, 0.04, 0.86)))
     s.life.walker.shown = s.life.walker.pos.y
     s.life.walker.seat = 0.42
+    s.life.rides.nose = contract.Pose { pos: q.pos.add(q.rot.mul_vec3(math.Vec3.new(0.0, 1.32, -0.75))), rot: q.rot }
     s.life.walker.heading = ahead
     s.life.walker.room = ABOARD
     s.life.walker.vel = if s.traffic.fare_row() is .Some(k) { walk.ahead(ahead).scale(s.traffic.cars.v[k]) } else { math.Vec3.ZERO }

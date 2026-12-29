@@ -167,6 +167,7 @@ priv fn may_cross(mut t: Traffic, net: Net, c: u32) -> bool {
     call_signal(mut t, net, group)
     let colour = colour_of(t, group)
     if colour == contract.SIG_RED || colour == contract.SIG_YELLOW { return false }
+    if colour != contract.SIG_GREEN && tram_comes(t, net, x) { return false }
     // People already crossing keep it open for a while; then drivers get a turn.
     if t.people.on[k] > 0 && t.people.open[k] <= 0.0 && colour != contract.SIG_GREEN { return false }
     if t.people.on[k] > 0 { return true }
@@ -188,6 +189,21 @@ priv fn may_cross(mut t: Traffic, net: Net, c: u32) -> bool {
         }
     }
     true
+}
+
+/// Whether a tram rolls up to the crossing: nobody steps out before one, though others may still be on it.
+priv fn tram_comes(t: Traffic, net: Net, x: Crossing) -> bool {
+    for r in x.at..x.at + x.count {
+        let z = net.zebras[net.crossing_refs[r.to_u64()].to_u64()]
+        if net.lanes[z.lane.to_u64()].kind != LANE_TRAM { continue }
+        let e = t.head[z.lane.to_u64()]
+        while e != NONE {
+            let q = t.entries[e.to_u64()]
+            e = q.next
+            if q.rear < z.s + 1.0 && q.v > 1.0 && z.s - q.front < 6.0 * q.v + 4.0 { return true }
+        }
+    }
+    false
 }
 
 /// The way on from the end this person has reached: mostly straight ahead, and rather under an arcade.

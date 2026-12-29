@@ -43,6 +43,7 @@ priv fn Reading.arrange(mut r: Reading, q: Term) -> bool {
         .Night => r.now.minute = if q.not { 700.0 } else { 1300.0 }
         .Rain => r.now.rain = !q.not
         .Mode => r.now.mode = q.a
+        .Way => return true
         .Money => { if r.now.money.to_i32() < q.lo { r.now.money = q.lo.to_u32() } }
         _ => return false
     }
@@ -230,6 +231,54 @@ test "every side story can be begun and ended after the main thread, and pages c
         for m in 1..13u8 { if r.t.of(r.b, "won.$m") == 0 { never.push("$m ") } }
         assert never == ""
     }
+}
+
+test "Idris pays for one bicerin: its line comes with his errand and goes with it" {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    let shop = b.find("shop", "bicerin") ?? 0
+    let s = b.shops[shop.to_u64()].items
+    let n = Now { money: 60, minute: 700.0 }
+    assert b.items[s.at.to_u64()].price == 0 && !t.listed(b, shop, s.at, n) && t.listed(b, shop, s.at + 1, n)
+    t.facts[(b.fact("q.debiti") ?? 0).to_u64()] = 3
+    assert t.listed(b, shop, s.at, n) && !t.listed(b, shop, s.at + 1, n)
+    t.facts[(b.fact("got.bicerin") ?? 0).to_u64()] = 1
+    t.facts[(b.fact("q.debiti") ?? 0).to_u64()] = DONE
+    assert !t.listed(b, shop, s.at, n) && t.listed(b, shop, s.at + 1, n)
+    // What was bought once and is not sold again stays on the list as bought.
+    let o = b.find("shop", "officina") ?? 0
+    let k = b.shops[o.to_u64()].items.at
+    t.facts[b.items[k.to_u64()].key.to_u64()] = 1
+    t.facts[(b.fact("part.base") ?? 0).to_u64()] = 1
+    assert t.listed(b, o, k, n)
+}
+
+/// How many remarks fall within so many seconds.
+priv fn remarks(b: Book, mut t: Tale, n: Now, seconds: u32) -> u32 {
+    let k: u32 = 0
+    let money: i32 = 0
+    for _ in 0..seconds * 10 {
+        t.step(b, n, 0.1, mut money, 1)
+        for x in t.news { if x is .Aside(_) { k += 1 } }
+        t.news.clear()
+    }
+    k
+}
+
+test "on the way each thing is said once, one after the other, and only while that story is followed" {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    let q = b.find("quest", "magia") ?? 0
+    t.read_facts(b, "q.magia=3;num.1=1;q.pulce=1;")
+    let from = b.spots[(b.find("spot", "angelica") ?? 0).to_u64()]
+    let n = Now { minute: 1100.0, pos: math.Vec3 { x: from.x - 600.0, y: 0.0, z: from.z } }
+    t.track = b.find("quest", "pulce")
+    assert remarks(b, mut t, n, 60) == 0
+    t.track = .Some(q)
+    assert remarks(b, mut t, n, 60) == 1 && t.of(b, "heard.miccia") == 1
+    assert remarks(b, mut t, n, 60) == 0
+    // Everybody who speaks has something to say, and every line can be reached.
+    for a in b.asides { assert a.said.n > 0 && a.cond.n > 1 }
 }
 
 /// The names of what the counter marks.

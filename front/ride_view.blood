@@ -1,0 +1,80 @@
+/// The cameras of a guest aboard a tram or a taxi: at the window seat, before the front, outside, and through the eyes.
+namespace front
+
+/// `Stroll.ride`: the view that the camera key has chosen.
+pub const RIDE_SEAT: u8 = 0
+pub const RIDE_FRONT: u8 = 1
+pub const RIDE_OUTSIDE: u8 = 2
+pub const RIDE_EYES: u8 = 3
+
+/// Where the outer lens may stand, as seen from the way ahead: beside the tram and behind, on either side, then nearly behind, then before it.
+const ROUND_TRAM: [f32; 6] = [0.62, -0.62, 0.24, -0.24, 2.6, -2.6]
+
+/// The camera key: on foot in and out of the eyes, aboard through the views that there are.
+pub fn Stroll.next_view(mut r: Stroll, b: contract.WalkerView) {
+    if !b.aboard || b.tall == 0.0 { r.eyes = !r.eyes; return }
+    // Without a window beside it the seat's view is that of the eyes.
+    r.ride = (r.ride + 1) % (if b.pane != 0 { 4u8 } else { 3 })
+    r.aside = 0.0
+    r.pitch = -0.10
+    r.yaw = if b.pane == 0 { b.carried } else { heading_of(b.pose.rot) + (if b.pane == 1 { -0.75 } else { 0.75 }) }
+    r.out_s = 9.0
+}
+
+/// The camera aboard, or none where the eyes are the view.
+fn Stroll.aboard_look<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b: contract.WalkerView, alpha: f32, look: Look, set: Settings, cut: bool, dt: f32) -> Option<contract.Camera> {
+    if !b.aboard || b.tall == 0.0 { r.ride = RIDE_SEAT; return .None }
+    if r.ride == RIDE_EYES || (r.ride == RIDE_SEAT && b.pane == 0) { return .None }
+    let near = a.nose.pos.distance(b.nose.pos) < 4.0 && a.tall != 0.0
+    let nose = if near { contract.Pose { pos: a.nose.pos.lerp(b.nose.pos, alpha), rot: a.nose.rot.slerp(b.nose.rot, alpha) } } else { b.nose }
+    let seat = if near { contract.Pose { pos: a.pose.pos.lerp(b.pose.pos, alpha), rot: a.pose.rot.slerp(b.pose.rot, alpha) } } else { b.pose }
+    let turn = look.x * look.x.abs() * 3.0 * look.speed * dt + look.mouse_x
+    r.aside = angle_between(0.0, r.aside + turn)
+    let still = set.on(SET_REDUCE)
+    let shutter = 0.25 * (if still { 0.0f32 } else { set.share(SET_BLUR) })
+    let back_s: f32 = if r.ride == RIDE_OUTSIDE { 60.0 } else { 4.0 }
+    if r.rest > back_s { r.aside -= r.aside * decay(dt, 0.7); r.pitch += (-0.10 - r.pitch) * decay(dt, 0.7) }
+    let wide = set.get(SET_FOV).to_f32()
+    r.solid = 1.0
+    if r.ride == RIDE_FRONT {
+        r.aside = r.aside.clamp(-1.5, 1.5)
+        r.pitch = r.pitch.clamp(-0.6, 0.5)
+        let c = contract.Camera { pose: aim(nose.pos, heading_of(nose.rot) + r.aside, r.pitch + 0.02, 0.0), vfov: 50.0 + wide, near: 0.05, cut, shutter }
+        return .Some(r.settle(c, 0.7, dt))
+    }
+    if r.ride == RIDE_SEAT {
+        // Beside the sitter across the aisle: his profile on one side of the picture, the window and the street before him on the other.
+        r.aside = r.aside.clamp(-0.75, 0.75)
+        r.pitch = r.pitch.clamp(-0.45, 0.3)
+        let side: f32 = if b.pane == 1 { -1.0 } else { 1.0 }
+        let at = seat.pos.add(seat.rot.mul_vec3(math.Vec3.new(-side * 1.27, 1.27, -0.62)))
+        let h = heading_of(seat.rot) + side * (std.f32.HALF_PI + 0.10) + r.aside
+        let c = contract.Camera { pose: aim(at, h, r.pitch + 0.04, 0.0), vfov: 47.0 + wide * 0.5, near: 0.05, cut, shutter }
+        return .Some(r.settle(c, 0.9, dt))
+    }
+    // From outside: over the roofs of the cars, along the tram.
+    let ahead = heading_of(seat.rot)
+    let on = if b.carried != 0.0 { b.carried } else { ahead }
+    let pivot = math.Vec3.new(seat.pos.x, seat.pos.y + b.tall, seat.pos.z)
+    let arm = (if b.tall > 2.0 { 13.0f32 } else { 6.5f32 }) * set.share(SET_CAM_DIST)
+    r.out_s += dt
+    if r.out_s > 1.5 || cut {
+        let has = room_out(mut w, pivot, on + r.outer, arm) + 0.15
+        if has < 0.95 || r.out_s > 8.5 { for q in ROUND_TRAM { let k = room_out(mut w, pivot, on + q, arm); if k > has { has = k; r.outer = q } } }
+        r.out_s = 0.0
+    }
+    let want = angle_between(r.shown_at, on + r.outer)
+    r.shown_at = if cut || r.glide == 0.0 { on + r.outer } else { r.shown_at + want * decay(dt, 0.9) }
+    r.pitch = r.pitch.clamp(-0.9, 0.25)
+    let h = r.shown_at + r.aside
+    let dir = math.Vec3.new(h.sin() * r.pitch.cos(), r.pitch.sin(), -h.cos() * r.pitch.cos())
+    let free = w.sweep(pivot, pivot.sub(dir.scale(arm)), 0.3)
+    r.arm += (free - r.arm) * (if cut || r.glide == 0.0 { 1.0 } else { decay(dt, if free < r.arm { 0.12 } else { 0.8 }) })
+    // Where there is no room it goes up instead of into the roof.
+    let up = 1.6 * smooth(0.6, 0.25, r.arm)
+    let at = pivot.sub(dir.scale(arm * r.arm)).add(math.Vec3.new(0.0, up, 0.0))
+    .Some(r.settle(contract.Camera { pose: aim(at, h, r.pitch - 0.04 - 0.25 * up / 1.6, 0.0), vfov: 44.0 + wide, near: 0.1, cut, shutter }, 0.9, dt))
+}
+
+/// The free share of the way from over the tram to a lens that looks along `h`.
+priv fn room_out<P: Probe>(mut w: P, pivot: math.Vec3, h: f32, arm: f32) -> f32 { w.sweep_piers(pivot, pivot.sub(math.Vec3.new(h.sin(), -0.10, -h.cos()).scale(arm)), 0.3) }
