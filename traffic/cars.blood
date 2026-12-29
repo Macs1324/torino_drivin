@@ -994,7 +994,21 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
                     queue_head = true
                 }
             }
-            if queue_head { break }
+            if queue_head {
+                // Cars at the light behind the stop keep a tram from it: it asks for the green that they need.
+                if t.cars.kind[i] == LANE_TRAM && lead.v < 1.0 && lead.gap < off + c.len {
+                    let on = off + c.len
+                    while k < AHEAD && on < TRAM_CALLS {
+                        let n = t.cars.route[base + k.to_u64()]
+                        if n == NONE { break }
+                        let nl = net.lanes[n.to_u64()]
+                        if nl.is_link() { call_rails(mut t, net, nl.group); break }
+                        on += nl.len
+                        k += 1
+                    }
+                }
+                break
+            }
         }
         off += c.len
         if k >= AHEAD { break }
@@ -1010,7 +1024,8 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
             // A tram that has all its lights keeps them until it is through. Behind a standing car it asks for none.
             let calls = if t.cars.kind[i] == LANE_TRAM { lead.gap > line || lead.v > STILL } else { !held }
             if line < 60.0 && calls { call_signal(mut t, net, nl.group) }
-            if t.cars.kind[i] == LANE_TRAM && line < TRAM_CALLS && calls { call_rails(mut t, net, nl.group) }
+            // Where rails and street share the green, whoever stands before it needs the same one.
+            if t.cars.kind[i] == LANE_TRAM && line < TRAM_CALLS { call_rails(mut t, net, nl.group) }
             if held && k == 0 && off > 0.0 && !l.is_link() {
                 // Give the grant back when the light turns and stopping is easy, or when stuck before the line.
                 let colour = colour_of(t, nl.group)

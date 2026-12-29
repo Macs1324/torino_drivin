@@ -116,3 +116,25 @@ test "a cycle gets away from a wall" { provide { std.sys.SystemFs, std.sys.Syste
         assert s.life.rides.kind == RIDE_NONE
     }
 } }
+
+test "cars at the light behind a stop do not keep the guest's tram from it" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for seed in [6u64, 8] {
+        let s = Sim.new(w, net, shapes, Start { seed, people: 1400, trams: 12, save: rules.Save { foot: true, fx: 8.5, fz: 86.5, fy: 0.0, minute: 1085.0 } })
+        let (stood, worst): (u32, u32) = (0, 0)
+        let (left, took): (u32, u32) = (0, 0)
+        for t in 0..120u32 * 300 {
+            let press = s.life.reach.id == R_TRAM && s.life.reach.name == 3113 && t % 60 == 0 && s.life.rides.kind == 0
+            s.step(w, net, contract.TickInput { buttons: if press { contract.BTN_FEET | contract.BTN_INTERACT } else { contract.BTN_FEET } }, { => 0u64 })
+            if s.life.rides.kind != 1 { continue }
+            let .Some(i) = s.traffic.tram_row(s.life.rides.id) else { continue }
+            let rolls = s.traffic.cars.mode[i] != traffic.MODE_DWELL
+            if rolls && left == 0 { left = t }
+            stood = if rolls && s.traffic.cars.v[i] < 0.8 { stood + 1 } else { 0 }
+            worst = std.num.max(worst, stood)
+            if left > 0 && !rolls && t > left + 2400 { took = (t - left) / 120; break }
+        }
+        std.sys.Stdio.eprintln("seed $seed: from Castello to the next stop in $took s, stood ${worst / 120} s at most")
+        assert took > 0 && took < 150 && worst < 120 * 26
+    }
+} }
