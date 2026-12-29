@@ -94,7 +94,7 @@ fn paved(w: world.World, x: f32, z: f32, y: f32) -> Option<math.Vec3> {
 }
 
 /// Everything of this file for one picture, after `compose`.
-pub fn Scenery.beasts(mut c: Scenery, now: contract.SimView, own: contract.VehicleView, drives: bool, w: world.World, mut r: contract.RenderScene) {
+pub fn Scenery.beasts(mut c: Scenery, now: contract.SimView, own: contract.VehicleView, drives: bool, w: world.World, story: Option<(math.Vec3, f32)>, mut r: contract.RenderScene) {
     let dt = if c.frozen { 0.0 } else { std.f32.min(r.dt, 0.1) }
     let eye = r.cam.pose.pos
     c.wild.heard.clear()
@@ -111,6 +111,11 @@ pub fn Scenery.beasts(mut c: Scenery, now: contract.SimView, own: contract.Vehic
         r.instances.push(contract.DynInstance { mesh: c.wild.mesh[4], seed: k.to_u32(), fade: actors.fade_at(far, 45.0, 60.0), now: t, prev: t })
         c.wild.cats[k].asked = std.f32.max(q.asked - dt, 0.0)
         if q.asked <= 0.0 && now.walker.stance == contract.ON_FOOT && now.walker.pose.pos.distance(q.pos) < 2.4 { c.wild.cats[k].asked = 25.0; c.wild.heard.push(contract.SimEvent { kind: contract.EVT_MEOW, pos: q.pos, power: 1.0 }) }
+    } }
+    // The cat of the stories.
+    if c.wild.mesh[4] != NONE { if story is .Some(q) {
+        let t = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-q.1), q.0)
+        r.instances.push(contract.DynInstance { mesh: c.wild.mesh[4], seed: 7, fade: actors.fade_at(q.0.distance(eye), 60.0, 80.0), now: t, prev: t })
     } }
     c.music(now, mut r)
 }
@@ -450,7 +455,7 @@ fn Beasts.frighten(mut b: Beasts, w: world.World, f: u64, first: u64, from: math
 
 const PLAYER_ROW: u32 = 0x7b00_0bff
 /// Who stands and listens: metres before and beside the player, and which clip.
-const AUDIENCE: [(f32, f32, u64); 3] = [(2.5, -0.9, DO_LISTEN), (2.75, -0.15, DO_IDLE), (2.4, 1.15, DO_LOOK)]
+const AUDIENCE: [(f32, f32, u64); 3] = [(2.2, -1.5, DO_LISTEN), (3.1, -1.25, DO_IDLE), (2.3, 1.7, DO_LOOK)]
 
 fn Scenery.music(mut c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
     if !plays(now.time.minute) || c.persons.len() < 46 || c.wild.mesh[actors.ACCORDION] == NONE { return }
@@ -479,10 +484,12 @@ fn Scenery.music(mut c: Scenery, now: contract.SimView, mut r: contract.RenderSc
             let (on, side, what) = AUDIENCE[i]
             let dice = scramble(k.to_i32(), i.to_i32(), 41 + (now.time.minute / 9.0).to_u32())
             if dice % 3 == 0 { continue }
-            // Nobody stands where the player does.
             let d = walk.ahead(b.heading)
             let q = b.at.add(d.scale(on)).add(math.Vec3.new(-d.z, 0.0, d.x).scale(side))
-            if now.walker.stance == contract.ON_FOOT && flat_gap(q, now.walker.pose.pos) < 0.7 { continue }
+            // They make room for the player.
+            let off = q.sub(now.walker.pose.pos).mul(math.Vec3.new(1.0, 0.0, 1.0))
+            let gap = off.length()
+            if now.walker.stance == contract.ON_FOOT && gap < 0.95 { q = q.add(if gap > 0.05 { off.scale((0.95 - gap) / gap) } else { math.Vec3.new(0.95, 0.0, 0.0) }) }
             let m = traffic.person_model(dice >> 4)
             if m.to_u64() >= c.persons.len() || m == 16 { continue }
             let o = c.persons[m.to_u64()]

@@ -237,11 +237,13 @@ fn Sim.cycle_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
     let go = contract.stride_of(i)
     // Who wants to get off while it still rolls brakes first.
     c.leave = std.f32.max(c.leave - walk.DT, 0.0)
-    if key && c.speed < 3.4 { c.leave = 1.5 }
+    c.rang = std.f32.max(c.rang - walk.DT, 0.0)
+    if key { c.leave = 5.0 }
     if c.leave > 0.0 {
         if c.speed < 1.6 { s.leave_cycle(w); return }
         c.speed -= 2.6 * walk.DT
-    } else if key {
+    } else if i.buttons & contract.BTN_HORN != 0 && c.rang <= 0.0 {
+        c.rang = 0.6
         s.ride_event(contract.EVT_BIKE_BELL, CYCLE_ID, math.Vec3.new(c.x, c.y, c.z), 1.0)
     }
     let on = walk.ahead(c.heading)
@@ -254,7 +256,7 @@ fn Sim.cycle_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
     c.stood = if c.speed < 0.4 { c.stood + walk.DT } else { 0.0 }
     let backs = feet && off.abs() > 2.2 && c.stood > 0.3
     if feet && off.abs() <= 2.2 { c.heading = (c.heading + std.f32.copysign(1.5 * walk.DT, off)).rem_euclid(std.f32.TAU) }
-    c.balance(Wish { heading: go.heading, push: if feet { 0.0 } else { go.push }, hurry: i.buttons & contract.BTN_RUN != 0 }, if kerb { 0.0 } else { grade }, s.weather.wet, walk.DT)
+    c.balance(Wish { heading: go.heading, push: if feet || c.leave > 0.0 { 0.0 } else { go.push }, hurry: i.buttons & contract.BTN_RUN != 0 }, if kerb { 0.0 } else { grade }, s.weather.wet, walk.DT)
     if backs { s.push_back(w, mut c); return }
     let dir = walk.ahead(c.heading)
     let from = math.Vec3.new(c.x, c.y, c.z)

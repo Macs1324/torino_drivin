@@ -148,7 +148,8 @@ float3 leaving(FrameData* f, Hit h, float spread, inout Rand rng, bool ambient, 
 #else
         float lit = clear_way(from, key, 600, MASK_ALL);
 #endif
-        light += f.sky.sun * nl / PI * lit;
+        // A low sun meets fronts face on, and plaster and stone hand it down the street several times, warmer each time.
+        light += f.sky.sun * nl / PI * lit * lerp(1, float3(2.3, 1.75, 1.15), golden(f));
     }
     if (f.lamps_far > 0 || f.light_count != 0) light += lamps_matt(f, h.at, h.normal, rng);
     if (ambient) light += probe_guess(f, h.at, h.normal, rng);

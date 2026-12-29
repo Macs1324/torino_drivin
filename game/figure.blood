@@ -30,6 +30,8 @@ pub struct Figure {
     gone: f32 = 0.0
     idle: f32 = 0.0
     bow: f32 = 0.0
+    /// How far the body is down to something on the ground.
+    down: f32 = 0.0
     bank: f32 = 0.0
     look: f32 = 0.0
     nod: f32 = 0.0
@@ -190,8 +192,8 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     let on = pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
     let push = if near { now.vel.sub(was.vel).dot(on) * 120.0 } else { 0.0 }
     toward(mut f.speed, push.clamp(-6.0, 6.0), dt, 0.12)
-    let bow = f.speed * 0.025 + speed * 0.018
-    if now.doing == contract.DOING_FOUNTAIN { bow = 1.05 } else if now.doing == contract.DOING_SCOPE { bow = 0.32 } else if now.doing == contract.DOING_PICK { bow = 1.2 }
+    let bow = f.speed * 0.025 + speed * 0.022
+    if now.doing == contract.DOING_FOUNTAIN { bow = 1.05 } else if now.doing == contract.DOING_SCOPE { bow = 0.32 } else if now.doing == contract.DOING_PICK { bow = 0.85 }
     toward(mut f.bow, if afoot { bow } else { 0.0 }, dt, if now.doing != 0 { 0.28 } else { 0.12 })
     toward(mut f.bank, if afoot { (now.turn * speed * 0.028).clamp(-0.22, 0.22) } else { 0.0 }, dt, 0.14)
     // Eyes lead a turn, and go to whoever is spoken to.
@@ -204,6 +206,13 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     }
     toward(mut f.look, look, dt, 0.16)
     toward(mut f.nod, nod, dt, 0.16)
+    toward(mut f.down, if afoot && now.doing == contract.DOING_PICK { 1.0 } else { 0.0 }, dt, 0.24)
+    if f.down > 0.01 {
+        // One hand goes down to it, the other one rests on the knee.
+        b.squat = 0.30 * f.down
+        b.grips = [math.Vec3.new(-0.17, 0.56, -0.24), math.Vec3.new(0.16, 0.40, -0.58)]
+        b.grips_held = f.down
+    }
     b.bow = f.bow
     b.bank = f.bank
     b.look = f.look
@@ -234,6 +243,10 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     if f.dry > 0.0 {
         b.which = 2
         b.arms = actors.Layer { clip: m.umbrella, phase: f.idle, w: smooth_to(f.dry) }
+    } else if f.gait[3] * hold > 0.01 && !cycle.ridden {
+        // At a run the elbows stay by the ribs: the clip alone rows with wide arms.
+        b.which = 3
+        b.arms = actors.Layer { clip: m.jog, phase: (f.step + m.lead[1]).fract(), w: 0.62 * f.gait[3] * hold }
     }
     c.clips.bear(b, p.skeleton, mut f.bones, mut f.grip)
     f.head = pose.rot.mul_vec3(f.bones[5].transform_point3(p.skeleton.joints[5].inverse_bind.inverse().translation)).add(pose.pos)

@@ -1,0 +1,329 @@
+/// The life on foot: its score, the places that sound around a walker, steps, and the lines that people speak.
+namespace sound
+
+/// Seconds between two pieces: the least, and what chance adds. The city has the word most of the time.
+priv const REST_S: f32 = 105.0
+priv const REST_MORE_S: f32 = 110.0
+
+// What a piece is for.
+pub const MOOD_MORNING: u8 = 0
+pub const MOOD_WALK: u8 = 1
+pub const MOOD_DUSK: u8 = 2
+pub const MOOD_RAIN: u8 = 3
+pub const MOOD_NIGHT: u8 = 4
+pub const MOOD_HOME: u8 = 5
+pub const MOOD_ENDING: u8 = 6
+priv const PIECES: [[u32; 2]; 7] = [[CLIP_MORNING, 2], [CLIP_WALK, 3], [CLIP_DUSK, 2], [CLIP_WET_DAY, 2], [CLIP_NIGHT, 2], [CLIP_HOME, 1], [CLIP_ENDING, 1]]
+
+pub fn mood_of(h: contract.HearCue, minute: f32, w: contract.Weather) -> u8 {
+    if h.ending { return MOOD_ENDING }
+    if h.room == contract.HEAR_HOME { return MOOD_HOME }
+    if minute >= 1290.0 || minute < 300.0 { return MOOD_NIGHT }
+    if w.rain > 0.2 { return MOOD_RAIN }
+    if minute < 660.0 { MOOD_MORNING } else if minute < 1050.0 { MOOD_WALK } else { MOOD_DUSK }
+}
+
+/// The score: one piece, then a long rest. A piece is never cut for another mood, only for the end of the tale, and never repeated at once.
+pub struct Theme {
+    v: Voice
+    sting: Voice
+    mood: u8
+    rest: f32
+    /// Turns taken in each mood.
+    turn: [u32; 7]
+    stings: u32
+    /// Seconds since the piece of the home was last heard.
+    away_s: f32
+    fresh: bool
+    level: f32
+    rng: Rng
+}
+
+pub fn Theme.new() -> Theme { Theme { v: Voice {}, sting: Voice {}, mood: MOOD_WALK, rest: 7.0, turn: [0; 7], stings: 0, away_s: 1000.0, fresh: true, level: 0.0, rng: seeded(1899) } }
+
+/// Clip of the piece that plays, or 0.
+pub fn Theme.playing(t: Theme) -> u32 { t.v.id }
+
+pub fn Theme.control(mut t: Theme, bank: Bank, h: contract.HearCue, minute: f32, w: contract.Weather) {
+    let mood = mood_of(h, minute, w)
+    t.away_s = if t.mood == MOOD_HOME && t.v.playing() { 0.0 } else { t.away_s + BLOCK_S }
+    // Home again after a day: its piece need not wait for its turn.
+    if mood == MOOD_HOME && t.away_s > 600.0 { t.rest = std.f32.min(t.rest, 6.0) }
+    let wrong = !h.walks || (mood == MOOD_ENDING) != (t.mood == MOOD_ENDING) || (t.mood == MOOD_HOME && mood != MOOD_HOME)
+    if t.v.playing() {
+        // Into the car, home and out again, the last page: out within two or three seconds.
+        let want: f32 = if wrong { 0.0 } else { 1.0 }
+        t.level += (want - t.level) * follow(if wrong { 0.7 } else { 1.2 }, BLOCK_S)
+        t.v.gain.to(t.level * t.v.clip.gain)
+        t.rest = REST_S + REST_MORE_S * t.rng.unit()
+        if wrong && t.level < 0.01 { t.v.id = 0; t.rest = if mood == MOOD_ENDING { 0.5 } else if h.walks { 20.0 } else { 14.0 } }
+    } else if h.walks {
+        t.rest -= BLOCK_S
+        if mood == MOOD_ENDING && t.mood != MOOD_ENDING { t.rest = std.f32.min(t.rest, 0.5) }
+        // Rooms where people live from talk get no new piece, and none begins into a talk.
+        let room = h.room == contract.HEAR_OUTSIDE || h.room == contract.HEAR_HOME
+        if t.rest <= 0.0 && (mood == MOOD_ENDING || room && !h.talk && !t.sting.playing()) {
+            let p = PIECES[mood.to_u64()]
+            t.v.start(bank, p[0] + t.turn[mood.to_u64()] % p[1], 0.0)
+            t.turn[mood.to_u64()] += 1
+            t.mood = mood
+            t.level = 1.0
+            t.v.gain = Ramp { v: t.v.clip.gain }
+            // Without recordings: ask again much later.
+            if !t.v.playing() { t.rest = REST_S }
+        }
+    } else { t.rest = std.f32.max(t.rest, 9.0) }
+    // A page found: a few notes, unless the score has the word.
+    if t.fresh { t.fresh = false; t.stings = h.stings }
+    if h.stings != t.stings {
+        let id = if h.stings & 1 == 1 { CLIP_QUEST_DONE } else { CLIP_PAGE_FOUND }
+        t.stings = h.stings
+        if h.walks && !t.v.playing() && !t.sting.playing() {
+            t.sting.start(bank, id, 0.0)
+            t.sting.gain = Ramp { v: 0.8 * t.sting.clip.gain }
+            t.rest = std.f32.max(t.rest, 25.0)
+        }
+    }
+}
+
+pub fn Theme.block(mut t: Theme, bank: Bank, mut out: Bus) {
+    t.v.play(bank, 1.0, mut out.l, mut out.r)
+    t.sting.play(bank, 1.0, mut out.l, mut out.r)
+}
+
+priv const PLACES: u64 = 13
+
+/// How loud each place is, in the order of tools/gen/life.tsv from `CLIP_ROOM_CAFE` on.
+pub fn place_levels(h: contract.HearCue, zone: u8, minute: f32, w: contract.Weather, cover: f32) -> [f32; 13] {
+    let g: [f32; 13] = [0.0; 13]
+    let rain = unit(w.rain)
+    let dry = 1.0 - ramp01(rain, 0.05, 0.35)
+    let home = h.room == contract.HEAR_HOME
+    if h.room != contract.HEAR_OUTSIDE {
+        g[0] = if h.room == contract.HEAR_CAFE { 0.20 + 0.28 * unit(h.guests) } else { 0.0 }
+        g[1] = if h.room == contract.HEAR_CHURCH { 0.24 } else { 0.0 }
+        g[2] = if h.room == contract.HEAR_SHOP { 0.22 } else { 0.0 }
+        g[3] = if home { 0.20 } else { 0.0 }
+        g[4] = std.f32.sqrt(rain) * (if home { 0.40 } else { 0.07 })
+        return g
+    }
+    let warm = 0.35 + 0.65 * ramp01(w.temperature, 4.0, 13.0)
+    let light = ramp01(minute, 330.0, 420.0) * (1.0 - ramp01(minute, 1140.0, 1230.0))
+    let late = if minute < 180.0 { minute + 1440.0 } else { minute }
+    if h.umbrella { g[5] = 0.42 * ramp01(rain, 0.05, 0.6) }
+    g[6] = 0.38 * unit(h.canvas) * ramp01(rain, 0.05, 0.6)
+    g[7] = 0.26 * unit(h.green) * light * dry * warm
+    // Before the city wakes one bird has it for himself, also over the streets.
+    g[8] = (0.13 + 0.10 * unit(h.green)) * ramp01(minute, 255.0, 300.0) * (1.0 - ramp01(minute, 390.0, 450.0)) * dry * warm * (1.0 - 0.6 * cover)
+    g[9] = 0.36 * unit(h.river)
+    g[10] = 0.40 * unit(h.hill) * (0.45 + 0.55 * ramp01(w.wind.length(), 1.0, 8.0))
+    // Tables and talk until midnight, then the last ones go home.
+    g[11] = 0.34 * unit(h.crowd) * ramp01(late, 1020.0, 1140.0) * (1.0 - ramp01(late, 1380.0, 1530.0)) * dry
+    g[12] = if zone == ZONE_MARKET { 0.55 * ramp01(minute, 300.0, 330.0) * (1.0 - ramp01(minute, 450.0, 510.0)) } else { 0.0 }
+    g
+}
+
+/// A room, a wood, a river bank: what goes on around the walker, and the things that happen in a room.
+pub struct Around {
+    beds: Vec<Voice>
+    gain: [f32; 13]
+    started: bool
+    room: u8
+    open: bool
+    cup_s: f32
+    steam_s: f32
+    rng: Rng
+}
+
+pub fn Around.new() -> Around { Around { beds: Vec.filled(PLACES, Voice {}), gain: [0.0; 13], started: false, room: 0, open: false, cup_s: 2.0, steam_s: 12.0, rng: seeded(77) } }
+
+pub fn Around.control(mut a: Around, bank: Bank, h: contract.HearCue, zone: u8, minute: f32, w: contract.Weather, cover: f32) {
+    let want = place_levels(h, zone, minute, w, cover)
+    let k = if a.started { follow(0.7, BLOCK_S) } else { 1.0 }
+    a.started = true
+    for i in 0..PLACES {
+        // Rooms end at their door, and rain on an umbrella when it shuts.
+        let q = if i < 6 { std.f32.max(k, follow(0.12, BLOCK_S)) } else { k }
+        a.gain[i] += (want[i] - a.gain[i]) * q
+        let id = CLIP_ROOM_CAFE + i.to_u32()
+        if a.gain[i] > 0.0005 && !a.beds[i].playing() && bank.has(id) { a.beds[i].start(bank, id, a.rng.unit() * 0.8 * bank.clip(id).frames.to_f32() / RATE) }
+        if a.beds[i].playing() {
+            a.beds[i].gain.to(a.gain[i] * a.beds[i].clip.gain)
+            if a.gain[i] < 0.0002 && a.beds[i].gain.v < 0.0002 { a.beds[i].id = 0 }
+        }
+    }
+}
+
+pub fn Around.block(mut a: Around, bank: Bank, mut out: Bus) { for i in 0..PLACES { a.beds[i].play(bank, 1.0, mut out.l, mut out.r) } }
+
+// Shoes, from bit 8 of `SimEvent.other` of a step; the low bits are the ground.
+pub const SHOE_LEATHER: u32 = 0
+pub const SHOE_SOFT: u32 = 1
+pub const SHOE_HEELS: u32 = 2
+
+/// First of the eight clips for a step, and its level. `other` is the ground and the shoe.
+pub fn step_clips(other: u32, room: u8, wet: f32) -> (u32, f32) {
+    let ground = other & 0xff
+    let shoe = std.num.min(other >> 8 & 3, 2)
+    if room == contract.HEAR_CHURCH { return (CLIP_STEPS + shoe * 8, 0.9) }
+    if room != contract.HEAR_OUTSIDE { return (CLIP_STEPS + 24, 0.8) }
+    // Gravel and sand, then grass, as `contract.SURF_*` and the map have them.
+    match ground {
+        6 | 14 => (CLIP_STEPS + 32, 0.7)
+        7 => (CLIP_STEPS + 40, 0.5)
+        _ => if wet > 0.35 { (CLIP_STEPS + 48, 0.75) } else { (CLIP_STEPS + shoe * 8, if shoe == SHOE_SOFT { 0.7 } else { 0.9 }) }
+    }
+}
+
+/// FNV-1a over letters and digits in lower case, so that a comma may move without a line losing its voice. 0 for a text without words.
+@overflow(wrap)
+pub fn voice_key(who: str, text: str) -> u32 {
+    let h: u32 = 0x811c_9dc5
+    let n: u64 = 0
+    for i in 0..who.len() + text.len() {
+        let c = if i < who.len() { who.byte(i) } else { text.byte(i - who.len()) }
+        let word = c >= 0x80 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if !word { continue }
+        h = (h ^ (c | 0x20).to_u32()) * 0x0100_0193
+        n += 1
+    }
+    if n == 0 { 0 } else { h }
+}
+
+/// Clip and seconds of a line that somebody recorded.
+pub fn spoken(key: u32) -> Option<(u32, f32)> {
+    let a: u64 = 0
+    let b = LINES.len()
+    while a < b {
+        let m = (a + b) / 2
+        if LINES[m][0] == key { return .Some((LINES[m][1], LINES[m][2].to_f32() / 1000.0)) }
+        if LINES[m][0] < key { a = m + 1 } else { b = m }
+    }
+    .None
+}
+
+/// Somebody speaks at his place. A new line takes over within a tenth of a second.
+@derive(Copy)
+pub struct Speaker { now: Voice = Voice {}, old: Voice = Voice {}, turn: u32 = 0, pos: math.Vec3 = math.Vec3 {}, at: Place3 = Place3 {}, dull: Lp = Lp {}, fresh: bool = true }
+
+pub fn Speaker.control(mut s: Speaker, bank: Bank, line: contract.SpokenLine, ear: Ear) {
+    if s.fresh { s.fresh = false; s.turn = line.turn }
+    if line.turn != s.turn {
+        s.turn = line.turn
+        if s.now.playing() { s.old = s.now }
+        s.now = Voice {}
+        if line.clip != 0 { s.now.start(bank, line.clip, 0.0) }
+        s.now.gain = Ramp { v: s.now.clip.gain }
+    }
+    if s.old.playing() {
+        s.old.gain.to(s.old.gain.v * 0.75)
+        if s.old.gain.v < 0.0005 { s.old.id = 0 }
+    }
+    s.pos = finite3(line.pos)
+    let a = ear.aim(s.pos, math.Vec3 {}, 2.6)
+    s.at.to(a.l, a.r, a.send * 0.8)
+    s.dull.a = a.dull
+}
+
+pub fn Speaker.speaks(s: Speaker) -> bool { s.now.playing() }
+
+test "every hour has its music, and the car has none of it" {
+    let w = contract.Weather {}
+    let h = contract.HearCue { walks: true }
+    assert mood_of(h, 480.0, w) == MOOD_MORNING && mood_of(h, 800.0, w) == MOOD_WALK && mood_of(h, 1150.0, w) == MOOD_DUSK && mood_of(h, 60.0, w) == MOOD_NIGHT
+    assert mood_of(h, 800.0, contract.Weather { rain: 0.6 }) == MOOD_RAIN
+    assert mood_of(contract.HearCue { walks: true, room: contract.HEAR_HOME }, 800.0, w) == MOOD_HOME
+    assert mood_of(contract.HearCue { walks: true, ending: true }, 300.0, w) == MOOD_ENDING
+}
+
+/// A bank whose score lasts two seconds a piece.
+fn score_bank() -> Bank {
+    let w = BankWriter.new()
+    let x: Vec<i16> = Vec.filled(96000, 800)
+    for id in CLIP_MORNING..CLIP_QUEST_DONE + 1 { w.add(id, 1, x, 1.0, false) }
+    let b = Bank.empty()
+    try { b.add(BankWriter.finish(move w))? } catch { _ => {} }
+    b
+}
+
+/// Runs the score and lists what began, with its second.
+fn listen(mut t: Theme, bank: Bank, h: contract.HearCue, secs: f32, minute: f32) -> Vec<(u32, f32)> {
+    let out: Vec<(u32, f32)> = []
+    let was = t.playing()
+    let b = bus()
+    for i in 0..(secs / BLOCK_S).to_u64() {
+        t.control(bank, h, minute, contract.Weather {})
+        t.block(bank, mut b)
+        if t.playing() != 0 && t.playing() != was { out.push((t.playing(), i.to_f32() * BLOCK_S)) }
+        was = t.playing()
+    }
+    out
+}
+
+test "the score rests longer than it plays and does not repeat itself" {
+    let bank = score_bank()
+    let t = Theme.new()
+    let got = listen(mut t, bank, contract.HearCue { walks: true }, 900.0, 800.0)
+    assert got.len() >= 4 && got.len() <= 9
+    for i in 1..got.len() { assert got[i].0 != got[i - 1].0 && got[i].1 - got[i - 1].1 > REST_S }
+    // Home comes soon, once.
+    let from = t.playing()
+    let home = listen(mut t, bank, contract.HearCue { walks: true, room: contract.HEAR_HOME }, 60.0, 800.0)
+    assert home.len() == 1 && home[0].0 == CLIP_HOME && home[0].1 < 9.0 && from != CLIP_HOME
+    // In the car nothing begins.
+    let c = Theme.new()
+    assert listen(mut c, bank, contract.HearCue {}, 200.0, 800.0).is_empty()
+    // Not in a talk, not in a cafe; at home its own piece.
+    let q = Theme.new()
+    assert listen(mut q, bank, contract.HearCue { walks: true, talk: true }, 200.0, 800.0).is_empty()
+    let r = Theme.new()
+    assert listen(mut r, bank, contract.HearCue { walks: true, room: contract.HEAR_CAFE }, 200.0, 800.0).is_empty()
+    let s = Theme.new()
+    assert listen(mut s, bank, contract.HearCue { walks: true, room: contract.HEAR_HOME }, 60.0, 800.0)[0].0 == CLIP_HOME
+}
+
+test "the end of the tale does not wait" {
+    let bank = score_bank()
+    let t = Theme.new()
+    let _ = listen(mut t, bank, contract.HearCue { walks: true }, 8.0, 800.0)
+    let got = listen(mut t, bank, contract.HearCue { walks: true, ending: true, talk: true }, 10.0, 310.0)
+    assert got.len() == 1 && got[0].0 == CLIP_ENDING && got[0].1 < 6.0
+}
+
+test "a page found sounds once" {
+    let bank = score_bank()
+    let t = Theme.new()
+    let _ = listen(mut t, bank, contract.HearCue { walks: true, stings: 4 }, 1.0, 800.0)
+    assert !t.sting.playing()
+    let _ = listen(mut t, bank, contract.HearCue { walks: true, stings: 6 }, 0.5, 800.0)
+    assert t.sting.id == CLIP_PAGE_FOUND
+}
+
+test "places sound where they are" {
+    let w = contract.Weather { temperature: 18.0 }
+    let cafe = place_levels(contract.HearCue { room: contract.HEAR_CAFE, guests: 1.0, green: 1.0 }, 0, 700.0, w, 1.0)
+    assert cafe[0] > 0.4 && cafe[7] == 0.0
+    let park = place_levels(contract.HearCue { green: 1.0, river: 0.5 }, ZONE_PARK, 700.0, w, 0.0)
+    assert park[7] > 0.2 && park[9] > 0.1 && park[8] == 0.0
+    let dawn = place_levels(contract.HearCue {}, 0, 330.0, w, 0.0)
+    assert dawn[8] > 0.1
+    let square = contract.HearCue { crowd: 1.0 }
+    assert place_levels(square, 1, 1260.0, w, 0.0)[11] > 0.3 && place_levels(square, 1, 120.0, w, 0.0)[11] < 0.01
+    let wet = contract.Weather { rain: 0.8 }
+    assert place_levels(contract.HearCue { umbrella: true }, 0, 700.0, wet, 0.0)[5] > 0.4 && place_levels(contract.HearCue { room: contract.HEAR_HOME }, 0, 700.0, wet, 1.0)[4] > 0.3
+}
+
+test "steps know the ground and the shoe" {
+    assert step_clips(1, 0, 0.0).0 == CLIP_STEPS && step_clips(1 | SHOE_HEELS << 8, 0, 0.0).0 == CLIP_STEPS + 16
+    assert step_clips(contract.SURF_GRASS.to_u32(), 0, 1.0).0 == CLIP_STEPS + 40 && step_clips(1, 0, 0.8).0 == CLIP_STEPS + 48
+    assert step_clips(1, contract.HEAR_CAFE, 0.8).0 == CLIP_STEPS + 24
+}
+
+test "lines are found by their words" {
+    assert voice_key("", "Eh, già.") == voice_key("", "eh già!") && voice_key("", " ... ") == 0
+    assert LINES.len() > 200
+    for i in 1..LINES.len() { assert LINES[i][0] > LINES[i - 1][0] }
+    for x in LINES { assert spoken(x[0]) is .Some(_) }
+    assert spoken(voice_key("", "Bottoni a destra, elastici a sinistra, consigli gratis.")) is .Some(_)
+    assert spoken(voice_key("Adelina", "hello")) is .Some(_)
+}

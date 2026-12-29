@@ -311,6 +311,8 @@ Around around_at(FrameData* f, uint2 p, float3 rel, float3 n) {
 
 // `around.lamps` is the part of the lamps' light that gets here.
 Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 pixel, Around around) {
+    // The picture is balanced for the lamps at night, which would turn their light on leaves to lime: a crown under a lantern is olive.
+    if (s.model == 3) s.base = lerp(s.base, luma(s.base) * float3(1.12, 0.96, 0.62), 0.6 * saturate(-0.2 - f.sun_dir.y * 10));
     float3 v = normalize(-p), f0 = lerp(0.04, s.base, s.metal), diffuse = s.base * (1 - s.metal);
     float nv = saturate(dot(s.normal, v));
     Lit r;
@@ -341,6 +343,10 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     }
 
     ao *= s.occlusion;
+    // Under crowns and on slopes rays find next to nothing at night; the eye still makes out the ground there.
+    // Not where it is set for lamps: the shade of a lit street would turn blue.
+    float used = night_lift(f) > 1 ? smoothstep(2.0, 0.6, f.exposure.ev) : 0;
+    if (used > 0) around.light = max(around.light, irradiance(f.sky, s.normal) * 1.5 * used * (1 - 1 / night_lift(f)));
     bool leaf = s.model == 3;
     if (leaf) {
         ao = lerp(ao, s.occlusion, 0.7);

@@ -1,0 +1,305 @@
+/// The way of a walker over pavements, squares and crossings, for the line on the map.
+namespace game
+
+/// How far from a pavement somebody may be, and below what distance the way is simply straight.
+const OFF_PATH: f32 = 60.0
+const STRAIGHT: f32 = 30.0
+/// The pavement net is a ring round each block. Rings nearer than this are joined over the street, where no house stands between.
+const OVER: f32 = 50.0
+/// Roads count too, dearly: up the hill there is no pavement.
+const PATHS: u8 = 1 | 4
+
+/// Ends of lanes no further apart are one corner.
+const TOGETHER: f32 = 2.0
+
+/// Pavements and roads as corners with lanes between them. Walkers go both ways, so the direction of a lane says nothing here.
+pub struct Walkway {
+    /// The corner at the start and at the end of every lane, `NONE` for lanes of other kinds.
+    priv tail: Vec<u32> = []
+    priv head: Vec<u32> = []
+    /// Lanes at each corner: `at[c]` to `at[c + 1]` in `lanes`.
+    priv at: Vec<u32> = []
+    priv lanes: Vec<u32> = []
+    /// Ways over the street from corner `c`: `over_at[c]` to `over_at[c + 1]` in `over`, with what each costs.
+    priv over_at: Vec<u32> = []
+    priv over: Vec<(u32, f32)> = []
+    priv spots: Vec<math.Vec3> = []
+    priv cost: Vec<f32> = []
+    priv back: Vec<u32> = []
+    priv open: Vec<(f32, u32)> = []
+    /// What the last way costs, in metres of open pavement.
+    pub least: f32 = 0.0
+    priv goal: math.Vec3 = math.Vec3 {}
+    priv hits: Vec<traffic.Hit> = []
+    priv ends: Vec<traffic.Hit> = []
+    priv leg: Vec<(u32, bool)> = []
+}
+
+/// In `back`: from that corner straight over the street.
+const ACROSS: u32 = 0x8000_0000
+
+fn root(mut up: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while up[k.to_u64()] != k {
+        up[k.to_u64()] = up[up[k.to_u64()].to_u64()]
+        k = up[k.to_u64()]
+    }
+    k
+}
+
+/// Takes a fifth of a second: done once, while the game loads.
+pub fn Walkway.build(mut q: Walkway, w: world.World, net: traffic.Net) {
+    // Ends 2i and 2i + 1 of lane i; ends that meet become one corner.
+    let n = net.lanes.len()
+    let up: Vec<u32> = Vec.with_capacity(n * 2)
+    for i in 0..(n * 2).to_u32() { up.push(i) }
+    for i in 0..n {
+        let l = net.lanes[i]
+        if l.kind & PATHS == 0 { continue }
+        // The neighbours of a pavement are named from either end, so only ends that lie together are one corner.
+        for e in 0..2u32 {
+            let p = net.at(i.to_u32(), if e == 0 { 0.0 } else { l.len }).pos
+            for (list, from, to) in [(false, l.prev_at, l.prev_at + l.prev_n), (true, l.next_at, l.next_at + l.next_n)] { for k in from..to {
+                let j = if list { net.next[k.to_u64()] } else { net.prev[k.to_u64()] }
+                for o in 0..2u32 { if flat_gap(p, net.at(j, if o == 0 { 0.0 } else { net.lanes[j.to_u64()].len }).pos) < TOGETHER {
+                    let (a, b) = (root(mut up, i.to_u32() * 2 + e), root(mut up, j * 2 + o))
+                    up[a.to_u64()] = b
+                } }
+            } }
+        }
+    }
+    let id: Vec<u32> = Vec.filled(n * 2, NONE)
+    q.at = [0]
+    for i in 0..n {
+        let foot = net.lanes[i].kind & PATHS != 0
+        for e in 0..2u32 {
+            let c = NONE
+            if foot {
+                let r = root(mut up, i.to_u32() * 2 + e).to_u64()
+                if id[r] == NONE { id[r] = q.at.len().to_u32() - 1; q.at.push(0); q.spots.push(net.at(i.to_u32(), if e == 0 { 0.0 } else { net.lanes[i].len }).pos) }
+                c = id[r]
+                q.at[c.to_u64() + 1] += 1
+            }
+            if e == 0 { q.tail.push(c) } else { q.head.push(c) }
+        }
+    }
+    for c in 1..q.at.len() { q.at[c] += q.at[c - 1] }
+    let fill = q.at.clone()
+    q.lanes = Vec.filled(q.at[q.at.len() - 1].to_u64(), 0)
+    for i in 0..n { for c in [q.tail[i], q.head[i]] { if c != NONE {
+        q.lanes[fill[c.to_u64()].to_u64()] = i.to_u32()
+        fill[c.to_u64()] += 1
+    } } }
+    q.join(w)
+}
+
+fn cell(v: f32) -> i32 { (v / OVER).floor().clamp(0.0, 511.0).to_i32() }
+
+/// Joins corners that no lane connects but that lie on two sides of one street or on one square.
+fn Walkway.join(mut q: Walkway, w: world.World) {
+    let n = q.spots.len()
+    let up: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n.to_u32() { up.push(i) }
+    for i in 0..q.tail.len() { if q.tail[i] != NONE { let (a, b) = (root(mut up, q.tail[i]), root(mut up, q.head[i])); up[a.to_u64()] = b } }
+    // Corners by cells of `OVER` metres, in lists through `after`.
+    let (x0, z0) = (-4096.0f32, -4096.0f32)
+    let side: i32 = 512
+    let first: Vec<u32> = Vec.filled((side * side).to_u64(), NONE)
+    let after: Vec<u32> = Vec.filled(n, NONE)
+    for i in 0..n {
+        let k = (cell(q.spots[i].z - z0) * side + cell(q.spots[i].x - x0)).to_u64()
+        after[i] = first[k]
+        first[k] = i.to_u32()
+    }
+    let near: Vec<(u32, u32, f32)> = []
+    let pairs: Vec<(u32, u32, f32)> = []
+    for i in 0..n {
+        let p = q.spots[i]
+        let mine = root(mut up, i.to_u32())
+        near.clear()
+        let (cx, cz) = (cell(p.x - x0), cell(p.z - z0))
+        for z in std.num.max(cz - 1, 0)..std.num.min(cz + 2, side) { for x in std.num.max(cx - 1, 0)..std.num.min(cx + 2, side) {
+            let k = first[(z * side + x).to_u64()]
+            while k != NONE {
+                let d = flat_gap(p, q.spots[k.to_u64()])
+                let part = root(mut up, k)
+                // Each pair of rings once; the nearest corner of the other one.
+                if part < mine && d < OVER && (q.spots[k.to_u64()].y - p.y).abs() < 4.0 {
+                    let known = false
+                    for h in 0..near.len() { if near[h].0 == part { known = true; if d < near[h].2 { near[h] = (part, k, d) } } }
+                    if !known { near.push((part, k, d)) }
+                }
+                k = after[k.to_u64()]
+            }
+        } }
+        for h in near { if open_ground(w, p, q.spots[h.1.to_u64()], h.2) { pairs.push((i.to_u32(), h.1, h.2 * 1.5 + 1.0)) } }
+    }
+    // Both ways, sorted by corner.
+    q.over_at = Vec.filled(n + 1, 0)
+    for h in pairs { q.over_at[h.0.to_u64() + 1] += 1; q.over_at[h.1.to_u64() + 1] += 1 }
+    for i in 1..n + 1 { q.over_at[i] += q.over_at[i - 1] }
+    let fill = q.over_at.clone()
+    q.over = Vec.filled(pairs.len() * 2, (0u32, 0.0f32))
+    for h in pairs { for (a, b) in [(h.0, h.1), (h.1, h.0)] {
+        q.over[fill[a.to_u64()].to_u64()] = (b, h.2)
+        fill[a.to_u64()] += 1
+    } }
+}
+
+/// Whether there is ground to walk on all the way; houses have none.
+fn open_ground(w: world.World, a: math.Vec3, b: math.Vec3, d: f32) -> bool {
+    let n = (d / 3.0).ceil().to_u32()
+    for i in 1..n {
+        let p = a.lerp(b, i.to_f32() / n.to_f32())
+        if !world.ground(w, p.x, p.z, p.y + 2.5).found { return false }
+    }
+    true
+}
+
+fn Walkway.reach(mut q: Walkway, c: u32, g: f32, by: u32) {
+    if g >= q.cost[c.to_u64()] { return }
+    q.cost[c.to_u64()] = g
+    q.back[c.to_u64()] = by
+    // No metre costs less than 0.9, and the lanes of one corner end a few metres apart: so nothing nearer is missed.
+    q.push(g + std.f32.max(flat_gap(q.spots[c.to_u64()], q.goal) - 10.0, 0.0) * 0.9, c)
+}
+
+fn Walkway.push(mut q: Walkway, f: f32, c: u32) {
+    let i = q.open.len()
+    q.open.push((f, c))
+    while i > 0 && q.open[(i - 1) / 2].0 > q.open[i].0 {
+        q.open.swap(i, (i - 1) / 2)
+        i = (i - 1) / 2
+    }
+}
+
+fn Walkway.pop(mut q: Walkway) -> (f32, u32) {
+    let top = q.open[0]
+    let last = q.open.pop() ?? top
+    if q.open.is_empty() { return top }
+    q.open[0] = last
+    let i: u64 = 0
+    while true {
+        let k = i * 2 + 1
+        if k >= q.open.len() { break }
+        if k + 1 < q.open.len() && q.open[k + 1].0 < q.open[k].0 { k += 1 }
+        if q.open[k].0 >= q.open[i].0 { break }
+        q.open.swap(i, k)
+        i = k
+    }
+    top
+}
+
+/// What a metre of this lane costs: roofs before open pavements, those before roads.
+fn worth(l: traffic.Lane) -> f32 { if l.kind != traffic.LANE_FOOT { 1.8 } else if l.flags & traffic.LANE_COVERED != 0 { 0.9 } else { 1.0 } }
+
+/// Fills `out` with a line from `from` to `to`. False when the pavements do not lead there.
+pub fn Walkway.lead(mut q: Walkway, w: world.World, net: traffic.Net, from: math.Vec3, to: math.Vec3, mut out: Way) -> bool {
+    out.steps.clear()
+    out.lanes.clear()
+    if flat_gap(from, to) < STRAIGHT {
+        out.add(from)
+        out.add(to)
+        return true
+    }
+    if q.at.is_empty() { q.build(w, net) }
+    net.near(from, OFF_PATH, PATHS, mut q.hits)
+    net.near(to, OFF_PATH, PATHS, mut q.ends)
+    if q.hits.is_empty() || q.ends.is_empty() { return false }
+    let n = q.at.len() - 1
+    q.cost.clear()
+    q.back.clear()
+    for _ in 0..n { q.cost.push(1.0e9); q.back.push(NONE) }
+    q.open.clear()
+    q.goal = to
+    // Whoever stands off the pavements goes to one of the nearest, which costs him a little more than the metres.
+    for h in q.hits {
+        let l = net.lanes[h.lane.to_u64()]
+        for (c, d) in [(q.tail[h.lane.to_u64()], h.s), (q.head[h.lane.to_u64()], l.len - h.s)] {
+            q.reach(c, h.dist * 1.6 + d * worth(l), NONE)
+        }
+    }
+    let best: f32 = 1.0e9
+    let last = NONE
+    let gate: u64 = 0
+    while !q.open.is_empty() {
+        let (f, c) = q.pop()
+        if f >= best { break }
+        let g = q.cost[c.to_u64()]
+        for i in 0..q.ends.len() {
+            let h = q.ends[i]
+            let l = net.lanes[h.lane.to_u64()]
+            for (e, d) in [(q.tail[h.lane.to_u64()], h.s), (q.head[h.lane.to_u64()], l.len - h.s)] {
+                let all = g + d * worth(l) + h.dist * 1.6
+                if e == c && all < best { best = all; last = c; gate = i }
+            }
+        }
+        for k in q.at[c.to_u64()]..q.at[c.to_u64() + 1] {
+            let i = q.lanes[k.to_u64()]
+            let l = net.lanes[i.to_u64()]
+            let e = if q.tail[i.to_u64()] == c { q.head[i.to_u64()] } else { q.tail[i.to_u64()] }
+            q.reach(e, g + l.len * worth(l), i)
+        }
+        for k in q.over_at[c.to_u64()]..q.over_at[c.to_u64() + 1] {
+            let (e, x) = q.over[k.to_u64()]
+            q.reach(e, g + x, ACROSS | c)
+        }
+    }
+    q.least = best
+    if last == NONE { return false }
+    q.leg.clear()
+    let c = last
+    while q.back[c.to_u64()] != NONE && q.leg.len() < n {
+        let i = q.back[c.to_u64()]
+        if i & ACROSS != 0 {
+            c = i & 0x7fff_ffff
+            q.leg.push((ACROSS | c, true))
+            continue
+        }
+        let along = q.head[i.to_u64()] == c
+        q.leg.push((i, along))
+        c = if along { q.tail[i.to_u64()] } else { q.head[i.to_u64()] }
+    }
+    out.add(from)
+    // The first lane, from the point beside the walker to the corner where the way begins.
+    let least: f32 = 1.0e9
+    let first = q.hits[0]
+    for h in q.hits {
+        let l = net.lanes[h.lane.to_u64()]
+        for (e, d) in [(q.tail[h.lane.to_u64()], h.s), (q.head[h.lane.to_u64()], l.len - h.s)] {
+            let g = h.dist * 1.6 + d * worth(l)
+            if e == c && g < least { least = g; first = h }
+        }
+    }
+    out.run(net, first.lane, first.s, if q.head[first.lane.to_u64()] == c { net.lanes[first.lane.to_u64()].len } else { 0.0 })
+    for j in 0..q.leg.len() {
+        let (i, along) = q.leg[q.leg.len() - 1 - j]
+        // Over the street: the next lane begins on the other side, and the line goes straight there.
+        if i & ACROSS != 0 { out.add(q.spots[(i & 0x7fff_ffff).to_u64()]); continue }
+        let len = net.lanes[i.to_u64()].len
+        out.run(net, i, if along { 0.0 } else { len }, if along { len } else { 0.0 })
+    }
+    let h = q.ends[gate]
+    out.run(net, h.lane, if q.tail[h.lane.to_u64()] == last { 0.0 } else { net.lanes[h.lane.to_u64()].len }, h.s)
+    out.add(to)
+    true
+}
+
+/// One more point of the line; a long gap gets points between.
+fn Way.add(mut q: Way, p: math.Vec3) {
+    if q.steps.is_empty() { q.steps.push(Step { pos: p }); return }
+    let a = q.steps[q.steps.len() - 1]
+    let d = flat_gap(a.pos, p)
+    if d < 0.3 { return }
+    let n = std.f32.max((d / STRIDE).round(), 1.0).to_u32()
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        q.steps.push(Step { pos: a.pos.lerp(p, t), s: a.s + d * t })
+    }
+}
+
+/// Along `lane` from `a` to `b`, which may lie before it.
+fn Way.run(mut q: Way, net: traffic.Net, lane: u32, a: f32, b: f32) {
+    let n = std.f32.max(((b - a).abs() / 4.0).ceil(), 1.0).to_u32()
+    for i in 0..n + 1 { q.add(net.at(lane, a + (b - a) * i.to_f32() / n.to_f32()).pos) }
+}

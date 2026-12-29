@@ -170,17 +170,32 @@ test "help shows what is missing, goes when it is done, and never comes back" {
     for _ in 0..1000u32 { assert t.step(p, 0.05).0 == 0 }
 }
 
-/// The same for a new game on foot: down from over the heads of the piazza to the person.
-pub fn arrival_camera(rig: contract.Camera, t: f32) -> contract.Camera {
-    let w = smooth((t / OPENING).clamp(0.0, 1.0))
-    let ahead = rig.pose.rot.mul_vec3(math.Vec3.NEG_Z)
-    let flat = math.Vec3.new(ahead.x, 0.0, ahead.z).normalize_or_zero()
-    let from = rig.pose.pos.sub(flat.scale(9.0)).add(math.Vec3.new(-flat.z * 4.0, 3.4, flat.x * 4.0))
-    let turn = flat.x.atan2(-flat.z) - 0.30
+/// The same for a new game on foot: first the face of the one who has just arrived, then about him to his back and the city before him.
+pub fn arrival_camera(rig: contract.Camera, who: math.Vec3, t: f32) -> contract.Camera {
+    let k = (t / OPENING).clamp(0.0, 1.0)
+    // A look at him, half a turn about him, and the last second is the rig's own.
+    let w = smooth(((k - 0.22) / 0.78).clamp(0.0, 1.0))
+    let head = who.add(math.Vec3.new(0.0, 1.55, 0.0))
+    let to = rig.pose.pos.sub(head)
+    let turn = to.x.atan2(to.z) + (1.0 - w) * 2.5
+    let far = to.x.hypot(to.z) * w + (2.3 + 0.5 * k) * (1.0 - w)
+    let pos = head.add(math.Vec3.new(turn.sin() * far, to.y * w + (0.10 + 0.25 * k) * (1.0 - w), turn.cos() * far))
+    let see = head.sub(pos)
+    // He stands a little beside the middle, so the square is seen as well.
+    let own = math.Quat.from_rotation_y(-see.x.atan2(-see.z) - 0.20).mul(math.Quat.from_rotation_x((see.y - 0.12).atan2(see.x.hypot(see.z))))
     let c = rig
-    c.pose = contract.Pose { pos: from.lerp(rig.pose.pos, w), rot: math.Quat.from_rotation_y(-turn).mul(math.Quat.from_rotation_x(-0.10)).slerp(rig.pose.rot, w) }
-    c.vfov = 46.0 + (rig.vfov - 46.0) * w
+    c.pose = contract.Pose { pos, rot: own.slerp(rig.pose.rot, smooth(((k - 0.55) / 0.45).clamp(0.0, 1.0))) }
+    c.vfov = 36.0 + (rig.vfov - 36.0) * w
     c
+}
+
+test "the arrival begins with his face and ends exactly in the walking camera" {
+    let rig = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(0.4, 1.7, 3.0) }, vfov: 50.0 }
+    let c = arrival_camera(rig, math.Vec3.ZERO, OPENING)
+    assert c.pose.pos.distance(rig.pose.pos) < 1.0e-3 && c.vfov == 50.0
+    let first = arrival_camera(rig, math.Vec3.ZERO, 0.0)
+    let on = first.pose.rot.conjugate().mul_vec3(math.Vec3.new(0.0, 1.55, 0.0).sub(first.pose.pos))
+    assert first.pose.pos.z < -1.0 && on.z < -1.5 && (on.x / on.z).abs() < 0.35
 }
 
 test "the opening ends exactly in the driving camera" {

@@ -48,8 +48,18 @@ test "looking at the map in a mission does not change what Retry means" {
     s.flow.mission = true
     let k = Know {}
     for i in 0..17u64 { k.mission[i] = 1 }
-    let _ = go_all(mut s, k, [.Do(ACT_MAP), .Move(.Down), .Accept, .Tab(1), .Accept])
+    let _ = go_all(mut s, k, [.Do(ACT_MAP), .Move(.Down), .Accept, .Tab(-1), .Accept])
     assert s.flow.screen is .Map && s.mission == 2
+}
+
+test "the map opens on the story that is followed, with the player and the goal in the picture" {
+    let s = at(.Drive)
+    let k = Know { leaves: [3, 0, 0], followed: 1, car_at: math.Vec2.new(-100.0, 0.0) }
+    k.tale_at[1] = math.Vec2.new(700.0, 200.0)
+    let _ = go_all(mut s, k, [.Do(ACT_MAP)])
+    assert s.map_tab == MAP_STORY && s.item() == 1 && s.map_at == math.Vec2.new(300.0, 100.0) && s.map_span > 800.0
+    let fx = go_all(mut s, k, [.Move(.Up), .Accept])
+    assert fx.contains(Fx.Story { what: TALK_FOLLOW, item: 0 }) && s.flow.screen is .Map
 }
 
 test "jobs open their brief, and a trial can be set as a goal" {

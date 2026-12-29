@@ -1,0 +1,104 @@
+/// One good place for the lens beside every seat: the face and the hands of who sits there, nothing in between, and the room behind.
+namespace front
+
+/// Places that are weighed in one picture; all of them take as long as sitting down.
+const A_PICTURE: u32 = 8
+const TURNS: u32 = 14
+const BACKS: [f32; 4] = [2.9, 2.35, 1.85, 1.4]
+const DIPS: [f32; 3] = [-0.10, -0.27, -0.52]
+const SEAT_PLACES: u32 = 336
+/// Beside the straight front of the sitter: half from the side.
+const ASIDE: f32 = 0.95
+/// Hips to eyes, where the lens turns about.
+pub const SEAT_HIGH: f32 = 1.12
+
+/// A place of the lens as the rig over the shoulder has it.
+@derive(Copy)
+pub struct SeatShot { pub yaw: f32 = 0.0, pub pitch: f32 = -0.15, pub back: f32 = 2.6, pub side: f32 = 0.4 }
+
+/// The search for it, a few places a picture.
+@derive(Copy)
+pub struct SeatHunt { next: u32 = 0, best: f32 = -1.0e9, shot: SeatShot = SeatShot {}, at: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }, face: f32 = 0.0, from: f32 = 0.0 }
+
+/// Begin for a seat at `foot` that faces `face`, seen from `yaw` so far.
+pub fn SeatHunt.new(foot: math.Vec3, face: f32, yaw: f32) -> SeatHunt { SeatHunt { at: foot, face, from: yaw } }
+
+pub fn SeatHunt.over(h: SeatHunt) -> bool { h.next >= SEAT_PLACES }
+
+/// The best place, once all are weighed. None if every one of them is walled in.
+pub fn SeatHunt.found(h: SeatHunt) -> Option<SeatShot> { if h.over() && h.best > -100.0 { .Some(h.shot) } else { .None } }
+
+pub fn SeatHunt.step<P: Probe>(mut h: SeatHunt, mut w: P, dist: f32) {
+    for _ in 0..A_PICTURE {
+        if h.next >= SEAT_PLACES { return }
+        let n = h.next
+        h.next += 1
+        let turn = (n / 24).to_f32() / TURNS.to_f32() * std.f32.TAU
+        let yaw = h.face + std.f32.PI + turn
+        // Who looks to the right of the picture stands in its left part.
+        let away = n / 12 % 2 == 0
+        let side: f32 = if (turn.sin() < 0.0) == away { 0.38 } else { -0.38 }
+        let s = SeatShot { yaw, pitch: DIPS[(n / 4 % 3).to_u64()], back: BACKS[(n % 4).to_u64()] * dist, side }
+        let k = weigh(mut w, h, mut s, angle_between(0.0, turn)) - (if away { 0.0 } else { 0.25 })
+        if k > h.best { h.best = k; h.shot = s }
+    }
+}
+
+priv fn weigh<P: Probe>(mut w: P, h: SeatHunt, mut s: SeatShot, turn: f32) -> f32 {
+    let pivot = h.at.add(math.Vec3.new(0.0, SEAT_HIGH, 0.0))
+    let dir = math.Vec3.new(s.yaw.sin() * s.pitch.cos(), s.pitch.sin(), -s.yaw.cos() * s.pitch.cos())
+    let right = math.Vec3.new(s.yaw.cos(), 0.0, s.yaw.sin())
+    // Where it is tight, a little less aside and a little nearer will do.
+    s.side *= w.sweep_piers(pivot, pivot.add(right.scale(s.side)), 0.16)
+    let shoulder = pivot.add(right.scale(s.side))
+    let far = shoulder.sub(dir.scale(s.back)).add(math.Vec3.new(0.0, 0.16, 0.0))
+    let free = w.sweep_piers(shoulder, far, 0.2)
+    s.back *= free
+    if s.back < 0.95 { return -1000.0 }
+    let lens = shoulder.lerp(far, free)
+    // Near by, the same step aside would push the face out of the picture.
+    s.side *= std.f32.min(s.back / 1.8, 1.0)
+    let (low, over) = w.room(math.Vec3.new(lens.x, pivot.y - 0.6, lens.z))
+    if lens.y > over - 0.3 || lens.y < low + 0.5 { return -1000.0 }
+    // The head and the hands in plain sight.
+    let hands = h.at.add(math.Vec3.new(h.face.sin() * 0.25, 0.86, -h.face.cos() * 0.25))
+    let see = w.sweep_piers(lens, pivot, 0.08) * 0.6 + w.sweep_piers(lens, hands, 0.05) * 1.4
+    // Nothing big close before the lens, on either side.
+    let open: f32 = 0.0
+    for a in [-0.55f32, -0.28, 0.28, 0.55] { let t = s.yaw + a; open += w.sweep_piers(lens, lens.add(math.Vec3.new(t.sin(), -0.1, -t.cos()).scale(1.7)), 0.1) * 0.35 }
+    let deep = w.sweep(pivot, pivot.add(math.Vec3.new(s.yaw.sin(), 0.0, -s.yaw.cos()).scale(9.0)), 0.1)
+    see + open + deep * 0.9 - (turn.abs() - ASIDE).abs() * 0.75 - (s.back - 2.35).abs() * 0.45 - std.f32.max(1.55 - s.back, 0.0) * 1.6 - (if s.pitch < -0.4 { 0.35f32 } else { 0.0 }) - angle_between(h.from, s.yaw).abs() * 0.12
+}
+
+/// A room of 6 by 5 m with a wall right behind the seat, for tests.
+struct Cell { half: math.Vec3 }
+
+impl Probe for Cell {
+    fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+        let t: f32 = 1.0
+        for k in 0..2u32 {
+            let (a, b, h) = if k == 0 { (from.x, to.x, p.half.x - r) } else { (from.z, to.z, p.half.z - r) }
+            if b > h { t = std.f32.min(t, std.f32.max((h - a) / (b - a), 0.0)) }
+            if b < -h { t = std.f32.min(t, std.f32.max((-h - a) / (b - a), 0.0)) }
+        }
+        t
+    }
+
+    fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 { p.sweep(from, to, r) }
+
+    fn room(mut p: Self, _at: math.Vec3) -> (f32, f32) { (0.0, p.half.y) }
+}
+
+test "a seat with its back to the wall gets a place in the room, before the face" {
+    let w = Cell { half: math.Vec3.new(3.0, 3.2, 2.5) }
+    for x in [-2.6f32, 0.0, 2.6] {
+        let foot = math.Vec3.new(x, 0.0, 2.2)
+        let h = SeatHunt.new(foot, 0.0, 0.0)
+        while !h.over() { h.step(mut w, 1.0) }
+        let .Some(s) = h.found() else { assert false; return }
+        // It looks south at somebody who looks north, half from the side.
+        assert angle_between(s.yaw, std.f32.PI).abs() < 1.6 && s.back >= 1.4
+        let lens = foot.sub(math.Vec3.new(s.yaw.sin(), 0.0, -s.yaw.cos()).scale(s.back)).add(math.Vec3.new(s.yaw.cos(), 0.0, s.yaw.sin()).scale(s.side))
+        assert lens.x.abs() < 2.85 && lens.z.abs() < 2.35
+    }
+}

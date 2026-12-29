@@ -44,6 +44,8 @@ pub struct Life {
     /// The one the person sits on.
     pub nook: u32 = 0xffff_ffff
     priv held: u32 = 0
+    /// The key was pressed in a vehicle that still rolled: 1 it brakes, 2 the pedal has been let go since, so that gas calls it off.
+    leave: u8 = 0
     /// Seconds the player has pushed the stick while seated or busy.
     priv push_s: f32 = 0.0
     pub story: Story = Story {}
@@ -94,6 +96,12 @@ fn torets(w: world.World, mut out: Vec<contract.Spot>) {
             break
         }
     }
+}
+
+/// Whether the driver or rider is about to get out: true until it is done or `gas` calls it off.
+fn Life.leaves(mut l: Life, gas: f32) -> bool {
+    if l.leave == 1 && gas < 0.1 { l.leave = 2 } else if l.leave == 2 && gas > 0.4 { l.leave = 0 }
+    l.leave != 0
 }
 
 /// Whether the player has the wheel: then the inputs are those of a driver.
@@ -180,13 +188,16 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
     s.story_step(w, net, i, key)
     s.places_step(w, net, i, key)
 
+    if s.life.walker.stance != contract.IN_CAR && s.life.walker.stance != contract.IN_RIDE { s.life.leave = 0 }
     s.life.spots.moving.clear()
     let last = s.life.reach.id
     s.life.reach = contract.Spot {}
     match s.life.walker.stance {
         contract.IN_CAR => {
             s.follow_car()
-            if key && s.cars[0].vel.length() < 1.5 && !(s.rules.run.phase is .Countdown) && !(s.rules.pursuit.phase is .Busted) { s.open_out(w) }
+            let may = !(s.rules.run.phase is .Countdown) && !(s.rules.pursuit.phase is .Busted)
+            if key && may { s.life.leave = 1 }
+            if s.life.leaves(i.throttle.to_f32() / 65535.0) && s.cars[0].vel.length() < 1.5 { s.life.leave = 0; if may { s.open_out(w) } }
             return
         }
         contract.AT_DOOR => { s.step_door(w); return }
@@ -533,5 +544,5 @@ fn Life.hash(l: Life, h: u64) -> u64 {
     k = l.story.hash(k)
     k = l.places.hash(k)
     k = l.rides.hash(k)
-    k ^ (l.using.id.to_u64() << 32 | l.door.t.to_bits().to_u64())
+    k ^ (l.using.id.to_u64() << 32 | l.door.t.to_bits().to_u64()) ^ l.leave.to_u64() << 61
 }

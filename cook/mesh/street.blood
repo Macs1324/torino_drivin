@@ -159,6 +159,45 @@ priv fn Placer.back(mut p: Placer, l: Library, f: Front, low: f32) {
     if f.length - e > from + 0.02 { p.sheet(l, f, from, f.length - e, low, h) }
 }
 
+/// `q`, a sheet 1 wide and 1 high before its transform, from `x0` to `x1` of its width and without its lowest `up` metres.
+priv fn piece(q: gpuabi.GpuInstance, x0: f32, x1: f32, up: f32) -> gpuabi.GpuInstance {
+    let t = q.transform
+    let w = x1 - x0
+    gpuabi.GpuInstance { transform: [t[0] * w, t[1], t[2], t[3] + t[0] * x0, t[4] * w, t[5] - up, t[6], t[7] + t[4] * x0 + up, t[8] * w, t[9], t[10], t[11] + t[8] * x0], ..q }
+}
+
+/// The dark sheet of one front may cut through a room that opens into another street: there it begins above the ceiling as well.
+pub fn Placer.clear_rooms(mut p: Placer, sheet: u32) {
+    let all = rooms()
+    let i: u64 = 0
+    while i < p.instances.len() {
+        let q = p.instances[i]
+        i += 1
+        if q.mesh != sheet { continue }
+        let t = q.transform
+        let (foot, along) = (v3(t[3], t[7], t[11]), v3(t[0], t[4], t[8]))
+        for s in p.sites {
+            let top = s.h - 0.25
+            let into = s.at.inverse()
+            let (a, d) = (into.transform_point3(foot), into.transform_vector3(along))
+            if a.y > top - 0.05 || a.y + t[5] < 0.1 { continue }
+            // The part of it, 0 to 1, that is in the room. Its own sheet right behind the front is cut already.
+            let (from, to): (f32, f32) = (0.0, 1.0)
+            for (x, m, lo, hi) in [(a.x, d.x, -s.w * 0.5, s.w * 0.5), (a.z, d.z, -all[s.room].deep - 0.3, -0.02)] {
+                if m.abs() < 1.0e-4 { if x < lo || x > hi { to = -1.0 }; continue }
+                let (e, f) = ((lo - x) / m, (hi - x) / m)
+                from = from.max(e.min(f))
+                to = to.min(e.max(f))
+            }
+            if (to - from) * d.length() < 0.05 { continue }
+            if from > 0.01 { let left = piece(q, 0.0, from, 0.0); p.instances.push(left) }
+            if to < 0.99 { let right = piece(q, to, 1.0, 0.0); p.instances.push(right) }
+            p.instances[i - 1] = piece(q, from, to, (top - a.y).clamp(0.0, t[5] - 0.02))
+            break
+        }
+    }
+}
+
 priv fn Placer.sheet(mut p: Placer, l: Library, f: Front, x0: f32, x1: f32, low: f32, h: f32) {
     p.put(l.mesh("backing"), f.at.mul(stretched(x0, low, -1.15, x1 - x0, h, 1.0)), 0xffff_ffff, 0, INST_MODULE)
 }

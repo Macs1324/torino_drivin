@@ -197,7 +197,7 @@ test "buskers sit under a roof, far from each other, and take a coin; a passer-b
     pass_by(mut s, w, net, 60, all[0].heading + 3.1415927, 0.0)
     pass_by(mut s, w, net, 20, all[0].heading + 3.1415927, 0.2)
     assert s.life.reach.id == R_TIP
-    use_it(mut s, w, net, 300)
+    use_it(mut s, w, net, 480)
     assert s.rules.save.money == 4 && s.life.rides.tips == 1 && s.life.walker.doing == contract.DOING_NOTHING
     // Somebody comes by within a few minutes.
     let greeted = false
@@ -220,4 +220,66 @@ test "buskers sit under a roof, far from each other, and take a coin; a passer-b
     assert greeted && raised && stood
     pass_by(mut s, w, net, 400, 0.0, 0.0)
     assert s.life.walker.doing == contract.DOING_NOTHING
+} }
+
+fn push_on(mut s: Sim, w: world.World, net: traffic.Net, n: u32, heading: f32, push: f32) {
+    for _ in 0..n { s.step(w, net, contract.with_stride(contract.TickInput {}, contract.Stride { heading, push }), { => 0u64 }) }
+}
+
+test "a bicycle nose-on to a wall goes back and turns, and one that throws its rider stays there" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    // Against the front of Palazzo Madama's square: any wall that is met head on.
+    let start = s.life.rides.park[0]
+    s.set_down(w, start.at.x + 0.5, start.at.z, start.at.y + 0.4, 0.0)
+    let there = s.life.rides.park.len()
+    let k: u64 = 0
+    while s.life.rides.park[k].kind != BIKE { k += 1 }
+    s.cycle_used(w, net, contract.Spot { id: 0x4100_0000 + k.to_u32(), kind: contract.USE_BIKE, arg: k.to_u32() })
+    assert s.life.rides.kind == RIDE_CYCLE && s.life.rides.park.len() == there - 1
+    let walls: Vec<world.Wall> = Vec.with_capacity(256)
+    // Look for a wall within 40 m and stand before it.
+    let from = s.life.rides.cycle
+    let found = false
+    for turn in 0..16u32 {
+        if found { break }
+        let h = turn.to_f32() * 0.3927
+        let d = walk.ahead(h)
+        for m in 2..60u32 {
+            let p = math.Vec3.new(from.x + d.x * m.to_f32(), from.y, from.z + d.z * m.to_f32())
+            let g = world.ground(w, p.x, p.z, p.y + 0.5)
+            if !g.found || (g.y - from.y).abs() > 1.0 { break }
+            p.y = g.y
+            if walk.gap(w, p, 0.3, mut walls) < 0.0 {
+                let q = p.sub(d.scale(2.2))
+                if walk.gap(w, q, 0.3, mut walls) > 0.2 { found = true; s.life.rides.cycle = Cycle { x: q.x, y: q.y, z: q.z, heading: h } }
+                break
+            }
+        }
+    }
+    assert found
+    let h = s.life.rides.cycle.heading
+    push_on(mut s, w, net, 500, h, 0.5)
+    let a = s.life.rides.cycle
+    assert s.life.rides.kind == RIDE_CYCLE && a.speed < 0.1
+    // S: backwards, straight.
+    push_on(mut s, w, net, 240, h + std.f32.PI, 1.0)
+    let b = s.life.rides.cycle
+    let back = (a.x - b.x) * h.sin() - (a.z - b.z) * h.cos()
+    std.sys.Stdio.eprintln("back $back m, turned ${walk.turn_to(h, b.heading)}")
+    assert back > 0.8 && walk.turn_to(h, b.heading).abs() < 0.1
+    // D, always seen from the rider: round on the spot.
+    push_on(mut s, w, net, 300, h, 0.5)
+    for _ in 0..200u32 { push_on(mut s, w, net, 1, s.life.rides.cycle.heading + 1.5707964, 1.0) }
+    let c = s.life.rides.cycle
+    assert walk.turn_to(h, c.heading).abs() > 1.4 && s.life.rides.kind == RIDE_CYCLE
+    // Now at speed: the rider falls, the bicycle lies there.
+    s.life.rides.cycle.heading = h
+    s.life.rides.cycle.x = b.x - h.sin() * 0.4
+    s.life.rides.cycle.z = b.z + h.cos() * 0.4
+    s.life.rides.cycle.speed = 5.5
+    push_on(mut s, w, net, 400, h, 1.0)
+    assert s.life.rides.kind == RIDE_NONE && s.life.rides.park.len() == there
+    let last = s.life.rides.park[there - 1]
+    assert last.lean.abs() > 1.0 && flat_gap(last.at, s.life.walker.pos) < 4.0
 } }

@@ -13,7 +13,7 @@ const LAST_LOOK: f32 = 1.4
 pub struct Shelf { pub saves: Vec<rules.Save>, pub used: [bool; 3] = [false; 3], pub slot: u8 = 0, pub since: f32 = 0.0, pub written: u32 = 0 }
 
 /// A line to follow on the map: to a mission's goal, or where the player wants to go.
-pub struct Guide { pub way: Way = Way {}, pub to: Option<math.Vec2> = .None, pub on: bool = false, pub at: u64 = 0, pub age: f32 = 100.0, pub wish: Option<math.Vec2> = .None }
+pub struct Guide { pub way: Way = Way {}, pub to: Option<math.Vec2> = .None, pub on: bool = false, pub at: u64 = 0, pub age: f32 = 100.0, pub foot: Walkway = Walkway {}, pub afoot: bool = false, pub wish: Option<math.Vec2> = .None }
 
 pub struct Game {
     pub o: Options
@@ -28,6 +28,7 @@ pub struct Game {
     pub cam: contract.Camera = contract.Camera {}
     pub scene: contract.RenderScene
     pub ears: contract.SoundScene
+    speak: Speak
     pub shelf: Shelf
     pub guide: Guide
     pub dir: str
@@ -77,6 +78,8 @@ pub struct Game {
     window_fixed: bool = false
     /// The driving camera must look once even while time stands.
     rig_fresh: bool = true
+    /// The model whose dents the picture shows on the own car.
+    worn_model: u16 = 0xffff
     in_garage: bool = false
     shaking: bool = false
     pub talk: Talk = Talk {}
@@ -151,8 +154,9 @@ pub fn Game.new(move o: Options, move r: render.Renderer, move town: Town, move 
     let g = Game {
         o: move o, r: move r, town: move town, f: move f, v: front.View { route: Vec.with_capacity(1024) }, scenery: move scenery, dir: dir.clone(), shelf: move shelf
         scene: contract.RenderScene { instances: Vec.with_capacity(4096), bones: std.bytes.Bytes.with_capacity(actors.MAX_BONES * 48), lights: Vec.with_capacity(256), emitters: Vec.with_capacity(256), trails: Vec.with_capacity(4096), dents: Vec.with_capacity(256) }
-        guide: Guide {}, rig: front.Rig.new(), photo: front.PhotoRig.from(contract.Camera {}), hap: front.Haptics.new(), ears: sound_scene(), blows: Vec.with_capacity(64)
+        guide: Guide {}, rig: front.Rig.new(), photo: front.PhotoRig.from(contract.Camera {}), hap: front.Haptics.new(), speak: Speak {}, ears: sound_scene(), blows: Vec.with_capacity(64)
     }
+    g.guide.foot.build(g.town.probe.city, g.town.net)
     g.f.ui.slot = g.shelf.slot
     g.v.know.price = rules.PRICES
     g.v.know.paint_price = rules.PAINT_PRICE
@@ -280,8 +284,9 @@ fn Game.heard(mut g: Game, c: rules.RulesCmd) {
             g.v.hud.flair_age = 0.0
             g.ears.press = g.ears.press | 1u32 << sound.HIT_MOVE.to_u32()
         }
-        .SetCar { .. } => g.scenery.dents.repair(PLAYER_ID)
+        .SetCar { .. } => g.worn_model = 0xffff
         .SaveNow => if g.in_world() { g.f.step(k, .Flow(.SaveAsk)) } else if g.shelf.used[g.shelf.slot.to_u64()] { g.f.fx.push(.Flow(front.FX_SAVE)) }
+        .Crowd(euro) => g.note(front.S_TOAST_CROWD, 0, euro)
         .Fine { euro, camera } => g.note(if camera { front.S_TOAST_CAMERA } else { front.S_TOAST_BUSTED }, 0, euro)
         .Won { mission, medal, euro, ticks } => {
             let s = g.town.sim
@@ -585,7 +590,7 @@ pub fn Game.learn(mut g: Game) {
         g.v.missions[i].best_ms = (b.ticks.to_u64() * 1000 / 120).to_u32()
         g.v.missions[i].medal = b.medal
     }
-    let p = g.town.sim.cars[0].position()
+    let p = g.town.sim.person_pos()
     k.car_at = math.Vec2.new(p.x, p.z)
     k.near = 255
     if g.in_world() && g.town.sim.drives() && s.run.phase is .Free && !s.chased() && g.town.now.player.vel.length() < 4.0 {
@@ -611,7 +616,7 @@ fn Game.lead(mut g: Game, dt: f32) {
     let p = g.town.sim.person_pos()
     let to: Option<math.Vec2> = if now.rules.has_target { .Some(math.Vec2.new(now.rules.target.x, now.rules.target.z)) } else { g.guide.wish }
     g.guide.age += dt
-    let changed = match (to, g.guide.to) { (.Some(a), .Some(b)) => (a.x - b.x).hypot(a.y - b.y) > 5.0, (.None, .None) => false, _ => true }
+    let changed = match (to, g.guide.to) { (.Some(a), .Some(b)) => (a.x - b.x).hypot(a.y - b.y) > 5.0, (.None, .None) => false, _ => true } || g.guide.afoot == g.town.sim.drives()
     if g.guide.on && !changed {
         g.guide.at = g.guide.way.nearest(p, g.guide.at, 60.0)
         // Off the line: find another one, but not at every corner cut.
@@ -622,7 +627,8 @@ fn Game.lead(mut g: Game, dt: f32) {
         g.guide.to = to
         g.guide.on = false
         g.guide.at = 0
-        if to is .Some(q) { g.guide.on = g.guide.way.lead(g.town.probe.city, p, now.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), [q]) }
+        g.guide.afoot = !g.town.sim.drives()
+        if to is .Some(q) { g.guide.on = if g.guide.afoot { g.guide.foot.lead(g.town.probe.city, g.town.net, p, math.Vec3.new(q.x, p.y, q.y), mut g.guide.way) } else { g.guide.way.lead(g.town.probe.city, p, now.player.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), [q]) } }
     }
     g.v.route.clear()
     if !g.guide.on { return }
@@ -684,6 +690,12 @@ pub fn Game.instruments(mut g: Game, dt: f32) {
     h.drift = s.rules.flair.drift
     let free = s.rules.run.phase is .Free
     if free && g.in_world() { g.goal_of_tale(mut h) }
+    // For a walker the metres of the way count, not those through the houses.
+    if g.v.afoot && g.guide.on && h.target_m >= STRAIGHT && g.guide.to is .Some(t) { if (t.x - h.target.x).hypot(t.y - h.target.y) < 25.0 {
+        let at = g.guide.way.steps[g.guide.at]
+        h.target_m = std.f32.max(h.target_m, g.guide.way.length() - at.s + flat_gap(at.pos, s.person_pos()))
+    } }
+    g.goal_mark(dt)
     if free && s.rules.save.done == 0 && h.objective == 0 && g.in_world() && !g.v.afoot {
         if !g.led { g.led = true; g.guide.wish = .Some(g.v.know.mission_at[0]) }
         h.objective = if g.v.know.near == 0 { front.S_GOAL_START } else { front.S_GOAL_FIRST }

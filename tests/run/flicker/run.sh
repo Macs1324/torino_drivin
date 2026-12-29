@@ -6,12 +6,13 @@ here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd); cd "${r
 out=$(realpath -m "$1"); fail=0
 go() { mkdir -p "$out/$1"; rm -f "$out/$1"/*.png; SECS=100 bash build/gpu.sh "$here/$2" "$out/$1" ${4:---scale 0.77} --flags "$3" 2>&1 | tail -n 1 | cut -c1-120; }
 # Colours go by number: new cooked data between two runs changes them all.
-cooked() { stat -Lc '%n %s %Y' data/cooked/*.geo data/cooked/*.pak | grep -v shaders.pak | cksum; }
+bin=$(realpath "${BIN:-build/torino}"); data=${bin%/build/*}/data/cooked # as build/gpu.sh finds it
+cooked() { stat -Lc '%n %s %Y' "$data"/*.geo "$data"/*.pak | grep -v shaders.pak | cksum; }
 before=$(cooked)
 # 4 no culling, 256 a fixed size, 512 a size that jumps
 go fixed glide.jsonl 256; go fixed_all glide.jsonl 260; go jump glide.jsonl 512; go jump_all glide.jsonl 516; go still still.jsonl 256
 export RES=3840x2160; go wide wide.jsonl 256 "--preset ultra"; go wide_all wide.jsonl 260 "--preset ultra"
-[ "$before" = "$(cooked)" ] || { echo "data/cooked changed during the runs: nothing was compared, run again"; exit 2; }
+[ "$before" = "$(cooked)" ] || { echo "$data changed during the runs: nothing was compared, run again"; exit 2; }
 python3 -I "$here/check.py" culling "$out/fixed" "$out/fixed_all" || fail=1
 python3 -I "$here/check.py" culling "$out/jump" "$out/jump_all" || fail=1
 python3 -I "$here/check.py" culling "$out/wide" "$out/wide_all" || fail=1

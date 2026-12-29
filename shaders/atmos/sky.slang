@@ -62,7 +62,7 @@ void sky_view(uint3 id: SV_DispatchThreadID) {
     // Air under a deck of cloud scatters less sun.
     l = through_deck(fx_of(f), l) * (1 - 0.72 * smoothstep(0.7, 1, fx_of(f).cover));
     // Night: airglow and the lights of the city.
-    l += float3(0.76, 0.54, 0.36) * 0.22 * saturate(0.3 - f.sun_dir.y * 5) * (0.12 + 1.2 * exp(-7 * max(d.y, 0))) + float3(0.30, 0.42, 0.80) * lerp(0.002, 0.11, saturate(-f.sun_dir.y * 5 - 0.3));
+    l += float3(0.76, 0.54, 0.36) * 0.22 * saturate(0.3 - f.sun_dir.y * 5) * (0.12 + 1.2 * exp(-7 * max(d.y, 0))) + float3(0.28, 0.42, 0.80) * lerp(0.002, 0.085, saturate(-f.sun_dir.y * 5 - 0.3));
     rw2d[IMG_SKYVIEW][id.xy] = float4(l, 1);
 }
 
@@ -106,7 +106,7 @@ void sky_state() {
     float3 c[9] = {};
     for (uint i = 0; i < N; i++) {
         float y = 1 - 2 * (i + 0.5) / N, a = i * 2.399963, r = sqrt(1 - y * y);
-        float3 d = float3(r * cos(a), y, r * sin(a)), l = (f.flags & FLAG_FURNACE) != 0 ? 1000 : around(d, ground, 0.03);
+        float3 d = float3(r * cos(a), y, r * sin(a)), l = (f.flags & FLAG_FURNACE) != 0 ? 1000 : around(d, ground, 0.03) * night_lift(f);
         float b[9] = { 0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x, 1.092548 * d.x * d.y, 1.092548 * d.y * d.z, 0.315392 * (3 * d.z * d.z - 1), 1.092548 * d.x * d.z, 0.546274 * (d.x * d.x - d.y * d.y) };
         for (uint k = 0; k < 9; k++) c[k] += l * b[k];
     }

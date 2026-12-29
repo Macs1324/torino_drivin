@@ -35,7 +35,8 @@ void tone_table(uint3 id: SV_DispatchThreadID) {
 // So old lanterns are golden, new ones white and the last of the day is blue.
 // It follows the light of the sky: at 60 lux and more the dusk is still the white, under one lux the lamps are.
 float lamp_white(FrameData* f) { return saturate((7.2 - log2(max(f.sky.shade, 0.1))) / 6) * saturate((-0.02 - f.sun_dir.y) * 20); }
-float3 white(FrameData* f) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)); }
+// In the last hour of sun it is set for the day, so that even the shade is warm.
+float3 white(FrameData* f) { return lerp(1, float3(0.73, 1.01, 1.60), 0.78 * lamp_white(f)) * lerp(1, float3(1.11, 0.995, 0.80), golden(f)); }
 float3 tone(float3 c) {
     float3 t = saturate((log2(max(c, 0) + exp2(TONE_LOW)) - TONE_LOW) / TONE_SPAN);
     return tex3d[IMG_TONE].SampleLevel(samplers[CLAMP], (t * (TONE_SIZE - 1) + 0.5) / TONE_SIZE, 0).rgb;
@@ -58,7 +59,7 @@ static const Grade GRADES[8] = {
 float3 grey_shade(FrameData* f, float3 c, float solid) {
     float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c);
     float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(0.8, 0.2, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
-    return lerp(c, l * float3(1.0, 1.0, 1.04), 0.65 * cool);
+    return lerp(c, l * lerp(float3(1.0, 1.0, 1.04), float3(1.07, 1.0, 0.90), golden(f)), 0.65 * cool);
 }
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c) {
@@ -118,7 +119,9 @@ float2 lens_drops(float2 uv, float aspect, float t, float rain, out float clear)
 
 // Stops to add for a place whose neighbourhood has the exposed luminance 2^`base`.
 float local_stops(FrameData* f, float base) {
-    float up = min(max(-1.4 - base, 0) * 0.42, 1.2), down = min(max(base - 0.35, 0) * 0.72, 3.5);
+    // At night the dark beside a lit square is lifted further, or the eye that is set for the lamps sees nothing in it.
+    float night = saturate((-0.02 - f.sun_dir.y) * 8);
+    float up = min(max(-1.4 - base, 0) * lerp(0.42, 0.5, night), lerp(1.2, 1.7, night)), down = min(max(base - 0.1, 0) * 0.8, 4);
     return up - down;
 }
 // Read at the pixel's own brightness, so that a wall beside the sky takes the mean of the wall and the sky that of the sky.

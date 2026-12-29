@@ -83,6 +83,8 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     if p.alpha > 0.004 { prompt(mut p, s, h, r, dev, v.line != 0) }
     p.alpha = base * v.reach.shown
     if p.alpha > 0.004 { within(mut p, s, v.reach, r, dev, v.line != 0) }
+    p.alpha = base * v.mark.shown
+    if p.alpha > 0.004 { beacon(mut p, v.mark) }
     p.alpha = base * v.tip_shown * (1.0 - v.dress)
     if p.alpha > 0.004 { tip(mut p, v, r, dev) }
     p.alpha = base * v.dress
@@ -238,7 +240,7 @@ priv fn minimap(mut p: Pen, mut m: Motion, city: CityMap, v: View, r: Rect) {
     let a = Rect { x: r.x, y: r.bottom() - MAP_H, w: MAP_W, h: MAP_H }
     p.bay_path(a)
     p.fill(plate(p))
-    let ahead = 180.0 + 270.0 * (h.speed.abs() * 3.6 / 130.0).clamp(0.0, 1.0)
+    let ahead = if v.afoot { 130.0 } else { 180.0 } + 270.0 * (h.speed.abs() * 3.6 / 130.0).clamp(0.0, 1.0)
     if m.still { m.zoom = Spring { x: ahead } } else { m.zoom.to(ahead, 0.6, m.dt) }
     let l = Lie.tilted(a, v.know.car_at, h.heading, m.zoom.x)
     p.bay_streets(city, l, v.route)
@@ -317,49 +319,38 @@ priv fn next_turn(mut p: Pen, city: CityMap, s: UiState, h: Hud, r: Rect) {
 priv fn say_goal(p: Pen, mut b: std.bytes.Bytes, id: u16, goal: str) { if id == S_TALE_GOAL { b.push_str(goal) } else { p.say(mut b, id) } }
 
 priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, r: Rect, age: f32, still: bool) {
-    // Up to three lines when new; after five seconds only the distance stays with a short line.
-    let open = if still { if age < 5.0 { 1.0 } else { 0.0 } } else { 1.0 - ease((age - 5.0) / 0.4) }
+    // Large when new; after eight seconds the same words stay, smaller. They are never cut: a goal is no use without its place.
+    let open = if still { if age < 8.0 { 1.0 } else { 0.0 } } else { 1.0 - ease((age - 8.0) / 0.4) }
     let w: f32 = 460.0
     let words = p.take_buf()
     say_goal(p, mut words, h.objective, goal)
-    let two = std.f32.min(p.block_height(words, w - 60.0, T_BODY), p.lead(T_BODY) * 3.0)
-    let one = p.lead(T_LABEL)
-    let tall = 26.0 + one + (two - one) * open + p.lead(T_LABEL) * open
-    p.round_rect(Rect { x: r.x, y: r.y, w, h: tall }, 2.0, plate(p))
-    p.rect(r.x + 20.0, r.y + 14.0, 3.0, tall - 28.0, p.pal.accent)
     let b = std.mem.replace(mut p.spare, std.bytes.Bytes.new())
     b.clear()
-    if h.target_m >= 0.0 { push_distance(mut b, h.target_m, s.set.get(SET_UNITS) == 1, p.lang) }
+    if h.target_m >= 5.0 { push_distance(mut b, h.target_m, s.set.get(SET_UNITS) == 1, p.lang) }
+    let far = Face { tabular: true, ..T_LABEL }
+    // Room for the longest distance, so that the lines do not jump while one walks.
+    let small = w - 58.0 - (if b.len() > 0 { std.f32.max(p.wide_raw(far, b), 74.0) + 18.0 } else { 0.0 })
+    let one = p.lead(T_LABEL)
+    let two = p.block_height(words, w - 60.0, T_BODY) + one
+    let less = p.block_height(words, small, T_LABEL)
+    let tall = 26.0 + less + (two - less) * open
+    p.round_rect(Rect { x: r.x, y: r.y, w, h: tall }, 2.0, plate(p))
+    p.rect(r.x + 20.0, r.y + 14.0, 3.0, tall - 28.0, p.pal.accent)
     let keep = p.alpha
     let old = p.clip_to(Rect { x: r.x, y: r.y, w, h: tall })
-    let ly = r.y + 13.0 + p.lead(T_LABEL) * 0.74
-    let dw = p.raw(b, r.x + w - 20.0, ly, Face { tabular: true, ..T_LABEL }, CALCE, RIGHT)
+    let ly = r.y + 13.0 + one * 0.74
+    let _ = p.raw(b, r.x + w - 20.0, ly, far, CALCE, RIGHT)
     p.spare = move b
     p.alpha = keep * std.f32.max(open * 2.0 - 1.0, 0.0)
-    let _ = p.text(S_HUD_TARGET, r.x + 38.0, ly, T_LABEL, PIETRA, LEFT)
-    if open > 0.01 { let _ = p.block(words, r.x + 38.0, ly + p.lead(T_BODY), w - 60.0, T_BODY, CALCE, LEFT, 3) }
+    if open > 0.5 {
+        let _ = p.text(S_HUD_TARGET, r.x + 38.0, ly, T_LABEL, PIETRA, LEFT)
+        let _ = p.block(words, r.x + 38.0, ly + p.lead(T_BODY), w - 60.0, T_BODY, CALCE, LEFT, 9)
+    }
     p.alpha = keep * std.f32.max(1.0 - open * 2.0, 0.0)
+    if open < 0.5 { let _ = p.block(words, r.x + 38.0, ly, small, T_LABEL, CALCE, LEFT, 9) }
     p.buf = move words
-    if open < 0.99 { short_line(mut p, h.objective, goal, r.x + 38.0, ly, w - 76.0 - dw) }
     p.alpha = keep
     p.unclip(old)
-}
-
-const ELLIPSIS: [u8; 3] = [0xE2, 0x80, 0xA6]
-
-/// One line, cut at a word with an ellipsis when it is too long.
-priv fn short_line(mut p: Pen, id: u16, goal: str, x: f32, y: f32, max: f32) {
-    let b = p.take_buf()
-    say_goal(p, mut b, id, goal)
-    if p.wide_raw(T_LABEL, b) > max {
-        let dots = p.wide_raw(T_LABEL, ELLIPSIS)
-        p.pack.wrap(T_LABEL, b, max - dots, mut p.lines)
-        let to = if p.lines.len() > 0 { p.lines[0].to } else { 0 }
-        b.truncate(to)
-        b.push_str("…")
-    }
-    let _ = p.raw(b, x, y, T_LABEL, CALCE, LEFT)
-    p.buf = move b
 }
 
 priv fn timer(mut p: Pen, h: Hud, r: Rect) {
@@ -517,6 +508,16 @@ priv fn within(mut p: Pen, s: UiState, q: Within, r: Rect, dev: u8, talking: boo
     let g = p.symbol(dev, code, x + 16.0, y + h * 0.5 - 1.0, size, CALCE)
     let _ = p.raw(q.verb.b[0..q.verb.n], x + 16.0 + g + 14.0, line, T_BODY, CALCE, LEFT)
     if q.name.n > 0 { let _ = p.raw(q.name.b[0..q.name.n], x + 16.0 + g + 14.0 + verb + 16.0, line, T_LABEL, PIETRA, LEFT) }
+}
+
+/// The arch of the map's goal, small, with its foot over the head or the door.
+priv fn beacon(mut p: Pen, q: Beacon) {
+    let (x, y) = (q.x * p.w, q.y * p.h)
+    for i in 0..2u8 {
+        let g: f32 = if i == 0 { 3.0 } else { 0.0 }
+        p.bay_path(Rect { x: x - 7.0 - g, y: y - 20.0 - g, w: 14.0 + g * 2.0, h: 20.0 + g * 2.0 })
+        p.fill(if i == 0 { fade(NOTTE, 0.8) } else { p.pal.accent })
+    }
 }
 
 /// Marks every 15 degrees and the four letters, over 90 degrees of view.

@@ -33,6 +33,10 @@ pub const REPAIR_PRICE: u32 = 120
 /// The restricted zone fine of the highway code, and the fine per level of heat.
 pub const CAMERA_FINE: u32 = 83
 pub const BUST_FINE: u32 = 180
+/// Driving into people: this many who leap within a few seconds, from a car of at least 5 m/s, cost this much.
+pub const CROWD_FINE: u32 = 120
+const CROWD_LEAPS: f32 = 2.5
+const LEAP_POWER: f32 = 0.25
 
 /// What `step` wants done by the game.
 @derive(Copy, Eq, Show)
@@ -49,6 +53,8 @@ pub enum RulesCmd {
     /// Write the save now.
     SaveNow
     Fine { euro: u32, camera: bool }
+    /// People had to jump out of the way of the car, and what that cost.
+    Crowd(u32)
     Won { mission: u8, medal: u8, euro: u32, ticks: u32 }
     /// `why` is one of `LOST_*`.
     Lost { mission: u8, why: u8 }
@@ -109,6 +115,9 @@ pub struct Rules {
     priv red: bool = false
     priv hit_car: bool = false
     priv hit_police: bool = false
+    /// People who leapt out of the way of late, and seconds until that costs again.
+    priv leapt: f32 = 0.0
+    priv spared: f32 = 0.0
     priv fast: f32 = 0.0
     pub in_zone: bool = false
     priv halt: u32 = 0
@@ -175,6 +184,7 @@ pub fn step(mut r: Rules, w: world.World, seen: RulesInput, ev: [contract.SimEve
     let speed = v.length()
     if seen.ran_red { r.red = true }
     for e in ev {
+        if e.kind == contract.EVT_NEAR_MISS && e.other == 1 && e.power > LEAP_POWER { r.leapt += 1.0 }
         if e.kind == contract.EVT_IMPACT && e.power > 200.0 && (e.id == seen.player.id || e.other == seen.player.id) { r.blow = true }
         if e.kind != contract.EVT_IMPACT || e.power < 600.0 || e.other == NONE { continue }
         // Of two loose cars that meet, neither is the player.
@@ -258,6 +268,16 @@ priv fn Rules.watch(mut r: Rules, w: world.World, seen: RulesInput, p: math.Vec3
     r.seen = look.seen
     let facing = seen.player.pose.rot.mul_vec3(math.Vec3.NEG_Z)
     let does = Conduct { ran_red: r.red, hit_car: r.hit_car, hit_police: r.hit_police }
+    r.spared = std.f32.max(r.spared - 0.1, 0.0)
+    if r.leapt >= CROWD_LEAPS && r.spared == 0.0 {
+        does.crowd = true
+        look.seen = true
+        r.spared = 20.0
+        let paid = std.num.min(CROWD_FINE, r.save.money)
+        r.save.money -= paid
+        out.push(.Crowd(paid))
+    }
+    r.leapt = if r.spared > 0.0 { 0.0 } else { std.f32.max(r.leapt - 0.05, 0.0) }
     r.red = false
     r.hit_car = false
     r.hit_police = false

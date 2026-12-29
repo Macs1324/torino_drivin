@@ -4,7 +4,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 command -v blood >/dev/null || source "$root/build/devenv.sh" >/dev/null 2>&1
-export BLOOD_DB=${LAB_DB:-$HOME/.cache/torinosimulator/db/S-lab}
+export BLOOD_DB=${LAB_DB:-$HOME/.cache/torinosimulator/db/S-lab-$(printf %s "$root" | cksum | cut -d" " -f1)} # One store for each checkout.
 # Not under ~/.cache: Blood takes the nearest checkout above, which may be a home folder kept in git.
 ws=${LAB_DIR:-$root/build/lab/sound}
 mkdir -p "$ws"/{contract,sound,soundlab} "$root/build"

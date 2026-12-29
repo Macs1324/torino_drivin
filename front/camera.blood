@@ -12,7 +12,11 @@ pub const CAM_COCKPIT: u8 = 3
 
 const G: f32 = 9.81
 /// Drawn closer than this, the car itself fades.
-const ARM_LEAST: f32 = 3.2
+const ARM_LEAST: f32 = 2.0
+/// Shorter than this the car stands before most of the picture: it gets thinner, and the lens goes up to look over the roof.
+const ARM_SHORT: f32 = 3.6
+/// Where a slow car lets its camera go when the place behind it is taken, radians to either side.
+const ROUND: [f32; 9] = [0.0, 0.45, -0.45, 0.85, -0.85, 1.25, -1.25, 1.65, -1.65]
 
 @derive(Copy)
 priv struct Rig0 { arm: f32, up: f32, fov: f32, opens: f32 }
@@ -47,6 +51,9 @@ pub struct Rig {
     /// Sideways, in g to the right.
     priv side: f32 = 0.0
     priv yaw: f32 = 0.0
+    /// How far it has gone round to where there is room, and where it goes.
+    priv round: f32 = 0.0
+    priv way: f32 = 0.0
     /// How far the view looks into the bend.
     priv corner: f32 = 0.0
     priv pitch: f32 = 0.0
@@ -224,7 +231,22 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
     // Under a vault the rig sinks and stays below its springing.
     let dist = set.share(SET_CAM_DIST)
     let arm = (q.arm - 0.5 * r.open + r.lag.x) * dist
-    let turn = r.heading.x + r.yaw + (if look.back { std.f32.PI } else { 0.0 })
+    let straight = r.heading.x + r.yaw + (if look.back { std.f32.PI } else { 0.0 })
+    let slow = flat < 5.0
+    let from_y = math.Vec3.new(pos.x, r.ground.x + 1.0, pos.z)
+    if slow || cut {
+        // The first place with nearly the whole arm wins; the one it has counts for more, so it does not change its mind.
+        let best: f32 = 0.0
+        for d in ROUND {
+            let a = straight + d
+            let to = from_y.add(math.Vec3.new(-a.sin() * arm, q.up - 1.0, a.cos() * arm))
+            let has = w.sweep_piers(from_y, to, 0.30) + (if d == r.way { 0.12 } else { 0.0 }) - d.abs() * 0.12
+            if has > best { best = has; r.way = d }
+            if d == 0.0 && r.way == 0.0 && best > 0.9 { break }
+        }
+    } else if flat > 6.5 { r.way = 0.0 }
+    r.round += (r.way - r.round) * (if cut { 1.0 } else { decay(dt, if slow { 0.35 } else { 0.6 }) })
+    let turn = straight + r.round
     let dir = math.Vec3.new(turn.sin(), 0.0, -turn.cos())
     let pivot = math.Vec3.new(pos.x, r.ground.x + 1.0, pos.z)
     let place = pivot.sub(dir.scale(arm * r.arm))
@@ -235,20 +257,24 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
     r.low += ((if inside { 1.0f32 } else { 0.0f32 }) - r.low) * decay(dt, 0.15)
     let high = q.up + (1.6 - q.up) * r.low
     let lift = r.pitch.sin() * -arm * 0.6
-    let eye = place.add(math.Vec3.new(0.0, high - 1.0 + std.f32.max(lift, -0.9), 0.0))
+    // Close up it looks down over the roof.
+    let over_roof = 1.1 * smooth(ARM_SHORT + 0.6, ARM_LEAST, arm * r.arm)
+    let eye = place.add(math.Vec3.new(0.0, high - 1.0 + over_roof + std.f32.max(lift, -0.9), 0.0))
     if inside { eye.y = std.f32.min(eye.y, vault - 0.4) }
     eye.y = std.f32.max(eye.y, floor + 0.35)
     // Pull in at once when a wall is in the way and ease out again.
     let full = pivot.sub(dir.scale(arm))
-    let free = std.f32.max(w.sweep(pivot, math.Vec3.new(full.x, eye.y, full.z), 0.30), ARM_LEAST / std.f32.max(arm, ARM_LEAST))
+    let to = math.Vec3.new(full.x, eye.y, full.z)
+    let free = std.f32.max(if slow { w.sweep_piers(pivot, to, 0.30) } else { w.sweep(pivot, to, 0.30) }, ARM_LEAST / std.f32.max(arm, ARM_LEAST))
     r.arm += (free - r.arm) * (if cut { 1.0 } else { decay(dt, if free < r.arm { 0.04 } else { 0.45 }) })
-    let blocked = free * arm < ARM_LEAST + 0.05
+    let blocked = free * arm < 2.7
     r.solid += ((if blocked { 0.4f32 } else { 1.0f32 }) - r.solid) * decay(dt, 0.08)
 
     let lead = std.f32.min(flat * 0.28, 8.0) * set.share(SET_LOOKAHEAD)
     let tilt = ((pivot.y - eye.y) / (arm * r.arm + lead)).atan()
     // At rest the horizon would climb too high with the car in the middle.
-    let pitch = std.f32.max(tilt, -5.0 * DEG) + r.pitch * 0.4
+    let near = smooth(ARM_SHORT + 0.6, ARM_LEAST, arm * r.arm)
+    let pitch = std.f32.max(tilt, (-5.0 - 23.0 * near) * DEG) + r.pitch * 0.4
     // Looking a little into the corner that the car is turning through.
     let into = if look.back { 0.0 } else { (b.yaw_rate * -0.16).clamp(-7.0 * DEG, 7.0 * DEG) * swift * set.share(SET_LOOKAHEAD) }
     r.corner += (into - r.corner) * decay(dt, 0.12)

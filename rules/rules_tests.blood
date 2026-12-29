@@ -355,3 +355,21 @@ test "missions are well formed and speak both languages" {
     }
     for l in words { for k in words { assert l.key != k.key || l.en == k.en } }
 }
+
+test "driving into a crowd costs a fine once, and calls the police" {
+    let m = world.Map.flat(0.0, 8, 8)
+    m.index()
+    let w = world.World.of(m)
+    let r = Rules.new(w, 1, Save { money: 1000 })
+    let paid: u32 = 0
+    for k in 0..600u32 {
+        let ev: Vec<contract.SimEvent> = []
+        // Six people leap within a second and a half; somebody else's near miss does not count.
+        if k < 180 && k % 30 == 0 { ev.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: k, other: 1, power: 0.5 }) }
+        ev.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: k, other: 2, power: 0.9 })
+        let out: Vec<RulesCmd> = []
+        step(mut r, w, still(0.0, 0.0), ev, contract.TickInput {}, mut out)
+        for c in out { if c is .Crowd(e) { paid += e } }
+    }
+    assert paid == CROWD_FINE && r.save.money == 1000 - CROWD_FINE && r.pursuit.wanted()
+}

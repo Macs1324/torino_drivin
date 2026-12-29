@@ -1,0 +1,267 @@
+/// What the ears hear of a life on foot: the room, the green and the river around, near people's steps, and who says what.
+namespace game
+
+/// Walkers whose steps are followed, and how near they are.
+const NEAR_FEET: u64 = 6
+const NEAR_FEET_M: f32 = 9.0
+/// Seconds of its music from the last page on.
+const ENDING_S: f32 = 150.0
+/// The terrace of the Monte dei Cappuccini.
+const TERRACE: math.Vec2 = math.Vec2 { x: 921.0, y: 1260.0 }
+
+@derive(Copy)
+struct Pace { id: u32 = 0, gone: f32 = 0.0, foot: u32 = 0, on: bool = false }
+
+pub struct Speak {
+    line: contract.SpokenLine = contract.SpokenLine {}
+    talking: bool = false
+    stings: u32 = 0
+    ending_s: f32 = 0.0
+    room: u16 = 0
+    /// Seconds until the keeper speaks, and what: 1 good day, 2 the coffee, 3 farewell, 4 here you are.
+    wait: f32 = 0.0
+    says: u8 = 0
+    keeper: math.Vec3 = math.Vec3 {}
+    woman: bool = false
+    /// Somebody has the counter here.
+    served: bool = false
+    paces: [Pace; 6] = [Pace {}; 6]
+    green: f32 = 0.0
+    river: f32 = 0.0
+}
+
+/// Another line from `pos`. An unknown key leaves whoever speaks alone.
+fn Speak.say(mut k: Speak, key: u32, pos: math.Vec3) -> bool {
+    let .Some(x) = sound.spoken(key) else { return false }
+    k.line = contract.SpokenLine { turn: k.line.turn + 1, clip: x.0, pos }
+    true
+}
+
+/// `text` in the voice of `who`, or without a recording the word that fits: a greeting first, thanks where it thanks, else now and then a sigh.
+fn Speak.utter(mut k: Speak, who: str, text: str, first: bool, pos: math.Vec3) {
+    if k.say(sound.voice_key("", text), pos) { return }
+    let word = if first || text.contains("uongiorno") { "hello" } else if text.contains("razie") || text.contains("ingrazio") { "thanks" } else if text.contains("rrivederci") { "bye" } else {
+        match text.len() % 4 { 0 => "well", 1 => "sigh", 2 => "laugh", _ => "" }
+    }
+    // Whoever has just spoken is not talked over by the voice of his last line.
+    if word == "" || !k.say(sound.voice_key(who, word), pos) { k.line = contract.SpokenLine { turn: k.line.turn + 1 } }
+}
+
+/// The line that is on the screen now.
+fn Game.voice_talk(mut g: Game) {
+    let b = g.town.sim.life.story.book
+    let t = g.town.sim.life.story.tale.talk
+    let first = !g.speak.talking
+    g.speak.talking = true
+    // The thoughts of the player and what a narrator says stay on paper.
+    if t.who == rules.NOBODY || t.who == rules.YOU || t.who.to_u64() >= b.people.len() { g.speak.line = contract.SpokenLine { turn: g.speak.line.turn + 1 }; return }
+    let folk = g.town.sim.life.story.folk
+    let k = if folk[t.who.to_u64()].on { t.who } else { t.person }
+    if k.to_u64() >= folk.len() { return }
+    let pos = folk[k.to_u64()].pos.add(math.Vec3.new(0.0, 1.55, 0.0))
+    g.speak.utter(b.text(b.people[t.who.to_u64()].name, false), b.text(t.text, false), first, pos)
+}
+
+/// A page or a quest: a few notes, and after the last page the music of the end.
+fn Speak.news(mut k: Speak, n: rules.News, last: u32) {
+    match n {
+        .Page(i) => {
+            k.stings = (k.stings | 1) + 1
+            if i == last { k.ending_s = ENDING_S }
+        }
+        .Quest { over, .. } => if over { k.stings = (k.stings + 1) | 1 }
+        _ => ()
+    }
+}
+
+/// Who stands behind the counter of place `id`, as the last of its people.
+fn Game.keeper_of(g: Game, id: u16) -> Option<Guest> {
+    let p = g.town.sim.life.places
+    let out: Option<Guest> = .None
+    for q in p.guests { if q.clip == 0 && p.list[q.place.to_u64()].id == id { out = .Some(q) } }
+    out
+}
+
+/// Coffee and a good day over the counter.
+fn Game.keepers(mut g: Game, room: u16, trade: u8, dt: f32) {
+    let minute = g.town.now.time.minute
+    if room != g.speak.room {
+        let left = g.speak.room
+        g.speak.room = room
+        g.speak.says = 0
+        if trade < PLACE_CHURCH { if g.keeper_of(room) is .Some(q) {
+            g.speak.keeper = q.pos.add(math.Vec3.new(0.0, 1.5, 0.0))
+            g.speak.woman = traffic.is_woman(traffic.person_model(q.look))
+            g.speak.served = true
+            g.speak.says = 1
+            g.speak.wait = 1.3
+        } } else if left != contract.OUTSIDE && g.speak.served && room == contract.OUTSIDE {
+            // From behind, while the door falls shut.
+            g.speak.says = 3
+            g.speak.wait = 0.15
+        }
+    }
+    for e in g.ears.events { if e.kind == contract.EVT_PLACES && g.speak.served && room != contract.OUTSIDE {
+        let drinks = trade == SHOP_CAFE || trade == SHOP_BAR
+        g.speak.says = if drinks { 2 } else { 4 }
+        g.speak.wait = if drinks { 9.5 } else { 0.9 }
+    } }
+    if g.speak.says == 0 { return }
+    g.speak.wait -= dt
+    if g.speak.wait > 0.0 || g.town.sim.life.story.tale.talk.on { return }
+    let who = if g.speak.woman { "keeper_f" } else { "keeper_m" }
+    let late = minute >= 1020.0 || minute < 240.0
+    let text = match g.speak.says {
+        1 => if late { "Buonasera, mi dica." } else { "Buongiorno, mi dica." }
+        2 => "Ecco il suo caffè."
+        3 => if late { "Arrivederci, buona serata." } else { "Arrivederci, buona giornata." }
+        _ => "Grazie a lei."
+    }
+    let _ = g.speak.say(sound.voice_key(who, text), g.speak.keeper)
+    if g.speak.says == 3 { g.speak.served = false }
+    g.speak.says = 0
+}
+
+/// The shoe for somebody of `model`: heels under one woman of three, soft soles under every second of the others.
+fn shoe_of(model: u16, tint: u32) -> u32 {
+    let k = mix(tint * 31 + model.to_u32())
+    if traffic.is_woman(model) && k % 3 == 0 { sound.SHOE_HEELS } else if k % 2 == 0 { sound.SHOE_SOFT } else { sound.SHOE_LEATHER }
+}
+
+/// Follows the nearest walkers by their number and lets each foot come down when it has gone far enough. Returns how many people are near.
+fn Speak.strides(mut k: Speak, people: Vec<contract.ActorView>, at: math.Vec3, dt: f32, ground: u32, tick: u32, mut out: Vec<contract.SimEvent>) -> u32 {
+    let crowd: u32 = 0
+    let seen: [bool; 6] = [false; 6]
+    for a in people {
+        let d = a.pose.pos.distance(at)
+        if d < 16.0 { crowd += 1 }
+        let v = a.vel.length()
+        if d > NEAR_FEET_M || v < 0.4 || v > 4.5 { continue }
+        let slot: Option<u64> = .None
+        for i in 0..NEAR_FEET { if k.paces[i].on && k.paces[i].id == a.id { slot = .Some(i) } }
+        if slot.is_none() {
+            for i in 0..NEAR_FEET { if !k.paces[i].on { k.paces[i] = Pace { id: a.id, gone: (a.id % 7).to_f32() * 0.09, foot: 0, on: true }; slot = .Some(i); break } }
+        }
+        let .Some(i) = slot else { continue }
+        seen[i] = true
+        k.paces[i].gone += v * dt
+        // Half a stride, a little longer when one hurries.
+        if k.paces[i].gone < 0.42 + 0.2 * v { continue }
+        k.paces[i].gone = 0.0
+        k.paces[i].foot = k.paces[i].foot ^ 1
+        if out.len() < 200 { out.push(contract.SimEvent { kind: contract.EVT_STEP, id: 2 + k.paces[i].foot, other: ground | shoe_of(a.model, a.tint) << 8, tick, pos: a.pose.pos, power: (0.2 + v * 0.17).clamp(0.0, 1.0) }) }
+    }
+    for i in 0..NEAR_FEET { if !seen[i] { k.paces[i].on = false } }
+    crowd
+}
+
+/// Shares of grass and of river around `p`, from eight ways.
+fn green_and_river(w: world.World, p: math.Vec3) -> (f32, f32) {
+    let green: f32 = 0.0
+    let river: f32 = 0.0
+    for k in 0..8u32 {
+        let (s, c) = std.f32.sin_cos(k.to_f32() * 0.7853982)
+        let g = world.ground(w, p.x + 11.0 * s, p.z + 11.0 * c, p.y + 1.0)
+        if g.found && (g.surface == contract.SURF_GRASS || g.surface == contract.SURF_GRAVEL) { green += 0.2 }
+        for r in [12.0f32, 28.0, 50.0] {
+            let q = world.ground(w, p.x + r * s, p.z + r * c, p.y + 1.0)
+            if q.found && q.flags & world.TRI_WATER != 0 { river = std.f32.max(river, 1.1 - r / 60.0); break }
+        }
+    }
+    (std.f32.min(green, 1.0), river)
+}
+
+/// Once a picture, after the rest of the scene: `SoundScene.hear`, and the walls of a room.
+fn Game.hear_life(mut g: Game, dt: f32, probe: bool) {
+    let s = g.town.sim
+    let now = g.town.now
+    let flow = g.f.ui.flow
+    let walks = flow.world && !s.drives()
+    let talk = flow.world && s.life.story.tale.talk.on
+    if !talk { g.speak.talking = false }
+    if g.speak.ending_s > 0.0 && flow.ticks() { g.speak.ending_s -= dt }
+    let me = now.walker.pose.pos
+    let h = contract.HearCue { stings: g.speak.stings, talk, line: g.speak.line }
+    if !walks { g.speak.room = 0; g.speak.served = false; g.speak.says = 0; g.ears.hear = h; return }
+    // The buskers have the word where they play; so has a chase.
+    h.walks = !(g.town.sim.rules.pursuit.phase is .Pursuit)
+    for p in g.ears.points { if p.clip == sound.CLIP_ACCORDION && p.pos.distance(me) < 60.0 { h.walks = false } }
+    h.ending = g.speak.ending_s > 0.0
+    let trade: u8 = 255
+    let room = now.walker.room
+    if room != contract.OUTSIDE {
+        for p in s.life.places.list { if p.id == room { trade = p.trade } }
+        let guests: u32 = 0
+        for q in s.life.places.guests { if s.life.places.list[q.place.to_u64()].id == room { guests += 1 } }
+        h.guests = (guests.to_f32() / 9.0).clamp(0.15, 1.0)
+        for r in s.life.rooms { if r.id == room {
+            h.room = if trade == SHOP_CAFE || trade == SHOP_BAR { contract.HEAR_CAFE } else if trade == PLACE_CHURCH { contract.HEAR_CHURCH } else if trade < PLACE_CHURCH { contract.HEAR_SHOP } else if trade == PLACE_HOME { contract.HEAR_HOME } else { contract.HEAR_OUTSIDE }
+            if h.room == contract.HEAR_OUTSIDE { break }
+            let soft: f32 = match h.room { contract.HEAR_CHURCH => 0.09, contract.HEAR_CAFE => 0.34, _ => 0.40 }
+            g.ears.space = contract.Acoustics { width_l: r.half.x, width_r: r.half.x, height: r.half.y, open: 0.0, covered: true, absorb: soft }
+            break
+        } }
+    }
+    if h.room == contract.HEAR_OUTSIDE {
+        if probe { let near = green_and_river(g.town.probe.city, me); g.speak.green = near.0; g.speak.river = near.1 }
+        h.green = g.speak.green
+        h.river = g.speak.river
+        h.hill = (1.0 - ((me.x - TERRACE.x).hypot(me.z - TERRACE.y) - 40.0) / 110.0).clamp(0.0, 1.0)
+        // The same rule as the umbrella in the picture.
+        h.umbrella = now.weather.rain > 0.12 && now.walker.stance == contract.ON_FOOT && now.walker.doing == contract.DOING_NOTHING && !g.ears.space.covered
+        if g.ears.space.covered { h.canvas = 0.25 * g.ears.space.open }
+    }
+    if flow.ticks() {
+        g.keepers(room, trade, dt)
+        let ground = if g.ears.space.covered || g.speak.green < 0.5 { contract.SURF_SLAB.to_u32() } else { contract.SURF_GRAVEL.to_u32() }
+        let near = g.speak.strides(now.people, g.cam.pose.pos, dt, ground, now.tick, mut g.ears.events)
+        h.crowd = (near.to_f32() / 12.0).clamp(0.0, 1.0)
+        for i in 0..g.ears.events.len() {
+            let e = g.ears.events[i]
+            if e.kind == contract.EVT_STEP && e.id < 2 && e.other < 0x100 { g.ears.events[i].other = e.other | shoe_of(now.walker.model, now.walker.tint) << 8 }
+        }
+    }
+    h.line = g.speak.line
+    g.ears.hear = h
+}
+
+test "a talk finds its voices, or a word that fits" {
+    let k = Speak {}
+    let p = math.Vec3.new(1.0, 2.0, 3.0)
+    k.utter("Adelina", "Una frase che nessuno ha mai letto ad alta voce", true, p)
+    let .Some(hello) = sound.spoken(sound.voice_key("Adelina", "hello")) else { assert false; return }
+    assert k.line.turn == 1 && k.line.clip == hello.0 && k.line.pos == p
+    // Somebody without a voice keeps silent, and silences the line before.
+    k.utter("Nessuno", "Buh", false, p)
+    assert k.line.turn == 2 && k.line.clip == 0
+}
+
+test "keepers have all their words" {
+    for who in ["keeper_f", "keeper_m"] {
+        for text in ["Buongiorno, mi dica.", "Buonasera, mi dica.", "Ecco il suo caffè.", "Grazie a lei.", "Arrivederci, buona giornata.", "Arrivederci, buona serata."] { assert sound.spoken(sound.voice_key(who, text)) is .Some(_) }
+    }
+}
+
+test "passers-by put down one foot after the other" {
+    let k = Speak {}
+    let out: Vec<contract.SimEvent> = []
+    let a = contract.ActorView { id: 5, model: 41, vel: math.Vec3.new(1.3, 0.0, 0.0) }
+    let still = contract.ActorView { id: 6, model: 41 }
+    let far = contract.ActorView { id: 7, model: 41, vel: a.vel, pose: contract.Pose { pos: math.Vec3.new(30.0, 0.0, 0.0) } }
+    let near: u32 = 0
+    for _ in 0..300u32 { near = k.strides([a, still, far], math.Vec3 {}, 1.0 / 60.0, 1, 1, mut out) }
+    // Five seconds at 1.3 m/s are 6.5 m: nine or ten steps, left and right in turn.
+    assert near == 2 && out.len() >= 8 && out.len() <= 11 && out[0].id != out[1].id && out[0].id >= 2
+}
+
+test "pages and quests have their own notes" {
+    let k = Speak {}
+    k.news(.Page(3), 9)
+    assert k.stings == 2 && k.ending_s == 0.0
+    k.news(.Quest { quest: 1, over: true }, 9)
+    assert k.stings == 3
+    k.news(.Quest { quest: 1, over: true }, 9)
+    assert k.stings == 5
+    k.news(.Page(9), 9)
+    assert k.stings == 6 && k.ending_s > 0.0
+}

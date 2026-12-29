@@ -464,7 +464,7 @@ priv fn edge_fade(mut p: Pen, l: Lie) {
     p.rect(a.x - 80.0, b.y, b.x - a.x + 280.0, 200.0, NOTTE)
 }
 
-const MAP_TABS: [u16; 4] = [S_MENU_MISSIONS, S_MAP_JOBS, S_MAP_FILTER_PLACES, S_MAP_LEGEND]
+const MAP_TABS: [u16; 5] = [S_JR_NOW, S_MAP_FILTER_PLACES, S_MAP_JOBS, S_MENU_MISSIONS, S_MAP_LEGEND]
 const FILTER_NAMES: [u16; 4] = [S_MAP_FILTER_MISSIONS, S_MAP_FILTER_PLACES, S_MAP_FILTER_GARAGE, S_MAP_FILTER_CAMERAS]
 
 priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, dev: u8) {
@@ -495,15 +495,26 @@ priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     }
     edge_fade(mut p, l)
     p.street_names(city, l, v.route)
-    if s.filters & 2 != 0 || s.map_tab == MAP_PLACES {
+    if s.filters & 2 != 0 || s.map_tab <= MAP_PLACES {
         for i in 0..PLACES {
             let a = l.place(k.place_at[i.to_u64()])
             place_mark(mut p, a.x, a.y, (k.places >> i) & 1 == 1, s.map_tab == MAP_PLACES && s.item() == i)
         }
         tale_marks(mut p, l, v, free)
     }
-    if s.filters & 1 != 0 || s.map_tab <= MAP_JOBS {
-        // The page that is open shows its own marks; the others show the missions.
+    if s.map_tab == MAP_STORY {
+        for pass in 0..2u8 {
+            for i in 0..v.tale.leaves.len() {
+                let q = v.tale.leaves[i]
+                let mine = i == s.item().to_u64()
+                if q.at.x > 1.0e8 || q.mark != 0 || mine != (pass == 1) { continue }
+                let a = l.place(q.at)
+                p.disc(a.x, a.y, if mine { 16.0 } else { 11.0 }, NOTTE)
+                p.disc(a.x, a.y, if mine { 12.0 } else { 7.0 }, if mine { p.pal.accent } else { CALCE })
+            }
+        }
+    } else if s.map_tab == MAP_JOBS || s.map_tab == MAP_MISSIONS || s.map_tab == MAP_LEGEND && s.filters & 1 != 0 {
+        // The page that is open shows its own marks; the legend shows the missions.
         let (from, to) = if s.map_tab == MAP_JOBS { (MISSIONS, TASKS) } else { (0u8, MISSIONS) }
         for pass in 0..2u8 {
             for i in from..to {
@@ -529,10 +540,10 @@ priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     let ty = base + 24.0
     let th = 20.0 + 32.0 * p.ts
     tabs(mut p, mut m, MAP_TABS, s.map_tab, Rect { x: MARGIN, y: ty, w: pw - MARGIN - 6.0, h: th })
-    let help = if s.map_tab == MAP_PLACES { HELP_PLACES[0..5] } else if s.map_tab == MAP_LEGEND { HELP_LEGEND[0..3] } else if s.map_tab == MAP_JOBS && anywhere(s.task()) { HELP_JOBS[0..3] } else { HELP_MAP[0..5] }
+    let help = if s.map_tab == MAP_STORY { HELP_NOW[0..3] } else if s.map_tab == MAP_PLACES { HELP_PLACES[0..5] } else if s.map_tab == MAP_LEGEND { HELP_LEGEND[0..3] } else if s.map_tab == MAP_JOBS && anywhere(s.task()) { HELP_JOBS[0..3] } else { HELP_MAP[0..5] }
     let foot = p.h - bar_height(mut p, dev, help)
     // The chosen mission's or place's own card stands below the list.
-    let card = if s.map_tab == MAP_LEGEND { 0.0 } else { p.lead(T_LABEL) * 3.0 + p.lead(T_CARD) + 28.0 }
+    let card = if s.map_tab == MAP_LEGEND { 0.0 } else if s.map_tab == MAP_STORY { p.lead(T_BODY) * 6.0 + p.lead(T_LABEL) * 1.4 + 28.0 } else { p.lead(T_LABEL) * 3.0 + p.lead(T_CARD) + 28.0 }
     let top = ty + th + 16.0
     let room = std.f32.max(foot - top - card - 12.0, 120.0)
     let step = 18.0 + 32.0 * p.ts
@@ -569,6 +580,12 @@ priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
                     }
                 }
             }
+            MAP_STORY => if i.to_u64() < v.tale.leaves.len() {
+                let q = v.tale.leaves[i.to_u64()]
+                if q.mark != 0 { p.disc(x + 14.0, mid, 9.0, p.pal.accent) } else { p.ring(x + 14.0, mid, 8.0, PIETRA, 2.0) }
+                let b = std.bytes.of_str(q.head)
+                let _ = p.raw(b, x + 46.0, mid + drop, fitting(p, b, T_BODY, end - x - 46.0), if q.mark != 0 { CALCE } else { c }, LEFT)
+            }
             MAP_PLACES => {
                 let known = (k.places >> i) & 1 == 1
                 place_mark(mut p, x + 14.0, mid, known, false)
@@ -590,7 +607,21 @@ priv fn draw_map(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     }
     p.unclip(old)
     scroll_mark(mut p, pw - 4.0, top, room, n.to_f32() * step, shift)
-    if s.map_tab != MAP_LEGEND {
+    if s.map_tab == MAP_STORY && s.item().to_u64() < v.tale.leaves.len() {
+        let q = v.tale.leaves[s.item().to_u64()]
+        p.rect(MARGIN, foot - card - 2.0, pw - MARGIN - 6.0, 1.0, fade(PIETRA, 0.3))
+        let y = foot - card + p.lead(T_LABEL)
+        let b = p.take_buf()
+        push_over(p, mut b, q)
+        let _ = p.raw(b, MARGIN, y, T_LABEL, PIETRA, LEFT)
+        b.clear()
+        if q.at.x < 1.0e8 {
+            push_distance(mut b, k.car_at.distance(q.at), s.set.get(SET_UNITS) == 1, p.lang)
+            let _ = p.raw(b, pw - 34.0, y, T_LABEL, CALCE, RIGHT)
+        }
+        p.buf = move b
+        let _ = p.block(std.bytes.of_str(q.body), MARGIN, y + p.lead(T_BODY) * 1.1, pw - MARGIN - 34.0, T_BODY, CALCE, LEFT, 6)
+    } else if s.map_tab != MAP_LEGEND && s.map_tab != MAP_STORY {
         let task = s.task()
         let at = if task < TASKS { k.mission_at[task.to_u64()] } else { k.place_at[s.item().to_u64()] }
         let cy = foot - card + p.lead(T_CARD) * 0.5

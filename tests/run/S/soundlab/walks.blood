@@ -1,0 +1,88 @@
+/// The same for somebody on foot: he walks along -z at 1.4 m/s and the ear follows 3 m behind him.
+namespace soundlab
+
+/// A line of Adelina, for the talks.
+const LINE: str = "Ecco. Si saluta, in questa casa. Michel salutava anche i piccioni."
+
+fn feet(mut s: contract.SoundScene, t: f32, dt: f32, at: math.Vec3, other: u32, id: u32, every: f32) {
+    let k = (t / every).floor()
+    if t > 0.0 && ((t - dt) / every).floor() != k { s.events.push(contract.SimEvent { kind: contract.EVT_STEP, id: id * 2 + (k.to_u32() & 1), other, pos: at, power: 0.49, tick: 0 }) }
+}
+
+pub fn stroll(name: str, t: f32, dt: f32, mut s: contract.SoundScene) -> (u8, f32) {
+    let me = math.Vec3 { x: 0.0, y: 0.0, z: -1.4 * t }
+    s.listener.pos = math.Vec3 { x: 0.4, y: 1.7, z: me.z + 3.0 }
+    s.listener_vel = math.Vec3 { x: 0.0, y: 0.0, z: -1.4 }
+    s.player.pose.pos = math.Vec3 { x: 300.0, y: 0.4, z: 200.0 }
+    s.player.rpm = 0.0
+    s.mix.engine = 0.0
+    s.weather = contract.Weather { temperature: 17.0, wind: math.Vec2 { x: 2.0, y: 1.0 } }
+    s.hear = contract.HearCue { walks: true, crowd: 0.2 }
+    let zone = sound.ZONE_STREET
+    let minute: f32 = 900.0
+    let ground = contract.SURF_SLAB.to_u32()
+    let walks = true
+    if name == "walk_street" {
+        other(mut s, 21, -9.0, 9.0, -90.0 + 9.0 * t)
+        other(mut s, 22, -6.0, -10.0, 90.0 - 10.0 * t)
+        // Two people come the other way, in heels and in soft soles.
+        feet(mut s, t, dt, math.Vec3 { x: 1.6, y: 0.0, z: -22.0 + 1.3 * t }, ground | sound.SHOE_HEELS << 8, 1, 0.47)
+        feet(mut s, t, dt, math.Vec3 { x: -1.4, y: 0.0, z: -30.0 + 1.5 * t }, ground | sound.SHOE_SOFT << 8, 1, 0.52)
+    } else if name == "walk_arcade" {
+        s.space = contract.Acoustics { width_l: 2.6, width_r: 3.2, height: 6.5, open: 0.6, covered: true, column_gate: gate(1.4 * t) }
+        zone = sound.ZONE_ARCADE
+        minute = 1200.0
+        s.hear.crowd = 0.8
+    } else if name == "walk_rain" {
+        s.weather.rain = 0.7
+        s.weather.wet = 0.9
+        s.hear.umbrella = t > 2.0
+        s.hear.canvas = if t > 12.0 { 1.0 } else { 0.0 }
+        if t > 12.0 { s.hear.umbrella = false }
+    } else if name == "walk_park" {
+        s.space = contract.Acoustics { width_l: 80.0, width_r: 90.0, height: 6.0 }
+        zone = sound.ZONE_PARK
+        ground = contract.SURF_GRAVEL.to_u32()
+        minute = 600.0
+        s.hear.green = 1.0
+        s.hear.river = audio.clamp_f32((t - 6.0) / 8.0, 0.0, 0.8)
+    } else if name == "walk_hill" {
+        s.space = contract.Acoustics { width_l: 110.0, width_r: 110.0, height: 4.0 }
+        zone = sound.ZONE_PARK
+        minute = 1230.0
+        s.hear.hill = 1.0
+        s.hear.green = 0.5
+    } else if name == "walk_cafe" || name == "walk_home" || name == "walk_church" {
+        let kind = if name == "walk_cafe" { contract.HEAR_CAFE } else if name == "walk_home" { contract.HEAR_HOME } else { contract.HEAR_CHURCH }
+        other(mut s, 21, -9.0, 9.0, -90.0 + 9.0 * t)
+        walks = t < 6.0
+        if t > 3.0 {
+            s.hear.room = kind
+            s.hear.guests = 0.6
+            s.space = if kind == contract.HEAR_CHURCH { contract.Acoustics { width_l: 9.0, width_r: 9.0, height: 17.0, open: 0.0, covered: true, absorb: 0.09 } } else { contract.Acoustics { width_l: 3.0, width_r: 4.0, height: 4.2, open: 0.0, covered: true, absorb: 0.36 } }
+        }
+        if !walks { me = math.Vec3 { x: 0.0, y: 0.0, z: -8.4 }; s.listener.pos.z = -5.4 }
+        if once(t, 7.0, dt) && kind == contract.HEAR_CAFE { event(mut s, contract.EVT_PLACES, 1, me.add(math.Vec3 { x: 0.5, y: 1.0, z: -0.5 }), 1.0) }
+        if t > 9.0 && kind != contract.HEAR_CHURCH {
+            s.hear.talk = true
+            s.hear.line = contract.SpokenLine { turn: 1, clip: match sound.spoken(sound.voice_key("", LINE)) { .Some(x) => x.0, .None => 0 }, pos: me.add(math.Vec3 { x: 0.3, y: 1.6, z: -1.2 }) }
+        }
+    } else if name == "walk_dawn" { minute = 320.0; s.hear.crowd = 0.0 } else if name == "walk_night" {
+        minute = 150.0
+        s.hear.crowd = 0.1
+        other(mut s, 21, -9.0, 9.0, -120.0 + 9.0 * t)
+    } else if name == "walk_market" {
+        zone = sound.ZONE_MARKET
+        minute = 430.0 + 90.0 * t / 20.0
+        s.hear.crowd = 0.8
+        s.space = contract.Acoustics { width_l: 50.0, width_r: 50.0, height: 15.0 }
+    } else if name == "walk_tram" {
+        // It comes around the corner, 25 m to the side: heard before it is seen.
+        let run = 8.0 * t
+        let turn = 90.0f32
+        let pos = if run < turn { math.Vec3 { x: -turn - 3.0 + run, y: 0.5, z: -60.0 } } else { math.Vec3 { x: -3.0, y: 0.5, z: -60.0 + run - turn } }
+        s.trams.push(contract.ActorView { id: 60, pose: contract.Pose { pos }, vel: if run < turn { math.Vec3 { x: 8.0, y: 0.0, z: 0.0 } } else { math.Vec3 { x: 0.0, y: 0.0, z: 8.0 } } })
+    }
+    if walks { feet(mut s, t, dt, me, ground, 0, 0.5) }
+    (zone, minute)
+}

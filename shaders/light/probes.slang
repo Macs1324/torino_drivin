@@ -65,7 +65,7 @@ void probes(uint3 g: SV_GroupID, uint t: SV_GroupIndex) {
     rng = rand_at(uint2(g.x * 64 + t, l.probe_shift), 5);
     Hit h = shoot(f, chosen_at, d, 400, MASK_FIXED, RAY_FLAG_NONE);
     float3 c;
-    if (!h.found) c = sky_from(f, d);
+    if (!h.found) c = sky_from(f, d) * night_lift(f);
     else if (h.back) c = 0;
     else { Stuff s; c = leaving(f, h, max(h.t * 0.2, 0.3), rng, true, false, s); }
     ray_light[t] = float4(c, h.found && h.back ? -h.t : h.t);

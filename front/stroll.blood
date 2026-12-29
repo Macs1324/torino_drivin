@@ -3,7 +3,7 @@
 namespace front
 
 /// Drawn nearer than this, the body in front of the lens fades.
-const NEAR_BODY: f32 = 0.95
+const NEAR_BODY: f32 = 0.62
 
 @derive(Copy)
 pub struct Stroll {
@@ -39,6 +39,13 @@ pub struct Stroll {
     priv aboard: bool = false
     priv carried: f32 = 0.0
     priv shown: contract.Camera = contract.Camera {}
+    /// Where the lens stands while the person sits, and whether the player has turned it since.
+    priv hunt: SeatHunt = SeatHunt {}
+    priv own_way: bool = false
+    /// How far a move between two rigs is free of walls.
+    priv clip: f32 = 1.0
+    /// How close the walls have brought the lens, 0 to 1: then it looks past the ear.
+    priv tight: f32 = 0.0
 }
 
 pub fn Stroll.new() -> Stroll { Stroll {} }
@@ -63,6 +70,18 @@ pub fn Stroll.settle(mut r: Stroll, to: contract.Camera, seconds: f32, dt: f32) 
     c
 }
 
+/// Keeps a move between two rigs out of walls and people, as seen from the person at `foot`.
+pub fn Stroll.thread<P: Probe>(mut r: Stroll, mut w: P, foot: math.Vec3, c: contract.Camera, dt: f32) -> contract.Camera {
+    if r.glide >= 1.0 { r.clip = 1.0; return c }
+    let head = foot.add(math.Vec3.new(0.0, r.high, 0.0))
+    let free = w.sweep(head, c.pose.pos, 0.14)
+    r.clip = if free < r.clip { free } else { r.clip + (free - r.clip) * decay(dt, 0.25) }
+    let out = c
+    out.pose.pos = head.lerp(c.pose.pos, r.clip)
+    r.shown = out
+    out
+}
+
 /// One picture. `eye` is where the head of the body is; `mouse` says that a mouse turns the view.
 pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b: contract.WalkerView, eye: math.Vec3, alpha: f32, look: Look, set: Settings, mouse: bool, dt: f32) -> contract.Camera {
     let near = a.pose.pos.distance(b.pose.pos) < 2.0
@@ -71,7 +90,8 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let body = heading_of(rot)
     let vel = b.vel
     let speed = vel.x.hypot(vel.z)
-    let cut = r.fresh || !near
+    // Put down elsewhere while the city stood still: that is a cut as well.
+    let cut = r.fresh || !near || (pos.x - r.foot.x).hypot(pos.z - r.foot.z) > 4.0
     if cut {
         r.yaw = if r.turned { r.turn_to } else { body }
         r.pitch = -0.15
@@ -103,10 +123,23 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         r.yaw += pull * (if mouse && !cycles { 0.55f32 } else { 1.05f32 }) * std.f32.min(speed / 1.6, 1.8) * smooth(wait, wait + 1.2, r.rest) * dt
         r.pitch += (-0.15 - r.pitch) * decay(dt, 1.6)
     }
-    if b.stance == contract.IN_SEAT && !b.leaving && !b.minded && !eyes && r.rest > 0.8 {
-        // Whoever sits looks out, and so does the lens, from a little aside.
-        r.yaw += angle_between(r.yaw, body - 0.35 * r.hand) * decay(dt, 0.9)
-    }
+    // Whoever sits is seen from one good place; a hand on the camera leaves it, and some time without one leads back.
+    let placed = false
+    let shot = SeatShot {}
+    if b.stance == contract.IN_SEAT && !b.aboard {
+        let sit = b.using.kind == contract.USE_SIT && b.using.poised
+        let (at, face) = if sit { (b.using.stand, b.using.face) } else { (pos, body) }
+        if r.hunt.at.distance(at) > 0.3 { r.hunt = SeatHunt.new(at, face, r.yaw); r.own_way = false }
+        r.hunt.step(mut w, std.f32.min(set.share(SET_CAM_DIST), 1.15))
+        if turned && b.since > 0.3 { r.own_way = true }
+        if r.rest > 7.0 { r.own_way = false }
+        if b.leaving && !eyes { r.yaw += angle_between(r.yaw, body) * decay(dt, 0.45); r.pitch += (-0.15 - r.pitch) * decay(dt, 0.4) }
+        else if !b.minded && !eyes { if r.hunt.found() is .Some(s) {
+            placed = true
+            shot = s
+            if !r.own_way { r.yaw += angle_between(r.yaw, s.yaw) * decay(dt, 0.42); r.pitch += (s.pitch - r.pitch) * decay(dt, 0.42) }
+        } else if r.hunt.over() && r.rest > 0.8 { r.yaw += angle_between(r.yaw, body - 0.35 * r.hand) * decay(dt, 0.9) } }
+    } else { r.hunt.at.x = 1.0e9 }
     if (b.doing == contract.DOING_FOUNTAIN || b.doing == contract.DOING_SCOPE || b.doing == contract.DOING_PICK) && !eyes && r.rest > 0.3 {
         // From the side, or the back hides what is done.
         r.yaw += angle_between(r.yaw, body - 0.95 * r.hand) * decay(dt, 0.35)
@@ -145,21 +178,24 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let dist = set.share(SET_CAM_DIST)
     let back = (3.35 - 1.05 * r.inside + 0.5 * smooth(2.4, 4.8, speed) + (if seated { 0.35f32 } else { 0.0f32 })) * dist
     if b.minded { back = std.f32.min(back, 2.1) }
+    if placed { back = shot.back }
     r.back += (back - r.back) * decay(dt, 0.35)
-    r.high += ((if seated { 1.12f32 } else if b.stance == contract.FALLEN { 0.7f32 } else { 1.52f32 }) - r.high) * decay(dt, 0.35)
+    r.high += ((if seated { SEAT_HIGH } else if b.stance == contract.FALLEN { 0.7f32 } else { 1.52f32 }) - r.high) * decay(dt, 0.35)
     let dir = math.Vec3.new(r.yaw.sin() * r.pitch.cos(), r.pitch.sin(), -r.yaw.cos() * r.pitch.cos())
     let right = math.Vec3.new(r.yaw.cos(), 0.0, r.yaw.sin())
-    let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high, r.foot.z)
+    let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high + 0.08 * r.tight, r.foot.z)
     // A wall on this side: over the other shoulder, if there is more room.
     r.hand_s += dt
-    if r.hand_s > 0.8 || cut {
+    if placed { r.hand = if shot.side > 0.0 { 1.0 } else { -1.0 }; r.hand_s = 0.0 } else if r.hand_s > 0.8 || cut {
         let mine = behind(mut w, pivot, right, dir, 0.4 * r.hand, r.back)
         if mine < 0.72 {
             let other = behind(mut w, pivot, right, dir, -0.4 * r.hand, r.back)
             if other > mine + 0.18 { r.hand = -r.hand; r.hand_s = 0.0 }
         } else if r.hand < 0.0 && r.hand_s > 4.0 && behind(mut w, pivot, right, dir, 0.5, r.back) > 0.97 { r.hand = 1.0; r.hand_s = 0.0 }
     }
-    r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 }) * r.hand - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
+    // No room behind: close beside the ear, never through the back of the head.
+    r.tight += (1.0 - smooth(0.75, 1.5, std.f32.min(r.arm, r.pier) * r.back) - r.tight) * (if cut { 0.0 } else { decay(dt, 0.2) })
+    r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 + 0.16 * r.tight }) * r.hand - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
     // First out to the shoulder, then back: both only as far as nothing is in the way.
     let shoulder = pivot.add(right.scale(r.side))
     let reach = w.sweep_piers(pivot, shoulder, 0.16)
@@ -175,13 +211,14 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     if full.y < bottom && full.y < start.y { free = std.f32.min(free, std.f32.max((bottom - start.y) / (full.y - start.y), 0.12)) }
     r.arm += (free - r.arm) * (if cut { 1.0 } else { decay(dt, if free < r.arm { 0.035 } else { 0.38 }) })
     // Not only the lens itself: a pier that it has just slipped past would fill half the picture.
-    let wide = right.scale(0.5)
+    let wide = right.scale(if placed { 0.05f32 } else { 0.5f32 })
     let open = std.f32.min(w.sweep_piers(start, full, 0.14), std.f32.min(w.sweep_piers(start, full.add(wide), 0.14), w.sweep_piers(start, full.sub(wide), 0.14)))
     r.pier += (open - r.pier) * (if cut { 1.0 } else { decay(dt, if open > r.pier { 0.7 } else if speed > 0.7 { 0.32 } else { 0.14 }) })
     let at = start.lerp(full, std.f32.min(r.arm, r.pier))
     let gap = at.distance(pivot)
-    r.solid = smooth(0.45, NEAR_BODY, gap)
-    r.settle(contract.Camera { pose: aim(at, r.yaw, r.pitch, 0.0), vfov: r.fov, near: 0.06, cut, shutter }, 0.8, dt)
+    r.solid = smooth(0.47, NEAR_BODY, gap)
+    let c = r.settle(contract.Camera { pose: aim(at, r.yaw, r.pitch, 0.0), vfov: r.fov + 5.0 * r.tight, near: 0.06, cut, shutter }, 0.8, dt)
+    r.thread(mut w, r.foot, c, dt)
 }
 
 /// The free share of the way back from the shoulder `side` metres to the right.

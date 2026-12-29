@@ -19,6 +19,9 @@ struct Tell {
     ids: Vec<u32> = []
     goal: math.Vec2 = math.Vec2 { x: 1.0e9, y: 0.0 }
     step: u32 = 0xffff_ffff
+    hour: Option<u32> = .None
+    /// The head of the person or the door to go to, for the mark over it.
+    mark: Option<math.Vec3> = .None
     wait: f32 = 0.0
     /// The camera of a talk: 1 over the right shoulder, -1 over the left, 0 outside a talk. It stays until the talk is over.
     side: f32 = 0.0
@@ -65,6 +68,7 @@ fn Game.queue_tale(mut g: Game, text: u16, words: str, euro: u32) { if g.tell.no
 
 /// Something happened in a story during the tick that has just run.
 fn Game.hear_tale(mut g: Game, n: rules.News) {
+    g.speak.news(n, g.town.sim.life.story.book.find("page", "monte") ?? NONE)
     let en = g.english()
     let b = g.town.sim.life.story.book
     let (text, words, euro) = match n {
@@ -81,6 +85,7 @@ fn Game.hear_tale(mut g: Game, n: rules.News) {
         .Parcel { late, euro } => (if late { front.S_TOAST_LATE } else { front.S_TOAST_ONTIME }, "", euro)
         .Job(id) => { g.tell.job = id; return }
         .Go(_) => { g.town.jumped = true; return }
+        .Dress => { g.dress(true); return }
         .Clock { .. } => { g.town.jumped = true; return }
         _ => return
     }
@@ -92,31 +97,32 @@ fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
     let w = g.town.now.walker
     let to = w.mind.sub(w.pose.pos)
     let far = to.x.hypot(to.z)
-    if !w.minded || g.stroll.eyes || far < 0.5 || far > 3.2 {
+    let thing = w.minded && g.town.sim.life.story.of_thing()
+    if !w.minded || g.stroll.eyes || far < 0.5 || (far > 3.2 && !thing) {
         if g.tell.side != 0.0 { g.tell.side = 0.0; let c = g.cam; g.stroll.leave(c) }
         return .None
     }
     let ahead = math.Vec3.new(to.x / far, 0.0, to.z / far)
     let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
     let head = w.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0))
-    let back = ahead.scale(-1.35)
+    let back = ahead.scale(if thing { -1.9f32 } else { -1.35 })
     let a = head.add(back).add(right.scale(TALK_SIDE))
     let b = head.add(back).add(right.scale(-TALK_SIDE))
     if g.tell.side == 0.0 {
         let l = g.cam
         g.stroll.leave(l)
         // The free side; of two free ones the side where the camera already is.
-        let (p, q) = (g.town.probe.sweep(head, a, 0.2), g.town.probe.sweep(head, b, 0.2))
+        let (p, q) = (g.town.probe.sweep_piers(head, a, 0.2), g.town.probe.sweep_piers(head, b, 0.2))
         let near = l.pose.pos.sub(head).dot(right) >= 0.0
         g.tell.side = if p > q + 0.05 || (q <= p + 0.05 && near) { 1.0 } else { -1.0 }
     }
     let full = if g.tell.side > 0.0 { a } else { b }
-    let pos = head.lerp(full, g.town.probe.sweep(head, full, 0.17))
+    let pos = head.lerp(full, g.town.probe.sweep_piers(head, full, 0.17))
     let d = w.mind.sub(pos)
     // The other a little off the middle, away from the player's back, at a third of the height.
     let yaw = d.x.atan2(-d.z) - 0.12 * g.tell.side
-    let pitch = d.y.atan2(d.x.hypot(d.z)) - 0.17
-    .Some(contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-yaw).mul(math.Quat.from_rotation_x(pitch)) }, vfov: 38.0, near: 0.06, cut: g.rig_fresh })
+    let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.17).clamp(-0.6, 0.55)
+    .Some(contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-yaw).mul(math.Quat.from_rotation_x(pitch)) }, vfov: if thing { 52.0 } else { 38.0 }, near: 0.06, cut: g.rig_fresh })
 }
 const TALK_SIDE: f32 = 0.95
 
@@ -144,10 +150,22 @@ fn Game.tell_tale(mut g: Game, dt: f32) {
     }
     if flow.screen is .Drive | .Pause | .Journal {
         let page = g.f.ui.book_tab.to_u32() + (if flow.screen is .Journal { 16u32 } else { 0u32 })
-        if fresh || page != g.tell.page || flow.screen is .Journal && !g.town.orders.is_empty() { g.write_leaves(en); g.tell.page = page }
+        if fresh || page != g.tell.page || flow.screen is .Journal && !g.town.orders.is_empty() { g.write_leaves(g.f.ui.book_tab, en); g.tell.page = page }
         k.leaves[g.f.ui.book_tab.to_u64()] = std.num.min(g.v.tale.leaves.len(), 200u64).to_u8()
     }
-    if flow.screen is .Map { if g.tell.page != 99 { g.write_marks(en); g.tell.page = 99 } }
+    if flow.screen is .Map { if fresh || g.tell.page != 99 || !g.town.orders.is_empty() {
+        g.write_leaves(front.BOOK_NOW, en)
+        g.write_marks(en)
+        k.leaves[0] = std.num.min(g.v.tale.leaves.len(), 200u64).to_u8()
+        k.followed = 255
+        for i in 0..std.num.min(g.v.tale.leaves.len(), k.tale_at.len()) {
+            k.tale_at[i] = g.v.tale.leaves[i].at
+            if g.v.tale.leaves[i].mark != 0 { k.followed = i.to_u8() }
+        }
+        // The line on the map belongs to the story that is chosen now.
+        if g.tell.page == 0xffff_ffff { g.tell.wait = 0.0; g.follow_tale(0.0, en); g.guide.age = 100.0 }
+        g.tell.page = 99
+    } }
     g.v.know = k
     if flow.modal is .None && !g.tell.left {
         if flow.screen is .Drive {
@@ -173,6 +191,7 @@ fn Game.tell_tale(mut g: Game, dt: f32) {
 }
 
 fn Game.write_talk(mut g: Game, en: bool) {
+    let spoken = g.tell.talk == g.town.sim.life.story.tale.talk.count
     let b = g.town.sim.life.story.book
     let t = g.town.sim.life.story.tale.talk
     g.tell.talk = t.count
@@ -180,6 +199,7 @@ fn Game.write_talk(mut g: Game, en: bool) {
     g.v.tale.who = if t.who == rules.NOBODY { "" } else if t.who == rules.YOU { if en { "You" } else { "Tu" } } else { b.text(b.people[t.who.to_u64()].name, en).to_owned() }
     g.v.tale.choices.clear()
     for i in 0..t.n { g.v.tale.choices.push(b.text(t.choices[i.to_u64()].text, en).to_owned()) }
+    if !spoken { g.voice_talk() }
 }
 
 fn Game.write_counter(mut g: Game, en: bool) {
@@ -199,12 +219,12 @@ fn Game.write_counter(mut g: Game, en: bool) {
 }
 
 /// The open page of the notebook.
-fn Game.write_leaves(mut g: Game, en: bool) {
+fn Game.write_leaves(mut g: Game, tab: u8, en: bool) {
     let x = g.town.sim.life.story
     let b = x.book
     g.v.tale.leaves.clear()
     g.tell.ids.clear()
-    match g.f.ui.book_tab {
+    match tab {
         front.BOOK_NOW => for pass in 0..2u8 {
             // The chapters first.
             for i in 0..b.quests.len() {
@@ -212,7 +232,8 @@ fn Game.write_leaves(mut g: Game, en: bool) {
                 if (q.order > 0) != (pass == 0) { continue }
                 let .Some(step) = x.tale.step_of(b, i.to_u32()) else { continue }
                 g.tell.ids.push(i.to_u32())
-                g.v.tale.leaves.push(front.Leaf { head: b.text(q.title, en).to_owned(), body: b.text(step.text, en).to_owned(), over: if q.order > 0 { front.S_JR_CHAPTER } else { front.S_JR_ASIDE }, n: q.order.to_u32(), sketch: g.quest_sketch(i.to_u32()), mark: if x.tale.track != .Some(i.to_u32()) { 0 } else if x.tale.target(b, i.to_u32(), g.town.sim.moment()) is .Some(_) { 1 } else { 3 } })
+                let to = x.tale.target(b, i.to_u32(), g.town.sim.moment())
+                g.v.tale.leaves.push(front.Leaf { at: to ?? math.Vec2.new(1.0e9, 0.0), head: b.text(q.title, en).to_owned(), body: b.text(step.text, en).to_owned(), over: if q.order > 0 { front.S_JR_CHAPTER } else { front.S_JR_ASIDE }, n: q.order.to_u32(), sketch: g.quest_sketch(i.to_u32()), mark: if x.tale.track != .Some(i.to_u32()) { 0 } else if to.is_some() { 1 } else { 3 } })
             }
         }
         front.BOOK_PAGES => {
@@ -277,6 +298,7 @@ fn Game.write_marks(mut g: Game, en: bool) {
     for q in b.spots { if q.shown != 0 && x.tale.fact(q.shown) > 0 { g.v.tale.marks.push(front.MapMark { at: math.Vec2.new(q.x, q.z), kind: front.MARK_PLACE, name: b.text(q.name, en).to_owned() }) } }
     for i in 0..b.torets.len() { if x.has("toret.$i") { g.v.tale.marks.push(front.MapMark { at: b.torets[i], kind: front.MARK_TORET }) } }
     if x.tale.track is .Some(q) { if x.tale.target(b, q, g.town.sim.moment()) is .Some(p) { g.v.tale.marks.push(front.MapMark { at: p, kind: front.MARK_GOAL }) } }
+    if !g.town.sim.drives() && g.town.sim.present { let c = g.town.sim.cars[0].position(); g.v.tale.marks.push(front.MapMark { at: math.Vec2.new(c.x, c.z), kind: front.MARK_CAR }) }
 }
 
 /// The way to the next step of the story that the player follows.
@@ -288,15 +310,32 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
     let b = x.book
     let to = math.Vec2 { x: 1.0e9, y: 0.0 }
     let step: u32 = 0xffff_ffff
-    if x.tale.track is .Some(q) { if x.tale.step_of(b, q) is .Some(s) {
+    g.tell.mark = .None
+    if x.tale.track is .Some(q) { if x.tale.goal(b, q, g.town.sim.moment()) is .Some(s) {
         step = q * 256 + x.tale.fact(b.quests[q.to_u64()].fact).to_u32()
-        let minutes = g.tram_minutes()
-        if step != g.tell.step || minutes != g.tell.minutes {
+        // At a stop the goal tells the minutes as well, but only to somebody who has far to go.
+        let minutes = if flat_gap(math.Vec3.new(g.tell.goal.x, 0.0, g.tell.goal.y), g.town.sim.person_pos()) > 600.0 && g.tell.goal.x < 1.0e8 { g.tram_minutes() } else { 255 }
+        // Somebody who is not there yet: the goal says from what hour he is.
+        let hour: Option<u32> = if s.to is .Person(p) { x.tale.back_at(b, p, g.town.sim.moment()) } else { .None }
+        if step != g.tell.step || minutes != g.tell.minutes || hour != g.tell.hour {
             let line = b.text(s.text, en)
-            g.v.tale.goal = if minutes == 255 { line.to_owned() } else { tram_words(g.town.sim.life.rides.line, minutes, en) }
+            g.v.tale.goal = if minutes == 255 { line.to_owned() } else { "$line. ${tram_words(g.town.sim.life.rides.line, minutes, en)}" }
+            if hour is .Some(m) {
+                let clock = "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}"
+                g.v.tale.goal.push(if en { " (from $clock)" } else { " (dalle $clock)" })
+            }
             g.tell.minutes = minutes
+            g.tell.hour = hour
         }
-        if x.tale.target(b, q, g.town.sim.moment()) is .Some(p) { to = p }
+        if g.town.sim.aim(q) is .Some(p) {
+            to = math.Vec2.new(p.x, p.z)
+            let me = g.town.sim.person_pos()
+            if flat_gap(p, me) < MARK_FROM {
+                let y = p.y
+                if y != y { y = world.ground(g.town.probe.city, p.x, p.z, me.y + 2.5).y }
+                g.tell.mark = .Some(math.Vec3.new(p.x, y + (if s.to is .Person(_) { 2.05 } else { 1.5 }), p.z))
+            }
+        }
     } }
     let moved = (to.x - g.tell.goal.x).hypot(to.y - g.tell.goal.y) > 20.0
     if step != g.tell.step || moved {
@@ -308,6 +347,19 @@ fn Game.follow_tale(mut g: Game, dt: f32, en: bool) {
     }
     g.tell.step = step
     g.tell.goal = to
+}
+
+/// From here the goal has a mark of its own in the street.
+const MARK_FROM: f32 = 40.0
+
+/// The small arch over the person or the door to go to. It leaves when the key can be pressed.
+fn Game.goal_mark(mut g: Game, dt: f32) {
+    let m = g.v.mark
+    let near = if g.tell.mark is .Some(p) { g.f.ui.flow.screen is .Drive && !g.v.reach.on && flat_gap(p, g.town.sim.person_pos()) > 1.6 } else { false }
+    let at: Option<math.Vec2> = if near { g.on_picture(g.tell.mark ?? math.Vec3 {}) } else { .None }
+    if at is .Some(q) { m.x = q.x; m.y = q.y }
+    m.shown += ((if at.is_some() { 1.0f32 } else { 0.0f32 }) - m.shown) * front.decay(dt, 0.08)
+    g.v.mark = m
 }
 
 fn Game.goal_of_tale(g: Game, mut h: front.Hud) {
@@ -327,6 +379,12 @@ fn Game.tale_facts(g: Game, mut out: Vec<Fact>) {
     let (quest, step) = if t.track is .Some(q) { (x.book.quest_key(q), t.fact(x.book.quests[q.to_u64()].fact)) } else { ("", 0i32) }
     out.push(Fact { name: "story.quest", value: quoted(quest) })
     for (n, v) in [("story.step", step), ("story.talk", t.talk.count.to_i32()), ("story.answers", t.talk.n.to_i32()), ("story.torets", t.of(x.book, "torets")), ("story.parcels", t.of(x.book, "parcels")), ("story.sights", t.of(x.book, "sights"))] { out.push(Fact { name: n.clone(), value: "$v" }) }
+    // Whether the key would now do what the step asks for.
+    let reach = g.town.now.walker.reach.id
+    let here = false
+    if t.track is .Some(q) { if t.goal(x.book, q, g.town.sim.moment()) is .Some(s) { if s.to is .Person(p) { here = reach == SPOT_PERSON + p } } }
+    out.push(Fact { name: "story.here", value: "$here" })
+    out.push(Fact { name: "story.goal_m", value: "${if g.tell.goal.x < 1.0e8 { let p = g.town.sim.person_pos(); (g.tell.goal.x - p.x).hypot(g.tell.goal.y - p.z) } else { -1.0 }}" })
     out.push(Fact { name: "story.talking", value: "${t.talk.on}" })
     out.push(Fact { name: "story.counter", value: "${t.shop.is_some()}" })
 }

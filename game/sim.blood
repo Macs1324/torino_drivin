@@ -63,6 +63,8 @@ pub struct Sim {
     pub present: bool = true
     /// The other cars of the garage that stand somewhere in the city.
     pub fleet: Vec<vehicle.Car>
+    /// Dents of the garage's cars while they are not in the streets.
+    worn: [vehicle.Damage; 4] = [vehicle.Damage {}; 4]
     /// The player as a person.
     pub life: Life
     /// Share of the usual traffic: the setting, and what a mission asks for.
@@ -394,7 +396,7 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
             s.sky_left = 72000
             if i.b != 0 { s.weather = sky_of(s.sky) }
         }
-        contract.CMD_CAR => s.change_car(w, std.num.clamp(i.a, 0, s.params.len().to_i32() - 1).to_u16(), std.num.clamp(i.b, 0, 23).to_u16())
+        contract.CMD_CAR => s.change_car(w, std.num.clamp(i.a, 0, s.params.len().to_i32() - 1).to_u16(), std.num.clamp(i.b, 0, 23).to_u16(), vehicle.Damage {})
         contract.CMD_TRAFFIC => {
             let was = s.density
             s.density = (i.a.to_f32() * 0.001).clamp(0.0, 1.0)
@@ -414,16 +416,17 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
     }
 }
 
-fn Sim.change_car(mut s: Sim, w: world.World, model: u16, paint: u16) {
+fn Sim.change_car(mut s: Sim, w: world.World, model: u16, paint: u16, hurt: vehicle.Damage) {
     let c = s.cars[0]
     if c.model == model {
         s.cars[0].paint = paint
         return
     }
     let p = c.position()
+    if c.model < 4 { s.worn[c.model.to_u64()] = c.damage }
     s.cars[0].model = model
     s.cars[0].paint = paint
-    s.cars[0].damage = vehicle.Damage {}
+    s.cars[0].damage = hurt
     vehicle.place(mut s.cars[0], s.params[model.to_u64()], w, p.x, p.z, p.y + 0.5, c.heading(), 0.0)
 }
 
@@ -788,7 +791,9 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     let road = vehicle.Road { wet: s.weather.wet, water_mm: s.weather.puddle * 3.5 }
     let m = s.cars[0].model.to_u64()
     if s.present {
-        let ctl = vehicle.assist(if s.drives() { i } else { contract.TickInput {} }, mut s.cars[0], s.params[m], s.assist, road)
+        // Whoever wants out brakes first.
+        let feet = if !s.drives() { contract.TickInput {} } else if s.life.leave != 0 { contract.TickInput { throttle: 0, brake: 50000, ..i } } else { i }
+        let ctl = vehicle.assist(feet, mut s.cars[0], s.params[m], s.assist, road)
         if !s.drives() {
             // Nobody at the wheel: the car stands with its brake on.
             ctl.handbrake = 1.0
@@ -884,7 +889,7 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     v.walker.reach = s.life.reach
     v.walker.lamp = s.dark && s.life.story.carries_lamp()
     if s.life.story.mind() is .Some(m) { v.walker.mind = m; v.walker.minded = true }
-    v.walker.using = if s.life.there { s.life.using } else { contract.Spot {} }
+    v.walker.using = if s.life.there || s.life.walker.stance == contract.IN_SEAT { s.life.using } else { contract.Spot {} }
     v.walker.door = s.life.door.open
     v.walker.door_side = s.life.door.side
     v.rules = s.rules.view()
@@ -923,8 +928,9 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     for t in s.trams { v.trams.push(t) }
     s.traffic.people_views(net, mut v.people)
     s.traffic.rider_views(net, s.focus().eye, mut v.people)
-    s.life.story.views(s.tick, s.dark, mut v.people)
+    s.life.story.views(s.person_pos(), s.tick, s.dark, mut v.people)
     s.life.places.views(s.person_pos(), s.tick, s.minute, mut v.people)
+    s.life.story.relieve(mut v.people)
     s.traffic.head_colours(net, mut v.signals)
     s.publish_rides(net, mut v)
     v.events.clear()

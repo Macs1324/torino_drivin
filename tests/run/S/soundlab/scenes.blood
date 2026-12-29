@@ -84,9 +84,10 @@ priv fn gate(far: f32) -> f32 {
     audio.clamp_f32((d - 0.30) / 0.35, 0.0, 1.0)
 }
 
-pub const SCENES: [str; 14] = [
+pub const SCENES: [str; 26] = [
     "idle", "gears_pulce", "gears_monviso", "gears_sangone", "gears_stura", "arcades", "beside_arcade", "rain_night", "tram", "crash",
     "traffic", "radio", "score", "cabin",
+    "walk_street", "walk_arcade", "walk_rain", "walk_park", "walk_hill", "walk_cafe", "walk_church", "walk_home", "walk_dawn", "walk_night", "walk_market", "walk_tram",
 ]
 
 /// Sets up scene `name` at time `t`. Returns the zone and the minute of the day.
@@ -214,7 +215,7 @@ pub fn play(name: str, t: f32, dt: f32, mut d: Drive, mut s: contract.SoundScene
         s.weather = contract.Weather { rain: 0.7, wet: 0.9 }
         s.music.station = 1
         minute = 1280.0
-    }
+    } else if name.starts_with("walk") { return stroll(name, t, dt, mut s) }
     (zone, minute)
 }
 
@@ -227,10 +228,10 @@ priv fn timing(mut ns: Vec<u64>) -> str {
 }
 
 pub fn render(names: Vec<str>, seconds: f32, range: u8, bank_path: str, dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, audio.Error, contract.pak.Bad } {
-    let m = sound.Mixer.new(if std.sys.Fs.exists(bank_path)? { sound.Bank.load(std.sys.Fs.read(bank_path)?)? } else { sound.Bank.empty() })
     let all: Vec<u64> = []
     let tick: u32 = 0
     for name in names {
+        let m = sound.Mixer.new(sound.Bank.read(bank_path))
         let ns: Vec<u64> = []
         let buf = audio.Buffer { sample_rate: 48000, samples: [] }
         let s = contract.SoundScene {}

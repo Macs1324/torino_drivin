@@ -11,6 +11,12 @@ static const float3 OZONE = float3(2.3, 1.881, 0.14) * 1e-3;
 // Of the high moon with its share of the town's glow, lux, and its colour. More than the real quarter of a lux: a film lights its nights too.
 static const float3 MOON = float3(0.70, 0.84, 1.10) * 0.9;
 
+// What the night sky gives to the ground, as a share of what one sees of it: the glow of a whole town and the eye that is used to the dark.
+float night_lift(FrameData* f) { return 1 + 1.3 * saturate(-f.sun_dir.y * 5 - 0.3); }
+
+// The last hour of sun and the first of dusk, 0 to 1.
+float golden(FrameData* f) { return smoothstep(0.36, 0.12, f.sun_dir.y) * smoothstep(-0.10, 0.03, f.sun_dir.y) * (1 - 0.8 * smoothstep(0.6, 0.9, fx_of(f).cover)); }
+
 struct Medium { float3 rayleigh; float mie; float3 extinction; };
 // Haze lies low; `haze` is the visual range in km at the ground.
 Medium medium(float h, float haze) {

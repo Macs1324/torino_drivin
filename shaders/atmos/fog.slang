@@ -21,6 +21,9 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     float2 wind = q.wind * f.seconds;
     float swirl = q.fog > 0 ? tex3d[FX_NOISE].SampleLevel(samplers[WRAP], float3((p.xz + f.eye.xz - wind) / 90, height / 40).xzy, 0).a : 0.5;
     float mist = q.fog * 0.055 * exp(-max(height, 0) / 28) * (0.35 + 1.3 * swirl) + q.rain * 0.0011;
+    // Dust of the day hangs between the houses and glows in the light that the lit fronts throw down.
+    float gold = golden(f);
+    dust += 0.0009 * gold * exp(-max(height, 0) / 22);
     float roof = m < 60 ? 1 - open_sky(f, f.eye + p, true) : 0;
     mist *= 1 - roof;
     // Under a roof the air is that of a clear day: fog stays in the street.
@@ -34,6 +37,7 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     float3 l = f.sky.sun * sun * cloud_shade(f, p) * phase;
     // Isotropic light of the sky, half of it hidden by the houses.
     l += irradiance(f.sky, float3(0, 1, 0)) * 0.55 * (1 - 0.35 * saturate(1 - height / 25)) * (1 - 0.92 * roof);
+    l += f.sky.sun * float3(1.15, 1, 0.72) * 0.012 * gold * (1 - roof);
     // In thick fog light has met so many drops that it comes from everywhere, without the colour of a low sun.
     l = lerp(l, luma(l) * float3(0.95, 1, 1.07), 0.75 * q.fog);
     uint* cell = grid_at(f, f.eye + p);

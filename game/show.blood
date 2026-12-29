@@ -37,6 +37,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     let shot = g.f.ui.shot()
     g.v.hud_on = 1.0
     g.v.intro = 0.0
+    g.wear_dents()
     g.v.veil = 0.0
     if !g.held {
         if garage {
@@ -68,6 +69,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             if afoot { cam = g.stroll_look(alpha, look, dt, flow.ticks()) }
             else if flow.ticks() || g.rig_fresh {
                 if !g.drove && !g.rig_fresh { g.rig.snap(); let c = g.cam; g.stroll.leave(c) }
+                g.town.probe.hulls.clear()
                 cam = front.camera_step(mut g.rig, mut g.town.probe, g.town.was.player, now.player, alpha, look, set, dt)
                 if !g.rig_fresh { let c = g.stroll.settle(cam, 0.9, dt); cam = c } else { g.stroll.leave(cam); let _ = g.stroll.settle(cam, 0.001, 1.0) }
                 g.drove = true
@@ -79,7 +81,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 // Whoever drives off gets the car at once, but never with a jump.
                 if flow.ticks() { g.opening += if g.hurry && g.opening > 0.5 { dt * 5.0 } else { dt } }
                 let t = g.opening
-                cam = if afoot { arrival_camera(cam, t) } else { opening_camera(cam, t) }
+                cam = if afoot { arrival_camera(cam, now.walker.pose.pos, t) } else { opening_camera(cam, t) }
                 solid = 1.0
                 g.v.veil = 1.0 - smooth((t / 1.2).clamp(0.0, 1.0))
                 g.v.intro = smooth(((t - 1.0) / 0.8).clamp(0.0, 1.0)) * (1.0 - smooth(((t - 4.6) / 0.8).clamp(0.0, 1.0)))
@@ -135,7 +137,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.scenery.from_seat = drives && flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
     g.scenery.follows = drives && flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR
     g.scenery.compose(g.town.was, now, g.town.sim.parked, alpha, own, solid, mut g.scene)
-    if !garage { g.scenery.beasts(now, own, drives && flow.world, g.town.probe.city, mut g.scene) }
+    if !garage { g.scenery.beasts(now, own, drives && flow.world, g.town.probe.city, g.town.sim.life.story.cat(), mut g.scene) }
     for e in g.blows { actors.contact_effects(e, now.player.vel, mut g.scene) }
     g.blows.clear()
     g.r.signals.clear()
@@ -149,7 +151,8 @@ pub fn Game.listen(mut g: Game, dt: f32) {
     let set = g.f.ui.set
     let at = g.cam.pose.pos
     g.zone_s += dt
-    if g.zone_s > 0.12 {
+    let probe = g.zone_s > 0.12
+    if probe {
         g.zone_s = 0.0
         g.ears.space = world.acoustics(g.town.probe.city, at)
         g.ears.zone = g.town.zone(at, g.f.city.places, now.time.minute)
@@ -184,6 +187,7 @@ pub fn Game.listen(mut g: Game, dt: f32) {
             if dial == sound.STATION_OFF && run.phase is .Run { contract.MusicCue { station: sound.STATION_SCORE, intensity: (0.3 + now.player.vel.length() / 40.0).clamp(0.0, 1.0) } } else { contract.MusicCue { station: dial, english: set.get(front.SET_LANG) == 1 } }
         }
     }
+    g.hear_life(dt, probe)
 }
 
 /// Shakes the pad. Slips come as shares of the peak from the car's own wheels.

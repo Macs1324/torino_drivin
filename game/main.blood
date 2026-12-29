@@ -37,6 +37,8 @@ struct App {
     frame: u32 = 0
     /// 120 a second whatever is on screen: the clock of scripts.
     beats: u64 = 0
+    /// Ticks for each picture of a script; more than 2 plays the same game faster.
+    pace: f32 = 2.0
     gpu: str = ""
     failed: bool = false
     glide: math.Vec3 = math.Vec3 {}
@@ -335,7 +337,15 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                     t.finish(mut a, "", "")
                 } else { t.finish(mut a, "nothing of kind $kind", "") }
             }
-            .Walk { goals, run } => { a.g.legs.walk(goals, run); t.finish(mut a, "", "") }
+            .Walk { goals, run, goal } => {
+                let why = ""
+                if goal {
+                    let line: Vec<math.Vec2> = []
+                    if a.g.line_to_goal(mut line) { a.g.legs.walk(line, run) } else { why = "there is no goal to walk to" }
+                } else { a.g.legs.walk(goals, run) }
+                t.finish(mut a, "", why)
+            }
+            .Pace(n) => { a.pace = n; t.finish(mut a, "", "") }
             .Dress { model, tint } => { a.g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: model.to_i32(), b: tint.to_i32() }); a.g.settle_orders(); t.finish(mut a, "", "") }
             .Ride(what, which) => { a.g.town.order(contract.TickInput { cmd: contract.CMD_RIDE, a: what, b: which, buttons: contract.BTN_FEET }); a.g.settle_orders(); t.finish(mut a, "", "") }
             .Use => { a.g.legs.key = true; t.finish(mut a, "", "") }
@@ -437,7 +447,7 @@ fn App.hands(mut a: App) -> contract.TickInput {
     }
     if a.g.legs.on || a.g.legs.key {
         if a.g.town.sim.drives() { a.g.legs.key = false; return contract.TickInput { buttons: contract.BTN_INTERACT } }
-        let i = a.g.legs.step(a.g.town.probe.city, a.g.town.sim.life.walker)
+        let i = a.g.legs.step(a.g.town.probe.city, a.g.town.sim.life.walker, a.g.town.sim.life.around.solids)
         return i
     }
     if a.pilot.on {
@@ -511,7 +521,7 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         let flow = a.g.f.ui.flow
         let runs = !still && (flow.ticks() || !flow.world || a.g.tape.playing)
         // The slower game of the accessibility page: fewer ticks for the same time.
-        a.g.owed += (if a.g.o.fixed { 2.0 } else { dt * contract.TICK_HZ.to_f64() }) * (if flow.world && !a.pilot.on { a.g.f.ui.set.share(front.SET_PACE).to_f64() } else { 1.0 })
+        a.g.owed += (if a.g.o.fixed { a.pace.to_f64() } else { dt * contract.TICK_HZ.to_f64() }) * (if flow.world && !a.pilot.on { a.g.f.ui.set.share(front.SET_PACE).to_f64() } else { 1.0 })
         // Behind by more than eight ticks: let the city run slower rather than ever later.
         if a.g.owed > 9.0 { a.g.owed = 9.0 }
         while a.g.owed >= 1.0 {

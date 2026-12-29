@@ -189,5 +189,15 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
         was = clamp(was, min(mean - dev, c), max(mean + dev, c));
         c = lerp(was, c, 1 / age);
     }
+    // A place without a past has only these few rays: their plain mean is a soft mirror, one of them alone would be a dot.
+    if (age < 4) for (uint i = 0; i < 16; i++) {
+        float2 o = RING[i % 8] * (i < 8 ? 7 : 13);
+        int2 q = clamp(mid + int2(round(float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs))), 0, last);
+        float4 k = tex2d[IMG_KEEP + (f.frame & 1)][q];
+        if (tex2d[IMG_MIRROR_AT][q].w <= 0 || abs(k.x - z) > z * 0.02 / max(nv, 0.05) + 0.03 || dot(oct_decode(k.zw), s.normal) < 0.8) continue;
+        m1 += damp(tex2d[IMG_MIRROR_RAW][q].rgb);
+        n++;
+    }
+    c = lerp(c, m1 / n, saturate((7 - age) / 6));
     rw2d[now][id.xy] = float4(undamp(c), age);
 }

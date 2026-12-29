@@ -24,6 +24,8 @@ pub enum News {
     Clock { minute: u16, next: bool }
     Sky(u8)
     Wear(u8)
+    /// Open the wardrobe.
+    Dress
     Parcel { late: bool, euro: u32 }
 }
 
@@ -205,6 +207,7 @@ priv fn Tale.carry(mut t: Tale, b: Book, s: Span, mut money: i32, rng: u32) {
             .Go => t.after = .Some(.Go(d.a))
             .Sky => t.tell(.Sky(d.n.to_u8()))
             .Wear => t.tell(.Wear(d.n.to_u8()))
+            .Dress => t.after = .Some(.Dress)
             .Parcel => t.load(b, d.a, rng)
         }
     }
@@ -444,10 +447,44 @@ priv fn Tale.deliver(mut t: Tale, b: Book, n: Now, dt: f32, mut money: i32) {
     t.tell(.Parcel { late, euro })
 }
 
+/// The minute from which person `p` is somewhere again, for whom nobody would find now.
+pub fn Tale.back_at(t: Tale, b: Book, p: u32, n: Now) -> Option<u32> {
+    if t.post(b, p, n).is_some() { return .None }
+    let l = b.people[p.to_u64()].posts
+    let wait: i32 = 9999
+    let from: u32 = 0
+    for i in l.at..l.at + l.n {
+        let q = b.posts[i.to_u64()]
+        if !t.holds(b, q.cond, n) { continue }
+        let d = q.from.to_i32() - n.minute.to_i32()
+        if d < 0 { d += 1440 }
+        if d < wait { wait = d; from = q.from.to_u32() }
+    }
+    if wait == 9999 { .None } else { .Some(from) }
+}
+
+/// The next step of quest `q` with the target that counts now: of several that are open, the nearest.
+pub fn Tale.goal(t: Tale, b: Book, quest: u32, n: Now) -> Option<Step> {
+    let .Some(s) = t.step_of(b, quest) else { return .None }
+    let least: f32 = 1.0e9
+    for i in s.ways.at..s.ways.at + s.ways.n {
+        let w = b.ways[i.to_u64()]
+        if !t.holds(b, w.cond, n) { continue }
+        let at = t.place(b, w.to, n) ?? math.Vec2 { x: 1.0e8, y: 0.0 }
+        let d = (at.x - n.pos.x).hypot(at.y - n.pos.z)
+        if d < least { least = d; s.to = w.to }
+    }
+    .Some(s)
+}
+
 /// Where the next step of quest `q` leads, when it leads somewhere.
 pub fn Tale.target(t: Tale, b: Book, quest: u32, n: Now) -> Option<math.Vec2> {
-    let .Some(s) = t.step_of(b, quest) else { return .None }
-    match s.to {
+    let .Some(s) = t.goal(b, quest, n) else { return .None }
+    t.place(b, s.to, n)
+}
+
+priv fn Tale.place(t: Tale, b: Book, to: Aim, n: Now) -> Option<math.Vec2> {
+    match to {
         .Nowhere => .None
         .Spot(k) => .Some(math.Vec2 { x: b.spots[k.to_u64()].x, y: b.spots[k.to_u64()].z })
         .Parcel => if t.parcel.on { .Some(math.Vec2 { x: b.spots[t.parcel.door.to_u64()].x, y: b.spots[t.parcel.door.to_u64()].z }) } else { .None }

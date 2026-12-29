@@ -1,4 +1,4 @@
-/// The recordings, held in memory as QOA. Files `sound.pak` and `extras_sound.pak`, magic TSND, version 1:
+/// The recordings, held in memory as QOA. Files `sound.pak`, `extras_sound.pak` and `life_sound.pak`, magic TSND, version 1:
 ///   section 1 CLIP 48 B: id u32 | channels u32 | frames u64 | data u64 | bytes u64 | gain f32 | loop u32 | pad u64
 ///   section 2 DATA 1 B: QOA frames of all clips
 /// `gain` brings the clip to -23 LUFS, or a short sound to a -6 dB peak. Looped clips already join without a seam.
@@ -19,8 +19,8 @@ priv const NAMES: [str; 41] = [
     "chase", "heist",
 ]
 
-/// Ids in use: `NAMES`, then `extras_sound.pak`, whose ids `docs/extras.md` lists.
-pub const CLIPS: u64 = 192
+/// Ids in use: `NAMES`, then `extras_sound.pak`, whose ids `docs/extras.md` lists, then `life_sound.pak` from `LIFE_FIRST` on (tools/gen/life.tsv).
+pub const CLIPS: u64 = 1024
 pub const CLIP_NONE: u32 = 0
 pub const CLIP_RAIN_LIGHT: u32 = 1
 pub const CLIP_RAIN_HEAVY: u32 = 2
@@ -87,6 +87,30 @@ pub const CLIP_ACCORDION: u32 = 65
 pub const SAY_STREET: u32 = 170
 pub const CLIP_CHURCH_BELL: u32 = 190
 pub const CLIP_MEOW: u32 = 191
+/// The score, in the order of tools/score/list.tsv.
+pub const LIFE_FIRST: u32 = 200
+pub const CLIP_MORNING: u32 = 200
+pub const CLIP_WALK: u32 = 202
+pub const CLIP_DUSK: u32 = 205
+pub const CLIP_WET_DAY: u32 = 207
+pub const CLIP_NIGHT: u32 = 209
+pub const CLIP_HOME: u32 = 211
+pub const CLIP_ENDING: u32 = 212
+pub const CLIP_PAGE_FOUND: u32 = 213
+pub const CLIP_QUEST_DONE: u32 = 214
+/// Eight steps each: on stone in leather, in soft soles and in heels, then on wood, gravel, grass, wet stone and the floor of a tram.
+pub const CLIP_STEPS: u32 = 220
+pub const CLIP_ROOM_CAFE: u32 = 290
+pub const CLIP_ESPRESSO: u32 = 310
+pub const CLIP_STEAM: u32 = 311
+pub const CLIP_DOOR_SHOP: u32 = 312
+pub const CLIP_DOOR_CHURCH: u32 = 313
+pub const CLIP_DOOR_HOME: u32 = 314
+pub const CLIP_PAGE: u32 = 315
+pub const CLIP_COINS: u32 = 316
+pub const CLIP_UMBRELLA: u32 = 317
+/// Five cups.
+pub const CLIP_CUP: u32 = 320
 
 @derive(Copy)
 pub struct Clip {
@@ -100,12 +124,12 @@ pub struct Clip {
 
 /// The clip table and the coded bytes. A clip that is missing plays as silence.
 pub struct Bank {
-    priv clips: [Clip; 192]
+    priv clips: Vec<Clip>
     priv data: Vec<u8>
 }
 
 /// No recordings: the synthesis still works.
-pub fn Bank.empty() -> Bank { Bank { clips: [Clip {}; 192], data: [] } }
+pub fn Bank.empty() -> Bank { Bank { clips: Vec.filled(CLIPS, Clip {}), data: [] } }
 
 pub fn Bank.clip(b: Bank, id: u32) -> Clip { if id < CLIPS { b.clips[id.to_u64()] } else { Clip {} } }
 
@@ -131,7 +155,7 @@ pub fn Bank.add(mut b: Bank, file: [u8]) fails { contract.pak.Bad } {
     let rows = t.section(file, SEC_CLIP, CLIP_BYTES.to_u32())?
     let data = t.section(file, SEC_DATA, 1)?
     let base = b.data.len()
-    let clips = b.clips
+    let clips = b.clips.clone()
     for i in 0..rows.len() / CLIP_BYTES {
         let at = i * CLIP_BYTES
         let id = contract.pak.u32_at(rows, at).to_u64()
@@ -149,14 +173,14 @@ pub fn Bank.add(mut b: Bank, file: [u8]) fails { contract.pak.Bad } {
         if !fits { fail contract.pak.Bad { fault: .Range, kind: SEC_CLIP } }
         clips[id] = Clip { data: base + c.data, ..c }
     }
-    b.clips = clips
+    b.clips = move clips
     b.data.push_bytes(data)
 }
 
-/// Reads `sound.pak` and `extras_sound.pak` in `dir`. What is missing or broken stays silent.
+/// Reads the three paks in `dir`. What is missing or broken stays silent.
 pub fn Bank.read(dir: str) -> Bank needs { std.sys.Fs } {
     let b = Bank.empty()
-    for name in ["sound.pak", "extras_sound.pak"] {
+    for name in ["sound.pak", "extras_sound.pak", "life_sound.pak"] {
         try { if std.sys.Fs.exists("$dir/$name")? { b.add(std.sys.Fs.read("$dir/$name")?)? } } catch { _ => {} }
     }
     b

@@ -37,9 +37,11 @@ fn Sim.new_car(s: Sim, w: world.World, model: u16, paint: u16, at: math.Vec3, he
 /// the one from before stays where it is.
 fn Sim.bring_car(mut s: Sim, w: world.World, net: traffic.Net, model: u16, paint: u16) {
     let k: u64 = 0
-    while k < s.fleet.len() { if s.fleet[k].model == model { let _ = s.fleet.try_remove(k) } else { k += 1 } }
+    // It comes as it was left: only the workshop mends dents.
+    let hurt = if model < 4 && s.rules.run.phase is .Free { s.worn[model.to_u64()] } else { vehicle.Damage {} }
+    while k < s.fleet.len() { if s.fleet[k].model == model { hurt = s.fleet[k].damage; let _ = s.fleet.try_remove(k) } else { k += 1 } }
     let free: Option<traffic.Spot> = if s.drives() || !(s.rules.run.phase is .Free) || s.cars[0].model == model || model > 3 || s.cars[0].model > 3 || !(s.life.door.stage is .None) { .None } else { s.traffic.free_space(net, s.life.walker.pos, BRING_NEAR, BRING_FAR) }
-    let .Some(q) = free else { s.change_car(w, model, paint); return }
+    let .Some(q) = free else { s.change_car(w, model, paint, hurt); return }
     let old = s.cars[0]
     old.id = FLEET_ID | old.model.to_u32()
     s.fleet.push(old)
@@ -47,6 +49,7 @@ fn Sim.bring_car(mut s: Sim, w: world.World, net: traffic.Net, model: u16, paint
     let at = q.pos.sub(q.dir.scale(s.params[model.to_u64()].hull.x))
     let c = s.new_car(w, model, paint, math.Vec3.new(at.x, at.y + 1.0, at.z), q.dir.x.atan2(-q.dir.z))
     c.id = PLAYER_ID
+    c.damage = hurt
     s.cars[0] = c
 }
 
@@ -79,3 +82,14 @@ fn Sim.fleet_mover(s: Sim, c: vehicle.Car) -> vehicle.Mover {
     let q = s.params[c.model.to_u64()]
     vehicle.Mover { id: c.id, pos: c.position().add(math.Vec3.new(0.0, 0.8 - q.cg, 0.0)), half: math.Vec3.new(q.hull.x, q.hull.z, q.hull.y), heading: c.heading() }
 }
+
+/// The dents in the picture belong to a car and go with it when the player changes to another.
+fn Game.wear_dents(mut g: Game) {
+    let car = g.town.sim.cars[0]
+    if car.model == g.worn_model { return }
+    g.worn_model = car.model
+    g.scenery.dents.wear(PLAYER_ID, marks_of(car.damage))
+    for c in g.town.sim.fleet { g.scenery.dents.wear(c.id, marks_of(c.damage)) }
+}
+
+fn marks_of(d: vehicle.Damage) -> Vec<contract.Dent> { [contract.Dent { pos: d.dents[k].pos, dir: d.dents[k].dir, radius: d.dents[k].radius, depth: d.dents[k].depth } for k in 0..std.num.min(d.count.to_u64(), vehicle.DENTS)] }

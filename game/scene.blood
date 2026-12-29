@@ -69,9 +69,24 @@ pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo
     for p in c.persons { c.person_mesh.push(g.mesh("person_${p.name}") ?? NONE) }
     c.clips = actors.Clips.read(anim)?
     for p in c.persons { c.men.push(!p.name.contains("Female")) }
+    for k in c.clips.clips { if k.name.contains("_sit") && !k.name.contains("down") || k.name.contains("_table") { straighten(mut c.clips.rot, k.first.to_u64(), k.frames.to_u64()) } }
     c.acts = repertoire(c.clips)
     c.wild.find(g, c.clips)
     c.goods = [g.mesh("thing_umbrella") ?? NONE, g.mesh("thing_bag") ?? NONE, g.mesh("thing_phone") ?? NONE, g.mesh("thing_lantern") ?? NONE]
+}
+
+/// Takes most of the round back out of a clip of sitting: the three joints of the spine share the lean, and the chest keeps its own direction.
+fn straighten(mut rot: Vec<[i16; 4]>, first: u64, frames: u64) {
+    for f in first..first + frames {
+        let at = f * actors.JOINTS
+        let q: [math.Quat; 3] = [actors.unquant(rot[at + 1]), actors.unquant(rot[at + 2]), actors.unquant(rot[at + 3])]
+        let whole = q[0].mul(q[1]).mul(q[2])
+        let low = q[0].slerp(whole, 0.6)
+        let mid = q[1].slerp(math.Quat.IDENTITY, 0.6)
+        rot[at + 1] = actors.quant(low)
+        rot[at + 2] = actors.quant(mid)
+        rot[at + 3] = actors.quant(low.mul(mid).conjugate().mul(whole).normalize_or_identity())
+    }
 }
 
 pub fn blend(a: contract.Pose, b: contract.Pose, t: f32) -> contract.Pose { contract.Pose { pos: a.pos.lerp(b.pos, t), rot: a.rot.slerp(b.rot, t) } }
@@ -245,6 +260,8 @@ fn repertoire(c: actors.Clips) -> Repertoire {
     for (sex, letter) in [(0u64, "f"), (1, "m")] { for i in 0..13u64 {
         for tail in DOINGS[i].1 {
             if tail == "-" { continue }
+            // One that spreads the arms while it listens, and three that hang over the table with a round back.
+            if (sex == 0 && i == DO_LISTEN && tail == "_1") || (i == DO_TABLE && (tail == "_3" || (sex == 0 && tail == "_1"))) { continue }
             // Mesh2Motion gives one clip for both.
             if c.find("${if i == DO_GREET { "m" } else { letter }}_${DOINGS[i].0}${tail}") is .Some(k) {
                 r.clips[sex][i][r.count[sex][i].to_u64()] = k

@@ -44,6 +44,8 @@ const LEAP: f32 = 5.0
 const SKIN: f32 = 0.45
 /// The least between two people, from middle to middle.
 const ROOM: f32 = 0.58
+/// From the middle of the player's way to whoever stands beside it.
+const PASSAGE: f32 = 0.85
 /// Share of people who stay somewhere rather than walk.
 const STAYERS: f32 = 0.36
 /// People exist inside this distance of a point ahead of the viewer.
@@ -257,6 +259,7 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         if t.people.nook[i] != NONE { stay(mut t, net, i, think, clock) } else if t.people.mate[i] != NONE { walk_beside(mut t, net, i) } else { walk(mut t, net, f, i, think) }
         if t.people.state[i] == WALK_GONE { continue }
         let aside = if t.people.nook[i] == NONE && t.people.state[i] != WALK_DODGE { keep_apart(mut t, net, i, obstacles) } else { 0.0 }
+        if t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY { make_way(mut t, net, i, obstacles) }
         dodge(mut t, net, i, obstacles, clock, mut ev)
         let p = t.person_at(net, i)
         t.people.px[i] = p.pos.x
@@ -432,6 +435,35 @@ priv fn keep_apart(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) -> f
     std.f32.clamp(by / DT * 0.5, -0.6, 0.6)
 }
 
+/// Whoever stands about takes a step aside for the player who comes his way, and a step back once he is past.
+priv fn make_way(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) {
+    let why = net.nooks[t.people.nook[i].to_u64()].why
+    if why == NOOK_SIT || why == NOOK_CAFE { return }
+    for o in obstacles {
+        if !o.walks { continue }
+        let (rx, rz) = (t.people.px[i] - o.pos.x, t.people.pz[i] - o.pos.z)
+        let far = rx * rx + rz * rz
+        let v = (o.vel.x * o.vel.x + o.vel.z * o.vel.z).sqrt()
+        if far > 6.0 { continue }
+        // Still close by: stay where the step led. The way back is slower than this, so it is taken away here.
+        let hold = far < 1.6
+        let (x, z) = (o.vel.x / std.f32.max(v, 0.01), o.vel.z / std.f32.max(v, 0.01))
+        let ahead = rx * x + rz * z
+        let side = rz * x - rx * z
+        let need = PASSAGE - side.abs()
+        let gone = t.people.ox[i] * t.people.ox[i] + t.people.oz[i] * t.people.oz[i]
+        if v > 0.4 && ahead > -0.2 && need > 0.0 && gone < 1.7 {
+            let by = std.f32.copysign(std.f32.min(need, (1.3 + 1.1) * DT), side)
+            t.people.ox[i] -= z * by
+            t.people.oz[i] += x * by
+        } else if hold && gone > 1.0e-4 {
+            let k = 1.1 * DT / gone.sqrt()
+            t.people.ox[i] *= 1.0 + k
+            t.people.oz[i] *= 1.0 + k
+        }
+    }
+}
+
 /// The second of two keeps level with the first.
 priv fn walk_beside(mut t: Traffic, net: Net, i: u64) {
     let m = t.people.mate[i].to_u64()
@@ -563,7 +595,8 @@ priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Cl
     let p = t.person_at(net, i).pos
     let push_x: f32 = 0.0
     let push_z: f32 = 0.0
-    for o in obstacles {
+    for n in 0..obstacles.len() {
+        let o = obstacles[n]
         let rx = p.x - o.pos.x
         let rz = p.z - o.pos.z
         let v2 = o.vel.x * o.vel.x + o.vel.z * o.vel.z
@@ -581,7 +614,7 @@ priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Cl
         push_x = -o.vel.z / v * k
         push_z = o.vel.x / v * k
         if t.people.scare[i] <= 0.0 && t_near < 1.0 {
-            ev.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: i.to_u32(), other: 1, tick: clock.tick, pos: p, power: std.f32.min(v / 20.0, 1.0) })
+            ev.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: i.to_u32(), other: if n == 0 { 1 } else { 2 }, tick: clock.tick, pos: p, power: std.f32.min(v / 20.0, 1.0) })
         }
         t.people.scare[i] = 1.2
     }

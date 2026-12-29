@@ -1,4 +1,4 @@
-/// A way on foot to a point nearby: over pavements and stairs, round walls and furniture. For tests, scripts and people of the story.
+/// A way on foot to a point nearby: over pavements and stairs, round walls, furniture and the cars that stand there. For tests, scripts and people of the story.
 /// It allocates, so ask for a way when one is needed and not in every tick.
 namespace walk
 
@@ -9,7 +9,7 @@ const SIDE: i32 = 240
 priv struct Step { f: f32, at: u32 }
 
 /// Fills `out` with corners from `from` to `to`; both should be within 40 m. False when there is no way, then `out` leads as near as it gets.
-pub fn find_way(w: world.World, from: math.Vec3, to: math.Vec3, mut out: Vec<math.Vec3>) -> bool {
+pub fn find_way(w: world.World, from: math.Vec3, to: math.Vec3, solids: Vec<Solid>, mut out: Vec<math.Vec3>) -> bool {
     out.clear()
     let n = (SIDE * SIDE).to_u64()
     let mid = from.lerp(to, 0.5)
@@ -55,7 +55,7 @@ pub fn find_way(w: world.World, from: math.Vec3, to: math.Vec3, mut out: Vec<mat
             if room < 0.0 { continue }
             let through = false
             for x in walls { if crosses(x, a.x, a.z, p.x, p.z) { through = true } }
-            if through { continue }
+            if through || in_car(solids, p) { continue }
             let c = cost[k] + (if d < 4 { MESH } else { MESH * 1.4142 }) * (if room < 0.25 { 1.6f32 } else { 1.0f32 })
             if c >= cost[q] { continue }
             cost[q] = c
@@ -75,7 +75,7 @@ pub fn find_way(w: world.World, from: math.Vec3, to: math.Vec3, mut out: Vec<mat
     let i = rev.len()
     while i > 0 {
         let j: u64 = 0
-        while j + 1 < i && !straight(w, at, rev[j], mut walls) { j += std.num.max((i - j) / 6, 1u64) }
+        while j + 1 < i && !straight(w, at, rev[j], solids, mut walls) { j += std.num.max((i - j) / 6, 1u64) }
         if j >= i { j = i - 1 }
         at = rev[j]
         out.push(at)
@@ -85,8 +85,14 @@ pub fn find_way(w: world.World, from: math.Vec3, to: math.Vec3, mut out: Vec<mat
     found
 }
 
+/// Whether a car that stands or hardly rolls is there. One that drives will be gone.
+fn in_car(solids: Vec<Solid>, p: math.Vec3) -> bool {
+    for c in solids { if flat(c.vel) < 0.6 && into(Solid { half_len: c.half_len + 0.1, half_width: c.half_width + 0.1, ..c }, p).2 > 0.0 { return true } }
+    false
+}
+
 /// Whether one can walk from `a` to `b` in a line.
-fn straight(w: world.World, a: math.Vec3, b: math.Vec3, mut walls: Vec<world.Wall>) -> bool {
+fn straight(w: world.World, a: math.Vec3, b: math.Vec3, solids: Vec<Solid>, mut walls: Vec<world.Wall>) -> bool {
     let d = b.sub(a)
     let far = flat(d)
     let n = (far / 0.2).ceil().to_u32()
@@ -96,7 +102,7 @@ fn straight(w: world.World, a: math.Vec3, b: math.Vec3, mut walls: Vec<world.Wal
         let p = math.Vec3.new(a.x + d.x * t, y, a.z + d.z * t)
         let .Some(g) = footing(w, p.x, p.z, y) else { return false }
         p.y = g.y
-        if gap(w, p, 0.12, mut walls) < 0.04 { return false }
+        if gap(w, p, 0.12, mut walls) < 0.04 || in_car(solids, p) { return false }
         y = g.y
     }
     (y - b.y).abs() < 0.8
@@ -132,4 +138,16 @@ priv fn pop_step(mut h: Vec<Step>) -> Step {
         i = c
     }
     top
+}
+
+test "a way leads round a car that stands across it" {
+    let w = world.World.of(world.Map.flat(0.0, 16, 16))
+    let (a, b) = (math.Vec3.new(world.MIN_X + 60.0, 0.0, world.MIN_Z + 60.0), math.Vec3.new(world.MIN_X + 60.0, 0.0, world.MIN_Z + 48.0))
+    let way: Vec<math.Vec3> = []
+    let cars: Vec<Solid> = []
+    assert find_way(w, a, b, cars, mut way) && way.len() <= 2
+    cars.push(Solid { pos: math.Vec3.new(world.MIN_X + 60.3, 0.0, world.MIN_Z + 54.0), dir: math.Vec3.X })
+    assert find_way(w, a, b, cars, mut way) && way.len() >= 2
+    let from = a
+    for q in way { for k in 0..40u32 { assert into(cars[0], from.lerp(q, k.to_f32() / 40.0)).2 < 0.05 }; from = q }
 }

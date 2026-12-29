@@ -23,7 +23,27 @@ impl Probe for Open {
 }
 
 /// The real city. Keeps its list of walls, so a frame allocates nothing once it has grown.
-pub struct CityProbe { pub city: world.World, priv near: Vec<world.Wall> = [] }
+pub struct CityProbe {
+    pub city: world.World
+    priv near: Vec<world.Wall> = []
+    /// The room that nothing leaves while it is set, and who stands and sits in it: a lens keeps clear of them.
+    pub here: Option<contract.Room> = .None
+    pub bodies: Vec<Body> = []
+    /// Cars and trams beside somebody on foot.
+    pub hulls: Vec<Hull> = []
+}
+
+/// A vehicle as a box: the ground in its middle, the way it points, and its size.
+@derive(Copy)
+pub struct Hull { pub at: math.Vec3, pub dir: math.Vec3, pub half_len: f32, pub half_width: f32, pub high: f32 }
+
+/// Somebody the lens goes round: the ground between the feet and the top of the head above it.
+@derive(Copy)
+pub struct Body { pub foot: math.Vec3, pub high: f32 }
+
+/// Half the width of a body, and how far a lens keeps from the box of its room.
+const BODY: f32 = 0.24
+const SHY: f32 = 0.16
 
 pub fn CityProbe.new(move city: world.World) -> CityProbe { CityProbe { city: move city } }
 
@@ -41,10 +61,12 @@ fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32, pi
     let d = to.sub(from)
     let len = std.f32.max(d.length(), 1.0e-4)
     let t: f32 = 0.0
+    // Over a table or the back of a bench the whole way is free, however close it begins.
+    let low = std.f32.min(from.y, to.y)
     for _ in 0..40u32 {
         let gap: f32 = 1.0e9
         for w in near {
-            if (w.kind == world.WALL_PIER && !piers) || w.kind == world.WALL_POST || w.kind == world.WALL_KERB || w.kind == world.WALL_BOUNDS { continue }
+            if (w.kind == world.WALL_PIER && !piers) || w.kind == world.WALL_POST || w.kind == world.WALL_KERB || w.kind == world.WALL_BOUNDS || w.y1 < low { continue }
             gap = std.f32.min(gap, wall_gap(w, from.add(d.scale(t))))
         }
         gap -= r
@@ -55,17 +77,98 @@ fn sweep_walls(near: Vec<world.Wall>, from: math.Vec3, to: math.Vec3, r: f32, pi
     t
 }
 
+/// The share of the way that stays within the room; one who is outside the box may only come in.
+fn held_in(q: contract.Room, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(q.yaw)
+    let (a, b) = (from.sub(q.floor), to.sub(q.floor))
+    let t: f32 = 1.0
+    for k in 0..2u32 {
+        let (u, v, h) = if k == 0 { (a.x * c - a.z * s, b.x * c - b.z * s, q.half.x - r) } else { (a.x * s + a.z * c, b.x * s + b.z * c, q.half.z - r) }
+        if v > h && v > u { t = std.f32.min(t, std.f32.max((h - u) / (v - u), 0.0)) }
+        if v < -h && v < u { t = std.f32.min(t, std.f32.max((h + u) / (u - v), 0.0)) }
+    }
+    t
+}
+
+/// The share of the way to the first body in it. Whom the way begins at does not count.
+fn past_bodies(list: Vec<Body>, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+    let (dx, dz) = (to.x - from.x, to.z - from.z)
+    let l = dx * dx + dz * dz
+    if l < 1.0e-6 { return 1.0 }
+    let best: f32 = 1.0
+    let wide = BODY + r
+    for b in list {
+        let (x, z) = (b.foot.x - from.x, b.foot.z - from.z)
+        if x * x + z * z < wide * wide + 0.02 { continue }
+        let on = (x * dx + z * dz) / l
+        let off = x * x + z * z - on * on * l
+        if on <= 0.0 || off >= wide * wide { continue }
+        let t = std.f32.max(on - ((wide * wide - off) / l).sqrt(), 0.0)
+        if t >= best { continue }
+        let y = from.y + (to.y - from.y) * std.f32.min(on, 1.0)
+        if y - r < b.foot.y + b.high && y + r > b.foot.y { best = t }
+    }
+    best
+}
+
+/// The share of the way to the first vehicle in it. One that the way begins in does not count, nor one that lies below it.
+fn past_hulls(list: Vec<Hull>, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+    let best: f32 = 1.0
+    for h in list {
+        let (a, b) = (from.sub(h.at), to.sub(h.at))
+        let (enter, leave) = (0.0f32, 1.0f32)
+        for k in 0..2u32 {
+            let (u, v, w) = if k == 0 { (a.x * h.dir.x + a.z * h.dir.z, b.x * h.dir.x + b.z * h.dir.z, h.half_len + r) } else { (a.z * h.dir.x - a.x * h.dir.z, b.z * h.dir.x - b.x * h.dir.z, h.half_width + r) }
+            let d = v - u
+            if d.abs() < 1.0e-5 { if u.abs() >= w { leave = -1.0 }; continue }
+            let (p, q) = ((-w - u) / d, (w - u) / d)
+            enter = std.f32.max(enter, std.f32.min(p, q))
+            leave = std.f32.min(leave, std.f32.max(p, q))
+        }
+        if enter <= 0.0 || enter >= leave || enter >= best { continue }
+        if std.f32.min(a.y + (b.y - a.y) * enter, a.y + (b.y - a.y) * leave) - r < h.high { best = enter }
+    }
+    best
+}
+
+fn CityProbe.indoors(p: CityProbe, t0: f32, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+    let t = std.f32.min(t0, past_hulls(p.hulls, from, to, r))
+    let .Some(q) = p.here else { return t }
+    std.f32.min(t, std.f32.min(held_in(q, from, to, SHY), past_bodies(p.bodies, from, to, r)))
+}
+
+test "a lens stays in its room and goes round people" {
+    let q = contract.Room { floor: math.Vec3.new(10.0, 0.0, 5.0), half: math.Vec3.new(4.0, 3.0, 2.0) }
+    assert held_in(q, math.Vec3.new(10.0, 1.0, 5.0), math.Vec3.new(12.0, 1.0, 5.0), 0.2) == 1.0
+    assert (held_in(q, math.Vec3.new(10.0, 1.0, 5.0), math.Vec3.new(10.0, 1.0, 9.0), 0.2) - 0.45).abs() < 0.01
+    assert (held_in(q, math.Vec3.new(10.0, 1.0, 5.0), math.Vec3.new(10.0, 1.0, 1.0), 0.2) - 0.45).abs() < 0.01
+    // From outside the box: in, but not farther out.
+    assert held_in(q, math.Vec3.new(10.0, 1.0, 6.95), math.Vec3.new(10.0, 1.0, 5.0), 0.2) == 1.0 && held_in(q, math.Vec3.new(10.0, 1.0, 6.95), math.Vec3.new(10.0, 1.0, 8.0), 0.2) == 0.0
+    let list: Vec<Body> = [Body { foot: math.Vec3.new(2.0, 0.0, 0.0), high: 1.3 }]
+    assert past_bodies(list, math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(4.0, 1.0, 0.0), 0.1) < 0.5 && past_bodies(list, math.Vec3.new(0.0, 1.6, 0.0), math.Vec3.new(4.0, 1.6, 0.0), 0.1) == 1.0
+    assert past_bodies(list, math.Vec3.new(0.0, 1.0, 0.6), math.Vec3.new(4.0, 1.0, 0.6), 0.1) == 1.0 && past_bodies(list, math.Vec3.new(1.9, 1.0, 0.0), math.Vec3.new(4.0, 1.0, 0.0), 0.1) == 1.0
+}
+
+test "a lens stops before the tram that stands beside, and passes over a car" {
+    let tram: Vec<Hull> = [Hull { at: math.Vec3.new(0.0, 0.0, 3.0), dir: math.Vec3.new(1.0, 0.0, 0.0), half_len: 8.0, half_width: 1.2, high: 3.3 }]
+    let t = past_hulls(tram, math.Vec3.new(0.0, 1.5, 0.0), math.Vec3.new(0.0, 1.7, 4.0), 0.2)
+    assert (t - 0.4).abs() < 0.01 && past_hulls(tram, math.Vec3.new(0.0, 1.5, 0.0), math.Vec3.new(3.0, 1.7, 0.0), 0.2) == 1.0
+    assert past_hulls(tram, math.Vec3.new(0.0, 1.5, 3.0), math.Vec3.new(0.0, 1.7, 9.0), 0.2) == 1.0
+    tram[0].high = 1.3
+    assert past_hulls(tram, math.Vec3.new(0.0, 1.6, 0.0), math.Vec3.new(0.0, 1.7, 4.0), 0.2) == 1.0
+}
+
 impl Probe for CityProbe {
     fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
         p.near.clear()
         world.walls(p.city, math.Aabb { min: from.min(to).sub(math.Vec3.splat(r)), max: from.max(to).add(math.Vec3.splat(r)) }, mut p.near)
-        sweep_walls(p.near, from, to, r, false)
+        p.indoors(sweep_walls(p.near, from, to, r, false), from, to, r)
     }
 
     fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
         p.near.clear()
         world.walls(p.city, math.Aabb { min: from.min(to).sub(math.Vec3.splat(r)), max: from.max(to).add(math.Vec3.splat(r)) }, mut p.near)
-        sweep_walls(p.near, from, to, r, true)
+        p.indoors(sweep_walls(p.near, from, to, r, true), from, to, r)
     }
 
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32) {

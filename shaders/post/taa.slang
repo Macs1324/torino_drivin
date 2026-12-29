@@ -60,6 +60,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
     float scale = float(f.out_size.x) / f.size.x;
     float3 sum = 0, m1 = 0, m2 = 0, lo = 1e9, hi = -1e9;
     float3 soft = 0;
+    float4 hot = 0;
     float weight = 0, soft_weight = 0, best = -1, passing = 0;
     int2 front = near;
     for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
@@ -75,6 +76,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         soft += c * w;
         passing += (1 - lit.a) * w;
         soft_weight += w;
+        if (c.x > hot.x) hot = float4(c, w);
         m1 += c;
         m2 += c * c;
         lo = min(lo, c);
@@ -83,10 +85,13 @@ void taa(uint3 id: SV_DispatchThreadID) {
         if (d > best) { best = d; front = q; }
     }
     float3 now = weight > 1e-4 ? sum / weight : m1 / 9;
+    // A place that has just come into view on wet stone would show the glint of one sample as a dot: without a past the brightest is left out.
+    float3 calm = (soft - hot.xyz * hot.w) / max(soft_weight - hot.w, 1e-4);
     soft /= soft_weight;
+    if (soft.x > calm.x) calm *= min(1, (m1.x - hot.x) / 8 * 1.3 / max(calm.x, 1e-5)); else calm = soft;
     passing /= soft_weight;
     float2 motion = tex2d[IMG_MOTION][front].rg, old = uv + motion;
-    float4 result = float4(soft, 1);
+    float4 result = float4(calm, 1);
     // What something hid a picture ago has no past here: taking it would drag a ghost behind every car.
     bool fresh = false;
     float strays = best > 0 ? 1e6 : 0; // pixels that the thing itself moved
@@ -154,7 +159,8 @@ void taa(uint3 id: SV_DispatchThreadID) {
         float blend = max(1 / max(age, 1), lerp(0.045, 0.03, still)) * near_by;
         blend = max(blend, saturate(speed / 60) * 0.12);
         // The younger the past, the more a single picture counts, and the smoother it has to be.
-        result = float4(lerp(c, lerp(now, soft, saturate(blend * 6 - 0.4 + speed * 0.25)), blend), age);
+        float3 add = lerp(now, soft, saturate(blend * 6 - 0.4 + speed * 0.25));
+        result = float4(lerp(c, lerp(add, calm, saturate((9 - age) / 5)), blend), age);
     }
     rw2d[pc.a.y][id.xy] = float4(max(stretch(from_ycc(result.rgb)), 0), keep_age(result.a, passing, strays > 0.1));
 }

@@ -4,6 +4,8 @@
 //# pipe expose compute=expose
 
 static const float ROOM_STOPS = 2.0;
+// Where no lamp is near the eye opens until moon and sky light the way. A lit street never gets here.
+static const float DARKEST = 0.3;
 static const float LOW = -8, SPAN = 28; // log2 cd/m2
 
 // A group counts for itself first: thousands of threads that add to the same few numbers of the frame's stand in a queue.
@@ -41,7 +43,7 @@ void expose() {
         if (at < total * 0.93) bright = LOW + (i + 1.5) / 127 * SPAN;
         e.bins[i] = 0;
     }
-    float grey = exp2(count > 0 ? sum / count : 0), want = clamp(log2(grey / 0.125), 2, 15.5);
+    float grey = exp2(count > 0 ? sum / count : 0), want = clamp(log2(grey / 0.125), DARKEST, 15.5);
     // Sunlit stone must keep its drawing: what is bright pulls the picture down, though not all the way.
     want = max(want, lerp(want, bright + log2(4.0 / 1.5), 0.36));
     // Under a roof the eye is set for the light around it too: a bright door or window may not turn who sits before it into a shadow.

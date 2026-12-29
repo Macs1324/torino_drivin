@@ -110,6 +110,7 @@ test "cars stop and hoot for somebody in the road, and nobody is run over at a s
     let s = Sim.new(w, net, shapes, Start { cars: 160, people: 60, trams: 2 })
     let v = contract.SimView {}
     let (stood, hoots, falls, near) = (0u32, 0u32, 0u32, 0u32)
+    let most: f32 = 0.0
     for _ in 0..600u32 { s.step(w, net, contract.TickInput { brake: 65535 }, { => 0u64 }) }
     // Eight times in front of a moving car, far enough for it to stop.
     for round in 0..8u32 {
@@ -131,9 +132,20 @@ test "cars stop and hoot for somebody in the road, and nobody is run over at a s
         }
         s.publish(net, mut v)
         for q in v.vehicles { if q.id != PLAYER_ID && q.pose.pos.distance(p) < 14.0 { near += 1; break } }
+        // Right against the bumper of the one that waits: it rolls back a step.
+        for q in v.vehicles {
+            if q.id == PLAYER_ID || q.id >= rules.POLICE_ID || q.pose.pos.distance(p) > 14.0 || q.vel.length() > 0.05 { continue }
+            let on = q.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+            let at = q.pose.pos.add(on.scale(s.params[street_car(q.model, q.paint).0.to_u64()].hull.x + 0.42))
+            s.step(w, net, afoot(at.x, at.z, 0.0, at.y + 1.0), { => 0u64 })
+            for _ in 0..960u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+            s.publish(net, mut v)
+            for r in v.vehicles { if r.id == q.id { let by = q.pose.pos.sub(r.pose.pos).dot(on); most = std.f32.max(most, by); std.sys.Stdio.eprintln("car ${q.id} kind ${q.model} went back $by m") } }
+            break
+        }
     }
     std.sys.Stdio.eprintln("stood $stood times, $near with a car waiting, $hoots hoots, $falls falls")
-    assert stood >= 4 && near > 0 && hoots > 0 && falls * 4 <= stood
+    assert stood >= 4 && near > 0 && hoots > 0 && most > 0.6 && falls * 4 <= stood
 } }
 
 test "every free chair and bench can be taken and left again" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
@@ -188,6 +200,12 @@ test "another car is brought round, the first stays, and either can be taken; a 
     s.fleet_save(mut kept)
     let back = Sim.new(w, net, shapes, Start { cars: 60, people: 60, trams: 2, save: move kept })
     assert back.fleet.len() == 1 && back.fleet[0].model == 1 && flat_gap(back.fleet[0].position(), second) < 0.1
+    // Its dents come along when it is fetched.
+    s.fleet[0].damage.body[0] = 0.4
+    s.set_down(w, second.x + 30.0, second.z, second.y + 1.0, 0.0)
+    s.step(w, net, mission(rules.DO_DRIVE, 1, 0), { => 0u64 })
+    for _ in 0..120u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    assert s.cars[0].model == 1 && s.cars[0].damage.body[0] >= 0.4
 } }
 
 test "however busy the hour, some seats round the square stay free" { provide { std.sys.SystemFs } {
@@ -204,4 +222,55 @@ test "however busy the hour, some seats round the square stay free" { provide { 
         if s.traffic.nook_free(k.to_u32()) { free += 1 }
     }
     assert all > 10 && free * 8 > all && free * 2 < all
+} }
+
+test "the key while the car still rolls: it brakes, and the driver gets out" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0, save: rules.Save { x: 57.9, z: 116.7, heading: 114.0 } })
+    for _ in 0..360u32 { s.step(w, net, contract.TickInput { throttle: 60000 }, { => 0u64 }) }
+    assert s.cars[0].vel.length() > 5.0
+    s.step(w, net, contract.TickInput { buttons: contract.BTN_INTERACT }, { => 0u64 })
+    for _ in 0..720u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    assert s.life.walker.stance == contract.ON_FOOT && s.cars[0].vel.length() < 0.1
+} }
+
+/// From Piazza Castello through the arcade of Via Po to the bridge, as the autopilot of the scripts walks it.
+fn walk_to_river(mut s: Sim, w: world.World, net: traffic.Net, minute: f64) -> (f32, f32, u32) needs { std.sys.Stdio } {
+    s.minute = minute
+    s.set_down(w, -20.0, 60.0, 1.0, 2.0)
+    s.settle_in(net, math.Vec3 { x: 1.0e6, y: 0.0, z: 0.0 })
+    let l = Legs {}
+    l.walk([math.Vec2.new(120.0, 100.0), math.Vec2.new(215.0, 170.0), math.Vec2.new(457.6, 387.4), math.Vec2.new(568.0, 486.8), math.Vec2.new(720.0, 623.0), math.Vec2.new(860.0, 750.0), math.Vec2.new(930.0, 850.0)], false)
+    let longest: f32 = 0.0
+    let held: f32 = 0.0
+    let times: u32 = 0
+    let last = s.life.walker.pos
+    let n: u32 = 0
+    while l.on && n < 150000 {
+        let i = l.step(w, s.life.walker, s.life.around.solids)
+        s.step(w, net, i, { => 0u64 })
+        n += 1
+        // Held: half a metre takes longer than it should. A red light is no fault, so it stands apart by its place in the road.
+        if flat_gap(s.life.walker.pos, last) > 0.3 { last = s.life.walker.pos; held = 0.0 } else { held += walk.DT }
+        if held > 1.0 && held - walk.DT <= 1.0 {
+            times += 1
+            let near: u32 = 0
+            for o in s.life.around.people { if flat_gap(o.pos, last) < 1.2 { near += 1 } }
+            let car: f32 = 99.0
+            for o in s.life.around.solids { car = std.f32.min(car, flat_gap(o.pos, last)) }
+            std.sys.Stdio.eprintln("${n / 120} s: held at ${last.x} ${last.z}, $near people within 1.2 m, a car at $car m, stance ${s.life.walker.stance}")
+        }
+        longest = std.f32.max(longest, held)
+    }
+    std.sys.Stdio.eprintln("minute $minute: ${n / 120} s on the way, $times holds, longest $longest s, missed ${l.missed}, ends at ${s.life.walker.pos.x} ${s.life.walker.pos.z}")
+    (longest, flat_gap(s.life.walker.pos, math.Vec3.new(930.0, 0.0, 850.0)), l.missed)
+}
+
+test "at a busy hour one walks from the square to the river without being held" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    for minute in [750.0f64, 1080.0] {
+        let s = Sim.new(w, net, shapes, Start { cars: 300, people: 1400, trams: 8 })
+        let (longest, left, missed) = walk_to_river(mut s, w, net, minute)
+        assert longest < 2.0 && left < 6.0 && missed < 3
+    }
 } }

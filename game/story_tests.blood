@@ -6,17 +6,18 @@ fn quiet(mut s: Sim, w: world.World, net: traffic.Net, n: u32) { for _ in 0..n {
 fn story(mut s: Sim, w: world.World, net: traffic.Net, a: i32, b: i32) { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET, cmd: contract.CMD_STORY, a, b }, { => 0u64 }) }
 
 test "every place of the stories has ground to stand on, near where the text says" { provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live } {
-    let .Some((w, _, _)) = test_city()? else { return }
+    let .Some((w, net, _)) = test_city()? else { return }
     let b = rules.Book.torino()
     let bad: str = ""
     let worst: u64 = 0
     for i in 0..b.spots.len() {
         let q = b.spots[i]
         let t = std.sys.Clock.now()
-        let _ = place_by(w, q.x, q.z)
+        let _ = place_by(w, net, q.x, q.z, b.manned(i.to_u32()))
         worst = std.num.max(worst, (std.sys.Clock.now() - t) / 1000)
-        if place_by(w, q.x, q.z) is .Some(p) {
+        if place_by(w, net, q.x, q.z, b.manned(i.to_u32())) is .Some(p) {
             let d = (p.x - q.x).hypot(p.z - q.z)
+            if q.y is .Some(_) { continue }
             // A door has to be within the distance that counts as being there.
             if d > std.f32.max(q.r * 0.8, 4.0) { bad.push("place $i ${b.text(q.name, true)} at ${q.x} ${q.z}: $d m off, ground at ${p.x} ${p.z}\n") }
         } else { bad.push("place $i ${b.text(q.name, true)} at ${q.x} ${q.z}: nowhere\n") }
@@ -57,7 +58,7 @@ test "the first chapter with the feet and the key of the player" { provide { std
     for _ in 0..40u32 { if s.life.story.tale.talk.on { story(mut s, w, net, STORY_ANSWER, 0) } }
     assert s.life.story.tale.fact(f) == 4
     let day = s.day
-    story(mut s, w, net, STORY_MEET, (s.life.story.book.find("person", "portacasa") ?? 99).to_i32())
+    story(mut s, w, net, STORY_MEET, (s.life.story.book.find("person", "letto") ?? 99).to_i32())
     quiet(mut s, w, net, 30)
     std.sys.Stdio.eprintln("reach ${s.life.reach.kind} ${s.life.reach.name}")
     use_it(mut s, w, net, 10)
@@ -161,3 +162,22 @@ test "what is added to a clip has a bit of its own" {
     let all = [traffic.CLIP_WET, traffic.CLIP_HOLD, traffic.CLIP_LAMP]
     for i in 0..all.len() { assert all[i] & 0xff == 0; for j in 0..i { assert all[i] & all[j] == 0 } }
 }
+
+test "a walker is led over pavements, both ways, and not much further than he has to go" { provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live } {
+    let .Some((w, net, _)) = test_city()? else { return }
+    let q = Walkway {}
+    let out = Way {}
+    for (name, a, b) in [("home to the counter", [416.4f32, 347.8], [121.0f32, 148.0]), ("the square to home", [-49.0, 18.0], [416.4, 347.8]), ("the counter to the market", [121.0, 148.0], [-94.0, -548.0]), ("the bridge to the Monte", [869.0, 723.0], [945.0, 1277.0]), ("across town", [-1168.0, -601.0], [1112.0, 158.0])] {
+        let (from, to) = (math.Vec3.new(a[0], 0.0, a[1]), math.Vec3.new(b[0], 0.0, b[1]))
+        let from_ns = std.sys.Clock.now()
+        let ok = q.lead(w, net, from, to, mut out)
+        let straight = flat_gap(from, to)
+        std.sys.Stdio.eprintln("$name: ${out.length()} m for $straight m, ${(std.sys.Clock.now() - from_ns) / 1000} us")
+        // The road up the hill winds; in the town the way is never much longer than the streets are square.
+        assert ok && out.length() < straight * (if name == "the bridge to the Monte" { 2.0f32 } else { 1.5 }) + 60.0
+        for i in 1..out.steps.len() { assert flat_gap(out.steps[i - 1].pos, out.steps[i].pos) < 6.5 }
+        // The way back costs the same.
+        let there = q.least
+        assert q.lead(w, net, to, from, mut out) && (q.least - there).abs() < 1.0
+    }
+} }

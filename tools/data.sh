@@ -45,7 +45,7 @@ step map "front/tools/map.py data/raw/geo/core_wide.gpkg" "python3 -I front/tool
 step tex_foliage "tools/tex/foliage.py $T" "for k in crown_plane crown_lime crown_elm crown_chestnut crown_needle canopy turf; do python3 tools/tex/foliage.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
 ( step extras_tex "tools/tex/gen.py tools/tex/rooms.py $T data/raw/gen data/manifest/gen.tsv" "for k in 'rooms.py' 'gen.py models' 'gen.py prints' 'gen.py fascias' 'gen.py boards' 'gen.py fronts' 'gen.py art'; do python3 tools/tex/\$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &&
   step extras "build/cook-asset tools/gen build/extras/tex" "python3 tools/gen/prep.py; python3 tools/gen/goods.py; build/cook-asset extras" ) &
-step extras_sound "tools/gen data/raw/gen tests/run/A2 sound" "python3 tools/gen/sound.py; bash tests/run/A2/soundpack.sh" &
+step extras_sound "tools/gen tools/score data/raw/gen tests/run/A2 sound" "python3 tools/gen/sound.py; bash tests/run/A2/soundpack.sh; python3 tools/score/score.py; python3 tools/gen/talk.py; python3 tools/gen/life.py; bash tests/run/A2/soundpack.sh build/life/sound.tsv build/life/wav data/cooked/life_sound.pak" &
 step sound "tests/run/S sound" "bash tests/run/S/lab.sh; bash tests/run/S/pack.sh" &
 all
 step tex_places "tools/tex/places.py $T" "python3 tools/tex/places.py" &

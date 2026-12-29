@@ -272,7 +272,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
     // Dry stone that soaks up water has open grains: it does not shine like a photograph's gloss map says.
     if (n.y > 0.7 && (m.model >> 16 < ASPHALT || kind >= PLASTER && kind != POLISHED)) r.rough = max(r.rough, 0.68 * smoothstep(0.1, 0.4, m.porosity) * (1 - r.metal));
     // The colour of brass is what it mirrors times its own: tints picked by eye glow orange before a sunlit house. Old brass is paler.
-    if (r.coat < 0.4) r.base = lerp(r.base, lerp(luma(r.base), r.base, 0.55), r.metal);
+    if (r.coat < 0.4) r.base = lerp(r.base, lerp(luma(r.base), r.base, 0.42), r.metal);
     if (f.wet > 0 && r.metal < 0.5) rain_on(f, m, r, n, place, length(max(abs(s.dx), abs(s.dy))) / max(m.uv_scale, 1e-3));
     r.base = saturate(r.base);
     r.rough = clamp(r.rough, 0.03, 1);

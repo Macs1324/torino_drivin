@@ -143,3 +143,61 @@ test "a street musician is heard near and not far, and stops when he goes" {
     }
     assert loud[0] > 6.0 * loud[1] && loud[1] > 0.0 && loud[2] == 0.0
 }
+
+/// Somebody on foot beside a cafe, with a talk or without.
+priv fn walk_scene() -> contract.SoundScene {
+    let s = contract.SoundScene { hear: contract.HearCue { walks: true } }
+    s.mix.engine = 0.0
+    s.points.push(contract.SoundPoint { id: 9, clip: 1, pos: math.Vec3 { x: 3.0, y: 1.0, z: 0.0 } })
+    s
+}
+
+test "a life on foot mixes without touching the heap" {
+    let m = Mixer.new(small_bank())
+    let s = walk_scene()
+    s.hear = contract.HearCue { walks: true, room: contract.HEAR_CAFE, talk: true, guests: 1.0, line: contract.SpokenLine { turn: 1, clip: 401 } }
+    s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, tick: 5, power: 1.0 })
+    for i in 0..12u32 { s.events.push(contract.SimEvent { kind: contract.EVT_STEP, id: i % 4, other: 1, tick: 5, power: 0.5 }) }
+    let out = zeros(BLOCK * 2)
+    quiet_heap(mut m, s, mut out)
+    s.hear = contract.HearCue { walks: true, umbrella: true, green: 1.0, river: 1.0, hill: 1.0, crowd: 1.0, stings: 2, line: contract.SpokenLine { turn: 2, clip: 402 } }
+    s.weather.rain = 0.8
+    quiet_heap(mut m, s, mut out)
+    for v in out { assert v.abs() <= 1.0 }
+}
+
+test "music, voices and the city have a slider each, and a talk lowers the other two" {
+    for part in 0..3u32 {
+        let m = Mixer.new(small_bank())
+        let s = walk_scene()
+        if part == 0 { s.mix.music = 0.0 } else if part == 1 { s.mix.voice = 0.0 } else { s.mix.world = 0.0 }
+        s.hear.line.turn = 1
+        s.hear.line.clip = 401
+        let out = zeros(BLOCK * 2)
+        // The first scene only tells the number of the line.
+        s.hear.line.turn = 0
+        for _ in 0..200 { mix(mut m, s, mut out) }
+        s.hear.line.turn = 1
+        mix(mut m, s, mut out)
+        mix(mut m, s, mut out)
+        let said: f32 = 0.0
+        for v in m.said.l { said += v.abs() }
+        assert (m.music_gain.v < 0.001) == (part == 0)
+        assert (said < 0.0001) == (part == 1)
+        assert (m.world_gain.v < 0.001 && m.life_gain.v < 0.001 && m.bed_gain.v < 0.001) == (part == 2)
+    }
+    let m = Mixer.new(small_bank())
+    let s = walk_scene()
+    let out = zeros(BLOCK * 2)
+    for _ in 0..400 { mix(mut m, s, mut out) }
+    let (city, music) = (m.world_gain.v, m.music_gain.v)
+    s.hear.talk = true
+    for i in 0..200u32 { s.hear.line = contract.SpokenLine { turn: 1 + i / 20, clip: 401 }; mix(mut m, s, mut out) }
+    let (c, u) = (8.6858896 * std.f32.ln(m.world_gain.v / city), 8.6858896 * std.f32.ln(m.music_gain.v / music))
+    assert c < -5.0 && c > -7.0 && u < -6.0 && u > -8.0
+    s.hear.talk = false
+    s.hear.line.clip = 0
+    s.hear.line.turn = 99
+    for _ in 0..1200 { mix(mut m, s, mut out) }
+    assert (m.world_gain.v / city - 1.0).abs() < 0.05 && (m.music_gain.v / music - 1.0).abs() < 0.05
+}

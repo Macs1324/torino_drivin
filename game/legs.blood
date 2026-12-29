@@ -33,7 +33,7 @@ pub fn Legs.walk(mut l: Legs, goals: Vec<math.Vec2>, run: bool) {
 }
 
 /// One tick of the autopilot on foot.
-pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickInput {
+pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Solid>) -> contract.TickInput {
     let press: u32 = if l.key { contract.BTN_INTERACT } else { 0 }
     l.key = false
     let none = contract.TickInput { buttons: contract.BTN_FEET | press }
@@ -42,7 +42,11 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickIn
         // A cycle goes straight from corner to corner.
         while !l.goals.is_empty() && (l.goals[0].x - q.pos.x).hypot(l.goals[0].y - q.pos.z) < 3.0 { let _ = l.goals.try_remove(0) }
         if l.goals.is_empty() { l.on = false; l.done = true; return none }
-        return contract.with_stride(contract.TickInput { buttons: contract.BTN_FEET | press | (if l.run { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: walk.heading_of(math.Vec3.new(l.goals[0].x - q.pos.x, 0.0, l.goals[0].y - q.pos.z)), push: 1.0 })
+        // Straight back would push it backwards; so it turns first.
+        let to = walk.heading_of(math.Vec3.new(l.goals[0].x - q.pos.x, 0.0, l.goals[0].y - q.pos.z))
+        let off = walk.turn_to(q.heading, to)
+        if off.abs() > 1.9 { to = q.heading + std.f32.copysign(1.9, off) }
+        return contract.with_stride(contract.TickInput { buttons: contract.BTN_FEET | press | (if l.run { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: to, push: 1.0 })
     }
     if q.stance != contract.ON_FOOT || !(q.errand is .None) { return none }
     if l.at >= l.way.len() {
@@ -56,7 +60,7 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickIn
         let here = if far > 36.0 { q.pos.add(gone.scale(32.0 / far)) } else { to }
         let g2 = world.ground(w, here.x, here.z, q.pos.y + 1.5)
         here.y = g2.y
-        let ok = walk.find_way(w, q.pos, here, mut l.way)
+        let ok = walk.find_way(w, q.pos, here, cars, mut l.way)
         l.at = 0
         if far <= 36.0 && ok { let _ = l.goals.try_remove(0) } else if l.way.is_empty() {
             // It cannot be reached from here, such as a point inside a house.
@@ -70,10 +74,39 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker) -> contract.TickIn
     let last = l.at + 1 == l.way.len()
     if far < (if last { 0.18 } else { 0.35 }) { l.at += 1; return none }
     if flat_gap(q.pos, l.last) > 0.25 { l.last = q.pos; l.stuck = 0.0 } else { l.stuck += walk.DT; l.worst = std.f32.max(l.worst, l.stuck) }
+    // Shut in, as between a tram and a car that both wait for him: back a few steps, or nobody ever moves.
+    if l.stuck > 7.0 {
+        let back = to.scale(-6.0 / std.f32.max(far, 0.1))
+        for p in [math.Vec2.new(l.way[l.way.len() - 1].x, l.way[l.way.len() - 1].z), math.Vec2.new(q.pos.x + back.x, q.pos.z + back.z)] { let _ = l.goals.insert(0, p) catch { _ => () } }
+        l.way.clear()
+        l.at = 0
+        l.stuck = 0.0
+        return none
+    }
     // Somebody or something new stands there: look for another way.
     if l.stuck > 1.6 && l.stuck % 1.6 < walk.DT { let _ = l.goals.insert(0, math.Vec2.new(l.way[l.way.len() - 1].x, l.way[l.way.len() - 1].z)) catch { _ => () }; l.way.clear(); l.at = 0; return contract.with_stride(none, contract.Stride { heading: walk.heading_of(to) + 1.9, push: 0.7 }) }
     let push = if last { std.f32.min(0.35 + far, 1.0) } else { 1.0 }
     contract.with_stride(contract.TickInput { buttons: press | (if l.run && far > 2.0 { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: walk.heading_of(to), push })
+}
+
+/// The line on the map as corners to walk along, up to arm's length of the person or the door at its end.
+fn Game.line_to_goal(g: Game, mut out: Vec<math.Vec2>) -> bool {
+    let me = g.town.sim.person_pos()
+    let end = if g.tell.goal.x < 1.0e8 { g.tell.goal } else { if g.guide.to is .Some(q) { q } else { return false } }
+    let w = g.guide.way
+    if g.guide.on && w.steps.len() > 1 {
+        let last = g.guide.at
+        for i in g.guide.at..w.steps.len() {
+            let p = w.steps[i].pos
+            if (p.x - end.x).hypot(p.z - end.y) < 12.0 { break }
+            if w.steps[i].s - w.steps[last].s > 14.0 { out.push(math.Vec2.new(p.x, p.z)); last = i }
+        }
+    }
+    let from = if out.is_empty() { math.Vec2.new(me.x, me.z) } else { out[out.len() - 1] }
+    let d = end.sub(from)
+    let short = std.f32.max(1.0 - 1.1 / std.f32.max(d.length(), 0.1), 0.0)
+    out.push(from.add(d.scale(short)))
+    true
 }
 
 /// The hands of somebody on foot, for one tick.
@@ -103,12 +136,31 @@ fn Game.feet(mut g: Game) -> contract.TickInput {
     contract.with_stride(contract.TickInput { buttons: keep }, s)
 }
 
+/// The room around the lens and who is in it, for the sweeps of this picture.
+fn Game.around_lens(mut g: Game, q: contract.WalkerView) {
+    g.town.probe.bodies.clear()
+    g.town.probe.hulls.clear()
+    g.town.probe.here = .None
+    if q.aboard || q.stance == contract.IN_RIDE { return }
+    if q.room == contract.OUTSIDE {
+        for c in g.town.sim.life.around.solids { g.town.probe.hulls.push(front.Hull { at: c.pos, dir: c.dir, half_len: c.half_len, half_width: c.half_width, high: if c.half_len > 4.0 { 3.4 } else if c.half_len > 2.5 { 2.6 } else { 1.5 } }) }
+        return
+    }
+    for r in g.town.sim.life.rooms { if r.id == q.room { g.town.probe.here = .Some(r); break } }
+    let .Some(r) = g.town.probe.here else { return }
+    for p in g.town.now.people {
+        if p.pose.pos.distance(q.pose.pos) > 12.0 || !r.holds(p.pose.pos) { continue }
+        g.town.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.id >= GUEST_ID && (p.clip == 4 || p.clip == 9) { 1.36 } else { 1.8 } })
+    }
+}
+
 /// The camera on foot, and the move between it and the driver's.
 fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bool) -> contract.Camera {
     let (was, now) = (g.town.was.walker, g.town.now.walker)
     if g.drove { g.drove = false; if g.rig_fresh { g.stroll.snap() } else { let last = g.cam; g.stroll.snap(); g.stroll.yaw_from(last); g.stroll.leave(last) } }
     else if g.rig_fresh { g.stroll.snap() }
     if !live && !g.rig_fresh { return g.cam }
+    g.around_lens(now)
     if g.dressing {
         // From the front and a little from the side, turning slowly.
         let from = front.heading_of(now.pose.rot) + 0.42 + (g.dress_s * 0.35).sin() * 0.4
@@ -122,7 +174,8 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
     }
     if g.talk_look() is .Some(c) {
         g.stroll.solid = 1.0
-        return g.stroll.settle(c, 0.9, dt)
+        let d = g.stroll.settle(c, 0.9, dt)
+        return g.stroll.thread(mut g.town.probe, now.pose.pos, d, dt)
     }
     let head = if g.scenery.figure.shown { g.scenery.figure.head } else { now.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)) }
     front.stroll_step(mut g.stroll, mut g.town.probe, was, now, head, alpha, look, g.f.ui.set, g.f.input.device == front.DEV_KEYS, dt)
@@ -148,20 +201,22 @@ fn Game.within_reach(mut g: Game, dt: f32) {
     r.age += dt
     r.shown += ((if r.on { 1.0f32 } else { 0.0f32 }) - r.shown) * front.decay(dt, 0.06)
     if r.floats {
-        // From the world to the picture: the thing's place in the camera, and what of it falls on the lens.
-        let c = g.cam
-        let p = c.pose.rot.conjugate().mul_vec3(r.at.sub(c.pose.pos))
-        let k = 1.0 / (c.vfov * 0.5 * 0.017453292).tan()
-        let aspect = g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0)
-        r.seen = p.z < -0.2
-        if r.seen {
-            let x = 0.5 + 0.5 * p.x / -p.z * k / aspect
-            let y = 0.5 - 0.5 * p.y / -p.z * k
-            r.seen = x > 0.03 && x < 0.97 && y > 0.06 && y < 0.94
-            if r.seen { r.x = x; r.y = y }
-        }
+        let at = g.on_picture(r.at)
+        r.seen = at.is_some()
+        if at is .Some(q) { r.x = q.x; r.y = q.y }
     }
     g.v.reach = r
+}
+
+/// From the world to the picture, both sides from 0 to 1; none for what falls beside the lens.
+fn Game.on_picture(g: Game, at: math.Vec3) -> Option<math.Vec2> {
+    let c = g.cam
+    let p = c.pose.rot.conjugate().mul_vec3(at.sub(c.pose.pos))
+    if p.z > -0.2 { return .None }
+    let k = 1.0 / (c.vfov * 0.5 * 0.017453292).tan()
+    let aspect = g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0)
+    let (x, y) = (0.5 + 0.5 * p.x / -p.z * k / aspect, 0.5 - 0.5 * p.y / -p.z * k)
+    if x > 0.03 && x < 0.97 && y > 0.06 && y < 0.94 { .Some(math.Vec2.new(x, y)) } else { .None }
 }
 
 /// Facts about rides: `ride.kind` 1 tram, 2 taxi, 3 cycle, and the nearest cycle that waits.

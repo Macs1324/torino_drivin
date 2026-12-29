@@ -13,6 +13,8 @@ const KEEP: f32 = 14.0
 const SHIFT: f32 = 6.0
 /// More than the reach of a door and what the last choice is favoured by.
 const STREET: f32 = 2.1
+/// What a door or a face is worth to somebody who looks straight at it: more than anything else that counts.
+const FACED: f32 = 2.6
 
 pub fn Spots.new() -> Spots { Spots { fixed: Vec.with_capacity(4096), moving: Vec.with_capacity(64), near: Vec.with_capacity(256) } }
 
@@ -27,7 +29,8 @@ pub fn Spots.find(s: Spots, id: u32) -> Option<contract.Spot> {
 }
 
 /// The spot for the key, or one of id 0. `last` is the one of the tick before: it stays a little longer than its rank, so the mark does not jump.
-/// People come before the bench beside them, and a door before a counter that serves the whole pavement about it.
+/// People come before the bench beside them, a door before a counter that serves the whole pavement about it, and the door that is faced
+/// before whoever stands beside it.
 pub fn Spots.pick(mut s: Spots, p: Walker, last: u32) -> contract.Spot {
     if flat(p.pos.sub(s.at)) > SHIFT {
         s.at = p.pos
@@ -38,10 +41,16 @@ pub fn Spots.pick(mut s: Spots, p: Walker, last: u32) -> contract.Spot {
     let least: f32 = 1.0e9
     for k in 0..s.near.len() + s.moving.len() {
         let q = if k < s.near.len() { s.near[k] } else { s.moving[k - s.near.len()] }
-        let score = rank(p, q) - (if q.id == last { 0.35 } else { 0.0 }) - (if q.kind == contract.USE_TALK { 0.6 } else { 0.0 }) + (if q.kind == contract.USE_SHOP && q.room == 0 { STREET } else { 0.0 })
+        let score = rank(p, q) - (if q.id == last { 0.35 } else { 0.0 }) - (if q.kind == contract.USE_TALK { 0.6 } else { 0.0 }) - (if q.kind == contract.USE_DOOR || q.kind == contract.USE_TALK { FACED * faces(p, q) } else { 0.0 }) + (if q.kind == contract.USE_SHOP && q.room == 0 { STREET } else { 0.0 })
         if score < least { least = score; best = q }
     }
     best
+}
+
+/// How straight the person looks at it: 1 in the middle of the view, 0 where it is only beside.
+fn faces(p: Walker, q: contract.Spot) -> f32 {
+    let d = q.at.sub(p.pos)
+    std.f32.max(1.0 - turn_to(p.heading, heading_of(d)).abs() / std.f32.max(0.6, 0.45 / std.f32.max(flat(d), 0.1)), 0.0)
 }
 
 /// How far and how much aside; lower is better, 1e9 is out of reach.
@@ -67,6 +76,19 @@ test "a door wins over the counter in the street, and the last choice stays when
     assert s.pick(p, 0).id == 1
     s.moving.push(contract.Spot { id: 2, kind: contract.USE_DOOR, flags: any, at: math.Vec3.new(0.0, 0.0, -1.5), reach: 1.7 })
     assert s.pick(p, 0).id == 2 && s.pick(p, 1).id == 2
-    s.moving.push(contract.Spot { id: 3, kind: contract.USE_DOOR, flags: any, at: math.Vec3.new(0.0, 0.0, 1.4), reach: 1.7 })
+    s.moving.push(contract.Spot { id: 3, kind: contract.USE_DOOR, flags: any, at: math.Vec3.new(0.0, 0.0, -1.35), reach: 1.7 })
     assert s.pick(p, 0).id == 3 && s.pick(p, 2).id == 2
+}
+
+test "the door that is faced wins over whoever stands beside it, and he over the door when he is looked at" {
+    let s = Spots.new()
+    let p = Walker {}
+    s.moving.push(contract.Spot { id: 1, kind: contract.USE_DOOR, flags: contract.SPOT_ANY_SIDE, at: math.Vec3.new(0.0, 1.2, -1.2), reach: 1.7 })
+    s.moving.push(contract.Spot { id: 2, kind: contract.USE_TALK, at: math.Vec3.new(0.9, 1.5, -0.5), reach: 2.2 })
+    assert s.pick(p, 0).id == 1 && s.pick(p, 2).id == 1
+    // Close to him and still with the eyes on the door.
+    s.moving[1].at = math.Vec3.new(0.45, 1.5, -0.4)
+    assert s.pick(p, 2).id == 1
+    p.heading = 1.0
+    assert s.pick(p, 0).id == 2
 }

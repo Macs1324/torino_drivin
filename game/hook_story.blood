@@ -28,7 +28,7 @@ const UNSEEN: f32 = 55.0
 
 /// Somebody of the stories as he stands in the city.
 @derive(Copy)
-struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false }
+struct Folk { on: bool = false, spot: u32 = 0, pos: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, clip: u16 = 5, thing: bool = false, lamp: bool = false, wave: bool = false, post: f32 = 0.0, room: u16 = 0, berth: f32 = 0.9 }
 
 /// What STORY has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
 pub struct Story {
@@ -38,6 +38,8 @@ pub struct Story {
     /// Places of the book on ground where somebody can stand, found when they are first needed.
     ground: Vec<Option<math.Vec3>> = []
     keeper: Vec<bool> = []
+    /// Something was bought at the counter that is open.
+    bought: bool = false
     near: Vec<u32> = []
     /// What happened in this tick, for whoever shows it.
     pub told: Vec<rules.News> = []
@@ -87,8 +89,9 @@ fn Sim.story_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
         if n.mode == rules.MODE_TRAM && !s.life.story.has("rode.tram") || n.mode == rules.MODE_BIKE && !s.life.story.has("rode.bike") { s.life.story.tale.rode(n.mode) }
         for c in 1..4u32 { if s.rules.save.cars[c.to_u64()].owned && !s.life.story.has("own.$c") { s.life.story.tale.owns(c) } }
         s.purse(money)
-        s.cast(w)
+        s.cast(w, net)
     }
+    s.turn_folk()
     s.carry_news(w, net)
 }
 
@@ -110,8 +113,8 @@ priv fn Sim.carry_news(mut s: Sim, w: world.World, net: traffic.Net) {
             }
             .Sky(k) => { s.sky = k; s.sky_left = 72000 }
             .Job(id) => s.rules.save.story[0] = s.rules.save.story[0] | 1u32 << id.to_u32()
-            .Go(spot) => if s.standing(w, spot) is .Some(p) {
-                s.set_down(w, p.x, p.z, p.y + 0.3, 0.0)
+            .Go(spot) => if s.standing(w, net, spot) is .Some(p) {
+                s.set_down(w, p.x, p.z, p.y + 0.3, s.life.story.book.spots[spot.to_u64()].turn)
                 s.life.story.fresh = true
             }
             .Wear(k) => s.life.walker.tint = COATS_BOUGHT[std.num.min(k, 3u8).to_u64()]
@@ -144,35 +147,58 @@ priv fn Sim.fit_parts(mut s: Sim) {
 // ---- who stands where -------------------------------------------------------------------------------
 
 /// Ground near place `k` of the book where a person can stand, off the lanes of the cars. Looked for once.
-priv fn Sim.standing(mut s: Sim, w: world.World, k: u32) -> Option<math.Vec3> {
+priv fn Sim.standing(mut s: Sim, w: world.World, net: traffic.Net, k: u32) -> Option<math.Vec3> {
     let i = k.to_u64()
     if s.life.story.ground[i] is .Some(p) { return .Some(p) }
     let q = s.life.story.book.spots[i]
-    let p = place_by(w, q.x, q.z)
+    let p = if q.y is .Some(y) { .Some(math.Vec3.new(q.x, y, q.z)) } else if !q.snap { .Some(math.Vec3.new(q.x, world.ground(w, q.x, q.z, 1000.0).y, q.z)) } else { place_by(w, net, q.x, q.z, s.life.story.book.manned(k)) }
+    // Nobody waits in a doorway: beside it there is room too.
+    for d in s.life.spots.fixed {
+        if p is .Some(at) { if d.kind == contract.USE_DOOR && flat_gap(d.stand, at) < 1.5 && (d.stand.y - at.y).abs() < 2.0 {
+            for side in [2.3f32, -2.3, 3.4, -3.4] {
+                let to = d.stand.sub(walk.ahead(d.face).scale(0.3)).add(walk.ahead(d.face + 1.5707964).scale(side))
+                if place_by(w, net, to.x, to.z, false) is .Some(b) { if flat_gap(b, d.stand) >= 1.5 { p = .Some(b); break } }
+            }
+        } }
+    }
     s.life.story.ground[i] = p
     p
 }
 
-/// The nearest pavement or square to `x, z`: somebody fits there, has room before him, and is not in the way of cars.
-pub fn place_by(w: world.World, x: f32, z: f32) -> Option<math.Vec3> {
+/// The nearest pavement or square to `x, z`: somebody fits there, has room before him, and is not in the way of cars. First a place beside
+/// the stream of the walkers, clear of benches and groups and not in a yard, if `beside`; else any.
+pub fn place_by(w: world.World, net: traffic.Net, x: f32, z: f32, beside: bool) -> Option<math.Vec3> {
     let walls: Vec<world.Wall> = Vec.with_capacity(64)
-    let r: f32 = 0.0
-    while r <= 16.0 {
-        let n: u32 = if r == 0.0 { 1 } else { 16 }
-        for k in 0..n {
-            let a = k.to_f32() / n.to_f32() * std.f32.TAU
-            let g = world.ground(w, x + a.sin() * r, z - a.cos() * r, 1000.0)
-            if !g.found { continue }
-            let q = math.Vec3.new(x + a.sin() * r, g.y, z - a.cos() * r)
-            if world.lane_near(w, q, math.Vec3 {}) is .Some(l) { if flat_gap(l.pos, q) < 2.6 && (l.pos.y - q.y).abs() < 3.0 { continue } }
-            if !walk.fits(w, q, mut walls) || walk.gap(w, q, 0.5, mut walls) < 0.3 { continue }
-            // In the middle of a pillar there is room too, but no way out.
-            if free_way(w, q, open_side(w, q), mut walls) < 2.4 { continue }
-            return .Some(q)
+    let hits: Vec<traffic.Hit> = Vec.with_capacity(64)
+    let paths = net.nearest(math.Vec3.new(x, world.ground(w, x, z, 1000.0).y, z), 14.0, traffic.LANE_FOOT, mut hits).is_some()
+    for strict in [true, false] {
+        if strict && !beside { continue }
+        let r: f32 = 0.0
+        while r <= (if strict { 24.0f32 } else { 16.0 }) {
+            let n: u32 = if r == 0.0 { 1 } else { 16 }
+            for k in 0..n {
+                let a = k.to_f32() / n.to_f32() * std.f32.TAU
+                let g = world.ground(w, x + a.sin() * r, z - a.cos() * r, 1000.0)
+                if !g.found || g.y > 500.0 { continue }
+                let q = math.Vec3.new(x + a.sin() * r, g.y, z - a.cos() * r)
+                if world.lane_near(w, q, math.Vec3 {}) is .Some(l) { if flat_gap(l.pos, q) < 2.6 && (l.pos.y - q.y).abs() < 3.0 { continue } }
+                if !walk.fits(w, q, mut walls) || walk.gap(w, q, 0.5, mut walls) < 0.3 { continue }
+                if strict && paths { if net.nearest(q, 7.0, traffic.LANE_FOOT, mut hits) is .Some(h) { if h.dist < 1.3 { continue } } else { continue } }
+                if strict && crowded(net, q) { continue }
+                // In the middle of a pillar there is room too, but no way out.
+                if free_way(w, q, open_side(w, q), mut walls) < 2.4 { continue }
+                return .Some(q)
+            }
+            r += 0.5
         }
-        r += 0.5
     }
     .None
+}
+
+/// Whether others stay here: on a bench, at a table, or in a group.
+fn crowded(net: traffic.Net, p: math.Vec3) -> bool {
+    for n in net.nooks { if (n.pos.x - p.x).abs() < 1.7 && (n.pos.z - p.z).abs() < 1.7 { return true } }
+    false
 }
 
 /// How far somebody can walk straight on from `p`, up to 5 m. The steps are shorter than any pillar is thick.
@@ -199,7 +225,7 @@ priv fn open_side(w: world.World, p: math.Vec3) -> f32 {
 }
 
 /// Ten times a second: people of the stories take their places, unseen.
-priv fn Sim.cast(mut s: Sim, w: world.World) {
+priv fn Sim.cast(mut s: Sim, w: world.World, net: traffic.Net) {
     let me = s.person_pos()
     let look = s.focus()
     let n = s.moment()
@@ -218,15 +244,41 @@ priv fn Sim.cast(mut s: Sim, w: world.World) {
             if post is .Some(p) {
                 let q = s.life.story.book.spots[p.spot.to_u64()]
                 // Only the ones close enough to matter are looked for on the ground.
-                if (q.x - me.x).hypot(q.z - me.z) < 160.0 { if s.standing(w, p.spot) is .Some(at) { if thing || fresh || !seen_by(look, at) {
-                    f = Folk { on: true, spot: p.spot, pos: at, heading: if p.turn != 0.0 { p.turn } else { open_side(w, at) }, clip: p.clip, thing, lamp: p.lamp }
+                if (q.x - me.x).hypot(q.z - me.z) < 160.0 { if s.standing(w, net, p.spot) is .Some(at) { if thing || fresh || !seen_by(look, at) {
+                    f = s.at_post(w, net, p, at, thing)
                 } } }
             }
             s.life.story.folk[k] = f
         }
-        if f.on && flat_gap(f.pos, me) < 12.0 { s.life.story.near.push(k.to_u32()) }
+        if f.on && flat_gap(f.pos, me) < 30.0 && (f.pos.y - me.y).abs() < 5.0 { s.life.story.near.push(k.to_u32()) }
     }
 }
+
+priv fn Sim.at_post(s: Sim, w: world.World, net: traffic.Net, p: rules.Post, at: math.Vec3, thing: bool) -> Folk {
+    let h = if p.turn != 0.0 { p.turn } else { open_side(w, at) }
+    // Beside rails or a lane only the body counts, or nothing would pass there any more.
+    let hits: Vec<traffic.Hit> = []
+    net.near(at, 3.4, traffic.LANE_TRAM | traffic.LANE_CAR, mut hits)
+    let berth = if hits.is_empty() { BERTH } else { 0.25 }
+    Folk { on: true, berth, spot: p.spot, pos: at, heading: h, post: h, clip: p.clip, thing, lamp: p.lamp, wave: p.wave, room: s.room_at(at) }
+}
+
+/// Whoever is waited for turns to the player who comes near, and back when he has gone.
+priv fn Sim.turn_folk(mut s: Sim) {
+    let me = s.life.walker.pos
+    for i in 0..s.life.story.near.len() {
+        let k = s.life.story.near[i].to_u64()
+        let f = s.life.story.folk[k]
+        if f.thing || f.clip == traffic.CLIP_SIT || f.clip == traffic.CLIP_TABLE { continue }
+        let d = me.sub(f.pos)
+        let far = d.x.hypot(d.z)
+        let to = if !s.drives() && far > 0.3 && far < (if f.wave { WAVES } else { 4.5f32 }) { walk.heading_of(d) } else { f.post }
+        let by = (to - f.heading).sin().atan2((to - f.heading).cos())
+        s.life.story.folk[k].heading += by.clamp(-2.4 * walk.DT, 2.4 * walk.DT)
+    }
+}
+/// From here somebody who waits for the player raises a hand.
+const WAVES: f32 = 16.0
 
 /// Whether somebody who appeared or left at `p` would be noticed.
 priv fn seen_by(f: traffic.Focus, p: math.Vec3) -> bool {
@@ -239,18 +291,77 @@ priv fn seen_by(f: traffic.Focus, p: math.Vec3) -> bool {
 /// Every tick in which the hands are free: push spots that move into `s.life.spots.moving`.
 fn Sim.story_spots(mut s: Sim, net: traffic.Net) {
     if !(s.rules.run.phase is .Free) { return }
+    // When the story goes on behind a door, the door comes before whoever stands beside it.
+    let beyond = false
+    let x = s.life.story
+    if x.tale.track is .Some(q) { if x.tale.goal(x.book, q, s.moment()) is .Some(o) { if o.to is .Person(p) {
+        let f = x.folk[p.to_u64()]
+        let mine = s.life.walker.room
+        beyond = if f.on { f.room != mine } else { mine != contract.OUTSIDE }
+    } } }
     for k in s.life.story.near {
         let f = s.life.story.folk[k.to_u64()]
-        let kind = if f.thing { contract.USE_READ } else { contract.USE_TALK }
-        s.life.spots.moving.push(contract.Spot { id: SPOT_PERSON + k, kind, verb: if f.thing { VERB_LOOK + s.life.story.book.people[k.to_u64()].act } else { 0 }, flags: contract.SPOT_ANY_SIDE, name: 1000 + k.to_u16(), at: f.pos.add(math.Vec3.new(0.0, 1.35, 0.0)), reach: if f.thing { 3.2 } else { 2.3 }, arg: k })
+        if flat_gap(f.pos, s.life.walker.pos) > 6.0 { continue }
+        let act = s.life.story.book.people[k.to_u64()].act
+        let high: f32 = if !f.thing { 1.35 } else if act == rules.ACT_CAT { 0.35 } else if act == ACT_BED { 0.7 } else { 1.2 }
+        s.life.spots.moving.push(contract.Spot { id: SPOT_PERSON + k, room: f.room, kind: contract.USE_TALK, verb: if f.thing { VERB_LOOK + act } else { 0 }, flags: contract.SPOT_ANY_SIDE | (if beyond { contract.SPOT_LAST } else { 0 }), name: 1000 + k.to_u16(), at: f.pos.add(math.Vec3.new(0.0, high, 0.0)), reach: if act == ACT_CLOTHES { 1.6 } else if f.thing { 3.2 } else { 2.3 }, arg: k })
     }
     let n = s.moment()
     if s.life.story.tale.counter(s.life.story.book, n) is .Some(k) {
-        if s.life.story.keeper[k.to_u64()] { return }
+        // Where there is a room one goes in, and orders at its counter.
+        if s.life.story.keeper[k.to_u64()] || s.room_of_shop(k) != 0 { return }
         let q = s.life.story.book.spots[s.life.story.book.shops[k.to_u64()].spot.to_u64()]
         let at = math.Vec3.new(q.x, n.pos.y + 1.2, q.z)
         s.life.spots.moving.push(contract.Spot { id: SPOT_COUNTER + k, kind: contract.USE_SHOP, flags: contract.SPOT_ANY_SIDE, name: 1500 + k.to_u16(), at, reach: 6.0, arg: k })
     }
+}
+
+/// The room whose counter is shop `k` of the book: its door is where the book has the shop. 0 for a stall in the street.
+fn Sim.room_of_shop(s: Sim, k: u32) -> u16 {
+    let q = s.life.story.book.spots[s.life.story.book.shops[k.to_u64()].spot.to_u64()]
+    for p in s.life.places.list { if (p.door.x - q.x).hypot(p.door.z - q.z) < 7.5 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR) { return p.id } }
+    0
+}
+
+/// An order at counter or table `q` of a room that the stories know: whoever of them stands behind the counter answers, or the list of the
+/// house opens. False when the stories know nothing of the room.
+fn Sim.story_order(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) -> bool {
+    for k in 0..s.life.story.book.shops.len().to_u32() {
+        if s.room_of_shop(k) != q.room { continue }
+        if q.flags & contract.SPOT_SEATED == 0 { for i in 0..s.life.story.folk.len().to_u32() {
+            let f = s.life.story.folk[i.to_u64()]
+            if !f.on || f.thing || f.room != q.room || flat_gap(f.pos, s.life.walker.pos) > 3.2 { continue }
+            let o = contract.Spot { id: SPOT_PERSON + i, kind: contract.USE_TALK, room: q.room, at: f.pos, arg: i }
+            s.life.using = o
+            s.story_used(w, net, o)
+            return true
+        } }
+        s.life.story.tale.shop = .Some(k)
+        return true
+    }
+    false
+}
+
+/// Where to go now for the next step of quest `q`: the person or the place, or the door of the house it is in. `y` is NaN where only the plan is known.
+fn Sim.aim(s: Sim, q: u32) -> Option<math.Vec3> {
+    let b = s.life.story.book
+    let .Some(t) = s.life.story.tale.target(b, q, s.moment()) else { return .None }
+    let at = math.Vec3.new(t.x, std.f32.NAN, t.y)
+    if s.life.story.tale.goal(b, q, s.moment()) is .Some(o) { if o.to is .Person(p) {
+        let f = s.life.story.folk[p.to_u64()]
+        if f.on { at = f.pos }
+    } }
+    let mine = s.life.walker.room
+    let room = contract.OUTSIDE
+    for r in s.life.rooms { if flat_gap(r.floor, math.Vec3.new(t.x, r.floor.y, t.y)) < 30.0 {
+        for o in b.spots { if o.y is .Some(y) { if o.x == t.x && o.z == t.y && r.holds(math.Vec3.new(o.x, y, o.z)) { room = r.id } } }
+    } }
+    // Out of the room one is in, or to the door of the one it is in.
+    if room != mine {
+        let way = if mine != contract.OUTSIDE { mine } else { room }
+        for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && (if mine != contract.OUTSIDE { d.room == way } else { d.id == contract.SPOT_PLACES + way.to_u32() * ROOM_IDS + ID_OUTER }) { return .Some(d.at) } }
+    }
+    .Some(at)
 }
 
 /// The person used `q`, one of the spots with ids from 0x3000_0000, and stands or sits where it wanted.
@@ -273,16 +384,26 @@ priv fn Sim.face_talk(mut s: Sim, k: u32) {
     let f = s.life.story.folk[k.to_u64()]
     let d = s.life.walker.pos.sub(f.pos)
     if !f.thing && d.length() > 0.3 { s.life.story.folk[k.to_u64()].heading = walk.heading_of(d) }
-    s.life.walker.begin(if f.thing { contract.DOING_READ } else { contract.DOING_TALK })
+    if f.thing && d.length() > 0.3 && s.life.walker.stance == contract.ON_FOOT { s.life.walker.heading = walk.heading_of(d.scale(-1.0)) }
+    let act = s.life.story.book.people[k.to_u64()].act
+    s.life.walker.begin(if !f.thing { contract.DOING_TALK } else if act == ACT_LOOK { contract.DOING_READ } else { contract.DOING_WAIT })
 }
 
-/// The face that the player's person looks at in a talk.
+/// The face that the player's person looks at in a talk, or the thing.
 fn Story.mind(x: Story) -> Option<math.Vec3> {
     if !x.tale.talk.on { return .None }
     let f = x.folk[x.tale.talk.person.to_u64()]
-    if !f.on || f.thing { return .None }
+    if !f.on { return .None }
+    if f.thing {
+        let q = x.book.people[x.tale.talk.person.to_u64()]
+        if q.act == ACT_BED || q.act == ACT_CLOTHES { return .None }
+        return if q.gaze is .Some(p) { .Some(p) } else { .Some(f.pos.add(math.Vec3.new(0.0, if q.act == ACT_LOOK { 1.0 } else { 0.4 }, 0.0))) }
+    }
     .Some(f.pos.add(math.Vec3.new(0.0, 1.6, 0.0)))
 }
+
+/// Whether one reads about a thing now, and talks to nobody.
+fn Story.of_thing(x: Story) -> bool { x.tale.talk.on && x.folk[x.tale.talk.person.to_u64()].thing }
 
 /// `contract.CMD_STORY`: what a menu of STORY asked for.
 fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {
@@ -299,9 +420,17 @@ fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.T
             if s.life.using.id >> 12 == SPOT_PERSON >> 12 { s.finish() }
         }
         STORY_BUY => { if s.life.story.tale.shop is .Some(k) {
-            let _ = s.life.story.tale.buy(s.life.story.book, s.life.story.book.shops[k.to_u64()].items.at + std.num.max(i.b, 0).to_u32(), n, mut money, dice)
+            if s.life.story.tale.buy(s.life.story.book, s.life.story.book.shops[k.to_u64()].items.at + std.num.max(i.b, 0).to_u32(), n, mut money, dice) {
+                s.life.story.bought = true
+                s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, tick: s.tick, pos: s.life.walker.pos.add(walk.ahead(s.life.walker.heading)).add(math.Vec3.new(0.0, 1.0, 0.0)), power: 1.0 })
+            }
         } }
-        STORY_SHUT => s.life.story.tale.shop = .None
+        STORY_SHUT => {
+            s.life.story.tale.shop = .None
+            // What was bought inside is had on the spot.
+            if s.life.story.bought && s.life.walker.room != contract.OUTSIDE { s.life.walker.begin(contract.DOING_CUP); s.life.places.cup = CUP_S }
+            s.life.story.bought = false
+        }
         STORY_PHOTO => {
             let at = rules.Now { pos: math.Vec3.new(i.c.to_f32() * 0.01, 0.0, i.d.to_f32() * 0.01), ..n }
             let _ = s.life.story.tale.took(s.life.story.book, std.num.max(i.b, 0).to_u32(), at)
@@ -309,15 +438,21 @@ fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.T
         STORY_TRACK => if i.b >= 0 && i.b.to_u64() < s.life.story.book.quests.len() { s.life.story.tale.track = .Some(i.b.to_u32()) }
         STORY_SKIP => { if i.b >= 0 && i.b.to_u64() < s.life.story.book.quests.len() { s.skip(i.b.to_u64(), std.num.max(i.c, 1)) } }
         STORY_MEET => { if i.b >= 0 && i.b.to_u64() < s.life.story.folk.len() {
-            // Beside a person, wherever he is at this hour.
-            if s.life.story.tale.post(s.life.story.book, i.b.to_u32(), n) is .Some(p) { if s.standing(w, p.spot) is .Some(at) {
-                let h = if p.turn != 0.0 { p.turn } else { open_side(w, at) }
+            // Before a person, wherever he is at this hour.
+            if s.life.story.tale.post(s.life.story.book, i.b.to_u32(), n) is .Some(p) { if s.standing(w, net, p.spot) is .Some(at) {
                 let from = s.person_pos()
-                s.life.story.folk[i.b.to_u64()] = Folk { on: true, spot: p.spot, pos: at, heading: h, clip: p.clip, lamp: p.lamp, thing: s.life.story.book.people[i.b.to_u64()].look == rules.THING }
-                let to = at.add(walk.ahead(h).scale(1.5))
-                s.set_down(w, to.x, to.z, at.y + 0.3, h + std.f32.PI)
+                let f = s.at_post(w, net, p, at, s.life.story.book.people[i.b.to_u64()].look == rules.THING)
+                s.life.story.folk[i.b.to_u64()] = f
+                let to = at.add(walk.ahead(f.heading).scale(1.5))
+                let look = f.heading + std.f32.PI
+                // Behind a counter or in a corner: where the room has its place for whoever comes.
+                if f.room != contract.OUTSIDE {
+                    let least: f32 = 3.0
+                    for q in s.life.spots.fixed { if !f.thing && q.room == f.room && q.poised && q.kind == contract.USE_ORDER && flat_gap(q.stand, at) < least { least = flat_gap(q.stand, at); to = q.stand; look = q.face } }
+                }
+                s.set_down(w, to.x, to.z, at.y + 0.3, look)
                 s.settle_in(net, from)
-                s.cast(w)
+                s.cast(w, net)
             } }
         } }
         _ => ()
@@ -342,14 +477,31 @@ fn Story.won(mut x: Story, mission: u8) {
 fn Story.carries_lamp(x: Story) -> bool { let k = x.tale.of(x.book, "q.monte"); k >= 3 && k <= 6 }
 
 /// The people of the stories among those of the streets.
-fn Story.views(x: Story, tick: u32, dark: bool, mut out: Vec<contract.ActorView>) {
+fn Story.views(x: Story, me: math.Vec3, tick: u32, dark: bool, mut out: Vec<contract.ActorView>) {
     for k in 0..x.folk.len() {
         let f = x.folk[k]
         if !f.on || f.thing { continue }
         let on = x.tale.talk.on && x.tale.talk.person == k.to_u32()
         let clip = if on { if x.tale.talk.who == k.to_u32() { traffic.CLIP_TALK } else { traffic.CLIP_LISTEN } } else { f.clip }
-        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip: clip | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: 0x3b17u32 + k.to_u32() * 0x2f5 })
+        // A hand goes up every other time.
+        let far = flat_gap(f.pos, me)
+        if f.wave && !on && far > 2.5 && far < WAVES && tick / 480 % 2 == 0 { clip = traffic.CLIP_GREET }
+        out.push(contract.ActorView { id: FOLK_ID + k.to_u32(), model: x.book.people[k].look, clip: clip | (if f.lamp && dark { traffic.CLIP_LAMP } else { 0 }), phase: (tick.to_f32() / 480.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: f.pos, rot: math.Quat.from_rotation_y(-f.heading) }, tint: if x.book.people[k].coat > 0 { x.book.people[k].coat } else { 0x3b17u32 + k.to_u32() * 0x2f5 } })
     }
+}
+
+/// Whoever of the stories stands behind a counter has it to himself: the keeper of the room has the day off.
+fn Story.relieve(x: Story, mut out: Vec<contract.ActorView>) {
+    for f in x.folk {
+        if !f.on || f.thing || f.room == contract.OUTSIDE { continue }
+        for k in 0..out.len() { if out[k].id >= GUEST_ID && out[k].id & 0xff00_0000 == GUEST_ID && flat_gap(out[k].pose.pos, f.pos) < 0.8 { let _ = out.swap_remove(k) catch { _ => return }; break } }
+    }
+}
+
+/// Where the cat of the stories sits, and the way it looks.
+pub fn Story.cat(x: Story) -> Option<(math.Vec3, f32)> {
+    for k in 0..x.folk.len() { if x.folk[k].on && x.folk[k].thing && x.book.people[k].act == rules.ACT_CAT { return .Some((x.folk[k].pos, x.folk[k].heading)) } }
+    .None
 }
 
 /// Passers-by walk around the people of the stories, and not between two who talk. `me` is the player's place.
@@ -357,10 +509,13 @@ fn Story.block(x: Story, me: math.Vec3, mut out: Vec<traffic.Obstacle>) {
     for k in x.near {
         let f = x.folk[k.to_u64()]
         if !f.on || f.thing || out.len() + 2 > out.cap() { continue }
-        out.push(traffic.Obstacle { pos: f.pos, dir: walk.ahead(f.heading), vel: math.Vec3.ZERO, half_len: 0.3, half_width: 0.3, walks: true })
+        out.push(traffic.Obstacle { pos: f.pos, dir: walk.ahead(f.heading), vel: math.Vec3.ZERO, half_len: f.berth, half_width: f.berth, walks: true })
         if x.tale.talk.on && x.tale.talk.person == k { out.push(traffic.Obstacle { pos: f.pos.lerp(me, 0.5), dir: walk.ahead(f.heading), vel: math.Vec3.ZERO, half_len: 0.4, half_width: 0.3, walks: true }) }
     }
 }
+
+/// Half the side of the square that the crowd leaves free around somebody of the stories, besides the width of a body.
+const BERTH: f32 = 0.9
 
 @overflow(wrap)
 fn Story.hash(x: Story, h: u64) -> u64 {
@@ -376,11 +531,17 @@ fn story_word(id: u16) -> (str, str) {
         VERB_LOOK => ("Guarda", "Look")
         1901 => ("Sali", "Go up")
         1902 => ("Suona", "Ring")
+        1903 => ("Riposa", "Rest")
+        1904 => ("Cambiati", "Change")
+        1905 => ("Chiama", "Call")
         _ => ("", "")
     }
 }
 /// Verbs for things, in the order of `rules.Person.act`.
 const VERB_LOOK: u16 = 1900
+const ACT_LOOK: u16 = 0
+const ACT_BED: u16 = 3
+const ACT_CLOTHES: u16 = 4
 
 /// The name of what is within reach, with the names of the stories.
 pub fn Sim.word_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {

@@ -264,3 +264,23 @@ test "a parcel pays less when it is late or goes the wrong way" {
     }
     assert pay[0] == 20 && pay[1] == 10
 }
+
+priv fn goal_from(b: Book, t: Tale, q: u32, x: f32, z: f32) -> math.Vec2 { t.target(b, q, Now { minute: 780.0, pos: math.Vec3 { x, y: 0.0, z } }) ?? math.Vec2 {} }
+
+test "of several errands the nearest that is open is the goal" {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    let q = b.find("quest", "debiti") ?? 0
+    t.read_facts(b, "q.debiti=2;")
+    assert goal_from(b, t, q, -290.0, -580.0) == goal_from(b, t, q, -292.0, -584.0) && goal_from(b, t, q, -276.0, -289.0) != goal_from(b, t, q, -292.0, -584.0)
+    t.read_facts(b, "q.debiti=2;busta.toni=1;busta.pina=1;")
+    let last = goal_from(b, t, q, -292.0, -584.0)
+    assert (last.x + 486.0).abs() < 1.0
+}
+
+test "whoever is not there yet is expected at the hour of his next place" {
+    let b = Book.torino()
+    let t = Tale.new(b)
+    let toni = b.find("person", "toni") ?? 0
+    assert t.back_at(b, toni, Now { minute: 400.0 }) == .Some(480) && t.back_at(b, toni, Now { minute: 700.0 }).is_none()
+}

@@ -9,8 +9,10 @@ pub struct Text { priv it: u32 = 0, priv it_n: u32 = 0, priv en: u32 = 0, priv e
 @derive(Copy)
 pub struct Span { pub at: u32 = 0, pub n: u32 = 0 }
 
+/// With a height `y` the place is exact, as one behind a counter has to be; with `snap 0` it is the ground right there; else the nearest
+/// free ground.
 @derive(Copy)
-pub struct Spot { pub x: f32 = 0.0, pub z: f32 = 0.0, pub r: f32 = 8.0, pub name: Text = Text {}, pub shown: u32 = 0 }
+pub struct Spot { pub x: f32 = 0.0, pub z: f32 = 0.0, pub y: Option<f32> = .None, pub turn: f32 = 0.0, pub snap: bool = true, pub r: f32 = 8.0, pub name: Text = Text {}, pub shown: u32 = 0 }
 
 @derive(Copy, Eq, Show)
 pub enum Ask { Fact, Near, Hour, Money, Night, Rain, Mode, Talked }
@@ -20,19 +22,23 @@ pub enum Ask { Fact, Near, Hour, Money, Night, Rain, Mode, Talked }
 pub struct Term { pub ask: Ask = .Fact, pub a: u32 = 0, pub lo: i32 = 1, pub hi: i32 = 0x7fff_ffff, pub not: bool = false }
 
 @derive(Copy, Eq, Show)
-pub enum Do { Set, Add, Money, Page, Mark, Quest, Next, Time, Sleep, Wait, Job, Go, Sky, Parcel, Drop, Shop, Wear }
+pub enum Do { Set, Add, Money, Page, Mark, Quest, Next, Time, Sleep, Wait, Job, Go, Sky, Parcel, Drop, Shop, Wear, Dress }
 
 @derive(Copy)
 pub struct Deed { pub what: Do = .Set, pub a: u32 = 0, pub n: i32 = 0 }
 
 /// Where a person stands from minute `from` to minute `to`.
 @derive(Copy)
-pub struct Post { pub spot: u32 = 0, pub from: u16 = 0, pub to: u16 = 1440, pub cond: Span = Span {}, pub turn: f32 = 0.0, pub clip: u16 = 5, pub lamp: bool = false }
+pub struct Post { pub spot: u32 = 0, pub from: u16 = 0, pub to: u16 = 1440, pub cond: Span = Span {}, pub turn: f32 = 0.0, pub clip: u16 = 5, pub lamp: bool = false, pub wave: bool = false }
 
 @derive(Copy)
 pub struct Person {
-    /// What the key does at a thing: 0 looks at it, 1 climbs the stairs, 2 rings the bell.
+    /// What the key does at a thing, one of `ACTS`.
     pub act: u16 = 0
+    /// Seed of the colour of the coat, 0 for any.
+    pub coat: u32 = 0
+    /// What one looks at who reads about this thing.
+    pub gaze: Option<math.Vec3> = .None
     pub name: Text = Text {}, pub look: u16 = 0, pub posts: Span = Span {}, pub mood: u32 = 0, pub met: u32 = 0
 }
 
@@ -40,7 +46,11 @@ pub struct Person {
 pub struct Page { pub title: Text = Text {}, pub sketch: u16 = 0, pub lines: Span = Span {}, pub fact: u32 = 0, pub kind: u8 = 0 }
 
 @derive(Copy)
-pub struct Step { pub text: Text = Text {}, pub to: Aim = .Nowhere, pub cond: Span = Span {}, pub auto: bool = false, pub deeds: Span = Span {} }
+pub struct Step { pub text: Text = Text {}, pub to: Aim = .Nowhere, pub ways: Span = Span {}, pub cond: Span = Span {}, pub auto: bool = false, pub deeds: Span = Span {} }
+
+/// One of several targets of a step, while its condition holds.
+@derive(Copy)
+pub struct Turnoff { pub to: Aim = .Nowhere, pub cond: Span = Span {} }
 
 @derive(Copy, Eq)
 pub enum Aim { Nowhere, Spot(u32), Person(u32), Parcel }
@@ -64,6 +74,9 @@ pub enum Op {
     End
 }
 
+/// Looks of things, and what the key does there: looks, climbs the stairs, rings, lies down, opens, calls the cat.
+pub const ACTS: [str; 6] = ["none", "stairs", "bell", "bed", "wardrobe", "cat"]
+pub const ACT_CAT: u16 = 5
 /// The look of something that is no person: it is there to be looked at.
 pub const THING: u16 = 0xffff
 pub const YOU: u32 = 0xffff_fffe
@@ -91,6 +104,7 @@ pub struct Book {
     pub pages: Vec<Page> = []
     pub lines: Vec<Text> = []
     pub quests: Vec<Quest> = []
+    pub ways: Vec<Turnoff> = []
     pub steps: Vec<Step> = []
     pub talks: Vec<Speech> = []
     pub ops: Vec<Op> = []
@@ -124,6 +138,12 @@ pub fn Book.text(b: Book, t: Text, english: bool) -> view str {
 }
 
 pub fn Book.find(b: Book, kind: str, key: str) -> Option<u32> { b.keys.lookup_str("$kind:$key") }
+
+/// Whether people wait at spot `i`, and not only things.
+pub fn Book.manned(b: Book, i: u32) -> bool {
+    for p in b.people { if p.look != THING || p.act == ACT_CAT { for k in p.posts.at..p.posts.at + p.posts.n { if b.posts[k.to_u64()].spot == i { return true } } } }
+    false
+}
 
 /// The key of a quest, and the quest that shares its key with page `i`.
 pub fn Book.quest_key(b: Book, i: u32) -> str { b.facts[b.quests[i.to_u64()].fact.to_u64()][2..].clone() }
@@ -320,8 +340,15 @@ priv fn Reader.head(mut r: Reader, t: str) {
             let i = r.known("spot", key).to_u64()
             let s = Spot { x: r.number(word(t, 2)), z: r.number(word(t, 3)), shown: r.fact("mark.$key", true) }
             let rest = after(t, 4)
-            if rest.starts_with("r ") {
-                s.r = r.number(word(rest, 1))
+            while !rest.is_empty() && !rest.starts_with("|") {
+                let v = r.number(word(rest, 1))
+                match word(rest, 0) {
+                    "r" => s.r = v
+                    "y" => s.y = .Some(v)
+                    "snap" => s.snap = v != 0.0
+                    "turn" => s.turn = v * 0.017453292
+                    _ => r.fault("a spot has y, snap, turn and r, not $rest")
+                }
                 rest = after(rest, 2)
             }
             if rest.starts_with("|") { s.name = r.both(rest[1..].clone()) } else if word(t, 0) == "@door" { r.fault("a door needs its name") }
@@ -403,12 +430,17 @@ priv fn Reader.in_person(mut r: Reader, t: str) {
     match word(t, 0) {
         "look" => {
             let w = word(t, 1)
-            r.b.people[i].act = if w == "stairs" { 1 } else if w == "bell" { 2 } else { 0 }
-            r.b.people[i].look = if w == "none" || w == "stairs" || w == "bell" { THING } else { r.whole(w).to_u16() }
+            r.b.people[i].look = THING
+            let k: u64 = 0
+            while k < ACTS.len() && ACTS[k] != w { k += 1 }
+            if k < ACTS.len() { r.b.people[i].act = k.to_u16() } else { r.b.people[i].look = r.whole(w).to_u16() }
         }
+        "coat" => r.b.people[i].coat = r.whole(word(t, 1)).to_u32()
+        "gaze" => r.b.people[i].gaze = .Some(math.Vec3 { x: r.number(word(t, 1)), y: r.number(word(t, 2)), z: r.number(word(t, 3)) })
         "at" => {
             let (left, cond) = part_if(t)
             let p = Post { spot: r.known("spot", word(left, 1)) }
+            p.turn = r.b.spots[p.spot.to_u64()].turn
             let h = r.hours(word(left, 2))
             p.from = h.0
             p.to = h.1
@@ -419,14 +451,15 @@ priv fn Reader.in_person(mut r: Reader, t: str) {
                     "turn" => p.turn = r.number(word(rest, 1)) * 0.017453292
                     "clip" => { if clip_of(word(rest, 1)) is .Some(c) { p.clip = c } else { r.fault("no clip in $rest") } }
                     "lamp" => p.lamp = word(rest, 1) == "lit"
-                    _ => r.fault("at SPOT HOURS [turn DEG] [clip NAME] [lamp lit] [if ...], not $rest")
+                    "wave" => p.wave = word(rest, 1) == "on"
+                    _ => r.fault("at SPOT HOURS [turn DEG] [clip NAME] [lamp lit] [wave on] [if ...], not $rest")
                 }
                 rest = after(rest, 2)
             }
             r.b.posts.push(p)
             r.b.people[i].posts.n += 1
         }
-        _ => r.fault("a person has look and at, not $t")
+        _ => r.fault("a person has look, coat, gaze and at, not $t")
     }
 }
 
@@ -465,7 +498,14 @@ priv fn Reader.in_quest(mut r: Reader, t: str) {
     match word(t, 0) {
         "to" => {
             let w = word(t, 1)
-            r.b.steps[k].to = if w == "parcel" { .Parcel } else if r.b.find("person", w) is .Some(p) { .Person(p) } else { .Spot(r.known("spot", w)) }
+            let to: Aim = if w == "parcel" { .Parcel } else if r.b.find("person", w) is .Some(p) { .Person(p) } else { .Spot(r.known("spot", w)) }
+            if r.b.steps[k].to == Aim.Nowhere { r.b.steps[k].to = to }
+            if word(t, 2) == "if" {
+                let cond = r.cond(after(t, 3))
+                if r.b.steps[k].ways.n == 0 { r.b.steps[k].ways.at = r.b.ways.len().to_u32() }
+                r.b.steps[k].ways.n += 1
+                r.b.ways.push(Turnoff { to, cond })
+            }
         }
         "when" => {
             r.b.steps[k].cond = r.cond(after(t, 1))
@@ -646,6 +686,7 @@ priv fn Reader.effects(mut r: Reader, s: str) -> Span {
             "go" => Deed { what: .Go, a: r.known("spot", w) }
             "time" => Deed { what: .Time, n: r.clock(w).to_i32() }
             "sleep" => Deed { what: .Sleep }
+            "dress" => Deed { what: .Dress }
             "wait" => Deed { what: .Wait, n: r.whole(w) }
             "job" => Deed { what: .Job, n: r.whole(w) }
             "sky" => Deed { what: .Sky, n: r.whole(w) }

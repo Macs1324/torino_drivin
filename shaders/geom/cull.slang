@@ -46,6 +46,8 @@ static const float FIRST_NEAR = 60, FIRST_LARGE = 10;
 // The coarsest level is cooked to stay within 4 times the error of the one before, but on average it is out by half of that,
 // and its change is dithered. What a wood far away wins by it is a third of the picture's triangles.
 static const float LAST = 2.2;
+// A crown is all edge: a little more error shows nowhere, and a wooded hill across the river costs a third less.
+static const float CROWN = 1.6;
 static const uint HANDFUL = 8;
 
 // Texels by which the sun, half a degree wide, blurs the shadow of a thing at `c` on the ground near the camera. The filter does the
@@ -59,7 +61,7 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
     View* v = f.views + view;
     float s = x.scale(), away = v.ortho != 0 ? 1 : max(length(c) - r, f.near);
     float px = s * v.lod_scale / away;
-    float most = view == 0 ? 1 : max(2.5, 0.6 * blur(f, view, c));
+    float most = view == 0 ? ((f.instances[instance].flags & INST_SWAY) != 0 && instance < f.static_count ? CROWN : 1) : max(2.5, 0.6 * blur(f, view, c));
     uint level = 0;
     for (uint l = 1; l < 4; l++) {
         float error = l == 3 ? LAST * m.lod_error[1] : m.lod_error[l - 1];
@@ -70,8 +72,8 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
     if (view == 0 && level != 0) {
         bool wide = instance >= f.static_count || (f.instances[instance].flags & INST_SWAY) != 0;
         float error = (level == 3 ? LAST * m.lod_error[1] : m.lod_error[level - 1]) * px;
-        if (error > (wide ? 0.75 : 0.9)) {
-            uint k = uint(clamp((1 - error) * (wide ? 64 : 160), 1, 15));
+        if (error > most * (wide ? 0.75 : 0.9)) {
+            uint k = uint(clamp((1 - error / most) * (wide ? 64 : 160), 1, 15));
             emit_level(f, view, phase, instance, m, level, (16 - k) << 24);
             uint finer = level - 1;
             while (finer > 0 && (m.meshlet_count[finer / 2] >> (finer % 2 * 16) & 0xffff) == 0) finer--;

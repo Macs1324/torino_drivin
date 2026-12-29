@@ -51,3 +51,35 @@ test "nobody of the crowd has a way through a room" { provide { std.sys.SystemFs
     }
     assert bad == 0
 } }
+
+test "every room offers its door to whoever faces it, at every hour it is open and with everybody in the street" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 20, people: 200, trams: 0 })
+    let doors: Vec<contract.Spot> = [q for q in s.life.spots.fixed if q.id >> 28 == 2 && q.id % ROOM_IDS == ID_OUTER]
+    let bad: u32 = 0
+    let asked: u32 = 0
+    for d in doors {
+        let (from, to, name) = (0u8, 0u8, "")
+        for x in s.life.places.list { if x.id.to_u32() == (d.id - contract.SPOT_PLACES) / ROOM_IDS { from = x.from; to = x.to; name = x.name.clone() } }
+        for hour in from..to {
+            if (hour - from) % 3 != 0 && hour + 1 != to { continue }
+            s.minute = hour.to_f64() * 60.0 + 20.0
+            // One comes from two paces off, straight to the door; the shops of the hour need a second to open.
+            let at = d.stand.sub(walk.ahead(d.face).scale(0.25))
+            s.set_down(w, at.x, at.z, at.y + 0.4, d.face)
+            for _ in 0..150u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+            asked += 1
+            if s.life.reach.id == d.id {
+                // And it opens, and one is inside.
+                s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET | contract.BTN_INTERACT }, { => 0u64 })
+                for _ in 0..600u32 { if s.life.walker.room == contract.OUTSIDE { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) } }
+                if s.life.walker.room != contract.OUTSIDE { continue }
+                std.sys.Stdio.eprintln("the door does not open:")
+            }
+            bad += 1
+            std.sys.Stdio.eprintln("$name at $hour: kind ${s.life.reach.kind} id ${s.life.reach.id} instead, ${flat_gap(s.life.walker.pos, d.at)} m from the door, stance ${s.life.walker.stance}")
+        }
+    }
+    std.sys.Stdio.eprintln("${doors.len()} doors, $asked times asked")
+    assert doors.len() >= 20 && bad == 0
+} }

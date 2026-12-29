@@ -40,6 +40,9 @@ pub struct Know {
     /// Answers that the talk offers, lines on each page of the journal, goods on the counter and one bit for each that can be bought.
     pub answers: u8 = 0
     pub leaves: [u8; 3] = [0; 3]
+    /// Where the open stories go on, in the order of the first page, and which of them is followed; 255 for none.
+    pub tale_at: [math.Vec2; 16] = [math.Vec2 { x: 1.0e9, y: 0.0 }; 16]
+    pub followed: u8 = 255
     pub goods: u8 = 0
     pub wanted: u32 = 0
     /// Nobody sits in the car: the radio buttons open the journal.
@@ -249,11 +252,14 @@ const MENU_HINTS: [u16; 7] = [S_HINT_CONTINUE, S_HINT_NEW, S_HINT_MISSIONS, S_HI
 const PAUSE_LABELS: [u16; 10] = [S_MENU_RESUME, S_MENU_RETRY, S_MENU_ABANDON, S_JR_TITLE, S_MENU_MAP, S_MENU_MISSIONS, S_MENU_GARAGE, S_MENU_PHOTO, S_MENU_SETTINGS, S_MENU_TITLE]
 const PAUSE_HINTS: [u16; 10] = [S_HINT_RESUME, S_HINT_RETRY, S_HINT_ABANDON, S_JR_HINT, S_HINT_MAP, S_HINT_MISSIONS, S_HINT_GARAGE, S_HINT_PHOTO, S_HINT_SETTINGS, S_HINT_TITLE]
 
-pub const MAP_MISSIONS: u8 = 0
-pub const MAP_JOBS: u8 = 1
-pub const MAP_PLACES: u8 = 2
-pub const MAP_LEGEND: u8 = 3
-const MAP_ROWS: [u8; 4] = [12, 5, 10, 4]
+/// The pages of the map: first what goes on now and the places, then the work.
+pub const MAP_STORY: u8 = 0
+pub const MAP_PLACES: u8 = 1
+pub const MAP_JOBS: u8 = 2
+pub const MAP_MISSIONS: u8 = 3
+pub const MAP_LEGEND: u8 = 4
+pub const MAP_PAGES: u8 = 5
+const MAP_ROWS: [u8; 5] = [0, 10, 5, 12, 4]
 
 /// The mission or job under the focus of the map, or 255 on its other pages.
 pub fn UiState.task(s: UiState) -> u8 { if s.map_tab == MAP_MISSIONS { s.item() } else if s.map_tab == MAP_JOBS { MISSIONS + s.item() } else { 255 } }
@@ -270,7 +276,7 @@ pub fn item_count(s: UiState) -> u8 {
         .Talk => s.rows[0]
         .Journal => s.rows[1 + s.book_tab.to_u64()]
         .Shop => s.rows[4]
-        .Map => MAP_ROWS[s.map_tab.to_u64()]
+        .Map => if s.map_tab == MAP_STORY { s.rows[1] } else { MAP_ROWS[s.map_tab.to_u64()] }
         .Brief | .Results | .Quit => 2
         .Garage => 4
         .Settings => if s.tab == TAB_BINDS { ACTS + 1 } else { row_count(s.tab) }
@@ -332,6 +338,25 @@ priv fn repair(mut s: UiState, k: Know) {
 }
 
 /// Send an event through the flow and do what every arrival needs.
+/// The map on the page of missions or jobs, at the one that was chosen last.
+priv fn show_task(mut s: UiState) {
+    s.map_tab = if s.flow.world && s.mission >= MISSIONS { MAP_JOBS } else { MAP_MISSIONS }
+    if s.flow.world { put_focus(mut s, if s.mission >= MISSIONS { s.mission - MISSIONS } else { s.mission }) }
+}
+
+/// The map on the story that is followed, with the player and the goal in one picture.
+priv fn show_story(mut s: UiState, k: Know) {
+    s.map_tab = if k.leaves[0] > 0 { MAP_STORY } else { MAP_PLACES }
+    put_focus(mut s, if s.map_tab == MAP_STORY && k.followed < k.leaves[0] { k.followed } else { 0 })
+    if s.map_tab == MAP_STORY && k.followed.to_u64() < k.tale_at.len() {
+        let to = k.tale_at[k.followed.to_u64()]
+        if to.x < 1.0e8 {
+            s.map_at = math.Vec2.new((to.x + k.car_at.x) * 0.5, (to.y + k.car_at.y) * 0.5)
+            s.map_span = (k.car_at.distance(to) * 1.7).clamp(500.0, 2600.0)
+        }
+    }
+}
+
 priv fn go(mut s: UiState, k: Know, e: Ev, mut fx: Vec<Fx>) -> bool {
     let .Some(n) = s.flow.step(e) else { return false }
     let before = s.flow
@@ -347,8 +372,7 @@ priv fn go(mut s: UiState, k: Know, e: Ev, mut fx: Vec<Fx>) -> bool {
         let deeper = n.f.depth > before.depth
         if n.f.screen is .Map && deeper {
             s.map_at = k.car_at
-            s.map_tab = if s.flow.world && s.mission >= MISSIONS { MAP_JOBS } else { MAP_MISSIONS }
-            if s.flow.world { put_focus(mut s, if s.mission >= MISSIONS { s.mission - MISSIONS } else { s.mission }) }
+            if s.flow.world && !s.flow.mission { show_story(mut s, k) } else { show_task(mut s) }
         }
         if n.f.screen is .Results { put_focus(mut s, 0) }
         if deeper && n.f.screen is .Pause | .Brief | .Quit | .Main | .Talk | .Shop { put_focus(mut s, 0) }
@@ -439,6 +463,10 @@ priv fn bound(mut s: UiState, k: Know, dev: u8, code: u16, mut fx: Vec<Fx>) {
 
 priv fn choose_spot(mut s: UiState, k: Know) {
     if s.task() < TASKS { s.map_at = k.mission_at[s.task().to_u64()] }
+    if s.map_tab == MAP_STORY && s.item().to_u64() < k.tale_at.len() {
+        let to = k.tale_at[s.item().to_u64()]
+        if to.x < 1.0e8 { s.map_at = to }
+    }
     if s.map_tab == MAP_PLACES { s.map_at = k.place_at[s.item().to_u64()] }
 }
 
@@ -488,6 +516,7 @@ priv fn accept(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
                 }
                 4 | 5 => {
                     open(mut s, k, .Map, mut fx)
+                    if i == 5 && s.flow.screen is .Map { show_task(mut s) }
                     return
                 }
                 6 => {
@@ -513,6 +542,13 @@ priv fn accept(mut s: UiState, k: Know, mut fx: Vec<Fx>) {
             if s.map_tab == MAP_LEGEND {
                 s.filters = s.filters ^ (1u8 << i)
                 fx.push(.Sound(SND_CHANGE))
+                return
+            }
+            if s.map_tab == MAP_STORY {
+                if s.rows[1] > 0 {
+                    fx.push(.Story { what: TALK_FOLLOW, item: i })
+                    fx.push(.Sound(SND_CHANGE))
+                }
                 return
             }
             if s.map_tab == MAP_PLACES {
@@ -742,7 +778,7 @@ priv fn turn_tab(mut s: UiState, k: Know, by: i8, mut fx: Vec<Fx>) {
             put_focus(mut s, 0)
         }
         .Map => {
-            s.map_tab = turn(s.map_tab.to_i16(), by.to_i16(), 4).to_u8()
+            s.map_tab = turn(s.map_tab.to_i16(), by.to_i16(), MAP_PAGES.to_i16()).to_u8()
             put_focus(mut s, 0)
         }
         .Journal => {
@@ -936,7 +972,7 @@ priv fn press(mut s: UiState, k: Know, item: u8, part: u8, mut fx: Vec<Fx>) {
     if part == PART_TAB {
         if s.flow.screen is .Settings && item < TABS { turn_tab(mut s, k, item.to_i8() - s.tab.to_i8(), mut fx) }
         if s.flow.screen is .Journal && item < 3 { turn_tab(mut s, k, item.to_i8() - s.book_tab.to_i8(), mut fx) }
-        if s.flow.screen is .Map && item < 4 { turn_tab(mut s, k, item.to_i8() - s.map_tab.to_i8(), mut fx) }
+        if s.flow.screen is .Map && item < MAP_PAGES { turn_tab(mut s, k, item.to_i8() - s.map_tab.to_i8(), mut fx) }
         return
     }
     if item_count(s) == 0 {

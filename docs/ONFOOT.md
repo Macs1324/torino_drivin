@@ -88,8 +88,28 @@ The picture has no list of rooms; it learns all it needs from the geometry, so a
 
 `game/garage.blood`: `Sim.fleet` holds the cars that stand somewhere in the city. On foot, choosing another car in the garage has it brought to a free parking space near by; the one from before stays where it is, solid and saved (`Save.left`). The key at any of them takes it. A driver changes on the spot, as before.
 
+## The key while something rolls
+
+F in a car that rolls is remembered (`Life.leave`): it brakes, and the door opens at 1.5 m/s. The throttle, let go and pressed again, takes it back. A bicycle does the same.
+At a stand a cycle goes back with S and turns on the spot with A and D, so a wall is no trap. Who falls leaves it lying there. A car of the garage keeps its dents: they are kept
+by model in `Sim.worn`, and only the paid repair takes them away.
+
+## People and cars give way
+
+- Whoever stands about (`make_way` in `traffic/people.blood`) takes a step aside for a player within 2.4 m who walks towards him, and a step back afterwards. Walkers go round by `keep_apart`. The listeners of a busker make room too.
+- A car whose nose touches the player for 2.5 s rolls back about a metre, if nobody stands behind it (`touches`, `Cars.back`).
+- `EVT_NEAR_MISS` with `other` 1: somebody leapt from the player's car (2: from another one). Three leaps within a few seconds from more than 5 m/s are a crowd: `rules` takes `CROWD_FINE`, adds `OFFENCE_CROWD` and says `.Crowd`. **SOUND: a short cry belongs to this event; it has none yet.**
+- Test: `blood test ./game --release -k 'busy hour'` walks from Piazza Castello to the bridge at 12:30 and 18:00; nobody may hold the walker for 2 s.
+
+## What the key would use
+
+`walk/reach.blood` ranks by distance and angle. Doors and people get up to `FACED` more the straighter they are looked at, so the prompt names the thing in the middle of the view. People of the story do not wait in doorways (`Sim.standing`).
+
 ## Camera, body and prompt
 
+- Indoors the lens stays inside the box of the room and goes round walls, counters, furniture and people (`CityProbe.here`, `bodies`, filled by `Game.around_lens`). A new room needs nothing but its `Room` row and its walls.
+- Seated, `front/seat.blood` looks for the one good place: 336 candidates, 8 a picture, weighed by what is free between lens, face and room. The mouse still turns it; 7 s without a hand and it goes back.
+- The camera behind the car (`front/camera.blood`) goes round to the side with room when the car is slow and the place behind is taken, and looks down over the roof if there is none.
 - `front/stroll.blood` is the camera on foot: over a shoulder (it changes sides at a wall), or through the eyes with the camera key. Left alone it comes round behind a walker; seated it looks out; in a talk (`WalkerView.minded`) it stands aside of the two. A change of rig is a glide, never a cut.
 - `game/figure.blood` makes the body: gaits by speed with one step cycle, feet put on the ground, an umbrella in the rain. A new `DOING_*` gets its clip in the `match now.doing` of `figure_step`.
 - The prompt comes from `walker.reach` and the words of `game/words.blood`; nobody draws one by hand. `EVT_STEP`, `EVT_DOOR` and `EVT_FALL` have sounds in `sound/mixer.blood`.

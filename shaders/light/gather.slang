@@ -18,7 +18,7 @@ float3 escaped(FrameData* f, float3 at, float3 from, float3 ray, float3 toward) 
         Hit h = shoot(f, from, float3(0, -1, 0), 1.5, MASK_SHELL | MASK_THING, RAY_FLAG_NONE);
         if (h.found && h.back) return probe_light(f, h.at - float3(0, 0.4, 0), float3(0, -1, 0), toward);
     }
-    return sky_from(f, ray);
+    return sky_from(f, ray) * night_lift(f);
 }
 
 [shader("compute")] [numthreads(8, 8, 1)]

@@ -1,5 +1,6 @@
 #define HAVE_CASCADES
 #include "probe.slang"
+#include "../geom/mesh.slang"
 //# pipe shade compute=shade
 //# pipe glass mesh=mesh_glass frag=frag_glass color=RGBA16F depth=D32F test=GREATER_EQUAL blend=PREMULTIPLIED
 
@@ -35,12 +36,11 @@ float3 beside(FrameData* f, uint2 p, float2 uv) {
     return all(old > 0) && all(old < 1) ? tex2d[pc.a.x].SampleLevel(samplers[CLAMP], old, 0).rgb * f.exposure.ratio : sky;
 }
 
-// Lamps of the banks and the bridge in the river: long streaks that the waves break. All of them by their highlight, and the way of one,
-// chosen by its share, is looked at for the whole sum.
-float3 river_lamps(FrameData* f, Surface s, float3 p, uint2 id) {
-    float3 v = normalize(-p), sum = 0, way = 0;
-    float a = max(s.rough * s.rough, 0.004), nv = max(dot(s.normal, v), 0.02), all = 0, reach = 0;
-    Rand rng = rand_at(id, f.frame + 4177);
+// Lamps of the banks and the bridge in the river: long streaks that the waves break. All of them by their highlight, and the ways
+// of the two brightest are looked at for the whole sum.
+float3 river_lamps(FrameData* f, Surface s, float3 p) {
+    float3 v = normalize(-p), sum = 0, to_first = 0, to_second = 0;
+    float a = max(s.rough * s.rough, 0.004), nv = max(dot(s.normal, v), 0.02), all = 0, most = 0, next = 0, reach = 0, reach2 = 0;
     for (uint i = 0; i < min(f.light.river_count, 64); i++) {
         LightRec* q = f.lights + f.light_count + i;
         float3 d = q.pos - f.eye - p;
@@ -54,12 +54,16 @@ float3 river_lamps(FrameData* f, Surface s, float3 p, uint2 id) {
         float k = ggx_d(saturate(dot(s.normal, h)), a) * ggx_v(nl, nv, a) * nl * fresnel(float3(0.02), saturate(dot(v, h))).g * q.lumens / (4 * PI * d2) * cone;
         sum += k * float3(q.tint & 1023, q.tint >> 10 & 1023, q.tint >> 20) * (4.0 / 1023);
         all += k;
-        if (k > 0 && rng.next() * all < k) { way = l; reach = far; }
+        if (k > most) { to_second = to_first; next = most; reach2 = reach; to_first = l; most = k; reach = far; }
+        else if (k > next) { to_second = l; next = k; reach2 = far; }
     }
     // What nobody would see needs no ray.
     sum *= smoothstep(0.002, 0.006, all * f.exposure.now);
     if (all * f.exposure.now <= 0.002 || reach < 2) return 0;
-    return sum * clear_way(f.eye + p + float3(0, 0.15, 0), way, reach - 1.5, MASK_FIXED);
+    // The two brightest get a ray each and the rest goes with them. One lamp by chance would leave grain at the rim of every streak.
+    float3 from = f.eye + p + float3(0, 0.15, 0);
+    float one = clear_way(from, to_first, reach - 1.5, MASK_FIXED), two = next > most * 0.05 && reach2 > 2 ? clear_way(from, to_second, reach2 - 1.5, MASK_FIXED) : one;
+    return sum * (one * most + two * next) / (most + next);
 }
 
 [shader("compute")] [numthreads(8, 8, 1)]
@@ -77,7 +81,7 @@ void shade(uint3 id: SV_DispatchThreadID) {
         float3 disc = sun_through(GROUND + 0.24, f.sun_dir.y) * f.sun_colour / (2 * PI * (1 - f.cos_sun));
         // Soft at the rim, and never so bright that the temporal filter keeps it for seconds.
         c += min(disc, 5e7) * smoothstep(f.cos_sun - 2e-6, f.cos_sun + 2e-6, dot(ray, f.sun_dir)) * pow(clouds(ray).a, 2);
-        c += 2500 * smoothstep(0.99998, 0.999985, dot(ray, f.moon_dir)) * clouds(ray).a;
+        c += 2500 * smoothstep(0.99998, 0.999985, dot(ray, f.moon_dir)) * pow(clouds(ray).a, 2) * (1 - smoothstep(0.55, 0.85, fx_of(f).cover));
         c += stars(f, ray) * clouds(ray).a;
         c = through_mist(f, c, uv);
         if ((f.flags & FLAG_FURNACE) != 0) c = 1000;
@@ -90,8 +94,18 @@ void shade(uint3 id: SV_DispatchThreadID) {
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
         Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around_at(f, id.xy, p, s.normal));
         c = lit.colour;
+        // Whoever stands near keeps a faint edge of sky at night, or a dark coat is lost before dark trees.
+        float night = night_lift(f) - 1;
+        if (night > 0 && dot(p, f.ahead) < 12) {
+            uint vis = tex_u[IMG_VIS][id.xy];
+            uint who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
+            if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) != 0) {
+                float rim = pow(1 - saturate(dot(s.normal, normalize(-p))), 3) * smoothstep(12, 6, dot(p, f.ahead));
+                c += irradiance(f.sky, float3(0, 1, 0)) * rim * night * 0.2 * smoothstep(2.5, 0.8, f.exposure.ev) * (0.4 + 0.6 * ao);
+            }
+        }
         passing = lit.passing;
-        if (s.model == 5 && s.normal.y > 0.7 && f.light.river_count > 0) c += river_lamps(f, s, p, id.xy);
+        if (s.model == 5 && s.normal.y > 0.7 && f.light.river_count > 0) c += river_lamps(f, s, p);
         if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
         if (share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
     }

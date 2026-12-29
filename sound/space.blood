@@ -37,7 +37,7 @@ pub fn Ear.update(mut e: Ear, s: contract.SoundScene) {
     let a = s.space
     e.room = contract.Acoustics {
         width_l: clamp(a.width_l, 0.5, 120.0), width_r: clamp(a.width_r, 0.5, 120.0), height: clamp(a.height, 2.0, 60.0)
-        open: unit(a.open), covered: a.covered, column_gate: unit(a.column_gate)
+        open: unit(a.open), covered: a.covered, column_gate: unit(a.column_gate), absorb: clamp(a.absorb, 0.02, 0.9)
     }
     e.cover += ((if a.covered { 1.0 } else { 0.0 }) - e.cover) * follow(0.05, BLOCK_S)
     e.gate += (e.room.column_gate - e.gate) * follow(0.009, BLOCK_S)
@@ -73,13 +73,14 @@ pub fn Ear.aim(e: Ear, pos: math.Vec3, vel: math.Vec3, near: f32) -> Aim {
 @derive(Copy)
 pub struct RoomTone { t60: f32, wet_db: f32, delay_ms: f32 }
 
-/// Covered: Sabine over the cross-section, 5 % absorption on stone. Outdoors: by street width.
+/// Covered: Sabine over the cross-section. Outdoors: by street width.
 pub fn room_tone(a: contract.Acoustics) -> RoomTone {
     let w = a.width_l + a.width_r
     if a.covered {
-        let absorb = a.open * a.height + 0.05 * (2.0 * w + (2.0 - a.open) * a.height)
-        let t = clamp(0.161 * w * a.height / absorb, 0.5, 2.3)
-        return RoomTone { t60: t, wet_db: mix2(-12.0, -8.0, ramp01(t, 0.6, 2.2)), delay_ms: clamp(w * 1.4, 4.0, 20.0) }
+        let absorb = a.open * a.height + a.absorb * (2.0 * w + (2.0 - a.open) * a.height)
+        // A great church rings longer than any arcade.
+        let t = clamp(0.161 * w * a.height / absorb, 0.28, mix2(2.3, 3.6, ramp01(a.height, 9.0, 16.0)))
+        return RoomTone { t60: t, wet_db: mix2(mix2(-17.0, -12.0, ramp01(t, 0.28, 0.6)), -8.0, ramp01(t, 0.6, 2.2)), delay_ms: clamp(w * 1.4, 4.0, 20.0) }
     }
     let t = if w < 15.0 { mix2(0.75, 0.9, ramp01(w, 6.0, 15.0)) } else if w < 76.0 { mix2(0.9, 1.4, ramp01(w, 15.0, 76.0)) } else { mix2(1.4, 0.35, ramp01(w, 76.0, 170.0)) }
     let wet = if w < 76.0 { mix2(-17.0, -20.0, ramp01(w, 15.0, 76.0)) } else { mix2(-20.0, -26.0, ramp01(w, 76.0, 170.0)) }

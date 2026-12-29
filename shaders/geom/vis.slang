@@ -85,7 +85,9 @@ void cut(uint material, float2 uv, float dice) {
     t.GetDimensions(size.x, size.y);
     float2 dx = ddx(uv) * size, dy = ddy(uv) * size;
     float far = saturate(sqrt(max(dot(dx, dx), dot(dy, dy))) - 0.5);
-    if (t.Sample(samplers[WRAP_ANISO], uv).a < ((m.model & 32768) != 0 ? 0.03 : lerp(0.5, 0.04 + 0.92 * dice, far))) discard;
+    // Far away one plain look is enough: a wood fills the picture many times over.
+    float a = far < 1 ? t.Sample(samplers[WRAP_ANISO], uv).a : t.SampleGrad(samplers[WRAP], uv, ddx(uv), ddy(uv)).a;
+    if (a < ((m.model & 32768) != 0 ? 0.03 : lerp(0.5, 0.04 + 0.92 * dice, far))) discard;
 }
 [shader("fragment")]
 uint frag_cut(VCut v, PCut p, bool front: SV_IsFrontFace): SV_Target { if (!front && one_sided(p.material) || gives_way(pc.f, v.pos, p.thin)) discard; if ((p.thin & WIRE_BIT) != 0) p.fade = wire_share(pc.f, pc.f.near / max(v.pos.z, 1e-7)) > 0 ? 1 : 0; if ((p.thin & POST_BIT) != 0) p.fade = saturate((pc.f.near / max(v.pos.z, 1e-7) - 0.5) / (POST_FAR - 0.5)); if (thinned(v.pos.xy, pc.f.frame, p.thin, p.fade)) discard; cut(p.material, v.uv, ign(v.pos.xy + 31, pc.f.frame)); return p.id; }

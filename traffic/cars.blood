@@ -55,6 +55,8 @@ pub struct Cars {
     /// Seconds until this driver moves off, and until the horn may sound again.
     pub react: Vec<f32> = []
     pub hush: Vec<f32> = []
+    /// Seconds that it still rolls back from the player on foot.
+    pub back: Vec<f32> = []
     /// The lane this driver indicates towards, and for how long already.
     pub wish: Vec<u32> = []
     pub shown: Vec<f32> = []
@@ -95,12 +97,15 @@ pub struct Cars {
     pub nose: Vec<math.Vec3> = []
 }
 
+/// Metres a second of a car that rolls back a step.
+const BACKS: f32 = 0.42
+
 priv fn Cars.with_rows(n: u64) -> Cars {
     let w = n * AHEAD.to_u64()
     Cars {
         mode: Vec.filled(n, MODE_FREE), kind: Vec.filled(n, LANE_CAR), id: Vec.filled(n, 0), model: Vec.filled(n, 0), paint: Vec.filled(n, 0)
         lane: Vec.filled(n, NONE), s: Vec.filled(n, 0.0), v: Vec.filled(n, 0.0), a: Vec.filled(n, 0.0), len: Vec.filled(n, 0.0)
-        temper: Vec.filled(n, Temper {}), permit: Vec.filled(n, false), react: Vec.filled(n, 0.0), hush: Vec.filled(n, 0.0), wish: Vec.filled(n, NONE), shown: Vec.filled(n, 0.0)
+        temper: Vec.filled(n, Temper {}), permit: Vec.filled(n, false), react: Vec.filled(n, 0.0), hush: Vec.filled(n, 0.0), back: Vec.filled(n, 0.0), wish: Vec.filled(n, NONE), shown: Vec.filled(n, 0.0)
         route: Vec.filled(w, NONE), trail: Vec.filled(w, NONE), held: Vec.filled(n, 0)
         lat0: Vec.filled(n, 0.0), lat1: Vec.filled(n, 0.0), turn_at: Vec.filled(n, 0.0), turn_len: Vec.filled(n, 1.0), odo: Vec.filled(n, 0.0)
         leaving: Vec.filled(n, NONE), wait: Vec.filled(n, 0.0), still: Vec.filled(n, 0.0), since: Vec.filled(n, 0.0), why: Vec.filled(n, 0), timer: Vec.filled(n, 0.0), ajar: Vec.filled(n, 0.0)
@@ -1061,6 +1066,7 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
     acc = std.f32.min(acc, idm(b, v, v0, lead))
     if obstacles.len() > 0 && scrapes(t, net, i, b, v, obstacles) { acc = -b.hard }
     if halt < 1000.0 { acc = std.f32.min(acc, idm(b, v, v0, Lead { gap: halt, v: 0.0, who: halt_who })) }
+    if t.cars.back[i] > 0.0 { t.cars.back[i] -= 0.1 } else if !service && !l.is_link() && v < STILL && t.cars.still[i] > 2.5 && touches(t, net, i, b, obstacles) && chaser_on(t, net, me, lane, t.cars.s[i] - b.len).gap > 1.6 { t.cars.back[i] = 2.4 }
     if v < STILL { t.cars.still[i] += 0.1 } else { t.cars.still[i] = 0.0 }
     t.cars.hush[i] = std.f32.max(t.cars.hush[i] - 0.1, 0.0)
     let sounds = if t.cars.hush[i] > 0.0 { 0.0 } else { horn(t, i, b, v, acc, lead) }
@@ -1163,6 +1169,16 @@ priv fn horn(t: Traffic, i: u64, b: Body, v: f32, acc: f32, lead: Lead) -> f32 {
     if b.len > 20.0 || lead.gap > 5.0 || still < 2.5 || t.cars.v[k] > STILL { return 0.0 }
     if t.cars.held[k] > 0 && t.cars.since[k] > 2.5 && who.loud { return 0.4 }
     0.0
+}
+
+/// Whether vehicle `i` stands with its nose against the player on foot, who waits there.
+priv fn touches(t: Traffic, net: Net, i: u64, b: Body, obstacles: [Obstacle]) -> bool {
+    for o in obstacles { if o.walks && o.vel.x * o.vel.x + o.vel.z * o.vel.z < 0.3 {
+        let q = t.box_of(net, i, 0)
+        let ahead = (o.pos.x - q.pos.x) * q.dir.x + (o.pos.z - q.pos.z) * q.dir.z
+        if ahead > 0.0 && cut(q, b.len * 0.5, b.width * 0.5, o, 0.0) > -0.55 { return true }
+    } }
+    false
 }
 
 /// Whether vehicle `i` is about to touch an obstacle that is no leader: something that stands across the edge of its
@@ -1446,6 +1462,8 @@ priv fn advance(mut t: Traffic, net: Net, i: u64) {
     t.cars.v[i] = v
     t.cars.s[i] += v * DT
     t.cars.odo[i] += v * DT
+    // A step back from somebody it has come too close to.
+    if t.cars.back[i] > 0.0 && v == 0.0 && t.cars.s[i] > 0.5 && !t.turning(i) { t.cars.s[i] -= BACKS * DT; t.cars.odo[i] -= BACKS * DT }
     let base = i * AHEAD.to_u64()
     let len = net.lanes[t.cars.lane[i].to_u64()].len
     if t.cars.s[i] > len {
