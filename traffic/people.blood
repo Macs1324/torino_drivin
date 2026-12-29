@@ -50,6 +50,8 @@ const ROOM: f32 = 0.58
 const PASSAGE: f32 = 0.85
 /// Share of people who stay somewhere rather than walk.
 const STAYERS: f32 = 0.36
+/// From the inner side of a room's front to the middle of whoever passes before it.
+const FRONT: f32 = 0.45
 /// People exist inside this distance of a point ahead of the viewer.
 pub const CROWD: f32 = 150.0
 const AHEAD_OF_EYE: f32 = 45.0
@@ -93,6 +95,8 @@ pub struct People {
     /// Who is at each nook, or `NONE`.
     priv taken: Vec<u32> = []
     priv free: u64 = 0
+    /// The rooms behind the fronts, which nobody of the street may be pushed into. They never change.
+    priv rooms: Vec<contract.Room> = []
     /// Who is where, for a look at the nearest: the first person of each square of a grid that repeats, and the next one there.
     priv square: Vec<u32> = []
     priv beside: Vec<u32> = []
@@ -290,6 +294,7 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         let aside = if t.people.nook[i] == NONE && t.people.state[i] != WALK_DODGE { keep_apart(mut t, net, i, obstacles) } else { 0.0 }
         if (t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY) || t.people.state[i] == WALK_WAIT { make_way(mut t, net, i, obstacles) }
         dodge(mut t, net, i, obstacles, clock, mut ev)
+        if t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { keep_out(mut t, net, i) }
         let p = t.person_at(net, i)
         t.people.px[i] = p.pos.x
         t.people.pz[i] = p.pos.z
@@ -469,6 +474,34 @@ priv fn pass_by(mut t: Traffic, i: u64, width: f32, want: f32) -> f32 {
         return want * 0.45
     }
     want
+}
+
+/// Tells the crowd where the rooms are.
+pub fn Traffic.know_rooms(mut t: Traffic, rooms: Vec<contract.Room>) { t.people.rooms = []; for r in rooms { t.people.rooms.push(r) } }
+
+/// A step aside ends at the front of a house: whoever was pushed through it stands before it again. Halls that a way of the street
+/// leads through hold nobody up.
+priv fn keep_out(mut t: Traffic, net: Net, i: u64) {
+    let p = t.person_at(net, i).pos
+    for r in t.people.rooms {
+        let (dx, dy, dz) = (p.x - r.floor.x, p.y - r.floor.y, p.z - r.floor.z)
+        let wide = r.half.x + r.half.z + 1.0
+        if dx * dx + dz * dz > wide * wide || dy < -1.5 || dy > r.half.y { continue }
+        let (s, c) = r.yaw.sin_cos()
+        let (x, z) = (dx * c - dz * s, dx * s + dz * c)
+        let (over_x, over_z) = (r.half.x + FRONT - x.abs(), r.half.z + FRONT - z.abs())
+        if over_x <= 0.0 || over_z <= 0.0 { continue }
+        let q = net.at(t.people.lane[i], t.people.s[i]).pos
+        let (bx, bz) = (q.x - r.floor.x, q.z - r.floor.z)
+        let (ax, az) = (bx * c - bz * s, bx * s + bz * c)
+        let (off_x, off_z) = (ax.abs() - r.half.x, az.abs() - r.half.z)
+        if off_x <= 0.0 && off_z <= 0.0 { continue }
+        // Back to the side that the way runs on.
+        let (mx, mz): (f32, f32) = if off_z >= off_x { (0.0, std.f32.copysign(over_z, az) + (if az * z < 0.0 { std.f32.copysign(z.abs() * 2.0, az) } else { 0.0 })) } else { (std.f32.copysign(over_x, ax) + (if ax * x < 0.0 { std.f32.copysign(x.abs() * 2.0, ax) } else { 0.0 }), 0.0) }
+        t.people.ox[i] += mx * c + mz * s
+        t.people.oz[i] += mz * c - mx * s
+        return
+    }
 }
 
 /// Moves a walker sideways past whoever comes closer than `ROOM` and round what stands in the way.

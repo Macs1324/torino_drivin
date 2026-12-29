@@ -318,3 +318,25 @@ test "people mind a car that crosses a square at speed: they turn to it, hurry a
     std.sys.Stdio.eprintln("$near within 15 m, $heed mind it, $quick hurry, $idle walk on in its way, the closest at $closest m")
     assert near > 10 && heed * 10 > near * 8 && quick * 8 > near && idle * 50 < near && closest > 1.2
 } }
+
+test "nobody of the street walks into the walls of a house, however full the arcade is" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 1400, trams: 0 })
+    s.set_down(w, 412.0, 343.0, 0.0, 2.0)
+    let (seen, inside) = (0u32, 0u32)
+    let list: Vec<contract.ActorView> = []
+    for t in 0..120u32 * 180 {
+        let ev: Vec<contract.SimEvent> = []
+        let clock = s.clock()
+        clock.tick = t
+        traffic.step(mut s.traffic, net, s.focus(), [traffic.Obstacle { pos: math.Vec3.new(416.8, -4.5, 346.6), half_len: 0.3, half_width: 0.3, walks: true }], clock, mut ev)
+        if t < 1200 || t % 12 != 0 { continue }
+        s.traffic.people_near(net, math.Vec3.new(418.0, -4.5, 348.0), 25.0, mut list)
+        for q in list {
+            seen += 1
+            for r in s.life.rooms { if r.id == HALL_ROOM && r.holds(q.pose.pos.add(math.Vec3.new(0.0, 0.3, 0.0))) { inside += 1 } }
+        }
+    }
+    std.sys.Stdio.eprintln("$seen people before the house, $inside of them in its walls")
+    assert seen > 500 && inside == 0
+} }
