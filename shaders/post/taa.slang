@@ -100,7 +100,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         float2 half = float2(fx_of(f).prev_size + 1) / 2, g = old * half;
         float2 mid = (front + 0.5) / f.size;
         float3 then = rel_at(f, mid, best) + f.eye_step;
-        float expect = dot(then, f.prev_ahead), far = 0;
+        float expect = dot(then, f.prev_ahead), far = 0, close = 1e6;
         // What stands still was as far away before, to a hand's breadth. A car that drives off was nearer.
         float4 k4 = mul(f.prev_clip_from_rel, float4(then, 1));
         if (k4.w > 0) strays = length((k4.xy / k4.w * 0.5 + 0.5 - mid + f.jitter / f.size - motion) * f.out_size);
@@ -109,6 +109,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
             float2 o = k == 0 ? 0 : float2(k == 1 ? 0.6 : k == 2 ? -0.6 : 0, k == 3 ? 0.6 : k == 4 ? -0.6 : 0);
             float z = tex2d[IMG_KEEP + 1 - (f.frame & 1)][uint2(clamp(g + o, 0, half - 1))].x;
             far = max(far, z == 0 ? 1e6 : z);
+            close = min(close, z == 0 ? 1e6 : z);
         }
         fresh = far < (stands ? expect * 0.98 - 0.05 : expect * 0.93 - 0.3);
         // Under a resting eye only what moves can uncover something. Railings finer than a pixel are now before the wall and now not.
@@ -119,6 +120,9 @@ void taa(uint3 id: SV_DispatchThreadID) {
                 fresh = fresh || moves_of(tex2d[pc.a.x][uint2(clamp(old * f.out_size + o, 0, float2(f.out_size) - 1))].a);
             }
         }
+        // From a car a post rushes past a wood that hardly moves. Its rim lies between both and would keep a line of the post in every picture.
+        // Only where it stood far before what is seen now, for leaves before leaves need their past, and not at a walk, for so do railings.
+        fresh = fresh || close < expect * 0.6 && length(f.eye_step) > 0.06;
     }
     if (!fresh && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float4 h = sharp(tex2d[pc.a.x], old, f.out_size);
