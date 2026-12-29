@@ -157,8 +157,16 @@ fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3
     let own = f.room != contract.OUTSIDE && flat_gap(f.pos, at) > 0.6
     let head = (if own { f.pos } else { feet }).add(math.Vec3.new(0.0, 1.62, 0.0))
     let pos = if own { head.sub(at.sub(head).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero().scale(0.7)) } else { head.add(ahead.scale(std.f32.min(0.4, flat_gap(at, feet) * 0.35))) }
+    let span = x.book.people[x.tale.talk.person.to_u64()].span
+    // From a big thing one steps back, as far as there is room.
+    let back = std.f32.min(span * 1.3 - flat_gap(at, pos), 14.0)
+    if span > 3.0 && back > 0.5 {
+        let away = pos.sub(at).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero()
+        let free = world.ray(g.town.probe.city, pos, pos.add(away.scale(back + 0.6))) ?? 1.0
+        pos = pos.add(away.scale(std.f32.max((back + 0.6) * free - 0.6, 0.0)))
+    }
     let d = at.sub(pos)
-    let half = (x.book.people[x.tale.talk.person.to_u64()].span / std.f32.max(d.length(), 0.3)).atan().clamp(0.10, 0.52)
+    let half = (span / std.f32.max(d.length(), 0.3)).atan().clamp(0.10, 0.52)
     let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.42 * half).clamp(-1.1, 1.1)
     contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-d.x.atan2(-d.z)).mul(math.Quat.from_rotation_x(pitch)) }, vfov: half * 114.59156, near: 0.06, cut: g.rig_fresh }
 }

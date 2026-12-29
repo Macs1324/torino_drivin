@@ -24,6 +24,8 @@ pub const FLAG_SKIN: u32 = 0x40000
 pub const FLAG_OWN: u32 = 0x80000
 /// Bits 20 to 23: dirt from 0 to 15.
 pub const DIRT_SHIFT: u32 = 20
+/// Bits 24 to 27: lamps that are out, front left and right, rear left and right.
+pub const BROKEN_SHIFT: u32 = 24
 
 /// Lamps and dirt of a vehicle. `blink` is true while turn lamps are in the lit half of their beat.
 pub fn vehicle_flags(v: contract.VehicleView, blink: bool) -> u32 {
@@ -36,6 +38,7 @@ pub fn vehicle_flags(v: contract.VehicleView, blink: bool) -> u32 {
     if blink && l & contract.LAMP_LEFT != 0 { f = f | FLAG_TURN_LEFT }
     if blink && l & contract.LAMP_RIGHT != 0 { f = f | FLAG_TURN_RIGHT }
     if l & contract.LAMP_SIREN != 0 { f = f | FLAG_SIREN }
+    f = f | (v.broken & 15).to_u32() << BROKEN_SHIFT
     f | (std.num.min(std.num.max(v.dirt, 0.0), 1.0) * 15.0).round().to_u32() << DIRT_SHIFT
 }
 
@@ -209,6 +212,13 @@ pub fn exhaust(pipe: math.Vec3, back: math.Vec3, vel: math.Vec3, throttle: f32, 
     let rate = (8.0 + throttle * 26.0) * cold
     if rate < 1.0 { return }
     scene.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: pipe, vel: vel.add(back.scale(1.2 + throttle * 2.5)), rate, size: 0.07 })
+}
+
+/// White steam from under a bonnet that took a blow, darker the worse it is. `much` 0 to 1.
+pub fn bonnet(at: math.Vec3, vel: math.Vec3, much: f32, mut scene: contract.RenderScene) {
+    if much <= 0.02 { return }
+    scene.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: at, vel: vel.scale(0.55).add(math.Vec3.new(0.0, 0.9 + much, 0.0)), rate: 12.0 + 50.0 * much, size: 0.10 + 0.05 * much })
+    if much > 0.45 { scene.emitters.push(contract.Emitter { kind: contract.EMIT_SMOKE, pos: at, vel: vel.scale(0.5).add(math.Vec3.new(0.0, 1.1, 0.0)), rate: 26.0 * (much - 0.45), size: 0.16 }) }
 }
 
 /// Sparks and dust for a contact event of this tick. Other kinds add nothing.

@@ -54,6 +54,8 @@ pub struct Cast {
     pub cars: Vec<CarShape> = []
     priv plates: u32 = 0
     priv sign: u32 = 0xffff_ffff
+    /// The skin of a bumper that hangs.
+    priv bumper: u32 = 0xffff_ffff
     pub sitters: [u32; 15] = [0xffff_ffff; 15]
 }
 
@@ -93,6 +95,7 @@ pub fn Cast.read(bytes: [u8], g: render.Geo) -> Cast fails { contract.pak.Bad } 
         c.cars[i].wheel_rear = g.mesh("${n}_wheel_rear") ?? NONE
     }
     c.sign = g.mesh("thing_taxi") ?? NONE
+    c.bumper = g.mesh("ride/bumper") ?? NONE
     for i in 0..15u64 { c.sitters[i] = g.mesh("sitter_${i}") ?? NONE }
     c
 }
@@ -161,6 +164,7 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
         let local = math.Transform.from_translation(math.Vec3.new(0.0, q.height - 0.03, 0.05))
         s.instances.push(contract.DynInstance { mesh: c.sign, now: base.now.mul(local), prev: base.prev.mul(local), ..base })
     }
+    if now.broken >> 4 != 0 && c.bumper != NONE && d.detail > 0 { c.hang(q, now, base, mut s) }
     if d.crew && q.seat.y > 0.0 { c.crew(q, now.paint == PAINT_STREET + traffic.PAINT_TAXI, base, mut s) }
     if c.plates != NONE && d.detail > 1 {
         for (at, turn) in [(q.plate_front, half), (q.plate_rear, math.Transform.IDENTITY)] {
@@ -173,9 +177,29 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
         let high = now.lights & contract.LAMP_HIGH != 0
         let ahead = now.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.01, -1.0)).normalize_or_zero()
         for side in [-1.0f32, 1.0] {
+            if now.broken & (if side < 0.0 { contract.BROKEN_HEAD_LEFT } else { contract.BROKEN_HEAD_RIGHT }) != 0 { continue }
             let at = now.pose.pos.add(now.pose.rot.mul_vec3(math.Vec3.new(q.head.x * side, q.head.y, q.head.z - 0.1)))
             s.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: at, dir: ahead, lumens: if high { 2200.0 } else { 1200.0 }, kelvin: 4300.0, range: if high { 110.0 } else { 60.0 }, cone: 0.7, shadow: d.shadow })
         }
+    }
+}
+
+/// The skin of a bumper that came off on one side: it hangs from the other and shakes with the road.
+fn Cast.hang(c: Cast, q: CarShape, now: contract.VehicleView, car: contract.DynInstance, mut s: contract.RenderScene) {
+    let roll = (now.wheels[0].spin.abs() * 0.02).clamp(0.0, 1.0)
+    for (fore, at, left, right) in [(true, q.plate_front, contract.BROKEN_NOSE_LEFT, contract.BROKEN_NOSE_RIGHT), (false, q.plate_rear, contract.BROKEN_TAIL_LEFT, contract.BROKEN_TAIL_RIGHT)] {
+        if now.broken & (left | right) == 0 || at == math.Vec3.ZERO { continue }
+        // The mesh faces forward and hangs from its right end.
+        let low = now.broken & left != 0
+        let half = q.width * 0.44
+        let shake = 0.018 * roll * (now.wheels[0].travel * 90.0 + car.now.translation.x * 2.6 + car.now.translation.z * 3.1).sin()
+        let drop = ((at.y - 0.09) / (2.0 * half)).clamp(0.05, 0.25) + shake
+        let side: f32 = if low == fore { 1.0 } else { -1.0 }
+        let turn = math.Quat.from_rotation_y(if fore { 0.0 } else { std.f32.PI }).mul(math.Quat.from_rotation_z(side * drop))
+        let hung = math.Vec3.new((if low { half } else { -half }), at.y + 0.02, at.z + (if fore { -0.02 } else { 0.02 }))
+        let t = math.Transform.from_rotation_translation(turn, hung.sub(turn.mul_vec3(math.Vec3.new(side * half, 0.0, 0.0))))
+        t.x_axis = t.x_axis.scale(half)
+        s.instances.push(contract.DynInstance { mesh: c.bumper, now: car.now.mul(t), prev: car.prev.mul(t), ..car })
     }
 }
 

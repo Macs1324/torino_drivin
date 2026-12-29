@@ -122,6 +122,8 @@ pub struct Engine {
     boost: f32
     whistle: f32
     dump: f32
+    /// How badly the engine runs, 0 to 1: charges fail to burn.
+    hurt: f32
     dump_bp: Svf
     whine: [f32; 4]
     ev_bp: Svf
@@ -134,7 +136,7 @@ pub fn Engine.new() -> Engine {
         throttle: 0.0, prev_throttle: 0.0, gear: 0, cut: 0.0, bark: 0.0, heat: 0.0, last: [0.0; 8], amp: [1.0; 8], fixed: [1.0; 8], pop: [0.0; 8]
         pop_lp: Lp { a: 0.35 }, wander: Lp { a: 0.045 }, table: zeros(TABLE + 2), pipe_a: zeros(PIPE), pipe_b: zeros(PIPE), pipe: zeros(PIPE), head: 0
         loop_a: Lp { a: 0.45 }, loop_b: Lp { a: 0.45 }, loop_p: Lp { a: 0.25 }, box1: Svf {}, box2: Svf {}, tone: Svf {}, tone2: Svf {}
-        rumble_cut: svf(46.0, 0.7), down1: Svf {}, down2: Svf {}, dc: 0.0, dc_x: 0.0, air: Svf {}, air2: Svf {}, tick_bp: svf(3200.0, 0.8), boost: 0.0, whistle: 0.0, dump: 0.0
+        rumble_cut: svf(46.0, 0.7), down1: Svf {}, down2: Svf {}, dc: 0.0, dc_x: 0.0, air: Svf {}, air2: Svf {}, tick_bp: svf(3200.0, 0.8), boost: 0.0, whistle: 0.0, dump: 0.0, hurt: 0.0
         dump_bp: svf(2600.0, 0.8), whine: [0.0; 4], ev_bp: svf(7200.0, 3.0), fade: Ramp {}
     }
     e.down1.tune(17000.0, 0.54, FAST)
@@ -175,6 +177,7 @@ pub fn Engine.pick(mut e: Engine, model: u16) {
 /// Takes the car's state once per block.
 pub fn Engine.control(mut e: Engine, v: contract.VehicleView) {
     let s = e.spec
+    e.hurt = v.steam
     let shifted = v.gear != e.gear
     if shifted && !s.electric {
         // The ignition cut on the way up; a blip of the throttle on the way down.
@@ -257,7 +260,8 @@ priv fn Engine.burn(mut e: Engine, mut tail: Vec<f32>, mut front: Vec<f32>) {
                 if p < e.last[c] {
                     // A new firing: its strength varies, and on a lift some charges burn in the pipe.
                     e.amp[c] = e.fixed[c] * (1.0 + 0.05 * e.rng.next())
-                    if e.rng.unit() < pop_odds { e.pop[c] = 1.0 + 2.2 * e.rng.unit() }
+                    if e.hurt > 0.0 && e.rng.unit() < 0.05 + 0.22 * e.hurt { e.amp[c] *= 0.12 }
+                    if e.rng.unit() < pop_odds + 0.02 * e.hurt { e.pop[c] = 1.0 + 2.2 * e.rng.unit() }
                 }
                 e.last[c] = p
                 let at = p * squeeze

@@ -29,7 +29,8 @@ pub const DO_MONEY: i32 = 12
 
 pub const PRICES: [u32; 4] = [0, 4200, 7800, 6100]
 pub const PAINT_PRICE: u32 = 250
-pub const REPAIR_PRICE: u32 = 120
+/// A car that is a wreck; less is cheaper, see `mend_price`.
+pub const REPAIR_PRICE: u32 = 240
 /// The restricted zone fine of the highway code, and the fine per level of heat.
 pub const CAMERA_FINE: u32 = 83
 pub const BUST_FINE: u32 = 180
@@ -387,7 +388,7 @@ priv fn Rules.command(mut r: Rules, w: world.World, p: math.Vec3, what: i32, b: 
             out.push(.SaveNow)
             true
         } else { false }
-        DO_REPAIR => r.repair(mut out)
+        DO_REPAIR => r.repair(b, mut out)
         DO_TOW => {
             let paid = std.num.min(REPAIR_PRICE, r.save.money)
             r.save.money -= paid
@@ -752,9 +753,18 @@ priv fn Rules.drive_car(mut r: Rules, car: i32, mut out: Vec<RulesCmd>) -> bool 
     true
 }
 
-priv fn Rules.repair(mut r: Rules, mut out: Vec<RulesCmd>) -> bool {
-    if !r.may_shop() || r.save.money < REPAIR_PRICE { return false }
-    r.save.money -= REPAIR_PRICE
+/// What a repair costs at `damage`, 0 to 1, in steps of five euros. Beppe asks a third less than the firm that comes to the car.
+pub fn mend_price(damage: f32, beppe: bool) -> u32 {
+    let full = 15.0 + REPAIR_PRICE.to_f32() * std.f32.clamp(damage, 0.0, 1.0)
+    let euro = (full * (if beppe { 0.66 } else { 1.0 }) / 5.0).ceil().to_u32() * 5
+    std.num.min(euro, REPAIR_PRICE)
+}
+
+/// `euro` is what was asked for it; 0 the full price.
+priv fn Rules.repair(mut r: Rules, euro: i32, mut out: Vec<RulesCmd>) -> bool {
+    let price = if euro > 0 { euro.to_u32() } else { REPAIR_PRICE }
+    if !r.may_shop() || r.save.money < price { return false }
+    r.save.money -= price
     out.push(.Repair)
     out.push(.SaveNow)
     true

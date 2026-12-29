@@ -213,6 +213,8 @@ fn Sim.fades(mut s: Sim) -> bool {
     s.life.rides.faded = s.tick
     s.life.rides.skip = std.f32.max(was - walk.DT, 0.0)
     s.life.walker.dark = if s.life.rides.skip == 0.0 { 0.0 } else if was > 0.55 { ((1.1 - was) / 0.45).clamp(0.0, 1.0) } else { (was / 0.45).clamp(0.0, 1.0) }
+    // While all is dark, whoever waits at the other end takes his place.
+    if s.life.rides.skip <= 0.55 && s.life.rides.skip > 0.3 { s.life.story.fresh = true }
     was > 0.55 && s.life.rides.skip <= 0.55
 }
 
@@ -437,6 +439,7 @@ fn Sim.rides_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot
     let p = s.life.walker.pos
     match q.id {
         R_TRAM => s.board_tram(net, 0.8)
+        SPOT_MEND => { let _ = s.rules.obey(w, p, rules.DO_REPAIR, rules.mend_price(s.hurt(), true).to_i32(), 0, mut s.asked) }
         R_STAMP => { s.life.rides.stamped = true; s.ride_event(contract.EVT_STAMP, 1, q.at, 1.0) }
         R_ASK => { s.life.rides.asked = true; s.ride_event(contract.EVT_GONG, 1, q.at, 1.0) }
         R_SEAT => if q.arg > 0 && s.traffic.take_place(s.life.rides.id, (q.arg - 1).to_u64()) { s.life.rides.bound = q.arg }

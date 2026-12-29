@@ -5,6 +5,8 @@ new                    a new game through the menu, until the player stands in P
 at X Z DEG MINUTE [weather]   stand there at that minute
 quest KEY STEP         for a script that begins in the middle
 go [run]               walk to the goal and up to it
+to X Z                 walk there
+taxi                   to the next kerb, hail one, leave out the wait, get in and ride to where the story leads
 here                   the key would now do what the step asks for
 use                    the key at whatever is within reach
 talk NAME [KEYS]       the key, a picture of the talk, then e for Return and d for Down; without KEYS on to the end
@@ -52,6 +54,34 @@ def step(a):
             wait(1)
             put(do="wait", until="foot.busy == false", timeout_ticks=60000)
             wait(40)
+    elif w == "to":
+        put(do="walk", to=[float(r[0]), float(r[1])], run=True)
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=60000)
+    elif w == "taxi":
+        put(do="walk", taxi=True)
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=20000)
+        wait(240)
+        key("F")
+        put(do="wait", until="ride.called == true", timeout_ticks=120)
+        wait(60)
+        key("F")
+        put(do="wait", until="ride.arrived == true", timeout_ticks=6000)
+        wait(120)
+        put(do="walk", taxi=True)
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=6000)
+        key("F")
+        put(do="wait", until="ride.kind == 2", timeout_ticks=600)
+        wait(120)
+        put(do="shot", name=(r[0] if r else "taxi"), warmup=10)
+        key("F")
+        wait(900)
+        put(do="shot", name=(r[0] if r else "taxi") + "_way", warmup=10)
+        key("F")
+        put(do="wait", until="ride.kind == 0", timeout_ticks=6000)
+        wait(120)
     elif w == "here":
         put(do="assert", that="story.here == true")
     elif w == "use":

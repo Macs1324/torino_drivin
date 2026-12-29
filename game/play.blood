@@ -277,7 +277,7 @@ fn Game.heard(mut g: Game, c: rules.RulesCmd) {
     match c {
         .Repair => {
             g.scenery.dents.repair(PLAYER_ID)
-            if g.f.ui.flow.screen is .Garage { g.note(front.S_TOAST_REPAIRED, 0, 0) }
+            if g.f.ui.flow.screen is .Garage || g.v.afoot { g.note(front.S_TOAST_REPAIRED, 0, 0) }
         }
         .Refused(what) => g.note(if what == rules.DO_BUY || what == rules.DO_PAINT || what == rules.DO_REPAIR { front.S_TOAST_POOR } else { front.S_TOAST_NOT_NOW }, 0, 0)
         .Towed(euro) => g.note(front.S_TOAST_TOW, 0, euro)
@@ -352,7 +352,7 @@ pub fn Game.obey(mut g: Game, clerk: Clerk) needs { native.Native } fails { rend
             .Keep => { let _ = clerk.list.try_send(.Settings(settings_text(g.f.ui.set, g.f.ui.binds))) }
             .Buy(car) => g.town.order(mission(rules.DO_BUY, car.to_i32(), g.f.ui.garage.paint[car.to_u64()].to_i32()))
             .Paint(car) => g.town.order(mission(rules.DO_PAINT, car.to_i32(), g.f.ui.garage.paint[car.to_u64()].to_i32()))
-            .Repair => g.town.order(mission(rules.DO_REPAIR, 0, 0))
+            .Repair => g.town.order(mission(rules.DO_REPAIR, g.v.know.repair_price.to_i32(), 0))
             .Take => if g.f.ui.garage.car != g.v.know.drives { g.town.order(mission(rules.DO_DRIVE, g.f.ui.garage.car.to_i32(), 0)) }
             .Route(n) => {
                 g.guide.age = 100.0
@@ -577,6 +577,7 @@ pub fn Game.learn(mut g: Game) {
     k.drives = s.save.car.to_u8()
     let hurt = (g.town.sim.hurt() * 100.0).ceil().to_u8()
     k.damage = if g.town.sim.present { hurt } else { 0 }
+    k.repair_price = rules.mend_price(g.town.sim.hurt(), g.town.sim.at_beppe())
     for i in 0..4u64 {
         k.colour[i] = std.num.min(s.save.cars[i].paint, 7u16).to_u8()
         k.colours[i] = (s.save.cars[i].paints & 0xff).to_u8()
@@ -625,8 +626,9 @@ fn Game.lead(mut g: Game, dt: f32) {
     let changed = match (to, g.guide.to) { (.Some(a), .Some(b)) => (a.x - b.x).hypot(a.y - b.y) > 5.0, (.None, .None) => false, _ => true } || g.guide.afoot == g.town.sim.drives()
     if g.guide.on && !changed {
         g.guide.at = g.guide.way.nearest(p, g.guide.at, 60.0)
-        // Off the line: find another one, but not at every corner cut.
-        if flat_gap(g.guide.way.steps[g.guide.at].pos, p) < 22.0 { g.guide.age = std.f32.min(g.guide.age, 1.0) }
+        // Off the line: find another one, but not at every corner cut. At once where a ride has ended.
+        let gap = flat_gap(g.guide.way.steps[g.guide.at].pos, p)
+        if gap < 22.0 { g.guide.age = std.f32.min(g.guide.age, 1.0) } else if gap > 120.0 { g.guide.age = 9.0 }
     }
     if changed || g.guide.age > 2.5 && to.is_some() {
         g.guide.age = 0.0

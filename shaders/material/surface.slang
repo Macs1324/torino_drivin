@@ -236,6 +236,7 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         weather(f, kind, r, place, n, local.y, float2(wide, 0), float2(0, wide), bottom, cut ? float2(m.params[2], m.params[3]) : 0);
     }
     if (r.model == 1) paint(f, r, it, local, hurt, t, b, saturate(dot(n, to_eye)));
+    bool gone = false;
     if ((m.model & 2048) != 0) {
         float3 c = float3(m.params[0], m.params[1], m.params[2]);
         float peak = max(c.r, max(c.g, c.b));
@@ -247,6 +248,9 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         // The same lens burns low as a rear lamp and high as a brake lamp.
         if (group == 2) on = (it.flags & CAR_BRAKE) != 0 ? 1 : on * 0.06;
         if (group == 3 && (it.flags & (local.x < 0 ? CAR_LEFT : CAR_RIGHT)) != 0) on = 1;
+        // A broken unit stays dark: a black hole with splinters in it.
+        uint out_ = it.flags >> 24 & 15;
+        if (out_ != 0 && group < 4 && group > 0 && (it.flags & 0x40000) == 0 && uint64_t(it) >= uint64_t(f.instances + f.static_count) && (out_ >> ((local.z < 0 ? 0 : 2) + (local.x < 0 ? 0 : 1)) & 1) != 0) { on = 0; gone = true; }
         // Classes 5 to 7 are the red, green and yellow of a signal.
         if (group > 4 && group != 40 && (it.flags & 16) != 0) on = float(f.signal_count == 0 ? group == 6 : it.seed < f.signal_count && f.signals[it.seed] == group - 5);
         r.emission = m.params[3] * peak * on;
@@ -263,7 +267,16 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
         // With a picture anything else is a lit sign and keeps its colours.
         if (r.emission > 0 && (m.albedo == 0 || group > 0 && group < 4)) r.base = c / max(peak, 1e-4);
     }
-    if ((it.flags & 0x40000) == 0 && uint64_t(it) >= uint64_t(f.instances + f.static_count)) {
+    if ((m.model & 2048) != 0 && gone) {
+        float2 q = local.xy * 38;
+        float splinter = step(0.62, blobs(q * float2(1, 2.3)) * 0.6 + blobs(q.yx * 1.7) * 0.4);
+        r.base = lerp(float3(0.012), float3(0.35), splinter * 0.6);
+        r.rough = lerp(0.8, 0.12, splinter);
+        r.metal = splinter * 0.6;
+        r.normal = normalize(r.normal + (t * (blobs(q) - 0.5) + b * (blobs(q.yx) - 0.5)) * 1.4);
+        r.coat = 0;
+        r.emission = 0;
+    } else if ((it.flags & 0x40000) == 0 && uint64_t(it) >= uint64_t(f.instances + f.static_count)) {
         if ((m.model & 2048) != 0 && m.model >> 16 < 4) lens(f, r, it, local, t, b, to_eye);
         else if (r.model == 0) parts(f, r, it, local, n, t, b);
     }

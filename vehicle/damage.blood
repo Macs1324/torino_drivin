@@ -21,6 +21,8 @@ pub struct Damage {
     /// 0 whole, 1 gone: front, rear, left, right.
     pub body: [f32; 4] = [0.0; 4]
     pub wheel: [f32; 4] = [0.0; 4]
+    /// The same for the corners, where the lamps are: front left and right, rear left and right.
+    pub corner: [f32; 4] = [0.0; 4]
     /// How much of a blow counts; presets set it.
     pub scale: f32 = 1.0
     /// A ring: the newest dent is `(count - 1) % DENTS`.
@@ -31,13 +33,62 @@ pub struct Damage {
 /// Share of the engine's torque that is left.
 pub fn Damage.power(d: Damage) -> f32 {
     if d.wrecked() { return 0.0 }
-    1.0 - 0.35 * lim((d.body[ZONE_FRONT] - 0.5) * 2.0, 0.0, 1.0)
+    1.0 - 0.5 * lim((d.body[ZONE_FRONT] - 0.2) / 0.8, 0.0, 1.0)
 }
 
 pub fn Damage.wrecked(d: Damage) -> bool { d.body[ZONE_FRONT] >= 1.0 }
 
 /// Steam from the radiator, 0 to 1.
-pub fn Damage.steam(d: Damage) -> f32 { lim((d.body[ZONE_FRONT] - 0.5) * 2.0, 0.0, 1.0) }
+pub fn Damage.steam(d: Damage) -> f32 { lim((d.body[ZONE_FRONT] - 0.35) / 0.55, 0.0, 1.0) }
+
+/// What is broken, in the bits of `contract.BROKEN_*`.
+pub fn Damage.broken(d: Damage) -> u8 {
+    let b: u8 = 0
+    for k in 0..4u64 { if d.corner[k] > LAMP_BREAKS { b = b | 1u8 << k.to_u8() } }
+    if d.body[ZONE_FRONT] > BUMPER_HANGS { b = b | (if d.corner[0] > d.corner[1] { contract.BROKEN_NOSE_LEFT } else { contract.BROKEN_NOSE_RIGHT }) }
+    if d.body[ZONE_REAR] > BUMPER_HANGS { b = b | (if d.corner[2] > d.corner[3] { contract.BROKEN_TAIL_LEFT } else { contract.BROKEN_TAIL_RIGHT }) }
+    b
+}
+
+/// The four sides and the four corners in two words, for a save. The dents come back one for each side.
+pub fn Damage.pack(d: Damage) -> [u32; 2] {
+    let out: [u32; 2] = [0; 2]
+    for k in 0..4u64 {
+        out[0] = out[0] | (lim(d.body[k], 0.0, 1.0) * 255.0).round().to_u32() << (8 * k).to_u32()
+        out[1] = out[1] | (lim(d.corner[k], 0.0, 1.0) * 255.0).round().to_u32() << (8 * k).to_u32()
+    }
+    out
+}
+
+pub fn Damage.unpack(w: [u32; 2], half: math.Vec3) -> Damage {
+    let d = Damage {}
+    for k in 0..4u64 {
+        d.body[k] = (w[0] >> (8 * k).to_u32() & 255).to_f32() / 255.0
+        d.corner[k] = (w[1] >> (8 * k).to_u32() & 255).to_f32() / 255.0
+        if d.body[k] < 0.03 { continue }
+        let side = lim((d.corner[if k == ZONE_REAR { 3u64 } else { 1 }] - d.corner[if k == ZONE_REAR { 2u64 } else { 0 }]) * 2.0, -0.7, 0.7) * half.y
+        let (pos, dir) = match k {
+            ZONE_FRONT => (v3(side, 0.0, -half.x), v3(0.0, 0.0, 1.0))
+            ZONE_REAR => (v3(side, 0.0, half.x), v3(0.0, 0.0, -1.0))
+            ZONE_LEFT => (v3(-half.y, 0.0, 0.0), v3(1.0, 0.0, 0.0))
+            _ => (v3(half.y, 0.0, 0.0), v3(-1.0, 0.0, 0.0))
+        }
+        d.dent(pos, dir, d.body[k])
+    }
+    d
+}
+
+priv fn Damage.dent(mut d: Damage, pos: math.Vec3, dir: math.Vec3, level: f32) {
+    let hard = lo(1.0, std.f32.sqrt(level * 1.6))
+    d.dents[(d.count % 32).to_u64()] = Mark { pos, dir, radius: 0.28 + 0.42 * hard, depth: 0.05 + 0.25 * hard }
+    d.count += 1
+}
+
+const LAMP_BREAKS: f32 = 0.09
+const BUMPER_HANGS: f32 = 0.30
+/// The blow of a stop from 50 km/h, and what it costs a side at full scale.
+const TOWN_SPEED: f32 = 13.9
+const TOWN_BLOW: f32 = 0.27
 
 /// Toe a bent wheel holds, rad: up to three degrees, left wheels one way and right wheels the other.
 @inline
@@ -47,18 +98,23 @@ pub fn Damage.toe(d: Damage, i: u64) -> f32 {
 }
 
 /// Take a blow of `joules` at `pos` along `dir`, both in model axes from the hull's centre.
-priv fn take_blow(mut d: Damage, joules: f32, pos: math.Vec3, dir: math.Vec3, half: math.Vec3) {
-    let e = joules * d.scale
-    if e < 1500.0 { return }
+priv fn take_blow(mut d: Damage, joules: f32, mass: f32, pos: math.Vec3, dir: math.Vec3, half: math.Vec3) {
+    if joules * d.scale < 1500.0 { return }
+    // By the speed that was lost: a bump in town is a repair, a crash on the avenue the end.
+    let level = TOWN_BLOW * d.scale * std.f32.pow(std.f32.sqrt(2.0 * joules / mass) / TOWN_SPEED, 1.6)
     let nose = -pos.z / half.x
     let side = pos.x / half.y
     let zone = if mag(nose) > mag(side) {
         if nose > 0.0 { ZONE_FRONT } else { ZONE_REAR }
     } else if side < 0.0 { ZONE_LEFT } else { ZONE_RIGHT }
-    d.body[zone] = lo(1.0, d.body[zone] + e / 60000.0)
-    let hard = std.f32.sqrt(lo(1.0, e / 60000.0))
-    d.dents[(d.count % 32).to_u64()] = Mark { pos, dir, radius: 0.15 + 0.35 * hard, depth: 0.18 * hard }
-    d.count += 1
+    d.body[zone] = lo(1.0, d.body[zone] + level)
+    // The nearer to a corner, the more its lamp gets of it.
+    if zone == ZONE_FRONT || zone == ZONE_REAR || mag(nose) > 0.7 {
+        let base = if nose > 0.0 { 0u64 } else { 2 }
+        d.corner[base] = lo(1.0, d.corner[base] + level * lim(0.55 - side * 0.75, 0.0, 1.0))
+        d.corner[base + 1] = lo(1.0, d.corner[base + 1] + level * lim(0.55 + side * 0.75, 0.0, 1.0))
+    }
+    d.dent(pos, dir, level)
 }
 
 /// A wheel took `impulse` Ns from a kerb in one tick.

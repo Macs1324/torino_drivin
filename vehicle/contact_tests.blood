@@ -67,7 +67,7 @@ test "a wall gives back no more than its restitution" {
     }
     assert most > 0.1 && most < 0.1 * 15.0
     assert y.ev.len() > 0
-    assert y.cars[0].damage.body[vehicle.ZONE_FRONT] > 0.9
+    assert y.cars[0].damage.body[vehicle.ZONE_FRONT] > 0.2 && y.cars[0].damage.body[vehicle.ZONE_FRONT] < 0.5
     assert y.cars[0].damage.count >= 1 && y.cars[0].damage.dents[0].dir.z > 0.9
     assert y.cars[0].damage.body[vehicle.ZONE_REAR] == 0.0
 }
@@ -105,7 +105,25 @@ test "a post in the way stops the car on its nose" {
     y.run(200, vehicle.Controls { esc: false }, [])
     let hull = y.ps[0].hull.x + y.ps[0].middle()
     assert y.cars[0].position().z > -12.0 + r + hull - 0.15
-    assert y.cars[0].damage.body[vehicle.ZONE_FRONT] > 0.1
+    assert y.cars[0].damage.body[vehicle.ZONE_FRONT] > 0.05
+}
+
+test "one hit in town is a fifth of a car, one on the avenue most of it, and the lamp on that side goes out" {
+    let levels: Vec<f32> = []
+    for v in [6.0f32, 13.5, 25.0, 38.0] {
+        let y = yard([world.Wall { ax: 0.5, az: -20.0, bx: 0.7, bz: -20.0, y0: -1.0, y1: 6.0 }])
+        y.add(0, 0.0, 0.0, 0.0, v)
+        y.cars[0].damage.scale = 0.8
+        y.run(720, vehicle.Controls { throttle: 0.2 }, [])
+        let d = y.cars[0].damage
+        levels.push(d.body[vehicle.ZONE_FRONT])
+        assert v < 10.0 || d.broken() & contract.BROKEN_HEAD_RIGHT != 0
+        assert v > 14.0 || d.broken() & contract.BROKEN_NOSE_LEFT == 0 && d.steam() == 0.0
+        let back = vehicle.Damage.unpack(d.pack(), y.ps[0].hull)
+        for k in 0..4u64 { assert (back.body[k] - d.body[k]).abs() < 0.01 && (back.corner[k] - d.corner[k]).abs() < 0.01 }
+        assert back.broken() == d.broken()
+    }
+    assert levels[0] < 0.10 && levels[1] > 0.12 && levels[1] < 0.27 && levels[2] > 0.35 && levels[3] > 0.7
 }
 
 test "two cars share momentum" {

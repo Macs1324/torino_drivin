@@ -337,9 +337,31 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                     t.finish(mut a, "", "")
                 } else { t.finish(mut a, "nothing of kind $kind", "") }
             }
-            .Walk { goals, run, goal, car, order } => {
+            .Walk { goals, run, goal, car, order, taxi } => {
                 let why = ""
-                if order {
+                if taxi {
+                    // To the door of the taxi that has come.
+                    if a.g.town.sim.taxi_pose(a.g.town.net) is .Some(q) { let d = q.pos.add(q.rot.mul_vec3(math.Vec3.new(1.9, 0.0, 0.7))); a.g.legs.walk([math.Vec2.new(d.x, d.z)], run) } else {
+                        // None yet: along the way to the goal as far as the first kerb where one can stop.
+                        let line: Vec<math.Vec2> = []
+                        let _ = a.g.line_to_goal(mut line)
+                        let me = a.g.town.sim.person_pos()
+                        let from = math.Vec2.new(me.x, me.z)
+                        let part: Vec<math.Vec2> = []
+                        let found = false
+                        for p in line {
+                            let n = (p.sub(from).length() / 2.0).ceil().to_u32()
+                            for k in 0..n + 1 {
+                                let q = from.lerp(p, k.to_f32() / std.num.max(n, 1).to_f32())
+                                if !found && a.g.town.sim.traffic.kerb(a.g.town.net, math.Vec3.new(q.x, me.y, q.y), 6.0).is_some() { part.push(q); found = true }
+                            }
+                            if found { break }
+                            part.push(p)
+                            from = p
+                        }
+                        if found { a.g.legs.walk(part, run) } else { why = "no kerb on the way" }
+                    }
+                } else if order {
                     // To the nearest place at a counter of the room one is in.
                     let me = a.g.town.sim.life.walker
                     let best = contract.Spot { stand: math.Vec3.splat(1.0e6) }

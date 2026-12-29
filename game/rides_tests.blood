@@ -130,10 +130,15 @@ test "a cycle from the stand, half a kilometre, and left at the kerb" { provide 
     pass_by(mut s, w, net, 120, 0.0, 0.0)
     std.sys.Stdio.eprintln("${s.life.rides.park.len()} cycles at the stands")
     assert s.life.rides.park.len() > 60
-    let rode: u32 = 0
-    for n in 0..12u64 {
-        let k = n * 5 + 1
-        let c = s.life.rides.park[k]
+    let (rode, rows): (u32, u32) = (0, 0)
+    let list = s.life.rides.park.clone()
+    for n in 0..list.len() {
+        let c = list[n]
+        // One of each stand: the first of its row, and a scooter now and then.
+        if n > 0 && flat_gap(c.at, list[n - 1].at) < 1.5 && !(c.kind == KICK && n % 4 == 0) { continue }
+        rows += 1
+        let k = n
+        // Taken cycles change places in the list; this one is where it was.
         put_down(mut s, w, net, c.at.sub(walk.ahead(c.heading).scale(1.35)))
         pass_by(mut s, w, net, 24, c.heading, 0.3)
         if s.life.reach.kind != contract.USE_BIKE { std.sys.Stdio.eprintln("stand $k: reach ${s.life.reach.kind}, ${flat_gap(s.life.walker.pos, c.at)} m away, ${s.life.walker.pos.y - c.at.y} up, moving ${s.life.spots.moving.len()} heading ${c.heading} ${s.life.walker.heading} room ${s.life.walker.room}"); continue }
@@ -141,18 +146,26 @@ test "a cycle from the stand, half a kilometre, and left at the kerb" { provide 
         assert s.life.rides.kind == RIDE_CYCLE
         let before = s.life.rides.cycled
         let falls: u32 = 0
-        for _ in 0..60u32 {
-            // Along the nearest lane, as somebody who looks where he goes.
+        let (round, held, side): (f32, u32, f32) = (0.0, 0, 1.0)
+        for n in 0..60u32 {
+            // Along the nearest lane, as somebody who looks where he goes, and round what stands there.
             let p = s.life.walker.pos
             let to = if world.lane_near(w, p, walk.ahead(s.life.walker.heading)) is .Some(q) { q.pos.add(q.dir.scale(7.0)).add(math.Vec3.new(-q.dir.z, 0.0, q.dir.x).scale(1.1)) } else { p.add(walk.ahead(c.heading)) }
-            pass_by(mut s, w, net, 60, walk.heading_of(to.sub(p)), 0.8)
-            if s.life.rides.kind != RIDE_CYCLE { falls = 1; for e in s.events { std.sys.Stdio.eprintln("event ${e.kind} other ${e.other}") }; break }
+            if held > 0 { held -= 1 } else if n > 5 && s.life.rides.cycle.speed < 0.4 { side = -side; round = side * 1.5; held = 7 } else { round *= 0.5 }
+            pass_by(mut s, w, net, 60, walk.heading_of(to.sub(p)) + round, 0.8)
+            if s.life.rides.kind == RIDE_CYCLE { continue }
+            // Thrown by a rail: up again, and on.
+            falls += 1
+            if falls > 1 { break }
+            pass_by(mut s, w, net, 900, 0.0, 0.0)
+            s.step(w, net, contract.TickInput { cmd: contract.CMD_RIDE, a: 5, buttons: contract.BTN_FEET }, { => 0u64 })
         }
-        std.sys.Stdio.eprintln("stand $k kind ${c.kind}: ${s.life.rides.cycled - before} m, fell $falls")
-        if falls == 0 { let back = s.life.walker.heading + 3.14159; pass_by(mut s, w, net, 420, back, 1.0); use_it(mut s, w, net, 60); assert s.life.rides.kind == RIDE_NONE && s.life.walker.stance == contract.ON_FOOT } else { pass_by(mut s, w, net, 900, 0.0, 0.0); assert s.life.walker.stance == contract.ON_FOOT }
+        std.sys.Stdio.eprintln("stand $k kind ${c.kind}: ${s.life.rides.cycled - before} m, fell $falls, ends at ${s.life.walker.pos.x} ${s.life.walker.pos.z}")
+        if s.life.rides.kind == RIDE_CYCLE { let back = s.life.walker.heading + 3.14159; pass_by(mut s, w, net, 420, back, 1.0); use_it(mut s, w, net, 60); assert s.life.rides.kind == RIDE_NONE && s.life.walker.stance == contract.ON_FOOT } else { pass_by(mut s, w, net, 900, 0.0, 0.0); assert s.life.walker.stance == contract.ON_FOOT }
         if s.life.rides.cycled - before > 30.0 { rode += 1 }
     }
-    assert rode > 4
+    std.sys.Stdio.eprintln("$rode of $rows rode 30 m")
+    assert rode * 100 >= rows * 85
 } }
 
 test "whoever crosses at a zebra is let over, and nobody drives into him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {

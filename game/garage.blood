@@ -4,17 +4,26 @@ namespace game
 /// Added to the number of the car.
 const FLEET_ID: u32 = 0xb000_0000
 const SPOT_FLEET: u32 = 0x1000_0010
+const SPOT_MEND: u32 = 0x4000_0040
+/// How far from the door Beppe still works on a car.
+const BEPPE_NEAR: f32 = 22.0
 /// How near a car is brought round, and how far it may have to stand.
 const BRING_NEAR: f32 = 7.0
 const BRING_FAR: f32 = 110.0
+/// Where the damage of the four cars begins in the words of `Save.rides`, two for each.
+const HURT_WORDS: u64 = 8
 
 /// The cars that a save left in the streets.
 fn Sim.park_fleet(mut s: Sim, w: world.World, save: rules.Save) {
+    for k in 0..4u64 { s.worn[k] = vehicle.Damage.unpack([save.rides[HURT_WORDS + 2 * k], save.rides[HURT_WORDS + 2 * k + 1]], s.params[k].hull) }
+    if s.cars[0].model < 4 { s.cars[0].damage = vehicle.Damage { scale: s.cars[0].damage.scale, ..s.worn[s.cars[0].model.to_u64()] } }
     for k in 0..4u64 {
         let q = save.left[k]
         if !save.cars[k].owned || save.car.to_u64() == k || (q[0] == 0.0 && q[1] == 0.0) { continue }
         let hint = if world.lane_near(w, math.Vec3.new(q[0], 0.0, q[1]), math.Vec3 {}) is .Some(l) { l.pos.y + 2.0 } else { 1000.0 }
-        s.fleet.push(s.new_car(w, k.to_u16(), save.cars[k].paint, math.Vec3.new(q[0], hint, q[1]), q[2] * 0.017453292))
+        let c = s.new_car(w, k.to_u16(), save.cars[k].paint, math.Vec3.new(q[0], hint, q[1]), q[2] * 0.017453292)
+        c.damage = s.worn[k]
+        s.fleet.push(c)
     }
 }
 
@@ -24,6 +33,14 @@ pub fn Sim.fleet_save(s: Sim, mut save: rules.Save) {
     for c in s.fleet {
         let p = c.position()
         save.left[c.model.to_u64()] = [p.x, p.z, c.heading() * 57.29578]
+    }
+    for k in 0..4u64 {
+        let d = s.worn[k]
+        if s.cars[0].model.to_u64() == k { d = s.cars[0].damage }
+        for c in s.fleet { if c.model.to_u64() == k { d = c.damage } }
+        let w = d.pack()
+        save.rides[HURT_WORDS + 2 * k] = w[0]
+        save.rides[HURT_WORDS + 2 * k + 1] = w[1]
     }
 }
 
@@ -90,6 +107,22 @@ fn Sim.car_spot(s: Sim, c: vehicle.Car, id: u32) -> contract.Spot {
     contract.Spot { id, kind: contract.USE_CAR, flags: contract.SPOT_ANY_SIDE | (if still { 0 } else { contract.SPOT_OFF }), at, reach: 1.5, arg: c.model.to_u32() }
 }
 
+/// Whether the car one drives stands before Beppe's workshop.
+pub fn Sim.at_beppe(s: Sim) -> bool { flat_gap(s.cars[0].position(), math.Vec3.new(rules.GARAGE.x, 0.0, rules.GARAGE.y)) < BEPPE_NEAR }
+
+/// Beppe mends what stands before his door: the key at the bonnet or the boot asks him to.
+fn Sim.mend_spot(mut s: Sim) {
+    let c = s.cars[0]
+    let hurt = s.hurt()
+    if hurt < 0.02 || c.vel.length() > 0.4 || !s.at_beppe() { return }
+    let long = s.params[c.model.to_u64()].hull.x
+    let f = walk.ahead(c.heading())
+    for end in [-1.0f32, 1.0] {
+        let at = c.position().add(f.scale(end * (long + 0.75))).add(math.Vec3.new(0.0, 0.5, 0.0))
+        s.life.spots.moving.push(contract.Spot { id: SPOT_MEND, kind: contract.USE_RIDE, verb: 3060, name: 3800 + (rules.mend_price(hurt, true) / 5).to_u16(), flags: contract.SPOT_ANY_SIDE, at, reach: 1.1 })
+    }
+}
+
 /// Everybody goes round the cars that stand there: traffic, walkers, the physics.
 fn Sim.fleet_mover(s: Sim, c: vehicle.Car) -> vehicle.Mover {
     let q = s.params[c.model.to_u64()]
@@ -101,8 +134,12 @@ fn Game.wear_dents(mut g: Game) {
     let car = g.town.sim.cars[0]
     if car.model == g.worn_model { return }
     g.worn_model = car.model
-    g.scenery.dents.wear(PLAYER_ID, marks_of(car.damage))
-    for c in g.town.sim.fleet { g.scenery.dents.wear(c.id, marks_of(c.damage)) }
+    g.scenery.dents.wear(PLAYER_ID, marks_of(car.damage, g.town.sim.params[car.model.to_u64()]))
+    for c in g.town.sim.fleet { g.scenery.dents.wear(c.id, marks_of(c.damage, g.town.sim.params[c.model.to_u64()])) }
 }
 
-fn marks_of(d: vehicle.Damage) -> Vec<contract.Dent> { [contract.Dent { pos: d.dents[k].pos, dir: d.dents[k].dir, radius: d.dents[k].radius, depth: d.dents[k].depth } for k in 0..std.num.min(d.count.to_u64(), vehicle.DENTS)] }
+/// The physics counts from the middle of the hull, the picture from the ground.
+fn marks_of(d: vehicle.Damage, p: vehicle.CarParams) -> Vec<contract.Dent> {
+    let up = math.Vec3.new(0.0, p.clearance + p.hull.z, 0.0)
+    [contract.Dent { pos: d.dents[k].pos.add(up), dir: d.dents[k].dir, radius: d.dents[k].radius, depth: d.dents[k].depth } for k in 0..std.num.min(d.count.to_u64(), vehicle.DENTS)]
+}
