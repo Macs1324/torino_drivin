@@ -102,8 +102,9 @@ float density_in(Fx* q, Column c, float3 p, bool fine) {
         bite = bite * 0.75 + (1 - e2.g) * 0.25;
         d = saturate((d - bite * 0.42 * (1 - deck * 0.6)) / (1 - bite * 0.42 * (1 - deck * 0.6)));
     }
-    // Water clouds have hard rims.
-    return lerp(smoothstep(0, 0.32, d) * 42, d * (18 + 26 * q.storm), deck);
+    // Tall water clouds have hard rims; a small one is a thin rag that the dry air about it is eating.
+    float grown = smoothstep(0.15, 0.85, c.heap);
+    return lerp(smoothstep(0, lerp(1.1, 0.42, grown), d) * lerp(7, 40, grown), d * (18 + 26 * q.storm), deck);
 }
 float cloud_density(Fx* q, float3 p, bool fine) {
     float2 span = cloud_floor(q);
