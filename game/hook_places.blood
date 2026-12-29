@@ -299,11 +299,13 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
     // Doors shut and open with the hours. Whoever is inside may always leave.
     if s.tick % 120 != 7 { return }
     let changed = false
+    let late = s.goal_room()
     for k in 0..s.life.spots.fixed.len() {
         let q = s.life.spots.fixed[k]
         if q.id >> 28 != 2 || q.id % ROOM_IDS != ID_OUTER { continue }
         for p in s.life.places.list { if p.id.to_u32() == (q.id - contract.SPOT_PLACES) / ROOM_IDS {
-            let open = p.open(s.minute)
+            // Somebody the story leads to waits inside: then the door is not locked.
+            let open = p.open(s.minute) || p.id == late
             let flags = if open { q.flags & (0xffff - contract.SPOT_SHUT) } else { q.flags | contract.SPOT_SHUT }
             if flags != q.flags { s.life.spots.fixed[k].flags = flags; s.life.spots.fixed[k].verb = if open { 0 } else { SHUT_TILL + p.from.to_u16() }; changed = true }
         } }

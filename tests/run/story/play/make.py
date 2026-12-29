@@ -20,6 +20,8 @@ money N | sky MINUTE WEATHER
 fetch                  walk to the car and get in
 job N                  driving job N begins here and now
 brief NAME | results NAME   the paper of a driving job is signed; the job is over
+traffic N              share of the cars that are on the road
+won                    the driving job is done, in a script that began it with `job`, which has no paper
 chase N                the autopilot follows a goal that moves, N times five seconds
 drive N [NAME]         the autopilot drives to the next N places, stops at each and takes a picture on the way
 enter                  the key at a door, until one is inside
@@ -29,8 +31,10 @@ here                   the key would now do what the step asks for
 use                    the key at whatever is within reach
 talk NAME [KEYS]       the key, a picture of the talk, then e for Return and d for Down; without KEYS on to the end
 key K [TIMES]          a key
+tap K                  the same as short as can be, for what is filmed from its first picture
 screen NAME [SHOT]     that screen is open now, and a picture of it
 pad BUTTON [TIMES]     a button of the pad
+film NAME N             N pictures in a row, for tests/run/story/play/film.py
 pace N                 ticks for each picture
 wait N | until COND [TICKS] | assert COND | shot NAME | dump NAME
 """
@@ -204,6 +208,8 @@ def step(a):
         put(do="wait", until="rules.phase == 2", timeout_ticks=3000)
         wait(120)
         put(do="dump", name="job")
+    elif w == "traffic": put(do="world", traffic=float(r[0]))
+    elif w == "won": put(do="wait", until="rules.phase == 3", timeout_ticks=6000); wait(60)
     elif w == "results":
         put(do="wait", until="ui.screen == Results", timeout_ticks=6000)
         wait(200)
@@ -272,6 +278,8 @@ def step(a):
         put(do="wait", until=f"ui.screen == {r[0]}", timeout_ticks=1800)
         wait(150)
         if len(r) > 1: put(do="shot", name=r[1], warmup=20)
+    elif w == "tap": put(do="key", key=r[0], hold_ticks=1)
+    elif w == "film": put(do="burst", name=r[0], frames=int(r[1]))
     elif w == "pace": put(do="pace", ticks=int(r[0]))
     elif w == "wait": wait(int(r[0]))
     elif w == "until": put(do="wait", until=" ".join(r[:3]), timeout_ticks=int(r[3]) if len(r) > 3 else 6000)

@@ -282,3 +282,20 @@ test "from every place of the stories there is a kerb for a taxi close by" { pro
     }
     assert bad == ""
 } }
+
+test "whom the story leads to is not behind a locked door" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0, save: first_save() })
+    let b = s.life.story.book
+    let q = b.find("quest", "toro") ?? 0
+    s.life.story.tale.begin(b, q)
+    s.life.story.tale.track = .Some(q)
+    let shop = b.spots[(b.find("spot", "officina") ?? 0).to_u64()]
+    s.minute = 21.0 * 60.0
+    s.set_down(w, shop.x + 8.0, shop.z + 1.0, -10.0, 0.0)
+    for _ in 0..300u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+    let room = s.goal_room()
+    assert room != contract.OUTSIDE
+    let door = s.life.spots.find(contract.SPOT_PLACES + room.to_u32() * ROOM_IDS + ID_OUTER) ?? contract.Spot { flags: contract.SPOT_SHUT }
+    assert door.flags & contract.SPOT_SHUT == 0
+} }

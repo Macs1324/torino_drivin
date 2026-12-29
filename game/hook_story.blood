@@ -415,6 +415,18 @@ fn Sim.story_order(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spo
     false
 }
 
+/// The room in which the person stands who is wanted next, `OUTSIDE` when it is no room or nobody is there now.
+fn Sim.goal_room(s: Sim) -> u16 {
+    let b = s.life.story.book
+    let .Some(q) = s.life.story.tale.track else { return contract.OUTSIDE }
+    let .Some(o) = s.life.story.tale.goal(b, q, s.moment()) else { return contract.OUTSIDE }
+    let .Person(p) = o.to else { return contract.OUTSIDE }
+    let f = s.life.story.folk[p.to_u64()]
+    if !f.on { return contract.OUTSIDE }
+    for r in s.life.rooms { if r.holds(math.Vec3.new(f.pos.x, f.pos.y + 0.5, f.pos.z)) { return r.id } }
+    contract.OUTSIDE
+}
+
 /// Where to go now for the next step of quest `q`: the person or the place, or the door of the house it is in. `y` is NaN where only the plan is known.
 fn Sim.aim(s: Sim, q: u32) -> Option<math.Vec3> {
     let b = s.life.story.book
@@ -645,6 +657,14 @@ const ACT_CLOTHES: u16 = 4
 
 /// The name of what is within reach, with the names of the stories.
 pub fn Sim.word_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {
+    let w = s.name_of(q, english)
+    // In a taxi the hands choose while the key goes: the name comes first, what else can be done after it.
+    if q.verb == 3010 { return (w.0, "${w.1}  \u{b7}  ${if english { "A, D another place, S gets out" } else { "A, D altra meta, S scendi" }}") }
+    if q.verb == 3017 { return (w.0, "${w.1}  \u{b7}  ${if english { "S gets out here" } else { "S scendi qui" }}") }
+    w
+}
+
+fn Sim.name_of(s: Sim, q: contract.Spot, english: bool) -> (str, str) {
     let w = words_of(q, english)
     let b = s.life.story.book
     if q.name >= 1000 && (q.name - 1000).to_u64() < b.people.len() { return (w.0, b.text(b.people[(q.name - 1000).to_u64()].name, english).to_owned()) }

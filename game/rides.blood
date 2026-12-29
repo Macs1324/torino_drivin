@@ -481,10 +481,25 @@ pub fn Sim.call_taxi(mut s: Sim, net: traffic.Net) -> bool {
     let k: Option<traffic.Hit> = .None
     for r in [KERB, 12.0, 24.0, 45.0] { if k.is_none() { k = s.traffic.kerb(net, s.life.walker.pos, r) } }
     let .Some(k) = k else { return false }
+    k.s = s.free_kerb(net, k)
     let .Some((_, far)) = s.traffic.call_taxi(net, s.focus(), k) else { return false }
     s.life.rides.called = true
     s.life.rides.far = far
     true
+}
+
+/// Metres along the lane of `k` where a taxi finds the kerb free of the player's own cars, before them rather than behind.
+fn Sim.free_kerb(s: Sim, net: traffic.Net, k: traffic.Hit) -> f32 {
+    let end = net.lanes[k.lane.to_u64()].len - 9.0
+    for d in [0.0f32, -7.0, 7.0, -11.0, 11.0, -15.0, 15.0] {
+        let at = k.s + d
+        if at < 12.0 && d != 0.0 || at > end && d != 0.0 { continue }
+        let p = net.at(k.lane, at).pos
+        let free = flat_gap(p, s.cars[0].position()) > 6.5
+        for c in s.fleet { if flat_gap(p, c.position()) < 6.5 { free = false } }
+        if free { return at }
+    }
+    k.s
 }
 
 /// The roof of the taxi that came for the person and waits.

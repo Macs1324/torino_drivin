@@ -5,7 +5,7 @@ namespace rules
 pub const REVISION: u32 = 1
 
 // `TickInput.a` of a `CMD_MISSION` command; `b` and `c` are its arguments.
-/// Start mission `b`, side activities included.
+/// Start mission `b`, side activities included. `c` = 1 opens it first, for scripts.
 pub const DO_START: i32 = 1
 pub const DO_PAUSE: i32 = 2
 pub const DO_RESUME: i32 = 3
@@ -370,7 +370,10 @@ pub fn Rules.obey(mut r: Rules, w: world.World, p: math.Vec3, what: i32, b: i32,
 
 priv fn Rules.command(mut r: Rules, w: world.World, p: math.Vec3, what: i32, b: i32, c: i32, mut out: Vec<RulesCmd>) {
     let done = match what {
-        DO_START => b > 0 && b <= LAST.to_i32() && r.begin(w, b.to_u8(), p, mut out)
+        DO_START => if b > 0 && b <= LAST.to_i32() {
+            if c == 1 { r.save.story[0] |= 1 << b.to_u32() }
+            r.begin(w, b.to_u8(), p, mut out)
+        } else { false }
         DO_PAUSE => r.act(.Pause)
         DO_RESUME => r.act(.Resume)
         DO_RETRY => if r.act(.Retry) {

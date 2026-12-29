@@ -84,6 +84,12 @@ pub fn Front.frame(mut f: Front, k: Know, dt: f32) {
     if f.ui.flow.screen is .Credits { f.scroll += dt * (if f.ui.fast { 220.0 } else { 52.0 }) } else { f.scroll = 0.0 }
 }
 
+/// The shade on the left is drawn in so many parts, this much wider than the words need.
+const SIDE_PARTS: u32 = 10
+const SIDE_WIDE: f32 = 1.75
+/// Seconds in which the picture of the loading screen gives way to the street.
+const WAKE_TIME: f32 = 1.6
+
 /// How the ground behind a screen looks: frosted scene, dark on the left, plain ink.
 priv fn ground_of(s: UiState) -> (f32, f32, f32) {
     match s.flow.screen {
@@ -111,27 +117,31 @@ pub fn Front.draw(mut f: Front, v: View, width: f32, height: f32) {
         f.now = s.flow.screen
     } else { f.motion.fresh = first }
     f.changes(v)
-    let span = SCREEN_TIME
-    f.motion.entered = std.f32.min(f.motion.entered + (if f.motion.still { 1.0 } else { f.motion.dt / span }), 1.0)
+    // The painted city dissolves into the real one, slowly and without darkness between them.
+    let wakes = f.last.flow.screen is .Load && s.flow.screen is .Drive
+    let span = if wakes { WAKE_TIME } else { SCREEN_TIME }
+    let part: f32 = if wakes { 0.8 } else { 0.4 }
+    // A slow picture does not swallow the change.
+    f.motion.entered = std.f32.min(f.motion.entered + (if f.motion.still { 1.0 } else { std.f32.min(f.motion.dt, 0.034) / span }), 1.0)
     let t = f.motion.entered
-    if v.veil > 0.0 { f.pen.rect(0.0, 0.0, f.pen.w, f.pen.h, fade(NOTTE, v.veil)) }
+    if v.veil > 0.0 && !(wakes && t < part && !f.motion.still) { f.pen.rect(0.0, 0.0, f.pen.w, f.pen.h, fade(NOTTE, v.veil)) }
     ground(mut f.pen, mut f.motion, s, first)
     // One after the other: texts of two screens never lie over each other.
-    if t < 0.4 && !f.motion.still {
+    if t < part && !f.motion.still {
         let keep = f.motion
         f.motion.leaving = true
-        f.pen.alpha = 1.0 - ease(t / 0.4)
+        f.pen.alpha = 1.0 - (if wakes { std.f32.smoothstep(0.0, 1.0, t / part) } else { ease(t / part) })
         f.screen(f.last, v)
         f.motion = keep
         f.pen.hits.clear()
     }
-    let e = if f.motion.still { 1.0 } else { ease((t - 0.4) / 0.6) }
+    let e = if f.motion.still { 1.0 } else { ease((t - part) / (1.0 - part)) }
     f.pen.alpha = e
     f.pen.dx = if full_bleed(s.flow.screen) { 0.0 } else { (1.0 - e) * 28.0 }
     f.screen(s, v)
     f.pen.alpha = 1.0
     f.pen.dx = 0.0
-    if t >= 0.4 || f.motion.still { f.last = s }
+    if t >= part || f.motion.still { f.last = s }
 
     let open = !(s.flow.modal is .None)
     let step = if f.motion.still { 1.0 } else { f.motion.dt / PANEL_TIME }
@@ -158,6 +168,9 @@ priv fn Front.changes(mut f: Front, v: View) {
     f.motion.idle = if busy { 0.0 } else { f.motion.idle + f.motion.dt }
 }
 
+/// The share of the side's shade at `t` of its width.
+priv fn side_at(t: f32) -> f32 { 1.0 - std.f32.smoothstep(0.0, 1.0, t) }
+
 priv fn ground(mut p: Pen, mut m: Motion, s: UiState, first: bool) {
     let (frost, side, dark) = ground_of(s)
     let half: f32 = if first || m.still { 0.0 } else { 0.05 }
@@ -170,10 +183,17 @@ priv fn ground(mut p: Pen, mut m: Motion, s: UiState, first: bool) {
         let a = fade(NOTTE, (if p.solid { 0.97 } else { 0.9 }) * m.side)
         let w = std.f32.min(840.0 + 320.0 * (p.ts - 1.0), p.w * 0.6)
         let b = fade(NOTTE, 0.0)
-        // Two parts, so the fall-off has no visible corner.
-        let c = fade(a, 0.7)
-        p.shade(0.0, 0.0, w * 0.6, p.h, a, c, c, a)
-        p.shade(w * 0.6, 0.0, w * 0.75, p.h, c, b, b, c)
+        // Many narrow parts along a soft curve, so the fall-off has neither a corner nor an end that one sees.
+        let from = a
+        for i in 0..SIDE_PARTS {
+            let t0 = i.to_f32() / SIDE_PARTS.to_f32()
+            let t1 = (i + 1).to_f32() / SIDE_PARTS.to_f32()
+            let l = fade(from, side_at(t0))
+            let q = fade(from, side_at(t1))
+            // The sky stays lighter than the ground that carries the words.
+            let up = 1.0 - 0.45 * (1.0 - m.frost)
+            p.shade(w * SIDE_WIDE * t0, 0.0, w * SIDE_WIDE / SIDE_PARTS.to_f32(), p.h, fade(l, up), fade(q, up), q, l)
+        }
         // The foot carries the bar.
         let d = fade(NOTTE, 0.55 * m.side)
         p.shade(0.0, p.h - 190.0, p.w, 190.0, b, b, d, d)

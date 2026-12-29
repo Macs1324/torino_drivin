@@ -337,3 +337,14 @@ test "a greeting that is offered to the player stays long enough to be taken" { 
     std.sys.Stdio.eprintln("$offers offers in three minutes, the shortest $shortest ticks")
     assert offers < 20 && shortest > 90
 } }
+
+test "a taxi does not stop in the player's own car" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    let .Some(k) = s.traffic.kerb(net, math.Vec3.new(1116.0, -12.0, 160.0), 12.0) else { assert false; return }
+    let p = net.at(k.lane, k.s)
+    assert s.free_kerb(net, k) == k.s
+    s.put(w, p.pos.x, p.pos.z, walk.heading_of(p.dir), 0.0)
+    let free = s.free_kerb(net, k)
+    assert free != k.s && flat_gap(net.at(k.lane, free).pos, s.cars[0].position()) > 6.4
+} }
