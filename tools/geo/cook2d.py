@@ -40,6 +40,9 @@ SLOPES = [((838, 886), (874.5, 848), (804.5, 924)), ((961, 757), (924.5, 797), (
 # Level squares on a hill, which the survey smears into its slope: outline, the gate where the way comes up, a point with the level.
 TERRACES = [([(919.8, 1289.3), (945.2, 1259.9), (951.5, 1262.2), (957.5, 1266.6), (962.2, 1271.6), (957.2, 1276.8), (966.5, 1286.2), (962, 1300), (939, 1312)],
              (959.7, 1274.2), (938, 1284))]
+# The churchyard of the Duomo stands on seven steps that the survey leaves out: a point of the front, its turn in degrees, then
+# the platform before it from left to right and from back to front, and how far the steps run. `PODIUM` in cook/city/ground.blood has the same.
+PODIUM, PODIUM_TURN, PODIUM_BOX, PODIUM_RUN = (-0.75, -250.45), 244.3, (-16.0, -0.2, 14.5, 3.8), 2.8
 # Volumes replaced by hand-made meshes: name, point, radius that must contain the volume centroid.
 LANDMARKS = [("mole", (631, 254), 30), ("palazzo_madama", (53, 26), 42), ("palazzo_reale", (105, -175), 34), ("gran_madre", (1093, 1005), 42),
              ("san_carlo", (-268, 456), 22), ("santa_cristina", (-241, 469), 20), ("porta_nuova", (-548, 1032), 110), ("san_lorenzo", (-26, -103), 14),
@@ -183,6 +186,17 @@ for nm in ("040101_AREA_BAGNATA_DI_CORSO_ACQUA", "040102_SPECCHIO_D'ACQUA", "020
     big = shapely.buffer(shapely.union_all([q for q in g if q.area > 3000]), 30)
     add(g, [(MAT["water"], WATER, RIVER if nm[:6] == "020503" or (nm[:6] == "040101" and q.intersects(big)) or q.area > 3000 else OTHER, 9) for q in g])
 
+def podium(grow):
+    x0, z0, x1, z1 = PODIUM_BOX
+    s, c = math.sin(math.radians(PODIUM_TURN)), math.cos(math.radians(PODIUM_TURN))
+    return shapely.Polygon([(PODIUM[0] + x * c + z * s, PODIUM[1] - x * s + z * c) for x, z in
+                            ((x0 - grow, z0 - grow), (x1 + grow, z0 - grow), (x1 + grow, z1 + grow), (x0 - grow, z1 + grow))])
+
+
+add([podium(0)], [(MAT["slab"], FLUSH, SQUARE, -1)])
+for i in range(4):  # a flight on each side, cut at the corners so that its treads run along it
+    a, b = shapely.get_coordinates(podium(0)), shapely.get_coordinates(podium(PODIUM_RUN))
+    add([shapely.Polygon([a[i], b[i], b[i + 1], a[i + 1]])], [(MAT["stairs"], STAIRS, SQUARE, -1)])
 add([shapely.Polygon(p) for p, _, _ in TERRACES], [(MAT["court"], FLUSH, SQUARE, -1)] * len(TERRACES))
 terrace = {len(src_g) - len(TERRACES) + n: len(SLOPES) + n for n in range(len(TERRACES))}
 

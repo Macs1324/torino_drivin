@@ -24,6 +24,10 @@ const RUN_MOST: f32 = 140.0
 /// A car with a longer way than this to somebody who stands gives the call to one that is nearer, metres.
 const LONG_WAY: f32 = 260.0
 
+/// Metres between the middles of two cars that pass each other, and how fast a police car does it, m/s.
+const BERTH: f32 = 3.2
+const PASSES: f32 = 9.0
+
 @derive(Eq, Copy, Show)
 pub enum Role { Patrol, Chaser, Flanker, Blocker }
 
@@ -261,6 +265,11 @@ priv fn Police.one(mut k: Police, w: world.World, i: u64, p: Pursuit, player_v: 
             }
             let top = if p.phase is .Search && k.cold { 14.0f32 } else if p.phase is .Search { 20.0 } else { police_top(far, player_v) }
             if straight {
+                if k.passing(w, i) is .Some(by) {
+                    k.units[i].d.steer(w, by, std.f32.min(top, PASSES))
+                    k.units[i].d.way.clear()
+                    return
+                }
                 // Below heat 3 they keep a length behind; from 3 on they push the rear quarter.
                 let ram = p.heat >= 3 && player_v < 25.0
                 let aim = if ram && gap < 14.0 {
@@ -282,6 +291,23 @@ priv fn Police.one(mut k: Police, w: world.World, i: u64, p: Pursuit, player_v: 
             k.units[i].d.follow(w, k.tops, if on_foot { 0.0 } else { top })
         }
     }
+}
+
+/// Where unit `i` steers while it comes towards a player on the move: past the car on the side it is on, or on the other
+/// one if a wall is there. It turns after the player once it is by.
+priv fn Police.passing(k: Police, w: world.World, i: u64) -> Option<math.Vec3> {
+    let me = k.units[i].d
+    let d = level(k.known_vel)
+    let from = me.pos.sub(k.known)
+    let ahead = from.dot(d)
+    if ahead < -2.0 || me.dir.dot(d) > -0.3 { return .None }
+    let r = math.Vec3 { x: -d.z, y: 0.0, z: d.x }
+    let side = from.dot(r)
+    let wide = std.f32.max(side.abs(), BERTH)
+    let on = k.known.add(d.scale(ahead - 10.0))
+    let near = on.add(r.scale(std.f32.copysign(wide, side)))
+    if in_sight(w, me.pos, near) { return .Some(near) }
+    .Some(on.sub(r.scale(std.f32.copysign(BERTH, side))))
 }
 
 /// Where unit `i` stops beside a player who stands: one behind, one across the nose, the others at the two sides. Whoever

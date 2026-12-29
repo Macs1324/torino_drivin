@@ -356,6 +356,26 @@ test "missions are well formed and speak both languages" {
     for l in words { for k in words { assert l.key != k.key || l.en == k.en } }
 }
 
+test "people who step aside beside a passing car are no crowd it drives into" {
+    let m = world.Map.flat(0.0, 8, 8)
+    m.index()
+    let w = world.World.of(m)
+    // Two metres beside the line of the car, then on it.
+    for (aside, fined) in [(2.1f32, false), (0.5f32, true)] {
+        let r = Rules.new(w, 1, Save { money: 1000 })
+        let seen = still(0.0, 0.0)
+        seen.player.vel = math.Vec3.new(0.0, 0.0, -8.3)
+        for k in 0..240u32 {
+            let ev: Vec<contract.SimEvent> = []
+            if k % 30 == 0 { ev.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: k, other: 1, power: 0.42, pos: math.Vec3.new(aside, 0.0, -1.0) }) }
+            let out: Vec<RulesCmd> = []
+            step(mut r, w, seen, ev, contract.TickInput {}, mut out)
+        }
+        assert r.pursuit.wanted() == fined
+        assert (r.save.money < 1000) == fined
+    }
+}
+
 test "driving into a crowd costs a fine once, and calls the police" {
     let m = world.Map.flat(0.0, 8, 8)
     m.index()

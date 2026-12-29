@@ -47,7 +47,7 @@ static const float FIRST_NEAR = 60, FIRST_LARGE = 10;
 // and its change is dithered. What a wood far away wins by it is a third of the picture's triangles.
 static const float LAST = 2.2;
 // A crown is all edge: a little more error shows nowhere, and a wooded hill across the river costs a third less.
-static const float CROWN = 1.6;
+static const float CROWN = 2.1;
 static const uint HANDFUL = 8;
 
 // Texels by which the sun, half a degree wide, blurs the shadow of a thing at `c` on the ground near the camera. The filter does the

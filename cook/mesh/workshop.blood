@@ -1,0 +1,292 @@
+/// Beppe's workshop in Vanchiglia: a green iron front with panes, a bench under a wall of tools, tyres, two wheels in repair, and a car under
+/// a sheet between the posts of a lift. A room among `rooms()`; Beppe himself comes from rules/tales.
+namespace cook.mesh
+
+pub const TRADE_GARAGE: u8 = 12
+
+pub fn workshop() -> Room {
+    Room { id: "officina", name: "L'officina di Beppe", trade: TRADE_GARAGE, at: v2(1114.4, 156.9), wide: 7.2, deep: 8.4, high: 4.1, sign: 0, hours: (8, 20)
+        look: Look { wood: R_SAGE, dado: R_SAGE, fields: [R_PLASTER], trim: R_IRON, ceiling: R_PLASTER, floor: (R_GREY_MARBLE, R_GREY_MARBLE), coffers: false } }
+}
+
+/// The way in, and the panes beside and over it.
+const GATE: [f32; 3] = [1.75, 2.36, 3.15]
+
+/// The top of the gate where the ground floor is low.
+priv fn gate_top(s: Site) -> f32 { GATE[2].min(s.h - 0.75) }
+
+pub fn workshop_front(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let (hw, top) = (s.w * 0.5, gate_top(s))
+    let hole = Rect { x0: -GATE[0], x1: GATE[0], y0: 0.0, y1: top }
+    b.wall(s.wall, Rect { x0: -hw, x1: hw, y0: 0.0, y1: s.h }, 0.0, [hole])
+    b.recess(M_STONE, M_STONE, hole, 0.0, SKIN, F_BACK)
+    b.surround(M_STONE, Hole { x0: hole.x0, x1: hole.x1, y0: 0.0, spring: top }, 0.0, 1, [v2(0.22, 0.0), v2(0.22, 0.05), v2(0.0, 0.05), v2(0.0, 0.0)])
+    // Iron posts and bars; the two outer leaves stay shut.
+    for x in [-GATE[0] + 0.03, -0.80, 0.80, GATE[0] - 0.03] { b.cuboid(R_GREEN_PAINT, v3(x - 0.03, 0.0, -0.22), v3(x + 0.03, top, -0.14), F_BOTTOM | F_TOP) }
+    b.cuboid(R_GREEN_PAINT, v3(-GATE[0], GATE[1], -0.23), v3(GATE[0], GATE[1] + 0.08, -0.13), F_LEFT | F_RIGHT)
+    b.cuboid(R_GREEN_PAINT, v3(-GATE[0], top - 0.06, -0.22), v3(GATE[0], top, -0.14), F_LEFT | F_RIGHT)
+    for k in 1..7 { let x = -GATE[0] + GATE[0] * 2.0 * k.to_f32() / 7.0; b.cuboid(R_GREEN_PAINT, v3(x - 0.012, GATE[1] + 0.08, -0.20), v3(x + 0.012, top - 0.06, -0.16), F_BOTTOM | F_TOP) }
+    for q in [-1.0f32, 1.0] {
+        let (x0, x1) = if q > 0.0 { (0.83f32, GATE[0] - 0.06) } else { (-GATE[0] + 0.06, -0.83f32) }
+        b.cuboid(R_GREEN_PAINT, v3(x0, 0.03, -0.20), v3(x1, 1.0, -0.16), 0)
+        for y in [1.45f32, 1.90] { b.cuboid(R_GREEN_PAINT, v3(x0, y - 0.012, -0.20), v3(x1, y + 0.012, -0.16), F_LEFT | F_RIGHT) }
+        let m = (x0 + x1) * 0.5
+        b.cuboid(R_GREEN_PAINT, v3(m - 0.012, 1.0, -0.20), v3(m + 0.012, GATE[1], -0.16), F_BOTTOM | F_TOP)
+        // The open leaf, folded back into the room.
+        let keep = b.xf
+        b.xf = keep.mul(turn_to(q * 0.79, 0.0, -SKIN - 0.02, -q * 1.66))
+        let (a, c): (f32, f32) = if q < 0.0 { (0.0, 0.76) } else { (-0.76, 0.0) }
+        b.cuboid(R_GREEN_PAINT, v3(a, 0.02, -0.02), v3(c, 1.0, 0.02), 0)
+        for x in [a + 0.025, (a + c) * 0.5, c - 0.025] { b.cuboid(R_GREEN_PAINT, v3(x - 0.02, 1.0, -0.02), v3(x + 0.02, 2.32, 0.02), F_BOTTOM) }
+        for y in [1.45f32, 1.90, 2.30] { b.cuboid(R_GREEN_PAINT, v3(a + 0.045, y - 0.012, -0.015), v3(c - 0.045, y + 0.012, 0.015), F_LEFT | F_RIGHT) }
+        b.xf = keep
+    }
+    // The board: enamel letters on green, and a lamp on a bent arm over it.
+    let y = top + 0.16
+    b.slab(R_GREEN_PAINT, v3(-2.1, y, 0.0), v3(2.1, y + 0.52, 0.06), 0.01)
+    b.frame(R_CREAM, Rect { x0: -2.04, x1: 2.04, y0: y + 0.05, y1: y + 0.47 }, 0.06, 0.012, 0.006)
+    b.text(R_PORCELAIN, "OFFICINA BEPPE", 0.0, y + 0.26, 0.066, 0.27, 0.04)
+    if d < 3 { for x in [-1.2f32, 1.2] {
+        b.tube(R_IRON, [v3(x, y + 0.56, 0.0), v3(x, y + 0.72, 0.12), v3(x, y + 0.76, 0.34), v3(x, y + 0.68, 0.46)], [0.014], 6)
+        let keep = b.xf
+        b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.45), v3(x, y + 0.56, 0.48)))
+        b.lathe(R_IRON, [v2(0.13, 0.0), v2(0.09, 0.07), v2(0.03, 0.12), v2(0.0, 0.13)], std.num.max(16u64 >> d.to_u32(), 7u64), false)
+        b.lathe(R_NIGHT, [v2(0.0, 0.01), v2(0.11, 0.012)], std.num.max(16u64 >> d.to_u32(), 7u64), false)
+        b.xf = keep
+    } }
+    // Hours on a small plate, a bell.
+    b.slab(R_PORCELAIN, v3(GATE[0] + 0.32, 1.45, 0.0), v3(GATE[0] + 0.72, 1.75, 0.01), 0.003)
+    if d < 2 { b.text(R_BLUE_SILK, "8 - 20", GATE[0] + 0.52, 1.66, 0.012, 0.075, 0.011); b.text(R_BLUE_SILK, "SUONARE", GATE[0] + 0.52, 1.53, 0.012, 0.048, 0.007) }
+    b.cuboid(R_IRON, v3(-GATE[0], -0.4, -SKIN), v3(GATE[0], 0.008, 0.06), F_BACK | F_BOTTOM)
+    let (at, len) = inner(s, r.deep, 3)
+    let keep = b.xf
+    b.xf = at
+    b.painted_wall(len, s.ceiling(r), [hole])
+    b.xf = keep
+    b
+}
+
+pub fn workshop_panes(s: Site) -> Build {
+    let b = Build {}
+    for q in [Rect { x0: -GATE[0], x1: GATE[0], y0: GATE[1] + 0.08, y1: gate_top(s) - 0.06 }, Rect { x0: -GATE[0] + 0.06, x1: -0.83, y0: 1.0, y1: GATE[1] }, Rect { x0: 0.83, x1: GATE[0] - 0.06, y0: 1.0, y1: GATE[1] }] {
+        b.quad(R_PANE, v3(q.x0, q.y0, -0.178), v3(q.x1, q.y0, -0.178), v3(q.x1, q.y1, -0.178), v3(q.x0, q.y1, -0.178))
+        b.quad(R_PANE, v3(q.x1, q.y0, -0.184), v3(q.x0, q.y0, -0.184), v3(q.x0, q.y1, -0.184), v3(q.x1, q.y1, -0.184))
+    }
+    b
+}
+
+/// Walls, floor, a ceiling on iron beams with tubes of light, the bench with its tools.
+pub fn workshop_shell(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let h = s.ceiling(r)
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    for i in 0..3u64 { let (at, len) = inner(s, r.deep, i); b.xf = at; b.painted_wall(len, h, []) }
+    b.xf = math.Transform.IDENTITY
+    // Bare concrete with a painted bay for the car.
+    b.quad(M_CONCRETE, v3(-hw, 0.0, 0.0), v3(hw, 0.0, 0.0), v3(hw, 0.0, zb), v3(-hw, 0.0, zb))
+    let (x0, x1, z0, z1) = (0.45f32, 2.95f32, -2.95f32, -8.1f32)
+    for q in [Rect { x0, x1: x0 + 0.08, y0: z1, y1: z0 }, Rect { x0: x1 - 0.08, x1, y0: z1, y1: z0 }, Rect { x0: x0 + 0.08, x1: x1 - 0.08, y0: z0 - 0.08, y1: z0 }] { b.cuboid(R_ORANGE, v3(q.x0, 0.0, q.y0), v3(q.x1, 0.003, q.y1), F_BOTTOM) }
+    b.quad(R_PLASTER, v3(-hw, h, zb), v3(hw, h, zb), v3(hw, h, -SKIN), v3(-hw, h, -SKIN))
+    for k in 0..4 {
+        let z = -SKIN - r.deep * (k.to_f32() + 0.5) / 4.0
+        b.cuboid(R_IRON, v3(-hw, h - 0.03, z - 0.07), v3(hw, h, z + 0.07), F_LEFT | F_RIGHT | F_TOP)
+        b.cuboid(R_IRON, v3(-hw, h - 0.20, z - 0.012), v3(hw, h - 0.03, z + 0.012), F_LEFT | F_RIGHT | F_TOP | F_BOTTOM)
+        b.cuboid(R_IRON, v3(-hw, h - 0.23, z - 0.07), v3(hw, h - 0.20, z + 0.07), F_LEFT | F_RIGHT)
+    }
+    for (x, z) in tubes(r) {
+        b.cuboid(R_CREAM, v3(x - 0.07, h - 0.52, z - 0.65), v3(x + 0.07, h - 0.47, z + 0.65), 0)
+        b.cuboid(R_LAMP, v3(x - 0.02, h - 0.55, z - 0.62), v3(x + 0.02, h - 0.52, z + 0.62), F_TOP)
+        for e in [-0.5f32, 0.5] { b.tube(R_IRON, [v3(x, h - 0.47, z + e), v3(x, h, z + e)], [0.004], 4) }
+    }
+    b.bench(hw, d)
+    b
+}
+
+/// Where the tubes of light hang: x and z.
+priv fn tubes(r: Room) -> [(f32, f32); 4] { let m = -SKIN - r.deep * 0.5; [(-1.7f32, m + 2.0), (-1.7, m - 2.0), (1.7, m + 2.0), (1.7, m - 2.0)] }
+
+/// The bench along the left wall; `b.xf` turns so that x runs along it and z out of the wall.
+priv fn Build.bench(mut b: Build, hw: f32, d: u64) {
+    b.xf = turn_to(-hw, 0.0, -5.0, std.f32.HALF_PI)
+    b.slab(R_OAK, v3(-1.7, 0.84, 0.02), v3(1.7, 0.90, 0.68), 0.01)
+    for x in [-1.6f32, -0.4, 0.8, 1.6] { b.cuboid(R_IRON, v3(x - 0.03, 0.0, 0.06), v3(x + 0.03, 0.84, 0.62), F_BOTTOM | F_TOP) }
+    b.cuboid(R_OAK, v3(-1.6, 0.22, 0.06), v3(1.6, 0.26, 0.60), 0)
+    // Drawers, red as everywhere.
+    b.cuboid(R_RED_PAINT, v3(-0.36, 0.30, 0.10), v3(0.76, 0.84, 0.62), F_TOP | F_BACK)
+    for j in 0..3 { let y = 0.33 + 0.17 * j.to_f32(); b.cuboid(R_RED_PAINT, v3(-0.33, y, 0.62), v3(0.73, y + 0.15, 0.632), F_BACK); b.cuboid(R_STEEL, v3(-0.1, y + 0.11, 0.632), v3(0.5, y + 0.125, 0.65), F_BACK) }
+    // A vise at the end.
+    b.cuboid(R_BLUE_PAINT, v3(1.22, 0.90, 0.40), v3(1.40, 1.0, 0.66), F_BOTTOM)
+    b.cuboid(R_BLUE_PAINT, v3(1.20, 1.0, 0.52), v3(1.42, 1.09, 0.60), 0)
+    b.cuboid(R_BLUE_PAINT, v3(1.20, 1.0, 0.66), v3(1.42, 1.09, 0.74), 0)
+    b.tube(R_STEEL, [v3(1.31, 0.97, 0.60), v3(1.31, 0.97, 0.86)], [0.016], 7)
+    b.tube(R_STEEL, [v3(1.21, 0.97, 0.85), v3(1.41, 0.97, 0.85)], [0.008], 5)
+    // The wall of tools: a board, spanners by size, hammers, a saw.
+    b.cuboid(R_OAK, v3(-1.65, 1.15, 0.0), v3(1.65, 2.15, 0.025), F_BACK)
+    if d < 3 {
+        for i in 0..9 { let (x, l) = (-1.5 + 0.115 * i.to_f32(), 0.34 - 0.022 * i.to_f32()); let y = 2.05; b.cuboid(R_STEEL, v3(x - 0.010, y - l, 0.03), v3(x + 0.010, y, 0.04), F_BACK); for e in [0.0f32, 1.0] { b.boss(R_STEEL, 8, x, y - l * e, 0.024, 0.024, 0.016) } }
+        for i in 0..3 { let x = -0.30 + 0.20 * i.to_f32(); b.cuboid(R_CHERRY, v3(x - 0.013, 1.62, 0.03), v3(x + 0.013, 1.96, 0.055), F_BACK); b.cuboid(R_STEEL, v3(x - 0.06, 1.96, 0.028), v3(x + 0.06, 2.005, 0.068), F_BACK) }
+        for i in 0..6 { let x = 0.42 + 0.085 * i.to_f32(); b.cuboid(if i % 2 == 0 { R_RED_PAINT } else { R_ORANGE }, v3(x - 0.013, 1.93, 0.03), v3(x + 0.013, 2.04, 0.056), F_BACK); b.cuboid(R_STEEL, v3(x - 0.004, 1.74, 0.036), v3(x + 0.004, 1.93, 0.044), F_BACK) }
+        b.plate_at(R_STEEL, [v2(1.02, 1.98), v2(1.50, 1.90), v2(1.50, 1.94), v2(1.02, 2.08)], 0.034)
+        b.cuboid(R_CHERRY, v3(0.93, 1.95, 0.03), v3(1.03, 2.09, 0.055), F_BACK)
+        // Below them a row of tins and jars of screws.
+        b.cuboid(R_OAK, v3(-1.6, 1.36, 0.025), v3(1.6, 1.385, 0.17), F_BACK)
+        for i in 0..17u64 {
+            let x = -1.50 + 0.185 * i.to_f32()
+            let (q, h): (f32, f32) = ([0.045f32, 0.036, 0.052][i * 7 % 3], [0.13f32, 0.10, 0.15, 0.08][i * 5 % 4])
+            b.turn_at([R_COPPER, R_CRYSTAL, R_SAGE, R_ORANGE, R_STEEL, R_RED_PAINT][i * 11 % 6], x, 1.385, 0.10, [v2(q, 0.0), v2(q, h), v2(q * 0.9, h + 0.006), v2(0.0, h + 0.006)], 10)
+        }
+    }
+    // What he works on: a carburettor on a cloth, an oil can, an open manual.
+    b.cuboid(R_LINEN, v3(-1.2, 0.90, 0.22), v3(-0.66, 0.904, 0.60), F_BOTTOM)
+    b.cuboid(R_STEEL, v3(-1.02, 0.904, 0.34), v3(-0.86, 1.0, 0.48), F_BOTTOM)
+    b.turn_at(R_BRASS, -0.94, 1.0, 0.41, [v2(0.045, 0.0), v2(0.05, 0.05), v2(0.035, 0.055), v2(0.0, 0.03)], 10)
+    b.turn_at(R_STEEL, -0.72, 0.904, 0.44, [v2(0.03, 0.0), v2(0.03, 0.025), v2(0.012, 0.03), v2(0.0, 0.03)], 9)
+    b.turn_at(R_COPPER, 0.36, 0.90, 0.34, [v2(0.06, 0.0), v2(0.06, 0.08), v2(0.012, 0.12), v2(0.006, 0.24), v2(0.0, 0.24)], 11)
+    for q in [-1.0f32, 1.0] { b.quad(R_PAPER, v3(if q > 0.0 { 0.70 } else { 0.50 }, if q > 0.0 { 0.915 } else { 0.905 }, 0.58), v3(if q > 0.0 { 0.90 } else { 0.70 }, if q > 0.0 { 0.905 } else { 0.915 }, 0.58), v3(if q > 0.0 { 0.90 } else { 0.70 }, if q > 0.0 { 0.905 } else { 0.915 }, 0.30), v3(if q > 0.0 { 0.70 } else { 0.50 }, if q > 0.0 { 0.915 } else { 0.905 }, 0.30)) }
+    b.xf = math.Transform.IDENTITY
+}
+
+/// A flat piece facing +z.
+priv fn Build.plate_at(mut b: Build, mat: u16, q: [math.Vec2], z: f32) { b.face(mat, [p.extend(z) for p in q]) }
+
+pub const WORKSHOP: [str; 5] = ["w_car", "w_tyres", "w_drum", "w_lift", "w_engine"]
+
+pub fn workshop_part(name: str, d: u64) -> Build {
+    match name { "w_car" => sheeted_car(d), "w_tyres" => tyres(d), "w_drum" => oil_drum(d), "w_lift" => lift_posts(d), "w_engine" => engine(d), _ => Build {} }
+}
+
+/// Height of a small saloon over its length, `u` from the nose.
+priv fn over_car(u: f32) -> f32 {
+    let q: [(f32, f32); 9] = [(0.0f32, 0.66f32), (0.10, 0.80), (0.30, 0.90), (0.42, 1.30), (0.52, 1.40), (0.70, 1.37), (0.86, 1.02), (0.95, 0.94), (1.0, 0.80)]
+    for i in 1..9u64 { if u <= q[i].0 { let t = (u - q[i - 1].0) / (q[i].0 - q[i - 1].0); return q[i - 1].1 + (q[i].1 - q[i - 1].1) * t * t * (3.0 - 2.0 * t) } }
+    0.8
+}
+
+/// A car of the sixties under a sheet of linen that reaches nearly to the floor, its nose towards -x.
+pub fn sheeted_car(d: u64) -> Build {
+    let b = Build {}
+    let (nu, nv) = ([64u64, 32, 16, 10][d], [44u64, 24, 14, 8][d])
+    b.sheet(R_LINEN, nu, nv) { u, v =>
+        let e = (1.0 - (2.0 * u - 1.0).abs().pow(9.0)).max(0.0).pow(0.42)
+        let a = (0.5 - v) * std.f32.PI
+        let (s, c) = a.sin_cos()
+        let side = if s < 0.0 { -1.0f32 } else { 1.0 }
+        let up = c.max(0.0).pow(0.42)
+        // The cloth falls in folds that grow towards the hem.
+        let fold = e * (1.0 - up) * 0.035 * ((u * 47.0).sin() + (u * 29.0 + side).sin())
+        let half = (0.79 + 0.05 * (1.0 - up)) * e + fold
+        let hem = 0.10 + 0.03 * (u * 17.0 + side * 2.0 * e).sin()
+        v3((u - 0.5) * 4.15 + fold * (2.0 * u - 1.0), hem + (over_car(u) * (0.72 + 0.28 * e) - hem) * up, half * side * s.abs().pow(0.55))
+    }
+    // Wheels under the hem.
+    for x in [-1.28f32, 1.22] { for z in [-0.66f32, 0.66] { let keep = b.xf; b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI), v3(x, 0.29, z))); b.tyre(0.29, 0.15, d); b.xf = keep } }
+    b
+}
+
+/// A tyre about the y axis, `r` its radius and `w` its width, from -w/2 to w/2.
+priv fn Build.tyre(mut b: Build, r: f32, w: f32, d: u64) {
+    let (n, h) = (std.num.max(26u64 >> d.to_u32(), 9u64), w * 0.5)
+    b.lathe(R_RUBBER, [v2(r * 0.62, -h * 0.8), v2(r * 0.8, -h), v2(r * 0.95, -h * 0.86), v2(r, -h * 0.6), v2(r, h * 0.6), v2(r * 0.95, h * 0.86), v2(r * 0.8, h), v2(r * 0.62, h * 0.8), v2(r * 0.62, -h * 0.8)], n, false)
+}
+
+pub fn tyres(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..5 { b.xf = turn_to(0.012 * (i * 3 % 4).to_f32(), 0.09 + 0.175 * i.to_f32(), 0.014 * (i * 2 % 3).to_f32(), i.to_f32()); b.tyre(0.31, 0.17, d) }
+    b.xf = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI - 0.2), v3(0.0, 0.30, 0.46))
+    b.tyre(0.31, 0.17, d)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+pub fn oil_drum(d: u64) -> Build {
+    let b = Build {}
+    let n = std.num.max(26u64 >> d.to_u32(), 9u64)
+    b.lathe(R_BLUE_PAINT, [v2(0.28, 0.0), v2(0.29, 0.02), v2(0.28, 0.03), v2(0.28, 0.28), v2(0.292, 0.30), v2(0.28, 0.32), v2(0.28, 0.57), v2(0.292, 0.59), v2(0.28, 0.61), v2(0.28, 0.86), v2(0.29, 0.88), v2(0.27, 0.88), v2(0.265, 0.86), v2(0.0, 0.86)], n, false)
+    b.turn_at(R_STEEL, 0.14, 0.86, 0.05, [v2(0.03, 0.0), v2(0.03, 0.03), v2(0.0, 0.03)], 8)
+    b.tube(R_STEEL, [v3(-0.10, 0.86, 0.0), v3(-0.10, 1.12, 0.0), v3(-0.14, 1.18, 0.0), v3(-0.26, 1.16, 0.0)], [0.018], 7)
+    b
+}
+
+/// Two posts with folded arms, 2.7 m apart along x, and a beam over them.
+pub fn lift_posts(d: u64) -> Build {
+    let b = Build {}
+    for q in [-1.0f32, 1.0] {
+        let x = q * 1.22
+        b.cuboid(R_BLUE_PAINT, v3(x - 0.10, 0.02, -0.13), v3(x + 0.10, 2.75, 0.13), F_BOTTOM)
+        b.cuboid(R_STEEL, v3(x - 0.18, 0.0, -0.28), v3(x + 0.18, 0.025, 0.28), F_BOTTOM)
+        b.cuboid(R_STEEL, v3(x - q * 0.10 - 0.03, 0.10, -0.10), v3(x - q * 0.10 + 0.03, 0.62, 0.10), 0)
+        for e in [-1.0f32, 1.0] { b.cuboid(R_BLUE_PAINT, v3(x - q * 0.16 - 0.04, 0.12, if e > 0.0 { 0.10 } else { -0.95 }), v3(x - q * 0.16 + 0.04, 0.19, if e > 0.0 { 0.95 } else { -0.10 }), 0) }
+        for k in 0..4 { let (y0, y1) = (1.10 + 0.10 * k.to_f32(), 1.15 + 0.10 * k.to_f32()); if d < 2 { b.cuboid(R_ORANGE, v3(x - 0.102, y0, -0.132), v3(x + 0.102, y1, 0.132), F_TOP | F_BOTTOM) } }
+    }
+    b.cuboid(R_BLUE_PAINT, v3(-1.32, 2.75, -0.09), v3(1.32, 2.90, 0.09), 0)
+    b.cuboid(R_BLACK, v3(1.33, 1.25, -0.08), v3(1.40, 1.55, 0.08), F_LEFT)
+    b.button(R_RED_PAINT, 1.365, 1.48, 0.081, 0.02)
+    b
+}
+
+/// Four cylinders on a stand with wheels.
+pub fn engine(d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.30f32, 0.30] { for z in [-0.26f32, 0.26] { b.tube(R_RED_PAINT, [v3(x, 0.08, z), v3(x * 0.8, 0.62, z * 0.6)], [0.022], 6); b.turn_at(R_BLACK, x, 0.0, z, [v2(0.0, 0.0), v2(0.035, 0.02), v2(0.035, 0.06), v2(0.0, 0.08)], 8) } }
+    for z in [-0.26f32, 0.26] { b.tube(R_RED_PAINT, [v3(-0.30, 0.12, z), v3(0.30, 0.12, z)], [0.018], 6) }
+    b.cuboid(R_STEEL, v3(-0.30, 0.56, -0.15), v3(0.30, 0.82, 0.15), 0)
+    b.slab(R_IRON, v3(-0.27, 0.46, -0.12), v3(0.27, 0.56, 0.12), 0.01)
+    b.cuboid(R_STEEL, v3(-0.28, 0.83, -0.12), v3(0.28, 0.93, 0.12), F_BOTTOM)
+    b.slab(R_RED_PAINT, v3(-0.26, 0.93, -0.09), v3(0.26, 0.99, 0.09), 0.02)
+    for i in 0..4 { let x = -0.195 + 0.13 * i.to_f32(); b.tube(R_COPPER, [v3(x, 0.78, 0.13), v3(x, 0.78, 0.22), v3(x + 0.02, 0.66, 0.27), v3(x + 0.05, 0.52, 0.27)], [0.022], 7); b.turn_at(R_PORCELAIN, x, 0.98, -0.05, [v2(0.012, 0.0), v2(0.012, 0.05), v2(0.0, 0.055)], 7) }
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(std.f32.HALF_PI), v3(-0.31, 0.66, 0.0)))
+    b.lathe(R_STEEL, [v2(0.0, 0.03), v2(0.12, 0.03), v2(0.13, 0.015), v2(0.12, 0.0)], std.num.max(20u64 >> d.to_u32(), 8u64), false)
+    b.xf = keep
+    b
+}
+
+pub fn furnish_workshop(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    l.put("w_car", 1.70, 0.0, -5.7, -std.f32.HALF_PI)
+    l.block(1.70, -5.7, 0.95, 2.15, 1.4)
+    l.put("w_lift", 1.70, 0.0, -5.5, 0.0)
+    l.block(1.70, -5.5, 1.36, 0.16, 2.6)
+    l.blocks.push(Block { x0: -hw, z0: -6.75, x1: -hw + 0.72, z1: -3.25, high: 1.0 })
+    l.put("w_tyres", hw - 0.40, 0.0, -0.95 - SKIN, std.f32.PI)
+    l.block(hw - 0.40, -1.15 - SKIN, 0.36, 0.62, 1.0)
+    l.put("w_drum", hw - 0.36, 0.0, -2.35 - SKIN, 1.9)
+    l.block(hw - 0.36, -2.35 - SKIN, 0.30, 0.30, 0.9)
+    l.put("w_engine", -0.55, 0.0, zb + 0.75, 0.5)
+    l.block(-0.55, zb + 0.75, 0.42, 0.36, 1.0)
+    l.tinted("scooter", -2.3, 0.0, zb + 0.95, 1.9, tint(196, 74, 52))
+    l.block(-2.3, zb + 0.95, 0.85, 0.42, 1.1)
+    l.tinted("motorbike", -hw + 0.62, 0.0, -1.75 - SKIN, 0.35, tint(60, 90, 70))
+    l.block(-hw + 0.62, -1.75 - SKIN, 0.45, 0.95, 1.1)
+    l.put("lamp", -hw + 0.34, 0.90, -3.55, 0.0)
+    l.clock(move_to(-0.6, 2.5, zb + 0.03), 1.1)
+    l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x: -0.95, y: 0.0, z: -4.4, yaw: -std.f32.HALF_PI })
+    for (x, z) in tubes(r) { l.lamps.push(Glim { at: v3(x, s.ceiling(r) - 0.75, z), lumens: 1900.0, kelvin: 4600.0 }) }
+    l.lamps.push(Glim { at: v3(-hw + 0.45, 1.35, -3.6), lumens: 260.0, kelvin: 3300.0 })
+    for x in [-1.2f32, 1.2] { l.lamps.push(Glim { at: v3(x, gate_top(s) + 0.62, 0.55), lumens: 500.0, kelvin: 3200.0, night: true }) }
+}
+
+/// Pictures on the walls: the football year, two old photographs, a rule nobody keeps.
+pub fn workshop_art(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    calendar(mut b, 0.55, 1.6, zb + 0.05)
+    b.xf = move_to(0.0, 0.0, zb)
+    b.hung(R_PHOTO, R_BLACK, 0, 3, 3, -2.2, 1.95, 0.012, 0.36, 0.27, d)
+    b.xf = turn_to(hw, 0.0, -5.6, -std.f32.HALF_PI)
+    b.slab(R_PORCELAIN, v3(1.15, 2.45, 0.0), v3(2.25, 2.75, 0.012), 0.004)
+    b.text(R_VELVET, "VIETATO FUMARE", 1.7, 2.60, 0.014, 0.11, 0.017)
+    b.hung(R_PHOTO, R_WALNUT, 4, 3, 3, 1.7, 1.75, 0.012, 0.42, 0.315, d)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+test "the workshop has room to walk from the door to the bench" {
+    let r = workshop()
+    let s = Site { room: 0, at: math.Transform.IDENTITY, w: 7.0, h: 4.6, low: 0.0, tint: 0xffff_ffff, wall: M_PLASTER }
+    let l = Layout {}
+    furnish_workshop(mut l, r, s)
+    for (x, z) in [(0.0f32, -1.35f32), (-0.4, -2.4), (-0.95, -4.4)] { for b in l.blocks { assert !(x > b.x0 - 0.3 && x < b.x1 + 0.3 && z > b.z0 - 0.3 && z < b.z1 + 0.3) } }
+    for d in 0..4u64 { for n in WORKSHOP { assert !workshop_part(n, d).parts.is_empty() } }
+}

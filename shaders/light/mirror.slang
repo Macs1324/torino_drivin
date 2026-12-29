@@ -68,7 +68,8 @@ void mirror(uint3 id: SV_DispatchThreadID) {
     if (rough >= 1 || level == 0) return;
     // Broad lobes share the rays of their neighbours.
     if (level < 3 && rough > (level == 1 ? 0.0 : 0.12) && (id.x + id.y + f.frame & 1) != 0) return;
-    float away = length(rel), a = max(rough * rough, 0.0004);
+    // Silvered glass scatters nothing: the mirrors of the cafes are all below 0.04.
+    float away = length(rel), a = rough < 0.04 ? 0.0001 : max(rough * rough, 0.0004);
     float3 n = flat_normal(f, p, d, rel, s.normal);
     Rand rng = rand_at(id.xy, f.frame + 991);
     float3 h = facet_of(s.normal, v, a, spread_at(id.xy, f.frame, 29)), ray = reflect(-v, h);

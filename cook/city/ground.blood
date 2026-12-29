@@ -73,6 +73,27 @@ priv fn flags_of(p: Poly, deck: bool) -> u8 {
     f
 }
 
+/// The platform of the Duomo: a point of its front and the turn of that in degrees, the level part across and outwards, the run of its
+/// steps and its height. tools/geo/cook2d.py draws the same outline.
+const PODIUM: [f32; 9] = [-0.75, -250.45, 244.3, -16.0, 14.5, -0.2, 3.8, 2.8, 1.14]
+
+/// The ground at a place, raised where the platform of the Duomo and its steps stand.
+priv fn on_podium(x: f32, z: f32, ground: f32) -> f32 {
+    let (dx, dz) = (x - PODIUM[0], z - PODIUM[1])
+    if dx * dx + dz * dz > 700.0 { return ground }
+    let (s, c) = (PODIUM[2] * std.f32.PI / 180.0).sin_cos()
+    let (across, out) = (dx * c - dz * s, dx * s + dz * c)
+    let past = (PODIUM[3] - across).max(across - PODIUM[4]).max((PODIUM[5] - out).max(out - PODIUM[6]))
+    ground + (PODIUM[8] - ground) * (1.0 - (past / PODIUM[7]).clamp(0.0, 1.0))
+}
+
+test "steps lead up to the Duomo" {
+    assert on_podium(-0.75, -250.45, 0.1) == PODIUM[8]
+    assert on_podium(-0.75 - 0.9011 * 6.7, -250.45 - 0.4337 * 6.7, 0.2) == 0.2
+    let half = on_podium(-0.75 - 0.9011 * 5.2, -250.45 - 0.4337 * 5.2, 0.14)
+    assert (half - 0.64).abs() < 0.02
+}
+
 /// Height of the terrain zone of `p` at a point, before any kerb.
 pub fn Terrain.under(t: Terrain, raw: Raw, p: Poly, x: f32, z: f32) -> f32 {
     if p.zone == Z_WET { return t.wet.at(x, z) }
@@ -90,7 +111,7 @@ pub fn Terrain.under(t: Terrain, raw: Raw, p: Poly, x: f32, z: f32) -> f32 {
         let ground = t.city.at(x, z)
         return ground + (t.slopes[i][1] - ground) * k * k * (3.0 - 2.0 * k)
     }
-    t.city.at(x, z)
+    on_podium(x, z, t.city.at(x, z))
 }
 
 /// Stairs drawn on level ground are gratings and cellar hatches of a court: they take the paving around them.

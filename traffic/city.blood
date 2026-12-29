@@ -88,6 +88,7 @@ pub fn city(w: world.World) -> Net {
     let cars = m.lanes.len().to_u32()
     parking(mut b, w)
     pavements_of(mut b, w, owner, first, cars)
+    off_the_walls(mut b, w)
     places_to_stay(mut b, w)
     timings(mut b, w)
     let net = b.finish()
@@ -1129,6 +1130,44 @@ priv fn Feet.stretch(mut f: Feet, mut b: NetBuilder, w: world.World, i: u32, off
 }
 
 priv fn under_roof(w: world.World, p: math.Vec3) -> bool { world.ground(w, p.x, p.z, p.y + 0.6).flags & world.TRI_COVERED != 0 }
+
+/// Metres that whoever walks at the edge of a common pavement needs from its middle to a wall or parapet.
+const ELBOW: f32 = 0.86
+
+/// Pavements keep off walls, pillars and parapets, as far as there is room. Only the place counts and not the lane, so ends that
+/// lanes share stay together.
+priv fn off_the_walls(mut b: NetBuilder, w: world.World) {
+    for i in 0..b.net.lanes.len() {
+        let l = b.net.lanes[i]
+        if l.kind != LANE_FOOT { continue }
+        for k in l.at..l.at + l.count {
+            let p = b.net.points[k.to_u64()]
+            let up = math.Vec3 { x: p.x, y: p.y + 1.0, z: p.z }
+            for _ in 0..6u32 {
+                let here = world.clearance(w, up, ELBOW)
+                if here >= ELBOW { break }
+                let (best, to) = (here + 0.02, up)
+                for a in 0..8u32 {
+                    let (sin, cos) = (a.to_f32() * 0.7853982).sin_cos()
+                    let q = math.Vec3 { x: up.x + 0.12 * cos, y: up.y, z: up.z + 0.12 * sin }
+                    let c = world.clearance(w, q, ELBOW)
+                    if c > best { best = c; to = q }
+                }
+                if to.x == up.x && to.z == up.z { break }
+                up = to
+            }
+            b.net.points[k.to_u64()] = math.Vec3 { x: up.x, y: p.y, z: up.z }
+        }
+        // Where there is not that much room, people keep nearer to the middle.
+        let room = ELBOW
+        for k in l.at..l.at + l.count - 1 {
+            let (p, q) = (b.net.points[k.to_u64()], b.net.points[(k + 1).to_u64()])
+            let n = std.num.max((q.sub(p).length() / 1.5).ceil().to_u32(), 1)
+            for j in 0..n + 1 { let x = p.lerp(q, j.to_f32() / n.to_f32()); room = std.f32.min(room, world.clearance(w, math.Vec3 { x: x.x, y: x.y + 1.0, z: x.z }, ELBOW)) }
+        }
+        if room < ELBOW { b.net.lanes[i].width = std.f32.min(l.width, std.f32.max((room - 0.27) / 0.42, 0.4)) }
+    }
+}
 
 /// Room for a person beside walls and pillars.
 priv fn clear_of(w: world.World, p: math.Vec3) -> bool { world.clearance(w, math.Vec3 { x: p.x, y: p.y + 1.2, z: p.z }, 0.6) > 0.55 }

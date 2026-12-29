@@ -98,7 +98,7 @@ by model in `Sim.worn`, and only the paid repair takes them away.
 
 - Whoever stands about (`make_way` in `traffic/people.blood`) takes a step aside for a player within 2.4 m who walks towards him, and a step back afterwards. Walkers go round by `keep_apart`. The listeners of a busker make room too.
 - A car whose nose touches the player for 2.5 s rolls back about a metre, if nobody stands behind it (`touches`, `Cars.back`).
-- `EVT_NEAR_MISS` with `other` 1: somebody leapt from the player's car (2: from another one). Three leaps within a few seconds from more than 5 m/s are a crowd: `rules` takes `CROWD_FINE`, adds `OFFENCE_CROWD` and says `.Crowd`. **SOUND: a short cry belongs to this event; it has none yet.**
+- `EVT_NEAR_MISS` with `other` 1: somebody leapt from the player's car (2: from another one). Three leaps within a few seconds, by people in the path of the car (1.5 m to each side of its middle) and from more than 5 m/s, are a crowd: `rules` takes `CROWD_FINE`, adds `OFFENCE_CROWD` and says `.Crowd`. **SOUND: a short cry belongs to this event; it has none yet.**
 - Test: `blood test ./game --release -k 'busy hour'` walks from Piazza Castello to the bridge at 12:30 and 18:00; nobody may hold the walker for 2 s.
 
 ## What the key would use

@@ -12,6 +12,8 @@ const SHOP_BAR: u8 = 5
 const SHOP_MARKET: u8 = 6
 const PLACE_CHURCH: u8 = 7
 const PLACE_HOME: u8 = 8
+const PLACE_MOLE: u8 = 10
+const PLACE_WORKSHOP: u8 = 12
 
 /// Ids within those of PLACES: the room times this, plus what is counted below.
 const ROOM_IDS: u32 = 0x1000
@@ -171,7 +173,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
 }
 
 /// Houses that sell from a list in rules/tales (a test holds each to have one).
-fn lists(trade: u8) -> bool { trade == SHOP_CAFE || trade == SHOP_BAR || trade == SHOP_SWEETS }
+fn lists(trade: u8) -> bool { trade == SHOP_CAFE || trade == SHOP_BAR || trade == SHOP_SWEETS || trade == PLACE_MOLE || trade == PLACE_WORKSHOP }
 
 fn mix(x: u32) -> u32 { let h = x.wrapping_mul(0x9e37_79b1); (h ^ h >> 15).wrapping_mul(0x85eb_ca77) >> 7 }
 
@@ -237,7 +239,7 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
     if s.life.places.cup > 0.0 {
         s.life.places.cup -= walk.DT
         let own = s.life.using.id >> 28 == 2
-        if s.life.places.cup <= 0.0 && own && s.life.walker.stance == contract.ON_FOOT { s.finish() } else if s.life.places.cup <= 0.0 && s.life.walker.doing == contract.DOING_CUP { s.life.walker.begin(contract.DOING_NOTHING) }
+        if s.life.places.cup <= 0.0 && own && s.life.walker.stance == contract.ON_FOOT { s.finish() } else if s.life.places.cup <= 0.0 && (s.life.walker.doing == contract.DOING_CUP || s.life.walker.doing == contract.DOING_WAIT) { s.life.walker.begin(contract.DOING_NOTHING) }
     }
     // Doors shut and open with the hours. Whoever is inside may always leave.
     if s.tick % 120 != 7 { return }
@@ -268,6 +270,8 @@ fn Sim.places_bought(mut s: Sim, key: str) -> bool {
     let what = served_as(key)
     for t in s.life.places.tops { if t.0 == q { s.life.places.served = contract.ServedView { what, at: t.1, yaw: s.life.walker.heading * -1.0 + 0.5, warm: 1.0 } } }
     s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q, other: what.to_u32(), tick: s.tick, pos: s.life.walker.pos, power: if what > 0 && what <= HOT { 1.0 } else { 0.5 } })
+    // What is not eaten goes into the pocket.
+    if what == 0 { s.life.walker.begin(contract.DOING_WAIT); s.life.places.cup = 1.5; return true }
     s.life.walker.begin(contract.DOING_CUP)
     s.life.places.cup = CUP_S
     s.life.places.clears = CUP_S + CLEARED_S

@@ -1,0 +1,39 @@
+/// Room for everybody: no vehicle stands in another, also not in the player's own, and vans are few.
+namespace game
+
+test "no car stands in another" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let vans: u32 = 0
+    let all: u32 = 0
+    let deep: u32 = 0
+    for (x, z, h) in [(0.0f32, 0.0f32, 0.0f32), (407.2, 361.0, 133.0), (-70.0, 52.8, 90.0)] {
+        let s = Sim.new(w, net, shapes, Start { seed: 5 })
+        let v = contract.SimView {}
+        for t in 0..120u32 * 20 {
+            s.step(w, net, if t == 20 && x != 0.0 { teleport(x, z, h) } else { contract.TickInput {} }, { => 0u64 })
+            if t % 480 != 479 { continue }
+            s.publish(net, mut v)
+            let cars: Vec<contract.VehicleView> = [v.player]
+            for q in v.vehicles { cars.push(q) }
+            for q in s.parked { cars.push(q) }
+            if t == 479 { for q in cars { all += 1; if q.model == 13 || (q.id >= 0x4000_0000 && q.model == traffic.MODEL_VAN) { vans += 1 } } }
+            for a in 0..cars.len() { for b in a + 1..cars.len() {
+                let (p, q) = (cars[a], cars[b])
+                if flat_gap(p.pose.pos, q.pose.pos) > 6.0 || (p.pose.pos.y - q.pose.pos.y).abs() > 2.0 { continue }
+                let f = math.Vec3.new(0.0, 0.0, -1.0)
+                let m = shape_box(s, p)
+                let n = shape_box(s, q)
+                // A hand's width at the corners is forgiven.
+                if boxes_meet(p.pose.pos, p.pose.rot.mul_vec3(f), m, q.pose.pos, q.pose.rot.mul_vec3(f), math.Vec3.new(n.x, 0.0, n.y), -0.25) { deep += 1; std.sys.Stdio.eprintln("${t / 120} s at $x $z: ${p.id} model ${p.model} v ${p.vel.length()} in ${q.id} model ${q.model} v ${q.vel.length()} at ${p.pose.pos.x} ${p.pose.pos.z}, ${flat_gap(p.pose.pos, q.pose.pos)} m") }
+            } }
+        }
+    }
+    std.sys.Stdio.eprintln("$vans vans of $all")
+    assert deep == 0 && all > 300 && vans * 100 < all * 5
+} }
+
+/// Length, width and height of a car, each halved.
+fn shape_box(s: Sim, v: contract.VehicleView) -> math.Vec3 {
+    let k = if v.id & 0xff00_0000 == traffic.PARKED { street_car(v.model, 0).0 } else { v.model }
+    s.params[std.num.min(k.to_u64(), s.params.len() - 1)].hull
+}

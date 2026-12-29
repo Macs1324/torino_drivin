@@ -39,7 +39,7 @@ pub struct Layout {
 
 pub fn Layout.put(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw) }) }
 
-priv fn Layout.tinted(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32, tint: u32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw), tint }) }
+pub fn Layout.tinted(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32, tint: u32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw), tint }) }
 
 /// A dial on a wall, and a row for the game, which turns its hands.
 pub fn Layout.clock(mut l: Layout, at: math.Transform, size: f32) {
@@ -189,6 +189,7 @@ pub fn furnish(r: Room, s: Site) -> Layout {
     if r.trade == TRADE_ANTIQUES { furnish_antiques(mut l, r, s) }
     if r.trade == TRADE_BARBER { furnish_barber(mut l, r, s) }
     if r.trade == TRADE_HALL { furnish_hall(mut l, r, s) }
+    if r.trade == TRADE_GARAGE { furnish_workshop(mut l, r, s) }
     if r.trade == TRADE_MARKET { furnish_market(mut l, r, s) }
     if plan_of(r.id) is .Some(p) { furnish_cafe(mut l, r, s, p); l.show_goods(r, s, p.window, p.kelvin) }
     if r.trade == TRADE_BOOKS { l.show_goods(r, s, ["bookshow"], 4500.0) }
@@ -200,6 +201,7 @@ pub fn furnish(r: Room, s: Site) -> Layout {
 priv fn extras_of(r: Room, s: Site, d: u64) -> Build {
     let b = Build {}
     if r.trade == TRADE_HALL { return b }
+    if r.trade == TRADE_GARAGE { return workshop_art(r, s, d) }
     let plan = plan_of(r.id)
     for q in openings(s, s.ceiling(r)) { if q.y0 > 0.3 && q.y0 < 1.0 && r.trade != TRADE_BARBER && r.trade != TRADE_MARKET {
         // Two steps of marble on brass.
@@ -257,7 +259,7 @@ priv fn barber_wall(mut b: Build, r: Room, s: Site, d: u64) {
 }
 
 /// The football year of the bar: a sheet with its title and a box for each round.
-priv fn calendar(mut b: Build, x: f32, y: f32, z: f32) {
+pub fn calendar(mut b: Build, x: f32, y: f32, z: f32) {
     let (w, h) = (0.46f32, 0.68f32)
     b.cuboid(R_PAPER, v3(x - w * 0.5, y, z - 0.03), v3(x + w * 0.5, y + h, z), F_BACK)
     b.quad(R_RED, v3(x - w * 0.5, y + h - 0.15, z + 0.002), v3(x + w * 0.5, y + h - 0.15, z + 0.002), v3(x + w * 0.5, y + h, z + 0.002), v3(x - w * 0.5, y + h, z + 0.002))
@@ -347,7 +349,7 @@ pub fn room_table(r: Room, s: Site, l: Layout) -> str {
 }
 
 /// Meshes from `extras.geo` that rooms use under a name of their own.
-const BORROWED: [(str, str); 3] = [("espresso", "prop/espresso"), ("pastry", "prop/pastry"), ("lemon", "prop/lemon")]
+const BORROWED: [(str, str); 5] = [("scooter", "prop/scooter"), ("motorbike", "prop/motorbike"), ("espresso", "prop/espresso"), ("pastry", "prop/pastry"), ("lemon", "prop/lemon")]
 
 priv fn packed(f: (u64) -> Build) -> Packed needs { Meshopt } {
     let levels: Vec<Model> = []
@@ -371,6 +373,8 @@ pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.St
     for n in GOODS { let i = l.geo.add("set/$n", packed({ d => goods_part(n, d) }), 0); l.index.insert(n.clone(), i) }
     for n in HOME { let i = l.geo.add("set/$n", packed({ d => home_part(n, d) }), 0); l.index.insert(n.clone(), i) }
     for n in SETS { let i = l.geo.add("set/$n", packed({ d => set_part(n, d) }), 0); l.index.insert(n.clone(), i) }
+    for n in WORKSHOP { let i = l.geo.add("set/$n", packed({ d => workshop_part(n, d) }), 0); l.index.insert(n.clone(), i) }
+    for n in TOWER { let i = l.geo.add("set/$n", packed({ d => tower_part(n, d) }), 0); l.index.insert(n.clone(), i) }
     let p = Placer {}
     let table = table_head()
     let seen: u64 = 0
@@ -396,6 +400,22 @@ pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.St
         std.sys.Stdio.write_out("${r.id}: ${two(s.w)} x ${two(r.deep)} m, ${two(s.ceiling(r))} m high, ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
     }
     for s in stages() {
+        if s.trade == TRADE_MOLE || s.trade == TRADE_TOP {
+            let below = s.trade == TRADE_MOLE
+            let y = if below { foyer_things(s) } else { gallery_things() }
+            y.seat_guests(s.number, s.trade)
+            p.put(l.geo.add("room/${s.id}/shell", packed({ d => if below { foyer(d) } else { lantern_walk(d) } }), 0), s.at, 0xffff_ffff, 0, INST_MODULE)
+            if below {
+                p.put(l.geo.add("set/${s.id}/glass", packed({ d => foyer_glass() }), 0), s.at, 0xffff_ffff, 0, INST_MODULE | 1)
+                p.put(l.geo.add("set/${s.id}/more", packed({ d => foyer_art(d) }), 0), s.at, 0xffff_ffff, 0, LOOSE)
+                p.put(l.geo.add("set/${s.id}/door", packed({ d => mole_door(d) }), 0), s.at, 0xffff_ffff, 0, INST_MODULE)
+            }
+            for i in y.items { p.put(l.mesh(i.set), s.at.mul(i.at), i.tint, 0, LOOSE) }
+            for g in y.lamps { let c = s.at.transform_point3(g.at); p.lights.push(GeoLight { pos: [c.x, c.y, c.z], lumens: g.lumens, dir: if g.night { AT_NIGHT } else { INDOORS }, kelvin: g.kelvin }) }
+            table.push(stage_table(s, y, s.street))
+            std.sys.Stdio.write_out("${s.id}: ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
+            continue
+        }
         let church = s.trade == TRADE_CHURCH
         let y = if church { nave_things(s) } else { flat_things(s) }
         y.seat_guests(s.number, s.trade)

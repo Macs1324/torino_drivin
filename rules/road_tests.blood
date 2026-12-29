@@ -186,3 +186,33 @@ test "an officer who runs into the nose of a car goes round it" {
     for _ in 0..1200u32 { o.step(w, cars, spot(130.0, 0.0), spot(130.0, 0.0), true); for b in cars { assert depth(Body { pos: o.pos, half_len: 0.2, half_width: 0.2 }, b) < 0.05 } }
     assert o.beside(spot(130.0, 0.0))
 }
+
+test "a police car that comes the other way passes the player and is not steered into the nose" {
+    let m = world.Map.flat(0.0, 8, 8)
+    m.index()
+    let w = world.World.of(m)
+    for aside in [0.0f32, 1.0, -2.5] {
+        let k = Police.new(w, 1)
+        k.units[0].d.on = true
+        k.units[0].d.pos = math.Vec3.new(aside, 0.0, -44.0)
+        k.units[0].d.dir = math.Vec3.new(0.0, 0.0, 1.0)
+        k.units[0].d.v = 13.0
+        k.units[0].call = 1
+        let me = math.Vec3 {}
+        let v = math.Vec3.new(0.0, 0.0, -13.0)
+        let passed = false
+        let close: f32 = 1.0e9
+        for t in 0..600u32 {
+            me = me.add(v.scale(TICK))
+            let car = contract.VehicleView { id: 1, pose: contract.Pose { pos: me, rot: math.Quat.IDENTITY }, vel: v }
+            k.gather([], car)
+            if t % 12 == 0 { let _ = k.look(w, me, v, true) }
+            k.drive(w, Pursuit { phase: .Pursuit, heat: 3, units: 1, points: 100 }, 1, me, 13.0, t)
+            let q = k.units[0].d.pos
+            // Beside each other: both are two metres wide.
+            if (q.z - me.z).abs() < 4.6 && !passed { close = std.f32.min(close, (q.x - me.x).abs()) }
+            if q.z > me.z + 5.0 { passed = true }
+        }
+        assert passed && close > 2.1
+    }
+}

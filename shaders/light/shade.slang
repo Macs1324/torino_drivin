@@ -146,6 +146,7 @@ float4 frag_glass(V v, P p): SV_Target {
     Visible e = f.visible[p.entry];
     GpuMaterial m = f.materials[material_of(f, e.instance, f.meshlets + (e.meshlet & MESHLET_MASK))];
     float3 eye = normalize(-v.at), n = normalize(v.normal);
+    bool within = dot(n, eye) < 0 && e.instance >= f.static_count;
     if (dot(n, eye) < 0) n = -n;
     float3 t = normalize(cross(n, float3(0.31, 0.02, 0.95))), b = cross(n, t);
     if (e.instance >= f.static_count) n = normalize(n + beads(f, v.local, n, t, b, length(v.at) * 2 / (f.focal_y * f.size.y)));
@@ -159,6 +160,8 @@ float4 frag_glass(V v, P p): SV_Target {
     float3 ray = reflect(-eye, n), at = f.eye + v.at, seen;
     Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, e.instance < f.static_count ? MASK_SHELL | MASK_MOVING : MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
+    // Seen from the seat a pane mirrors the cabin, which lies in its own shade: the probes only know the light of the street.
+    if (within && h.found && h.t < 2.5) seen *= 0.06;
     float3 c = seen * k;
     // Rays know small things only roughly, so a shop window leaves them out. It shows what is on sale: what it mirrors stays a hint, and dims the more the
     // brighter it is.

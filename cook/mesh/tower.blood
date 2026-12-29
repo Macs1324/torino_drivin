@@ -1,0 +1,387 @@
+/// Inside the Mole: a hall behind the temple front with a desk and a lift of glass, and the open gallery under the lantern, 85 metres up,
+/// where the lift ends. The outside is `mole` in landmark.blood; the frames of both rooms are its own, moved.
+namespace cook.mesh
+
+pub const TRADE_MOLE: u8 = 10
+pub const TRADE_TOP: u8 = 11
+
+/// The hall: half its width, its depth and height. The storey over it begins at 7.5.
+const FOYER: [f32; 3] = [8.6, 15.0, 7.1]
+/// The lift: half its width, the front of its shaft and its back.
+const LIFT: [f32; 3] = [1.3, -8.2, -10.8]
+/// The gallery about the lantern, from its middle: the wall, the free columns and the rail.
+const GALLERY: [f32; 3] = [3.3, 4.9, 5.78]
+/// How far the frame of the gallery lies before its middle: `z = 0` between the columns.
+const TOP_FRONT: f32 = 5.0
+
+pub fn tower_stages() -> Vec<Stage> {
+    let mole = site(0)
+    let hall = mole.mul(move_to(0.0, 1.24, 20.6))
+    let (door, lift) = (mole.transform_point3(v3(0.0, 1.12, 21.4)), hall.transform_point3(v3(0.0, 0.0, LIFT[1] + 0.95)))
+    let turn = 241.0 * std.f32.PI / 180.0
+    [
+        Stage { id: "mole", name: "Mole Antonelliana", trade: TRADE_MOLE, number: 43, at: hall, w: FOYER[0] * 2.0, deep: FOYER[1], high: FOYER[2], hours: (9, 24)
+            street: [door.x, door.y, door.z, turn], inside: [0.0, 0.0, -1.2, 0.0] }
+        Stage { id: "lanterna", name: "Mole, la terrazza", trade: TRADE_TOP, number: 44, at: mole.mul(move_to(0.0, 86.63, TOP_FRONT)), w: 2.6, deep: 1.35, high: 3.4, hours: (0, 24)
+            street: [lift.x, lift.y, lift.z, turn], inside: [0.0, 0.0, GALLERY[0] - TOP_FRONT + 0.75, std.f32.PI] }
+    ]
+}
+
+/// The hall, and the door that stands in the middle arch of the temple front.
+pub fn foyer(d: u64) -> Build {
+    let b = Build {}
+    let (hw, deep, high) = (FOYER[0], FOYER[1], FOYER[2])
+    // The floor: great squares of white and grey, a black border, and a red carpet from the door to the lift.
+    let (nx, nz) = (18u64, 16u64)
+    let (sx, sz) = ((hw * 2.0 - 0.8) / nx.to_f32(), (deep - 0.8) / nz.to_f32())
+    for i in 0..nx { for j in 0..nz {
+        let (x, z) = (-hw + 0.4 + sx * i.to_f32(), -0.4 - sz * j.to_f32())
+        b.quad(if (i + j) % 2 == 0 { R_WHITE } else { R_GREY_MARBLE }, v3(x, 0.0, z), v3(x + sx, 0.0, z), v3(x + sx, 0.0, z - sz), v3(x, 0.0, z - sz))
+    } }
+    for q in [Rect { x0: -hw, x1: hw, y0: -0.4, y1: 0.0 }, Rect { x0: -hw, x1: hw, y0: -deep, y1: 0.4 - deep }, Rect { x0: -hw, x1: 0.4 - hw, y0: 0.4 - deep, y1: -0.4 }, Rect { x0: hw - 0.4, x1: hw, y0: 0.4 - deep, y1: -0.4 }] {
+        b.quad(R_BLACK, v3(q.x0, 0.0, q.y1), v3(q.x1, 0.0, q.y1), v3(q.x1, 0.0, q.y0), v3(q.x0, 0.0, q.y0))
+    }
+    b.cuboid(R_VELVET, v3(-0.95, 0.0, LIFT[1] + 0.35), v3(0.95, 0.014, -0.5), F_BOTTOM)
+    for q in [-1.0f32, 1.0] { b.cuboid(R_GILT, v3(q * 0.86 - 0.02, 0.014, LIFT[1] + 0.35), v3(q * 0.86 + 0.02, 0.017, -0.5), F_BOTTOM) }
+    // Four walls: a dado of grey marble, ivory above, pilasters before the columns.
+    let cap = band(0.14, 0.06)
+    for i in 0..4u64 {
+        let (at, half) = [(turn_to(0.0, 0.0, 0.0, std.f32.PI), hw), (move_to(0.0, 0.0, -deep), hw), (turn_to(-hw, 0.0, -deep * 0.5, std.f32.HALF_PI), deep * 0.5), (turn_to(hw, 0.0, -deep * 0.5, -std.f32.HALF_PI), deep * 0.5)][i]
+        b.xf = at
+        b.quad(R_IVORY, v3(-half, 1.1, 0.0), v3(half, 1.1, 0.0), v3(half, high, 0.0), v3(-half, high, 0.0))
+        b.quad(R_GREY_MARBLE, v3(-half, 0.0, 0.0), v3(half, 0.0, 0.0), v3(half, 1.1, 0.0), v3(-half, 1.1, 0.0))
+        b.sweep(R_WHITE, [v3(-half, 1.1, 0.0), v3(half, 1.1, 0.0)], false, math.Vec3.Y, [v2(0.0, -0.05), v2(0.05, -0.03), v2(0.06, 0.03), v2(0.0, 0.05)])
+        b.sweep(R_BLACK, [v3(-half, 0.0, 0.0), v3(half, 0.0, 0.0)], false, math.Vec3.Y, [v2(0.04, 0.0), v2(0.04, 0.16), v2(0.0, 0.20)])
+        b.sweep(R_IVORY, [v3(-half, high, 0.0), v3(half, high, 0.0)], false, math.Vec3.Y, [v2(0.0, -0.62), v2(0.05, -0.6), v2(0.05, -0.42), v2(0.12, -0.36), v2(0.16, -0.2), v2(0.34, -0.12), v2(0.36, 0.0)])
+        if d < 2 { b.sweep(R_GILT, [v3(-half, high - 0.5, 0.0), v3(half, high - 0.5, 0.0)], false, math.Vec3.Y, [v2(0.05, -0.03), v2(0.075, 0.0), v2(0.05, 0.03)]) }
+        let n: u64 = if i < 2 { 4 } else { 3 }
+        for k in 0..n { let x = if i < 2 { [-hw + 0.45, -4.6f32, 4.6, hw - 0.45][k] } else { (if i == 2 { 1.0f32 } else { -1.0 }) * (deep * 0.5 - [3.4f32, 7.6, 11.8][k]) }; b.great_pilaster(R_WHITE, x, 0.0, 0.0, high - 0.62, 0.32, 0.10, false, d + 1) }
+    }
+    // The door seen from inside, and the tall windows of the front behind red curtains.
+    b.xf = turn_to(0.0, 0.0, -0.0, std.f32.PI)
+    b.portal(R_WHITE, R_GILT, R_NIGHT, d)
+    for q in [-1.0f32, 1.0] { for s in 0..2u64 {
+        let x = q * [2.95f32, 6.55][s]
+        let c = arch(x, 1.05, 4.6, 1.05, std.num.max(16u64 >> d.to_u32(), 6u64))
+        b.follow(R_WHITE, 0.0, c, 0.004, cap)
+        for e in [-1.0f32, 1.0] { b.drape(R_VELVET, x + e * 0.52, 0.53, 0.06, 5.5, d) }
+        b.tube(R_BRASS, [v3(x - 1.12, 5.5, 0.12), v3(x + 1.12, 5.5, 0.12)], [0.03], 8)
+    } }
+    b.xf = math.Transform.IDENTITY
+    // Two rows of columns under beams, and coffers between those.
+    for q in [-1.0f32, 1.0] { for z in [-3.4f32, -7.6, -11.8] { b.column_of(R_GREY_MARBLE, R_GILT, q * 4.6, z, 0.0, high - 0.5, 0.34, false, d) } }
+    let hole = Rect { x0: -LIFT[0] - 0.5, x1: LIFT[0] + 0.5, y0: LIFT[2] - 0.5, y1: LIFT[1] + 0.5 }
+    b.quad(R_CREAM, v3(-hw, high, -deep), v3(hw, high, -deep), v3(hw, high, hole.y0), v3(-hw, high, hole.y0))
+    b.quad(R_CREAM, v3(-hw, high, hole.y1), v3(hw, high, hole.y1), v3(hw, high, 0.0), v3(-hw, high, 0.0))
+    b.quad(R_CREAM, v3(-hw, high, hole.y0), v3(hole.x0, high, hole.y0), v3(hole.x0, high, hole.y1), v3(-hw, high, hole.y1))
+    b.quad(R_CREAM, v3(hole.x1, high, hole.y0), v3(hw, high, hole.y0), v3(hw, high, hole.y1), v3(hole.x1, high, hole.y1))
+    for z in [-3.4f32, -7.6, -11.8] { b.cuboid(R_IVORY, v3(-hw, high - 0.5, z - 0.3), v3(if z == -7.6 { -4.3 } else { hw }, high, z + 0.3), F_LEFT | F_RIGHT | F_TOP); if z == -7.6 { b.cuboid(R_IVORY, v3(4.3, high - 0.5, z - 0.3), v3(hw, high, z + 0.3), F_LEFT | F_RIGHT | F_TOP) } }
+    for q in [-1.0f32, 1.0] { b.cuboid(R_IVORY, v3(q * 4.6 - 0.3, high - 0.496, -deep), v3(q * 4.6 + 0.3, high, 0.0), F_FRONT | F_BACK | F_TOP) }
+    if d < 2 { for x in [-6.6f32, 0.0, 6.6] { for z in [-1.7f32, -5.4, -13.4] {
+        let (a, c): (f32, f32) = (if x == 0.0 { 3.6 } else { 1.2 }, if z == -5.4 { 1.4 } else { 0.95 })
+        b.sweep(R_GILT, [v3(x - a, high - 0.02, z - c), v3(x + a, high - 0.02, z - c), v3(x + a, high - 0.02, z + c), v3(x - a, high - 0.02, z + c)], true, math.Vec3.Y, [v2(0.0, 0.0), v2(0.03, -0.05), v2(0.10, -0.05), v2(0.13, 0.0)])
+    } } }
+    // A ring of light where the shaft leaves the hall.
+    let ring: Vec<math.Vec3> = [v3(hole.x0, high, hole.y1), v3(hole.x1, high, hole.y1), v3(hole.x1, high, hole.y0), v3(hole.x0, high, hole.y0)]
+    b.sweep(R_LAMP_SOFT, ring, true, math.Vec3.Y, [v2(-0.0, 0.30), v2(-0.0, 0.02)])
+    b.sweep(R_BRASS, ring, true, math.Vec3.Y, [v2(-0.02, 0.02), v2(0.06, 0.0), v2(0.10, -0.06), v2(0.0, -0.10), v2(-0.02, 0.02)])
+    b.quad(R_BLACK, v3(hole.x0, high + 0.3, hole.y0), v3(hole.x1, high + 0.3, hole.y0), v3(hole.x1, high + 0.3, hole.y1), v3(hole.x0, high + 0.3, hole.y1))
+    b.lift(high + 0.28, d)
+    b.desk_of(d)
+    b
+}
+
+/// A door of walnut and glass in a frame of stone with the name over it: `z = 0` the wall, it looks along +z.
+priv fn Build.portal(mut b: Build, stone: u16, letters: u16, pane: u16, d: u64) {
+    b.cuboid(R_WALNUT, v3(-1.22, 0.0, 0.0), v3(1.22, 2.96, 0.05), F_BACK | F_BOTTOM)
+    for q in [-1.0f32, 1.0] {
+        let (x0, x1) = (q * 0.59 - 0.40, q * 0.59 + 0.40)
+        b.card(pane, v3(x0, 1.02, 0.056), v3(x1, 1.02, 0.056), v3(x1, 2.72, 0.056), v3(x0, 2.72, 0.056), math.Vec3.Z)
+        b.frame(R_WALNUT, Rect { x0, x1, y0: 1.02, y1: 2.72 }, 0.05, 0.08, 0.035)
+        b.framed(R_WALNUT, R_WALNUT, Rect { x0: q * 0.59 - 0.40, x1: q * 0.59 + 0.40, y0: 0.16, y1: 0.86 }, 0.052, 0.08, d)
+        b.tube(R_BRASS, [v3(q * 0.09, 0.98, 0.05), v3(q * 0.09, 1.0, 0.12), v3(q * 0.09, 1.42, 0.12), v3(q * 0.09, 1.44, 0.05)], [0.017], 8)
+        b.cuboid(stone, v3(q * 1.28 - 0.07, 0.0, 0.0), v3(q * 1.28 + 0.07, 3.0, 0.12), F_BACK | F_BOTTOM)
+    }
+    b.cuboid(R_BRASS, v3(-0.012, 0.0, 0.05), v3(0.012, 2.94, 0.062), F_BACK | F_BOTTOM)
+    b.cuboid(R_BLACK, v3(-1.35, 3.0, 0.0), v3(1.35, 3.52, 0.10), F_BACK)
+    b.sweep(stone, [v3(-1.35, 3.52, 0.0), v3(1.35, 3.52, 0.0)], false, math.Vec3.Y, [v2(0.10, 0.0), v2(0.14, 0.03), v2(0.18, 0.10), v2(0.0, 0.13)])
+    b.text(letters, "MOLE ANTONELLIANA", 0.0, 3.26, 0.103, 0.19, 0.028)
+}
+
+/// The same door in the arch of the temple front, before its panes.
+pub fn mole_door(d: u64) -> Build {
+    let b = Build {}
+    b.xf = move_to(0.0, 0.0, 0.40)
+    b.portal(M_STONE, R_GILT, M_GLASS, d)
+    // Two lanterns beside it.
+    b.xf = move_to(0.0, 0.0, 0.6)
+    for q in [-1.0f32, 1.0] {
+        let x = q * 1.62
+        b.tube(R_IRON, [v3(x, 2.75, 0.0), v3(x, 2.85, 0.14), v3(x, 2.80, 0.24)], [0.014], 6)
+        b.turn_at(R_IRON, x, 2.36, 0.24, [v2(0.0, 0.0), v2(0.07, 0.02), v2(0.07, 0.05)], 6)
+        b.turn_at(R_LAMP_SOFT, x, 2.41, 0.24, [v2(0.055, 0.0), v2(0.085, 0.28)], 6)
+        b.turn_at(R_IRON, x, 2.69, 0.24, [v2(0.10, 0.0), v2(0.05, 0.08), v2(0.0, 0.12)], 6)
+    }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// A hanging cloth, `w` half its width, from the floor to `top`, before a wall that looks along +z.
+priv fn Build.drape(mut b: Build, mat: u16, x: f32, w: f32, z: f32, top: f32, d: u64) {
+    let n = std.num.max(28u64 >> d.to_u32(), 8u64)
+    let p: Vec<math.Vec3> = [v3(x + (k.to_f32() / n.to_f32() - 0.5) * 2.0 * w, 0.03, z + 0.045 * (1.0 + (k.to_f32() / n.to_f32() * std.f32.TAU * 5.0).sin())) for k in 0..=n]
+    for k in 0..n { b.quad(mat, p[k], p[k + 1], v3(p[k + 1].x, top, p[k + 1].z), v3(p[k].x, top, p[k].z)) }
+}
+
+/// The shaft with its cabin: posts of steel, panes on three sides (`foyer_glass`), a door of brass and a lit cabin that waits below.
+priv fn Build.lift(mut b: Build, top: f32, d: u64) {
+    let (w, z0, z1) = (LIFT[0], LIFT[1], LIFT[2])
+    let mid = (z0 + z1) * 0.5
+    for x in [-w, w] { for z in [z0, z1] { b.cuboid(R_STEEL, v3(x - 0.05, 0.0, z - 0.05), v3(x + 0.05, top, z + 0.05), F_BOTTOM | F_TOP) } }
+    for k in 0..4 { let y = [0.06f32, 2.62, 4.6, 6.6][k]; for z in [z0, z1] { b.cuboid(R_STEEL, v3(-w + 0.05, y - 0.05, z - 0.04), v3(w - 0.05, y + 0.05, z + 0.04), F_LEFT | F_RIGHT) }; for x in [-w, w] { b.cuboid(R_STEEL, v3(x - 0.04, y - 0.05, z1 + 0.05), v3(x + 0.04, y + 0.05, z0 - 0.05), F_FRONT | F_BACK) } }
+    // Rails and ropes.
+    for x in [-0.95f32, 0.95] { b.cuboid(R_STEEL, v3(x - 0.03, 0.0, z1 + 0.14), v3(x + 0.03, top, z1 + 0.20), F_BOTTOM | F_TOP) }
+    for x in [-0.12f32, -0.04, 0.04, 0.12] { b.tube(R_BLACK, [v3(x, 2.5, mid), v3(x, top, mid)], [0.008], 5) }
+    // The cabin.
+    let (cw, c0, c1) = (w - 0.16, z0 - 0.14, z1 + 0.26)
+    b.cuboid(R_BLACK, v3(-cw, 0.02, c1), v3(cw, 0.07, c0), F_BOTTOM)
+    b.cuboid(R_STEEL, v3(-cw, 2.36, c1), v3(cw, 2.50, c0), 0)
+    b.quad(R_LAMP, v3(-cw + 0.25, 2.355, c1 + 0.25), v3(cw - 0.25, 2.355, c1 + 0.25), v3(cw - 0.25, 2.355, c0 - 0.25), v3(-cw + 0.25, 2.355, c0 - 0.25))
+    for x in [-cw + 0.02, cw - 0.02] { for z in [c0 - 0.02, c1 + 0.02] { b.cuboid(R_BRASS, v3(x - 0.02, 0.07, z - 0.02), v3(x + 0.02, 2.36, z + 0.02), F_BOTTOM | F_TOP) } }
+    b.tube(R_BRASS, [v3(-cw + 0.07, 0.98, c0 - 0.1), v3(-cw + 0.07, 0.98, c1 + 0.07), v3(cw - 0.07, 0.98, c1 + 0.07), v3(cw - 0.07, 0.98, c0 - 0.1)], [0.02], 8)
+    b.cuboid(R_WALNUT, v3(-cw, 0.07, c1), v3(cw, 0.86, c1 + 0.03), F_BOTTOM)
+    // The front: a frame of brass, a call post, the word over it.
+    for x in [-0.74f32, 0.74] { b.cuboid(R_BRASS, v3(x - 0.05, 0.0, z0 - 0.02), v3(x + 0.05, 2.36, z0 + 0.09), F_BOTTOM) }
+    b.cuboid(R_BRASS, v3(-0.79, 2.36, z0 - 0.02), v3(0.79, 2.46, z0 + 0.09), 0)
+    b.cuboid(R_BRASS, v3(-0.015, 0.0, z0), v3(0.015, 2.36, z0 + 0.05), F_BOTTOM)
+    b.cuboid(R_BLACK, v3(-1.25, 2.68, z0 + 0.05), v3(1.25, 3.10, z0 + 0.12), 0)
+    b.text(R_CREAM, "ASCENSORE", 0.0, 2.89, z0 + 0.123, 0.22, 0.032)
+    b.cuboid(R_BRASS, v3(1.02, 0.95, z0 + 0.05), v3(1.16, 1.35, z0 + 0.09), F_BACK)
+    b.button(R_LAMP_SOFT, 1.09, 1.20, z0 + 0.09, 0.022)
+    b.button(R_BLACK, 1.09, 1.08, z0 + 0.09, 0.022)
+    if d < 2 { b.text(R_CREAM, "85 m", 0.0, 2.41, z0 + 0.093, 0.07, 0.011) }
+}
+
+/// The desk on the right, with a board behind it.
+priv fn Build.desk_of(mut b: Build, d: u64) {
+    b.xf = turn_to(5.5, 0.0, -5.5, -std.f32.HALF_PI)
+    b.cuboid(R_WALNUT, v3(-1.6, 0.0, -0.5), v3(1.6, 1.04, 0.0), F_BOTTOM)
+    for k in 0..4 { b.framed(R_WALNUT, R_GREEN, Rect { x0: -1.54 + 0.78 * k.to_f32(), x1: -0.80 + 0.78 * k.to_f32(), y0: 0.18, y1: 0.94 }, 0.003, 0.06, d) }
+    b.slab(R_BLACK, v3(-1.68, 1.04, -0.56), v3(1.68, 1.09, 0.08), 0.01)
+    b.tube(R_BRASS, [v3(-1.6, 0.16, 0.12), v3(1.6, 0.16, 0.12)], [0.02], 8)
+    b.cuboid(R_BRASS, v3(-1.6, 0.0, 0.004), v3(1.6, 0.10, 0.02), F_BACK | F_BOTTOM)
+    // Tickets on a roll, a till, a rack of cards.
+    b.cuboid(R_BLACK, v3(0.50, 1.09, -0.44), v3(0.86, 1.13, -0.16), F_BOTTOM)
+    b.cuboid(R_BLACK, v3(0.48, 1.20, -0.36), v3(0.88, 1.46, -0.33), 0)
+    b.quad(R_SCREEN, v3(0.86, 1.22, -0.362), v3(0.50, 1.22, -0.362), v3(0.50, 1.44, -0.362), v3(0.86, 1.44, -0.362))
+    b.tube(R_STEEL, [v3(0.68, 1.12, -0.35), v3(0.68, 1.22, -0.35)], [0.02], 7)
+    for i in 0..3 { for j in 0..2 { let (x, y) = (-1.36 + 0.24 * i.to_f32(), 1.12 + 0.20 * j.to_f32()); b.hung(R_PHOTO, R_BRASS, i * 2 + j, 3, 3, x, y, -0.22 - 0.10 * j.to_f32(), 0.10, 0.075, 2) } }
+    b.cuboid(R_WALNUT, v3(-1.52, 1.09, -0.40), v3(-0.72, 1.11, -0.14), F_BOTTOM)
+    b.xf = turn_to(FOYER[0], 0.0, -5.5, -std.f32.HALF_PI)
+    b.cuboid(R_BLACK, v3(-1.15, 2.55, 0.0), v3(1.15, 3.0, 0.06), F_BACK)
+    b.text(R_CREAM, "BIGLIETTERIA", 0.0, 2.775, 0.063, 0.22, 0.032)
+    b.cuboid(R_WALNUT, v3(-1.3, 0.0, 0.0), v3(1.3, 0.92, 0.42), F_BACK | F_BOTTOM)
+    b.slab(R_BLACK, v3(-1.33, 0.92, 0.0), v3(1.33, 0.95, 0.45), 0.006)
+    for y in [1.45f32, 1.95] { b.cuboid(R_WALNUT, v3(-1.3, y, 0.0), v3(1.3, y + 0.03, 0.26), F_BACK) }
+    b.xf = math.Transform.IDENTITY
+}
+
+/// Panes of the shaft and the cabin.
+pub fn foyer_glass() -> Build {
+    let b = Build {}
+    let (w, z0, z1) = (LIFT[0], LIFT[1], LIFT[2])
+    let top = FOYER[2] + 0.28
+    for (y0, y1) in [(0.11f32, 2.57f32), (2.67, 4.55), (4.65, 6.55), (6.65, top)] {
+        for x in [-w, w] { b.quad(R_PANE, v3(x, y0, z0 - 0.05), v3(x, y0, z1 + 0.05), v3(x, y1, z1 + 0.05), v3(x, y1, z0 - 0.05)) }
+        b.quad(R_PANE, v3(-w + 0.05, y0, z1), v3(w - 0.05, y0, z1), v3(w - 0.05, y1, z1), v3(-w + 0.05, y1, z1))
+        if y0 > 2.0 { b.quad(R_PANE, v3(-w + 0.05, y0, z0), v3(w - 0.05, y0, z0), v3(w - 0.05, y1, z0), v3(-w + 0.05, y1, z0)) }
+    }
+    for (x0, x1) in [(-w + 0.05, -0.79f32), (-0.69, -0.015f32), (0.015, 0.69f32), (0.79, w - 0.05)] { b.quad(R_PANE, v3(x0, 0.11, z0 + 0.02), v3(x1, 0.11, z0 + 0.02), v3(x1, 2.36, z0 + 0.02), v3(x0, 2.36, z0 + 0.02)) }
+    // A case over the model of the Mole.
+    b.xf = move_to(CASE[0], 0.0, CASE[1])
+    for i in 0..4 { let k = b.xf; b.xf = k.mul(turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI)); b.quad(R_PANE, v3(-0.62, 0.72, 0.62), v3(0.62, 0.72, 0.62), v3(0.62, 3.05, 0.62), v3(-0.62, 3.05, 0.62)); b.xf = k }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// Where the model stands, and how small it is.
+const CASE: [f32; 2] = [-6.5, -3.5]
+const SMALL: f32 = 0.0136
+
+/// The Mole itself, `k` times its size, all of one material when `mat` is given; `lod` the level of the landmark it is made from.
+pub fn little_mole(k: f32, mat: Option<u16>, lod: u64) -> Build {
+    let b = mole(lod)
+    for i in 0..b.parts.len() {
+        for j in 0..b.parts[i].positions.len() { b.parts[i].positions[j] = b.parts[i].positions[j].scale(k) }
+        if mat is .Some(m) { b.parts[i].material = m }
+    }
+    b
+}
+
+pub fn foyer_things(s: Stage) -> Layout {
+    let l = Layout {}
+    let hw = FOYER[0]
+    for x in [-4.6f32, 4.6] { for z in [-3.4f32, -7.6, -11.8] { l.block(x, z, 0.40, 0.40, 3.0) } }
+    // The shaft, the desk and the shelves behind it.
+    l.blocks.push(Block { x0: -LIFT[0] - 0.06, z0: LIFT[2], x1: LIFT[0] + 0.06, z1: LIFT[1] + 0.1, high: 3.0 })
+    l.blocks.push(Block { x0: 5.42, z0: -7.2, x1: 6.06, z1: -3.8, high: 1.1 })
+    l.blocks.push(Block { x0: hw - 0.45, z0: -6.8, x1: hw, z1: -4.2, high: 1.1 })
+    l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x: 4.85, y: 0.0, z: -5.5, yaw: std.f32.HALF_PI })
+    l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: 6.65, y: 0.0, z: -5.5, yaw: -std.f32.HALF_PI })
+    l.put("lamp", 5.85, 1.09, -6.75, 0.0)
+    for i in 0..5 { l.put("h_mole", hw - 0.16, [0.95f32, 1.48, 1.98][i % 3], -4.55 - 0.42 * i.to_f32(), 0.3 * i.to_f32()) }
+    l.put("bookshow", hw - 0.24, 0.95, -6.3, -std.f32.HALF_PI)
+    // The model on its plinth, in a case.
+    l.put("mole_model", CASE[0], 0.72, CASE[1], 0.5)
+    l.put("mole_plinth", CASE[0], 0.0, CASE[1], 0.0)
+    l.block(CASE[0], CASE[1], 0.70, 0.70, 3.0)
+    for z in [-7.6f32, -9.6, -11.6] { l.tinted("sofa", -hw + 0.03, 0.0, z, std.f32.HALF_PI, tint(120, 26, 34)); l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: -hw + 0.33, y: 0.475, z, yaw: std.f32.HALF_PI }) }
+    l.blocks.push(Block { x0: -hw, z0: -12.4, x1: -hw + 0.55, z1: -6.8, high: 0.9 })
+    l.put("film_camera", 6.6, 0.0, -11.6, -2.3)
+    l.block(6.6, -11.6, 0.5, 0.5, 1.6)
+    l.put("lemon", -3.2, 0.0, -14.2, 0.0)
+    l.put("lemon", 3.2, 0.0, -14.2, 1.0)
+    for x in [-3.2f32, 3.2] { l.block(x, -14.2, 0.35, 0.35, 1.4) }
+    l.clock(move_to(0.0, 4.2, -FOYER[1] + 0.03), 1.7)
+    for (z, k) in [(-3.4f32, 1.0f32), (-13.3, 0.8)] { l.items.push(Item { set: "chandelier_great", at: move_to(0.0, 6.4 - 0.3, z).mul(math.Transform.from_scale(v3(k, k, k))) }); l.lamps.push(Glim { at: v3(0.0, 4.6, z), lumens: 5600.0 * k, kelvin: 4700.0 }) }
+    for x in [-6.7f32, 6.7] { for z in [-1.8f32, -5.5, -9.7, -13.4] { l.lamps.push(Glim { at: v3(x, 4.4, z), lumens: 1500.0, kelvin: 4500.0 }) } }
+    l.lamps.push(Glim { at: v3(0.0, 2.1, (LIFT[1] + LIFT[2]) * 0.5), lumens: 900.0, kelvin: 4600.0 })
+    l.lamps.push(Glim { at: v3(5.85, 1.5, -6.4), lumens: 260.0, kelvin: 3300.0 })
+    l.lamps.push(Glim { at: v3(0.0, 4.4, -0.9), lumens: 900.0, kelvin: 4300.0 })
+    // Before the door in the street.
+    for x in [-1.62f32, 1.62] { l.lamps.push(Glim { at: v3(x, 2.5, 1.05), lumens: 700.0, kelvin: 3000.0, night: true }) }
+    l
+}
+
+/// Photographs of the building's youth, large, on the side walls.
+pub fn foyer_art(d: u64) -> Build {
+    let b = Build {}
+    let mid = -FOYER[1] * 0.5
+    for q in [-1.0f32, 1.0] { for k in 0..3u64 {
+        let z = [-1.75f32, -9.7, -13.4][k]
+        if q < 0.0 && k == 0 { continue }
+        b.xf = turn_to(q * FOYER[0], 0.0, z, -q * std.f32.HALF_PI)
+        b.hung(R_PHOTO, R_BLACK, if q < 0.0 { 2 + k } else { 5 + k }, 3, 3, 0.0, 1.75, 0.02, if k == 1 { 1.25 } else { 0.95 }, if k == 1 { 0.94 } else { 0.71 }, d)
+    } }
+    b.xf = move_to(0.0, 0.0, -FOYER[1])
+    for q in [-1.0f32, 1.0] { b.hung(R_PHOTO, R_GILT, if q < 0.0 { 0 } else { 8 }, 3, 3, q * 6.55, 1.75, 0.02, 1.2, 0.9, d) }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+pub fn mole_plinth(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(R_BLACK, v3(-0.62, 0.0, -0.62), v3(0.62, 0.10, 0.62), F_BOTTOM)
+    b.cuboid(R_WALNUT, v3(-0.60, 0.10, -0.60), v3(0.60, 0.66, 0.60), F_BOTTOM | F_TOP)
+    b.slab(R_WHITE, v3(-0.65, 0.66, -0.65), v3(0.65, 0.72, 0.65), 0.01)
+    for x in [-0.62f32, 0.62] { for z in [-0.62f32, 0.62] { b.cuboid(R_BRASS, v3(x - 0.012, 0.72, z - 0.012), v3(x + 0.012, 3.05, z + 0.012), F_BOTTOM) } }
+    b.sweep(R_BRASS, around(1.24, 1.24, 3.05), true, math.Vec3.Y, [v2(-0.012, -0.024), v2(0.012, -0.024), v2(0.012, 0.0), v2(-0.012, 0.0)])
+    b.cuboid(R_BRASS, v3(-0.26, 0.42, 0.60), v3(0.26, 0.58, 0.61), F_BACK)
+    if d < 2 { b.text(R_BLACK, "A. ANTONELLI 1863-1889", 0.0, 0.50, 0.612, 0.032, 0.005) }
+    b
+}
+
+/// A camera of the silent films on its three legs.
+pub fn film_camera(d: u64) -> Build {
+    let b = Build {}
+    let n = std.num.max(20u64 >> d.to_u32(), 7u64)
+    for k in 0..3 { let a = k.to_f32() * std.f32.TAU / 3.0 + 0.5; let (s, c) = a.sin_cos(); b.tube(R_WALNUT, [v3(0.07 * s, 1.14, 0.07 * c), v3(0.44 * s, 0.03, 0.44 * c)], [0.022, 0.016], 6); b.turn_at(R_BRASS, 0.44 * s, 0.0, 0.44 * c, [v2(0.012, 0.0), v2(0.02, 0.05), v2(0.0, 0.06)], 7) }
+    b.turn_at(R_BRASS, 0.0, 1.12, 0.0, [v2(0.10, 0.0), v2(0.10, 0.03), v2(0.05, 0.05), v2(0.05, 0.10), v2(0.0, 0.10)], n)
+    b.cuboid(R_WALNUT, v3(-0.10, 1.22, -0.20), v3(0.10, 1.54, 0.20), 0)
+    for y in [1.22f32, 1.52] { b.cuboid(R_BRASS, v3(-0.104, y, -0.204), v3(0.104, y + 0.02, 0.204), 0) }
+    // Two reels in a box on top, the lens before, the crank beside.
+    let keep = b.xf
+    for (z, r) in [(-0.13f32, 0.14f32), (0.13, 0.12)] { b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_z(std.f32.HALF_PI), v3(0.05, 1.56 + r, z))); b.lathe(R_BLACK, [v2(0.0, 0.0), v2(r, 0.0), v2(r, 0.10), v2(0.0, 0.10)], n, false); b.lathe(R_BRASS, [v2(0.03, -0.012), v2(0.03, 0.112), v2(0.0, 0.112)], n, false) }
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI), v3(0.0, 1.38, 0.20)))
+    b.lathe(R_BRASS, [v2(0.065, 0.0), v2(0.065, 0.05), v2(0.05, 0.06), v2(0.05, 0.12), v2(0.062, 0.13), v2(0.062, 0.16), v2(0.05, 0.16)], n, false)
+    b.lathe(R_CRYSTAL, [v2(0.05, 0.135), v2(0.03, 0.148), v2(0.0, 0.152)], n, false)
+    b.xf = keep
+    b.tube(R_BRASS, [v3(0.10, 1.36, -0.06), v3(0.15, 1.36, -0.06), v3(0.16, 1.27, -0.06), v3(0.21, 1.27, -0.06)], [0.010], 6)
+    b
+}
+
+/// The gallery: a stone floor over the zinc, the door of the lift in the lantern's wall, and glasses to look through on the rail.
+pub fn lantern_walk(d: u64) -> Build {
+    let b = Build {}
+    let m = move_to(0.0, 0.0, -TOP_FRONT)
+    b.xf = m
+    let (o, i) = (6.0f32, 3.2f32)
+    for q in [Rect { x0: -o, x1: o, y0: i, y1: o }, Rect { x0: -o, x1: o, y0: -o, y1: -i }, Rect { x0: -o, x1: -i, y0: -i, y1: i }, Rect { x0: i, x1: o, y0: -i, y1: i }] { b.quad(M_STONE, v3(q.x0, 0.0, q.y1), v3(q.x1, 0.0, q.y1), v3(q.x1, 0.0, q.y0), v3(q.x0, 0.0, q.y0)) }
+    b.xf = m.mul(move_to(0.0, 0.0, GALLERY[0] - 0.02))
+    b.cuboid(R_STEEL, v3(-0.64, 0.0, 0.0), v3(0.64, 2.44, 0.05), F_BACK | F_BOTTOM)
+    for q in [-1.0f32, 1.0] { b.framed(R_BRASS, R_STEEL, Rect { x0: q * 0.29 - 0.26, x1: q * 0.29 + 0.26, y0: 0.10, y1: 2.18 }, 0.051, 0.04, d) }
+    b.cuboid(R_BLACK, v3(-0.42, 2.24, 0.05), v3(0.42, 2.38, 0.062), F_BACK)
+    b.text(R_LAMP_SOFT, "ASCENSORE", 0.0, 2.31, 0.064, 0.085, 0.013)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+pub fn telescope(d: u64) -> Build {
+    let b = Build {}
+    let n = std.num.max(18u64 >> d.to_u32(), 7u64)
+    b.turn_at(R_STEEL, 0.0, 0.0, 0.0, [v2(0.09, 0.0), v2(0.09, 0.02), v2(0.035, 0.05), v2(0.03, 0.34), v2(0.0, 0.34)], n)
+    let keep = b.xf
+    for q in [-1.0f32, 1.0] {
+        b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.HALF_PI + 0.06), v3(q * 0.075, 0.44, -0.20)))
+        b.lathe(R_STEEL, [v2(0.0, 0.0), v2(0.035, 0.0), v2(0.035, 0.08), v2(0.055, 0.12), v2(0.07, 0.40), v2(0.075, 0.42), v2(0.0, 0.41)], n, false)
+    }
+    b.xf = keep
+    b.cuboid(R_STEEL, v3(-0.14, 0.36, -0.10), v3(0.14, 0.52, 0.10), 0)
+    b.cuboid(R_BRASS, v3(-0.04, 0.40, -0.108), v3(0.04, 0.47, -0.10), F_FRONT)
+    b
+}
+
+pub fn gallery_things() -> Layout {
+    let l = Layout {}
+    for q in gallery_columns() { l.blocks.push(q) }
+    for i in 0..4 {
+        let at = move_to(0.0, 0.0, -TOP_FRONT).mul(turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI))
+        l.items.push(Item { set: "telescope", at: at.mul(move_to(if i == 0 { 1.32 } else { 0.0 }, 0.98, 6.0)) })
+        let g = at.transform_point3(v3(0.0, 3.3, 4.15))
+        l.lamps.push(Glim { at: g, lumens: 420.0, kelvin: 3000.0, night: true })
+    }
+    l
+}
+
+/// Corner `k` of a square, half as wide as twice `r`, about the lantern.
+priv fn corner_of(r: f32, k: u64) -> math.Vec2 { let q = [(-1.0f32, 1.0f32), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)][k % 4]; v2(q.0 * r, q.1 * r - TOP_FRONT) }
+
+/// Where one walks on the gallery: walls (ends and height) with the way on their left.
+pub fn gallery_walls() -> Vec<(math.Vec2, math.Vec2, f32)> {
+    let out: Vec<(math.Vec2, math.Vec2, f32)> = []
+    for k in 0..4u64 {
+        // The rail from outside to inside, the lantern the other way round.
+        out.push((corner_of(GALLERY[2], k), corner_of(GALLERY[2], k + 1), 1.2))
+        out.push((corner_of(GALLERY[0] + 0.02, k + 1), corner_of(GALLERY[0] + 0.02, k), 3.0))
+    }
+    out
+}
+
+/// The free columns about the lantern, as blocks one cannot walk through.
+pub fn gallery_columns() -> Vec<Block> {
+    let out: Vec<Block> = []
+    for i in 0..4 { for k in 0..=5u64 {
+        let p = 6.6 / 5.0
+        let x = -3.3 + p * k.to_f32() + (if k == 0 { 0.26 } else if k == 5 { -0.26 } else { 0.0 })
+        let c = turn_to(0.0, 0.0, 0.0, i.to_f32() * std.f32.HALF_PI).transform_point3(v3(x, 0.0, GALLERY[1]))
+        out.push(Block { x0: c.x - 0.22, z0: c.z - 0.22 - TOP_FRONT, x1: c.x + 0.22, z1: c.z + 0.22 - TOP_FRONT, high: 3.0 })
+    } }
+    out
+}
+
+test "one can walk round the gallery and from the door of the hall to the lift" {
+    let all = tower_stages()
+    let l = foyer_things(all[0])
+    for z in [-1.2f32, -3.0, -5.0, -7.2] { for b in l.blocks { assert !(0.0 > b.x0 - 0.3 && 0.0 < b.x1 + 0.3 && z > b.z0 - 0.3 && z < b.z1 + 0.3) } }
+    for k in 0..24 {
+        let t = (k.to_f32() / 24.0 - 0.5) * 7.8
+        for b in gallery_columns() { let (x, z) = (t, 3.95 - TOP_FRONT); assert !(x > b.x0 - 0.27 && x < b.x1 + 0.27 && z > b.z0 - 0.27 && z < b.z1 + 0.27) }
+    }
+    for q in l.items { let known = false; for n in TOWER { if n == q.set { known = true } }; for n in SETS { if n == q.set { known = true } }; for n in GOODS { if n == q.set { known = true } }; for n in HOME { if n == q.set { known = true } }; assert known || q.set == "lemon" }
+}
+
+pub const TOWER: [str; 4] = ["mole_model", "mole_plinth", "film_camera", "telescope"]
+
+pub fn tower_part(name: str, d: u64) -> Build {
+    match name { "mole_model" => little_mole(SMALL, .None, std.num.min(d + 2, 3)), "mole_plinth" => mole_plinth(d), "film_camera" => film_camera(d), "telescope" => telescope(d), _ => Build {} }
+}

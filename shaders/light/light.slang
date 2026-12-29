@@ -372,8 +372,9 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     float3 spec = once * (1 + f0 * (1 / all - 1));
     float under = 1;
     if (s.coat > 0) {
-        // Two panes throw back twice as much as one; by day that is an even grey over every dark room, so the inner one is left out.
-        float low = s.model == 2 ? 0.05 : 0.055, coat = (low + (1 - low) * pow(1 - nv, 5)) * s.coat;
+        // Two panes throw back twice as much as one; by day that is an even grey over every dark room, so the inner one is left out, and of
+        // the outer one a third: what the rays bring back is cruder than the goods behind the glass, and must not lie over them.
+        float low = s.model == 2 ? 0.05 : 0.055, coat = (low + (1 - low) * pow(1 - nv, 5)) * s.coat * (s.model == 2 ? 0.67 : 1);
         under = 1 - coat;
         c = c * under + (around.mirror.r >= 0 ? around.mirror * saturate(0.3 + ao * 1.2) : sky_mirror(back, 0.02) * saturate(ao * 1.5)) * coat;
     }
