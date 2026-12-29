@@ -104,7 +104,7 @@ fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, st
     scenery.load(bytes, if exists("${o.data}/anim.pak") { read("${o.data}/anim.pak")? } else { Vec.new<u8>() }, r.geo)?
     let w = world.World.load(read("${o.data}/torino.world")?, read("${o.data}/torino_osm.world")?)?
     furnish(mut w)
-    let net = traffic.city(w)
+    let net = the_city(w)
     let shapes = [q for q in scenery.cast.cars]
     let shelf = Shelf.open(dir)
     let begin = Start { seed: o.seed, save: title_save(), player: false, people: (set.share(front.SET_CROWD) * PEOPLE_MOST).to_u32(), density: set.share(front.SET_TRAFFIC) }
@@ -227,7 +227,9 @@ fn App.engage(mut a: App, file: str, place: bool) -> str needs { native.Native, 
         // To wherever the line on the map leads now.
         let .Some(to) = a.g.guide.to else { return "there is no goal to drive to" }
         let p = a.g.town.now.player.pose.pos
-        a.pilot = Autopilot { route: Route { name: "goal", points: [math.Vec2.new(p.x, p.z), to] } }
+        // Whoever is asked to drive gently does.
+        let top: f32 = if a.g.town.sim.rules.play.terms.gentle { 9.0 } else { 14.0 }
+        a.pilot = Autopilot { route: Route { name: "goal", points: [math.Vec2.new(p.x, p.z), to], top } }
     } else {
         let text = std.sys.Fs.read_text(file) catch { _ => return "cannot read $file" }
         let q = read_route(text) catch { Bad { why } => return why }
@@ -337,7 +339,7 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                     t.finish(mut a, "", "")
                 } else { t.finish(mut a, "nothing of kind $kind", "") }
             }
-            .Walk { goals, run, goal, car, order, taxi } => {
+            .Walk { goals, run, goal, car, order, taxi, path } => {
                 let why = ""
                 if taxi {
                     // To the door of the taxi that has come.
@@ -374,6 +376,10 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                 } else if goal {
                     let line: Vec<math.Vec2> = []
                     if a.g.line_to_goal(mut line) { a.g.legs.walk(line, run) } else { why = "there is no goal to walk to" }
+                } else if path && !goals.is_empty() {
+                    let line: Vec<math.Vec2> = []
+                    a.g.line_to(goals[0], 0.6, mut line)
+                    a.g.legs.walk(line, run)
                 } else { a.g.legs.walk(goals, run) }
                 t.finish(mut a, "", why)
             }
@@ -385,6 +391,8 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
             }
             .Pace(n) => { a.pace = n; t.finish(mut a, "", "") }
             .Dress { model, tint } => { a.g.town.order(contract.TickInput { cmd: contract.CMD_LOOKS, a: model.to_i32(), b: tint.to_i32() }); a.g.settle_orders(); t.finish(mut a, "", "") }
+            .Life(what, which) => { a.g.town.order(contract.TickInput { cmd: contract.CMD_LIFE, a: what, b: which, buttons: contract.BTN_FEET }); a.g.settle_orders(); t.finish(mut a, "", "") }
+            .Perform(skill) => { a.g.robot.skill = skill; t.finish(mut a, "", "") }
             .Ride(what, which) => { a.g.town.order(contract.TickInput { cmd: contract.CMD_RIDE, a: what, b: which, buttons: contract.BTN_FEET }); a.g.settle_orders(); t.finish(mut a, "", "") }
             .Use => { a.g.legs.key = true; t.finish(mut a, "", "") }
             .Ui(on) => { a.g.show_ui = on; t.finish(mut a, "", "") }
@@ -466,6 +474,7 @@ fn App.events(mut a: App, mut ev: Vec<gpuabi.InputEvent>) needs { native.Native 
             let _ = a.dues.try_remove(i)
         } else { i += 1 }
     }
+    a.g.robot.play(a.g.town.sim.life.play, mut a.made)
     for i in 0..a.made.len() { a.take(a.made[i]) }
     a.made.clear()
 }

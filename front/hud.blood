@@ -25,7 +25,7 @@ priv fn wanted(m: Motion, s: UiState, h: Hud, age: [f32; 4], which: u64) -> f32 
         SHOW_SPEED => return if s.set.on(SET_HUD_SPEED) { calm } else { 0.0 }
         SHOW_MAP => return if s.set.on(SET_HUD_MAP) { calm } else { 0.0 }
         SHOW_OBJ => s.set.on(SET_HUD_OBJ) && h.objective != 0 && (!idle || full)
-        SHOW_TIMER => h.timed
+        SHOW_TIMER => h.timed && !(s.flow.screen is .Countdown)
         SHOW_DAMAGE => h.damage > 0.02 && (full || h.damage > 0.25 || age[1] < 4.0)
         SHOW_RADIO => full && h.station != 3 || age[2] < 4.0
         SHOW_NOTE => age[3] < 4.0 * [1.0f32, 2.0, 1.0e6][s.set.get(SET_NOTES).to_u64()]
@@ -61,14 +61,16 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.clip = Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }
     let r = Rect { x: edge_x / k + 48.0, y: edge_y / k + 48.0, w: p.w - edge_x / k * 2.0 - 96.0, h: p.h - edge_y / k * 2.0 - 96.0 }
     let base = p.alpha
+    // Map and goal make room while something is played.
+    let calm = 1.0 - std.f32.max(v.play.card_on, v.play.play_on)
     p.alpha = base * m.shown[SHOW_SPEED] * (if v.afoot { 0.0f32 } else { 1.0f32 })
     if p.alpha > 0.004 { speed_cluster(mut p, mut m, s, h, r) }
     m.near(mut m.streets, if v.indoors { 0.0 } else { 1.0 }, 0.08)
-    p.alpha = base * m.shown[SHOW_MAP] * m.streets
+    p.alpha = base * m.shown[SHOW_MAP] * m.streets * calm
     if p.alpha > 0.004 { minimap(mut p, mut m, city, v, r) }
     p.alpha = base * m.shown[SHOW_TURN]
     if p.alpha > 0.004 { next_turn(mut p, city, s, h, r) }
-    p.alpha = base * m.shown[SHOW_OBJ]
+    p.alpha = base * m.shown[SHOW_OBJ] * calm
     if p.alpha > 0.004 { objective(mut p, s, h, v.tale.goal, v.out, r, age[0], m.still) }
     p.alpha = base * m.shown[SHOW_TIMER]
     if p.alpha > 0.004 { timer(mut p, h, r) }
@@ -91,6 +93,7 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.alpha = base * v.dress
     if p.alpha > 0.004 { wardrobe(mut p, s, v, r, dev) }
     p.alpha = base
+    if v.play.kind != 0 { draw_pastime(mut p, s, v.play, r, dev) }
     if s.set.get(SET_HUD) != 0 || h.drift > 0.0 { flair(mut p, h, r) }
     if h.caption != 0 && s.set.on(SET_CAPTIONS) { caption(mut p, h, r) }
     if s.set.on(SET_COMPASS) { compass(mut p, h, r) }

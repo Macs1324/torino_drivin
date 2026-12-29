@@ -90,6 +90,8 @@ pub struct Placer {
     pub lights: Vec<GeoLight> = []
     /// Where rooms take the place of shops (`rooms.blood`).
     pub sites: Vec<Site> = []
+    /// The names over the shops so far and where they are.
+    pub names: Vec<(u32, math.Vec2)> = []
 }
 
 pub fn Placer.put(mut p: Placer, mesh: u32, xf: math.Transform, tint: u32, seed: u32, flags: u32) { p.instances.push(instance(mesh, xf, tint, seed, flags)) }
@@ -107,7 +109,7 @@ pub fn fits(k: Kit, length: f32, eaves: f32, low: f32) -> bool {
 }
 
 /// `f.tint`, or the kit's colour, a few percent lighter or darker.
-fn wall_tint(k: Kit, f: Front) -> u32 {
+pub fn wall_tint(k: Kit, f: Front) -> u32 {
     let c = if f.tint != 0 { f.tint } else { tint(k.wall[0], k.wall[1], k.wall[2]) }
     let h = dice(f.house, 7, 7)
     let g = 0.93 + 0.09 * (h & 255).to_f32() / 255.0
@@ -259,7 +261,7 @@ pub fn shade(c: u32, g: f32) -> u32 {
 const LINEN: [u32; 5] = [0xffff_ffff, 0xffff_f4e8, 0xffe8_b89a, 0xff9a_9ae0, 0xffc8_e6e8]
 
 /// Kits of plain houses, where people hang out washing.
-priv fn homely(kit: str) -> bool { kit == "G" || kit == "T" || kit == "U" || kit == "N" }
+pub fn homely(kit: str) -> bool { kit == "G" || kit == "T" || kit == "U" || kit == "N" }
 
 /// A house of one floor or a garage: a front of the side streets cut down to `f.eaves`, or a bare wall if it is too low for that.
 pub fn Placer.low_house(mut p: Placer, l: Library, f: Front) {
@@ -349,12 +351,12 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
     for i in 0..n {
         let x = corner + k.pitch * sx * (i.to_f32() + 0.5)
         let h = dice(f.seed, i.to_u32(), 1)
-        if name == "S" && f.hang <= 0.0 { p.put(l.mesh("plinth"), f.at.mul(scaled(x, 0.0, 0.0, k.pitch * sx / 4.6, 1.0)), tint, h, INST_MODULE) }
+        if name == "S" && !arcaded && f.hang <= 0.0 { p.put(l.mesh("plinth"), f.at.mul(scaled(x, 0.0, 0.0, k.pitch * sx / 4.6, 1.0)), tint, h, INST_MODULE) }
         let y = base
         for s in 0..count {
             let st = k.storeys[pick[s]]
             let r = dice(f.seed, i.to_u32(), 10 + s.to_u32())
-            let shut = if !k.louvres { if chance(r, 22) && name != "K" && name != "M" && name != "R" && name != "S" { SHUT_ROLLER } else { SHUT_NONE } } else if chance(r, 64) { SHUT_OPEN } else if chance(r, 78) && st.win_h > 1.9 { SHUT_SPLIT } else if chance(r, 86) { SHUT_AJAR } else { SHUT_CLOSED }
+            let shut = if !k.louvres && (name == "N" || name == "L") { if chance(r, 14) { SHUT_ROLLER } else if chance(r, 25) { SHUT_LOW } else if chance(r, 44) { SHUT_HIGH } else { SHUT_NONE } } else if !k.louvres { if chance(r, 22) && name != "K" && name != "M" && name != "R" && name != "S" { SHUT_ROLLER } else { SHUT_NONE } } else if chance(r, 64) { SHUT_OPEN } else if chance(r, 78) && st.win_h > 1.9 { SHUT_SPLIT } else if chance(r, 86) { SHUT_AJAR } else { SHUT_CLOSED }
             let head = if pick[s] == 0 && k.alternate { if i % 2 == 0 { HEAD_TRIANGLE } else { HEAD_CURVED } } else { st.head }
             // Ceilings of 4.3 m at most, except where the window goes higher. Behind the windows of a church it is dark.
             let ceiling = (st.h * sy - 0.3).min(((st.sill + st.win_h) * sy + 0.3).max(4.3))
@@ -389,8 +391,9 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
         p.put(crown, f.at.mul(scaled(x, y, 0.0, sx, 1.0)), tint, h, INST_MODULE)
         if f.roof {
             let y2 = y + k.cornice_h
-            if k.dormers { p.put(l.mesh(if i % 2 == 0 { "dormer/triangle" } else { "dormer/arch" }), f.at.mul(move_to(x, y2 + 0.55, -0.9)), tint, h >> 3, INST_MODULE) }
-            if k.dormers && chance(h >> 5, 45) { p.put(l.mesh(if h & 1 == 0 { "chimney/a" } else { "chimney/c" }), f.at.mul(move_to(x + k.pitch * 0.5, y2 + 2.0, -3.2)), tint, h, INST_MODULE) }
+            // Dormers and chimneys make the line of the roofs: they stay when the wall below is only drawn.
+            if k.dormers { p.put(l.mesh(if i % 2 == 0 { "dormer/triangle" } else { "dormer/arch" }), f.at.mul(move_to(x, y2 + 0.55, -0.9)), tint, h >> 3, 0) }
+            if k.dormers && chance(h >> 5, 45) { p.put(l.mesh(if h & 1 == 0 { "chimney/a" } else { "chimney/c" }), f.at.mul(move_to(x + k.pitch * 0.5, y2 + 2.0, -3.2)), tint, h, 0) }
             if chance(h >> 7, 14) { p.put(l.mesh("aerial"), f.at.mul(move_to(x + 1.0, y2 + 2.4, -4.5)), 0xffff_ffff, h, INST_MODULE) }
         }
         let clear = joints.len() == 0

@@ -112,13 +112,17 @@ bool wall(inout Surface r, Tap s, float2 c, bool shop, float2 open, uint seed, u
     r.base = lerp(r.base, trim, box1(c.x, -inner - 0.035, inner + 0.035, w.x) * box1(y, -0.03, open.y + 0.045, w.y));
     r.base = lerp(r.base, trim * 1.06, box1(c.x, -inner - 0.055, inner + 0.055, w.x) * box1(y, -0.04, -0.005, w.y));
     r.base *= 1 - 0.4 * box1(c.x, -inner - 0.05, inner + 0.05, w.x) * box1(y, -0.065, -0.04, w.y);
-    if (great) {
+    // The first floor of the old houses has pediments, the others a ledge over each window.
+    bool noble = !great && !court && s.uv.y < 1;
+    if (!great && !noble) r.base *= 1 - 0.35 * box1(c.x, -inner - 0.06, inner + 0.06, w.x) * box1(y, open.y + 0.05, open.y + 0.075, w.y);
+    if (great || noble) {
         // A pediment on its own shade.
         r.base = lerp(r.base, trim * 1.06, box1(c.x, -inner - 0.10, inner + 0.10, w.x) * box1(y, open.y + 0.05, open.y + 0.085 + 0.06 * saturate(1 - abs(c.x) / (inner + 0.10)), w.y));
         r.base *= 1 - 0.35 * box1(c.x, -inner - 0.08, inner + 0.08, w.x) * box1(y, open.y + 0.025, open.y + 0.05, w.y);
     }
     uint how = roll % 100 > 85 && !great ? 0 : 3;   // 0: closed, else open against the wall
-    float3 slat = (house & 3) == 0 ? float3(0.055, 0.085, 0.058) : (house & 3) == 1 ? float3(0.10, 0.075, 0.05) : float3(0.27, 0.25, 0.20);
+    // The paint of the modules near by: `manner` 3 is green, 4 brown.
+    float3 slat = manner == 3 ? float3(0.10, 0.13, 0.095) : manner == 4 ? float3(0.11, 0.055, 0.03) : float3(0.27, 0.25, 0.20);
     slat *= 0.82 + 0.3 * sin(y * 330) * saturate(1.5 - w.y * 100);
     float leafs = how == 0 ? box1(c.x, -inner, inner, w.x) : great ? 0 : box1(abs(c.x), inner + 0.01, open.x, w.x);
     leafs *= box1(y, 0, open.y, w.y);
@@ -169,6 +173,8 @@ Surface surface(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s, float3 n, f
             if (wall(r, s, c, shop, float2(m.params[0], m.params[1]), seed, house, wide, house, pair, (see.bits & 1) != 0, uint(m.params[3]))) {
                 r.metal = 0;
                 r.model = 0;
+                // Its picture is in already: laid on twice, every wall beyond 250 m went dark.
+                m.albedo = 0;
                 if (fx_of(f).wear != 0) weather(f, PLASTER, r, place, n, 10, float2(wide.x * 4, 0), float2(0, wide.y * 4), 0);
             } else {
                 r.base = 0.02;

@@ -1,0 +1,89 @@
+/// Names over the shops: a word for the trade and one of its own, laid side by side, so that no name comes twice within sight.
+namespace cook.mesh
+
+/// Two words for each trade, in the order of `NAME_TRADES`.
+const TRADE_WORDS: [str; 32] = [
+    "CAFFE", "BAR", "LIBRERIA", "CARTOLERIA", "PASTICCERIA", "CIOCCOLATO", "PROFUMERIA", "ERBORISTERIA", "TABACCHI", "TABACCHERIA", "SARTORIA", "CAMICERIA", "OTTICA", "FOTO OTTICA", "VINI", "ENOTECA"
+    "GELATERIA", "CREMERIA", "ANTICHITA", "GIOIELLI", "PANETTERIA", "GRISSINI", "CICLI", "BICICLETTE", "FIORI", "FIORERIA", "DISCHI", "MUSICA", "OSTERIA", "TRATTORIA", "CALZATURE", "ABITI"
+]
+
+/// Invented second halves: places, plants and things, no families.
+const TAILS: [str; 48] = [
+    "AURORA", "DORA", "SUPERGA", "MONVISO", "DEL PONTE", "STELLA", "DEL TORETTO", "PORTICI", "LANTERNA", "MERIDIANA", "QUADRIFOGLIO", "NEVALBA", "ARDESIA", "DI RIVA", "DELLA LUNA", "BELVEDERE"
+    "MAGNOLIA", "DEL BORGO", "ALPINA", "CITTADELLA", "DEL SOLE", "TRAMVIA", "RONDINE", "DEL MERCATO", "PRIMAVERA", "DEL CEDRO", "ORIENTE", "DUE TORRI", "CASTAGNO", "DEL REMO", "OROLOGIO", "GHIRLANDA"
+    "EDERA", "DELL'ANGOLO", "SETTEBELLO", "PIUMA", "LIMONAIA", "VALPERINA", "DEL GIGLIO", "BRICCO", "ZENIT", "DEL PORTONE", "MARENGO", "GELSOMINO", "DEL VIALE", "LUCCIOLA", "TRAMONTANA", "DEL COLLE"
+]
+
+const NAME_WORDS: u64 = 80
+/// Brass capitals on wood, letters of light on black glass, green on marble, white on the box of a roller.
+const NAME_STYLES: u64 = 4
+pub const NAMES_ALL: u64 = 320
+
+priv fn name_word(j: u64) -> str { if j < 32 { TRADE_WORDS[j].clone() } else { TAILS[j - 32].clone() } }
+
+pub fn word_name(i: u64) -> str { "word/${i / NAME_WORDS}/${i % NAME_WORDS}" }
+
+priv fn word_width(style: u64, s: str) -> f32 { if style == 1 || style == 2 { text_width(s, 1.0) } else { title_width(s, 1.0) } }
+
+/// One word with capitals 1 m high, its middle at the origin. Far off a thin bar stands for it.
+pub fn word_part(i: u64, d: u64) -> Build {
+    let b = Build {}
+    let (style, s) = (i / NAME_WORDS, name_word(i % NAME_WORDS))
+    let mat = [M_BRASS, M_SIGN_GLOW, M_GATE, M_WHITE][style]
+    if d > 1 { let e = word_width(style, s) * 0.5; b.quad(mat, v3(-e, -0.16, 0.0), v3(e, -0.16, 0.0), v3(e, 0.16, 0.0), v3(-e, 0.16, 0.0)); return b }
+    if style == 1 || style == 2 { b.text(mat, s, 0.0, 0.0, 0.0, 1.0, 0.16) } else { b.title(mat, s, 0.0, 0.0, 0.0, 1.0) }
+    b
+}
+
+/// The name of a shop of trade `t` at `p`: of a few that roll `h` offers, the one whose double is farthest away.
+priv fn pick_name(used: [(u32, math.Vec2)], t: u32, p: math.Vec2, h: u32) -> u32 {
+    let (best, room) = (0u32, -1.0f32)
+    for k in 0..12u32 {
+        let r = dice(h, k, 23)
+        let id = (t * 2 + (r & 1)) * 64 + (r >> 4) % 48
+        let near: f32 = 1.0e9
+        for q in used { if q.0 == id { near = near.min(q.1.distance(p)) } }
+        if near > room { best = id; room = near }
+        if near > 600.0 { break }
+    }
+    best
+}
+
+/// Names that are part of a picture: twelve painted boards and four whole fronts, beyond the numbers of `pick_name`.
+pub const BOARD_NAMES: u32 = 100000
+pub const FRONT_NAMES: u32 = 100100
+
+/// Whether none of picture `id` hangs within 300 m of `at`; if so it is taken down as hanging there.
+pub fn Placer.first_near(mut p: Placer, id: u32, at: math.Transform) -> bool {
+    let here = v2(at.translation.x, at.translation.z)
+    for q in p.names { if q.0 == id && q.1.distance(here) < 300.0 { return false } }
+    p.names.push((id, here))
+    true
+}
+
+test "no shop name comes twice within 300 m, in a street full of cafes" {
+    let used: Vec<(u32, math.Vec2)> = []
+    for i in 0..400u32 {
+        let p = v2(i.to_f32() * 6.0, (i % 2).to_f32() * 12.0)
+        let id = pick_name(used, i % 3, p, dice(i, 5, 5))
+        assert id / 128 == i % 3 && id % 64 < 48
+        for q in used { assert q.0 != id || q.1.distance(p) > 300.0 }
+        used.push((id, p))
+    }
+}
+
+/// Writes the name over a front of `shop`, in the front's own frame. `kind` as there.
+pub fn Placer.shop_title(mut p: Placer, l: Library, k: Kit, at: math.Transform, kind: u64, trade: u32, h: u32) {
+    let (style, y, z, high, share): (u64, f32, f32, f32, f32) = match kind { 0 => (0, 0.31, 0.129, 0.30, 1.9), 4 => (0, 0.31, 0.129, 0.30, 1.9), 1 => (1, 0.27, 0.069, 0.28, 1.9), 7 => (2, 0.27, 0.069, 0.28, 1.9), 2 => (3, 0.25, 0.109, 0.26, 1.8), _ => return }
+    let id = pick_name(p.names, trade, v2(at.translation.x, at.translation.z), h)
+    p.names.push((id, v2(at.translation.x, at.translation.z)))
+    let (a, c) = ((id / 64).to_u64(), 32 + (id % 64).to_u64())
+    let (wa, wc) = (word_width(style, name_word(a)), word_width(style, name_word(c)))
+    let gap: f32 = 0.42
+    let open = (k.pitch - 1.0).min(3.4) * 0.5
+    let s = high.min(open * share / (wa + gap + wc))
+    let top: f32 = (if k.ground_height() < 4.6 { 2.95 } else { 3.05 }) + y
+    let from = -(wa + gap + wc) * 0.5
+    p.put(l.mesh(word_name(style * NAME_WORDS + a)), at.mul(scaled((from + wa * 0.5) * s, top, z, s, s)), 0xffff_ffff, h, INST_MODULE | INST_NO_SHADOW)
+    p.put(l.mesh(word_name(style * NAME_WORDS + c)), at.mul(scaled((from + wa + gap + wc * 0.5) * s, top, z, s, s)), 0xffff_ffff, h, INST_MODULE | INST_NO_SHADOW)
+}

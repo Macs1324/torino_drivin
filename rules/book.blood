@@ -97,9 +97,10 @@ pub struct Shop { pub name: Text = Text {}, pub spot: u32 = 0, pub from: u16 = 0
 @derive(Copy)
 pub struct Sight { pub x: f32 = 0.0, pub z: f32 = 0.0, pub r: f32 = 15.0, pub at: math.Vec3 = math.Vec3 {}, pub fact: u32 = 0, pub cond: Span = Span {} }
 
-/// Something said on the way, once, while the player goes on: a call when `phone`, else whoever is near or the player to himself.
+/// Something said on the way, once, while the player goes on: a call when `phone`, else whoever is near or the player to himself. `mark` is the fact that
+/// puts the place it tells of on the map.
 @derive(Copy)
-pub struct Aside { pub fact: u32 = 0, pub cond: Span = Span {}, pub phone: bool = false, pub said: Span = Span {} }
+pub struct Aside { pub fact: u32 = 0, pub cond: Span = Span {}, pub phone: bool = false, pub said: Span = Span {}, pub mark: u32 = 0 }
 
 /// `who` as in `Op.Say`.
 @derive(Copy)
@@ -410,11 +411,12 @@ priv fn Reader.head(mut r: Reader, t: str) {
             r.b.talks.push(s)
         }
         "@aside" => {
-            // @aside KEY [phone] if COND
+            // @aside KEY [phone] [mark SPOT] if COND
             r.inside = .Aside
             let a = Aside { fact: r.fact("heard.$key", true), phone: word(t, 2) == "phone", said: Span { at: r.b.said.len().to_u32() } }
             let rest = after(t, if a.phone { 3 } else { 2 })
-            if rest.starts_with("if ") { a.cond = r.cond(after(rest, 1)) } else { r.fault("@aside KEY [phone] if ...") }
+            if word(rest, 0) == "mark" { a.mark = r.fact("mark.${word(rest, 1)}", false); rest = after(rest, 2) }
+            if rest.starts_with("if ") { a.cond = r.cond(after(rest, 1)) } else { r.fault("@aside KEY [phone] [mark SPOT] if ...") }
             r.now = r.b.asides.len()
             r.b.asides.push(a)
         }

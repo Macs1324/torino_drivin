@@ -5,7 +5,7 @@ Sources: DTM 10 m of Regione Piemonte (ICE 2009-2011, the coverage of docs/resea
 topographic database of the Comune di Torino, both open data. Writes `build/land/hill.bin`, a TOWR-style container
 with magic THIL: 1 tiles (8 u32: vertices from, count, indices from, count, material, spare), 2 vertices (6 f32: place,
 normal), 3 indices (u32), 4 things (12 f32: x, y, z, yaw, width, height, depth, slope along x, slope along z, kind,
-seed, spare). It also places the Murazzi, boats and the rail of the bridge on the walls of `data/cooked/shell.bin`.
+seed, spare), and the suburbs beyond of `suburbs.py`: 5 tiles, 6 walls, 7 corners of roofs. It also places the Murazzi, boats and the rail of the bridge on the walls of `data/cooked/shell.bin`.
 What no place in the city can see is left out.
 """
 import os, sqlite3, struct, subprocess, sys, tempfile, zipfile
@@ -17,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "tools/geo"))
 from container import container
 from outline import outline
+from suburbs import horizon, suburbs
 
 EAST, NORTH, UP = 396500.0, 4991700.0, 238.0
 RAW = f"{ROOT}/data/raw/geo"
@@ -39,13 +40,14 @@ LAYERS = {"wood": "060101_BOSCO", "green": "060401_AREA_VERDE", "field": "060106
           "road": "010107_ELEMENTO_STRADALE", "water": "040101_AREA_BAGNATA_DI_CORSO_ACQUA"}
 
 
-def layers(tmp):
+def layers(tmp, wanted, window):
     whole = zipfile.ZipFile(f"{RAW}/DB_Topografico_GPKG_EPSG32632.zip").extract("DB_Topografico_EPSG32632.gpkg", tmp)
-    box = [str(v) for v in (EAST + X0, NORTH - Z1, EAST + X1, NORTH - Z0)]
+    x0, x1, z0, z1 = window
+    box = [str(v) for v in (EAST + x0, NORTH - z1, EAST + x1, NORTH - z0)]
     out = {}
-    for k, name in LAYERS.items():
+    for k in wanted:
         f = f"{tmp}/{k}.gpkg"
-        subprocess.run(["ogr2ogr", "-f", "GPKG", f, whole, f"{name}_ETRF2000", "-nln", "t", "-spat", *box], check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(["ogr2ogr", "-f", "GPKG", f, whole, f"{LAYERS[k]}_ETRF2000", "-nln", "t", "-spat", *box], check=True, stderr=subprocess.DEVNULL)
         c = sqlite3.connect(f)
         cols = [r[1] for r in c.execute("pragma table_info(t)")]
         g = cols[1]
@@ -304,7 +306,9 @@ def main(out):
     gz, gx = np.mgrid[0:NZ + 1, 0:NX + 1]
     wx, wz = X0 + gx * CELL, Z0 + gz * CELL
     h = ground(wx, wz)
-    with tempfile.TemporaryDirectory() as tmp: L = layers(tmp)
+    with tempfile.TemporaryDirectory() as tmp:
+        L = layers(tmp, LAYERS, (X0, X1, Z0, Z1))
+        every = layers(tmp, ["house"], (-10000, 10000, -11000, 11000))["house"]
     wood, green, field, water = (raster(L[k]) for k in ("wood", "green", "field", "water"))
     sl = np.hypot(*np.gradient(h))[:-1, :-1] / CELL
     # Beyond the border of the Comune there is no map: woods on what is steep, but for clearings.
@@ -342,13 +346,15 @@ def main(out):
     tiles, V, I, nv, ni = [], [], [], 0, 0
     draw = seen & ~in_city
     label = np.where(canopy, 3, kind)
+    # Around the city streets and yards lie between the houses, not meadows: material 5.
+    label[(label == GRASS) & ~green & ~field & (CX < 2300) & (sl < .12)] = 5
     for tz in range(0, NZ, TILE):
         for tx in range(0, NX, TILE):
             z1, x1 = min(tz + TILE, NZ), min(tx + TILE, NX)
             if not draw[tz:z1, tx:x1].any(): continue
             mid = np.hypot(X0 + (tx + 16) * CELL - 1100, Z0 + (tz + 16) * CELL - 900)
             s = 1 if mid < 4200 else 2
-            for mat in range(4):
+            for mat in (0, 1, 2, 3, 5):
                 quads = [(i, j) for i in range(tz, z1 - s + 1, s) for j in range(tx, x1 - s + 1, s) if draw[i, j] and label[i, j] == mat]
                 if quads:
                     tiles.append(emit(quads, s, mat, wx, wz, top if mat == 3 else h, normal, V, I, nv, ni))
@@ -439,8 +445,11 @@ def main(out):
             tiles.append((nv, len(u), ni, inv.size, 4, 0, 0, 0)); V.append(V2[u]); I.append(inv.reshape(-1).astype(np.uint32)); nv += len(u); ni += inv.size
     weir = (1076 - 4.2 * .711, WATER_Y + .06, 763.5 + 4.2 * .703, float(np.arctan2(.711, -.703)), 1, 1, 1, 0, 0, WEIR, 0, 0)
     things = np.array(things + banks(r) + [weir] + lawns(r), np.float32)
+    done = shapely.union(MESH.buffer(-6), shapely.box(HILLS, Z0, X1, Z1)).union(MESH.buffer(BELT)).intersection(shapely.box(X0, Z0, X1, Z1))
+    st, sq, sr = suburbs(every, done, ground, lambda x, z: -2700 < x < 7200 and -2650 < z < 5650, horizon(f"{ROOT}/data/cooked/horizon.pak"), EAST, NORTH)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    data = container(b"THIL", 1, [(1, 32, np.array(tiles, "<u4").tobytes()), (2, 24, np.concatenate(V).astype("<f4").tobytes()), (3, 4, np.concatenate(I).astype("<u4").tobytes()), (4, 48, things.astype("<f4").tobytes())])
+    data = container(b"THIL", 1, [(1, 32, np.array(tiles, "<u4").tobytes()), (2, 24, np.concatenate(V).astype("<f4").tobytes()), (3, 4, np.concatenate(I).astype("<u4").tobytes()), (4, 48, things.astype("<f4").tobytes()),
+                                   (5, 16, st.tobytes()), (6, 32, sq.astype("<f4").tobytes()), (7, 16, sr.astype("<f4").tobytes())])
     open(out + ".part", "wb").write(data); os.replace(out + ".part", out)
     print(f"{out}: {len(tiles)} tiles, {ni // 3} triangles, {trees} groves, {inner} trees in the city, {houses} houses, {len(data) >> 20} MiB")
 

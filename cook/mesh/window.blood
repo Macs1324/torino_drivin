@@ -16,6 +16,9 @@ pub const SHUT_SPLIT: u8 = 3
 pub const SHUT_NONE: u8 = 4
 /// A rolling blind, half down.
 pub const SHUT_ROLLER: u8 = 5
+/// The same nearly down, and with little more than its last slats showing.
+pub const SHUT_LOW: u8 = 6
+pub const SHUT_HIGH: u8 = 7
 
 /// Two-leaf casement in an opening, `depth` behind the wall face.
 pub fn Build.casement(mut b: Build, mat: u16, r: Rect, z: f32, rows: u64, d: u64) {
@@ -71,8 +74,11 @@ pub fn Build.leaf(mut b: Build, mat: u16, w: f32, h: f32, d: u64) {
 pub fn Build.shutters(mut b: Build, mat: u16, r: Rect, state: u8, d: u64) {
     if state == SHUT_NONE { return }
     let (w, h) = (r.x1 - r.x0, r.y1 - r.y0)
-    if state == SHUT_ROLLER {
-        b.cuboid(M_ROLLER, v3(r.x0, r.y1 - h * 0.45, -0.13), v3(r.x1, r.y1, -0.11), F_BACK | F_LEFT | F_RIGHT | F_TOP)
+    if state >= SHUT_ROLLER {
+        let foot = r.y1 - h * (if state == SHUT_ROLLER { 0.45 } else if state == SHUT_LOW { 0.86 } else { 0.17 })
+        b.cuboid(M_ROLLER, v3(r.x0, foot, -0.13), v3(r.x1, r.y1, -0.11), F_BACK | F_LEFT | F_RIGHT | F_TOP)
+        // The slats show by the shade in their joints.
+        if d == 0 { for i in 1..((r.y1 - foot) / 0.055).to_u64() { let y = foot + 0.055 * i.to_f32(); b.quad(M_SHOP_BLACK, v3(r.x0, y, -0.1085), v3(r.x1, y, -0.1085), v3(r.x1, y + 0.005, -0.1085), v3(r.x0, y + 0.005, -0.1085)) } }
         return
     }
     let leaf = w * 0.5

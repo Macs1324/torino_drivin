@@ -73,6 +73,8 @@ pub struct Save {
     pub story: [u32; 64] = [0; 64]
     pub shops: [u32; 32] = [0; 32]
     pub rides: [u32; 32] = [0; 32]
+    /// The same for LIFE, which came later.
+    pub life: [u32; 32] = [0; 32]
     /// Everything the stories remember, by name: `Tale.write_facts`. Empty is a new game.
     pub tale: str = ""
 }
@@ -104,6 +106,7 @@ pub fn Save.to_json(s: Save) -> str {
     put_words(mut o, "story", s.story)
     put_words(mut o, "shops", s.shops)
     put_words(mut o, "rides", s.rides)
+    put_words(mut o, "life", s.life)
     // Names, digits, dots, signs and semicolons only: nothing to escape.
     o.push(",\"tale\":\"${s.tale}\"}")
     "{\"v\":$SAVE_VERSION,\"sum\":${checksum(std.bytes.of_str(o).view_of())},\"save\":$o}\n"
@@ -156,6 +159,7 @@ priv fn read_save(text: [u8]) -> Option<Save> fails { std.json.Bad } {
     // Saves from before this field have none.
     s.written = (try { body.field("written")?.as_u64()? } catch { _ => 0u64 }).to_u32()
     try { read_person(body, mut s)? } catch { _ => () }
+    try { read_words(body, "life", mut s.life)? } catch { _ => s.life = [0; 32] }
     s.tale = try { body.field("tale")?.as_str()? } catch { _ => "" }
     let cars = body.field("cars")?
     let best = body.field("best")?
@@ -203,6 +207,21 @@ test "what the stories remember goes through a save, and a save from before them
     let old = "{\"v\":1,\"sum\":${checksum(std.bytes.of_str(body).view_of())},\"save\":$body}\n"
     let .Some(b) = Save.from_json(std.bytes.of_str(old).view_of()) else { assert false; return }
     assert b.money == 5 && b.foot && b.tale == ""
+}
+
+test "a save from before there was a life beside driving still loads" {
+    let s = Save { money: 5, foot: true, model: 38, tale: "q.chiave=3;" }
+    s.rides[3] = 8
+    let whole = s
+    whole.life[31] = 77
+    let .Some(a) = Save.from_json(std.bytes.of_str(whole.to_json()).view_of()) else { assert false; return }
+    assert a == whole
+    let text = s.to_json()
+    let (from, to) = (text.find(",\"life\"") ?? 0, text.find(",\"tale\"") ?? 0)
+    let body = "${text[(text.find("\"save\":") ?? 0) + 7..from]}${text[to..text.len() - 2]}"
+    let old = "{\"v\":1,\"sum\":${checksum(std.bytes.of_str(body).view_of())},\"save\":$body}\n"
+    let .Some(b) = Save.from_json(std.bytes.of_str(old).view_of()) else { assert false; return }
+    assert b == s
 }
 
 /// Where slot `slot` lives, without its ending.

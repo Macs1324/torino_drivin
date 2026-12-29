@@ -142,6 +142,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
     q.story_start(s.save)
     q.places_start(s.save)
     q.ride_start(w, net, s.save)
+    q.play_start(w, net, s.save)
     if s.player && s.save.foot { q.set_down(w, s.save.fx, s.save.fz, s.save.fy, s.save.fheading * 0.017453292) }
     if s.player { q.park_fleet(w, s.save) }
     q.dark = q.is_dark()
@@ -160,19 +161,6 @@ fn tide(minute: f64) -> f32 {
     let m = minute.to_f32()
     let day = ((m - 330.0) / 120.0).clamp(0.0, 1.0) * ((1380.0 - m) / 180.0).clamp(0.0, 1.0)
     0.35 + 0.65 * day
-}
-
-/// How many of those who live here are out: shops from nine, the walk before dinner, and a long evening from Thursday
-/// to Saturday. In the rain half of them stay in.
-fn footfall(minute: f64, day: u16, rain: f32) -> f32 {
-    let hours: [(f32, f32); 13] = [(0.0, 0.16), (120.0, 0.05), (330.0, 0.03), (450.0, 0.34), (540.0, 0.5), (660.0, 0.72), (780.0, 0.84), (900.0, 0.8), (1020.0, 1.0), (1170.0, 1.0), (1290.0, 0.8), (1380.0, 0.46), (1440.0, 0.16)]
-    let m = minute.to_f32()
-    let share: f32 = 0.0
-    for i in 1..hours.len() { if m >= hours[i - 1].0 && m <= hours[i].0 { share = hours[i - 1].1 + (hours[i].1 - hours[i - 1].1) * (m - hours[i - 1].0) / (hours[i].0 - hours[i - 1].0) } }
-    let week = rules.weekday(day)
-    if week == 6 && m < 900.0 { share *= 0.7 }
-    if week >= 3 && week < 6 && (m > 1230.0 || m < 120.0) { share = std.f32.min(share * 1.5, 1.0) }
-    share * (1.0 - 0.45 * std.f32.clamp(rain, 0.0, 1.0))
 }
 
 fn Sim.clock(s: Sim) -> traffic.Clock {
@@ -409,6 +397,7 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
         contract.CMD_STORY => s.story_command(w, net, i)
         contract.CMD_PLACES => s.places_command(w, net, i)
         contract.CMD_RIDE => s.ride_command(w, net, i)
+        contract.CMD_LIFE => s.play_command(w, net, i)
         contract.CMD_TIME => {
             s.minute = (i.a.to_f64() * 0.001).clamp(0.0, 1439.999)
             if i.b > 0 && i.b <= 366 { s.day = i.b.to_u16() }
@@ -800,6 +789,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: walk.ahead(c.heading()), half_len: q.x, half_width: q.y })
     }
     s.life.story.block(s.life.walker.pos, mut s.obstacles)
+    s.busk_block()
     s.work_around(s.person_pos())
     for v in s.others { s.obstacles.push(traffic.Obstacle { pos: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), vel: v.vel, half_len: 2.4, half_width: 0.95, siren: v.lights & contract.LAMP_SIREN != 0 }) }
     traffic.step(mut s.traffic, net, s.focus(), s.obstacles, s.clock(), mut s.events)
@@ -873,6 +863,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         rules.step(mut s.rules, w, k, s.events, contract.TickInput {}, mut s.asked)
         s.carry_out(w, net)
     }
+    s.cries()
     s.others.clear()
     s.rules.cars(mut s.others)
     let t4 = clock()
@@ -960,8 +951,10 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     s.life.story.views(s.person_pos(), s.tick, s.dark, mut v.people)
     s.life.places.views(s.focus().eye, s.tick, s.minute, mut v.people)
     s.life.story.relieve(mut v.people)
+    s.bar_people(mut v.people)
     v.served = s.life.places.served
     v.kept = s.life.places.kept
+    v.play = s.play_view()
     s.traffic.head_colours(net, mut v.signals)
     s.publish_rides(net, mut v)
     v.events.clear()

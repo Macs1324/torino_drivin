@@ -3,7 +3,7 @@
 
 `face_gneiss` and `face_porphyry` are stone without joints: patches cut from inside the scanned slabs, sewn into one tile.
 `wear` holds masks for every surface: r cracks, g drops and spots, b runs of water down a wall, a clouds of dirt.
-`street` maps the city from its north-west corner, 3200 x 2688 m: r distance to the middle of a lane over 4 m, g the way
+`street` maps the city from its north-west corner, 3840 x 3840 m: r distance to the middle of a lane over 4 m, g the way
 the nearest street runs in 32 steps of half a turn, so that courses of stone lie across it.
 """
 import os, struct, sys
@@ -176,7 +176,7 @@ def street():
             way.append(np.full(k, np.degrees(np.arctan2(c[1] - a[1], c[0] - a[0])) % 180))
             main.append(np.full(k, not link))
     place, way, main = np.concatenate(place), np.concatenate(way), np.concatenate(main)
-    lane, side = place - (-1664, -768), np.array([3200, 2688])
+    lane, side = place - (-1728, -1152), np.array([3840, 3840])
     # Distances up to 4 m: every point of a lane tells the texels around it.
     n, cell = 4096, side / 4096
     far, at = np.full(n * n, 4, np.float32), np.floor(lane / cell).astype(int)

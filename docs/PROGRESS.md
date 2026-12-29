@@ -9,7 +9,7 @@ The game is no longer only about driving. Read ONFOOT.md, STORY.md, PLACES.md an
 - **On foot**: walk, run, talk, sit, enter; the car waits where it was left. Umbrella in the rain.
 - **Story**: an inheritance, a notebook that fills with pages, conversations with choices, Italian and English, a main thread with an ending.
 - **Places**: twelve cafes and shops, three galleries, San Lorenzo, the attic flat with its terrace.
-- **Map**: the Quadrilatero with the Porte Palatine, the Valentino with its castle and village, Liberty houses.
+- **Map**: the Quadrilatero with the Porte Palatine, the Valentino with its castle and village, Liberty houses, and Vanchiglia with the Fetta di Polenta (MAP.md); suburbs to the horizon.
 - **Rides**: trams, taxis, bicycles, animals: merged and tested in the simulation, not yet looked at by the lead.
 - **Picture**: clean outlines of moving people by day, puddles in the hollows, no glowing brass, roads that no longer vanish on large screens.
 - **Police**: a car that makes no way to a player who stands is replaced, and more are called: 24 of 24 chases end within 70 s.
@@ -56,13 +56,13 @@ Look review, of 100 (target 80; views 01, 04, 05: 88): noon 80, golden hour 82, 
 
 ## Open, most visible first
 
-0. The far walls of palaces show shutters and shop fronts that the near ones do not have: the change at 250 m is visible. A floodlight box hangs in the air near (40, -80); green pillars near (45, -70) end above the ground. Two equal cornice pieces overlap at a corner of Piazza Vittorio.
+0. The far walls of palaces show shutters and shop fronts that the near ones do not have: the change at 250 m is visible.  Two equal cornice pieces overlap at a corner of Piazza Vittorio.
 
 1. Outlines of moving people and cars still leave a few dots: 251 to 295 of them where there were 819, limit 300 (`tests/golden/L3/walkers.py`, always with `--flags 256`).
 2. Ultra keeps 60 fps at 3440 x 1440 and 4K by shrinking the picture to its floor (0.68 and 0.53 of each side on an Arc B60); at full size it takes about 18 ms at 3440 x 1440. In a window of 3440 x 1440 behind the lock screen no present is missed, but the pace is uneven (p50 17.1 ms, p99 22.1 ms). `tests/run/speed/run.sh OUT --ultra` measures both. The gates take out the time of other programs: behind the lock screen, which takes 2 to 4 ms a frame, single frames do pass 16.6 ms.
 3. The river lamps cost 0.85 ms where the Po fills the picture; the outlines 0.5 ms everywhere.
-4. Blank plaster block at the start of the hero route, near x 135, z 105.
+4. (Gone: the plaster block near x 135, z 105; looked at from 120, 120.)
 5. The driver is hardly visible from behind.
-6. Palazzo Reale and Palazzo Carignano's sides still use the generic kit; Murazzi ramps are smooth under their steps; a parapet crosses the river road at (997, 722).
+6. Palazzo Reale and Palazzo Carignano's sides still use the generic kit; Murazzi ramps are smooth under their steps; the wooded bank near (1010, 710) stands in the river as an upright block.
 7. Cockpit camera only in the Pulce; its dials have no faces.
 8. Never tested: `tools/data.sh` from nothing, real Windows, AMD and NVIDIA since these changes, sound by ear.

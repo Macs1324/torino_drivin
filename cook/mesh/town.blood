@@ -105,6 +105,9 @@ pub fn Town.landmark(w: Town, volume: u32) -> Option<u64> {
     if v.mid.distance(v2(-34.4, -422.7)) < 4.0 { return .Some(17) }
     if v.flags & 64 != 0 && v.mid.distance(v2(-26.0, -102.6)) < 1.5 && v.eaves > 30.0 { return .Some(8) }
     if v.landmark == 8 && v.eaves > 40.0 { return .Some(9) }
+    if v.mid.distance(v2(922.0, 391.0)) < 3.0 && v.area < 40.0 { return .Some(19) }
+    if v.flags & 64 != 0 && v.mid.distance(v2(1124.0, 187.6)) < 6.0 { return .Some(20) }
+    if v.flags & 64 != 0 && v.mid.distance(v2(1145.5, 175.9)) < 3.0 { return .Some(21) }
     // The house over the gateway beside San Carlo carries the church's tag, but not the mark of a church.
     if (v.landmark == 4 || v.landmark == 5) && v.flags & 64 == 0 { return .None }
     let i: u64 = match v.landmark { 0 => 0, 1 => 1, 3 => 4, 4 => 2, 5 => 3, 6 => 5, _ => return .None }
@@ -128,6 +131,8 @@ priv fn own_kit(v: Body, kit: u64) -> u64 {
     if v.landmark == 9 || v.eaves > 30.0 && v.mid.distance(v2(-99.0, 71.0)) < 26.0 { return 12 }
     if v.flags & 16 != 0 && v.eaves > 25.0 && v.mid.distance(v2(95.0, -190.0)) < 75.0 { return 11 }
     if v.flags & 16 != 0 && (v.mid.x < 30.0 && v.mid.distance(v2(30.0, 248.0)) < 47.0 || v.mid.distance(v2(-85.0, 298.0)) < 20.0) { return 17 }
+    // Piazza Castello from the Prefettura to the Archivio: one front of brick, the opera house in its middle.
+    if v.flags & 16 != 0 && v.flags & 1 != 0 && (v.mid.distance(v2(123.0, -33.0)) < 45.0 || v.mid.distance(v2(178.0, 45.0)) < 42.0 || v.mid.distance(v2(76.0, -55.0)) < 14.0) { return 22 }
     kit
 }
 
@@ -140,7 +145,7 @@ priv fn ground_kit(k: Kit, kit: u64, house: u32) -> u64 {
 }
 
 /// Kits without an arcade of their own stand on the plain portico; monuments use the arches of Via Po.
-priv fn arcade_index(kit: u64) -> u64 { if kit < 6 { kit } else if kit == 9 || kit == 11 || kit == 13 || kit == 17 || kit == 18 || kit == 19 { 1 } else { 10 } }
+priv fn arcade_index(kit: u64) -> u64 { if kit < 6 { kit } else if kit == 9 || kit == 11 || kit == 13 || kit == 17 || kit == 18 || kit == 19 || kit == 22 { 1 } else { 10 } }
 
 /// Parasols of one cafe are of one cloth: linear colours, mostly cream.
 const CLOTH: [u32; 6] = [0xffa8_c8d8, 0xffc8_dce4, 0xffa8_c8d8, 0xff90_b4c8, 0xff28_1c5a, 0xff3c_502c]
@@ -159,6 +164,8 @@ pub struct Plan {
     pub plain: Vec<bool>
     /// Part of a landmark: not drawn at all.
     pub gone: Vec<bool>
+    /// A blind wall over a neighbour's roof that has stair windows or an old advertisement.
+    pub dressed: Vec<bool>
     /// Bays and storeys of the walls that have modules; no bays for the others.
     pub grid: Vec<Grid>
 }
@@ -205,7 +212,7 @@ pub fn Placer.drop_twins(mut p: Placer, l: Library) {
 /// Facades, trees, props, lamps and wires of the whole city.
 pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
     let n = w.walls.len()
-    let plan = Plan { kit: Vec.filled(n, 0), covered: Vec.filled(n, false), colour: Vec.filled(n, 0), plain: Vec.filled(n, false), gone: Vec.filled(n, false), grid: Vec.filled(n, Grid {}) }
+    let plan = Plan { kit: Vec.filled(n, 0), covered: Vec.filled(n, false), colour: Vec.filled(n, 0), plain: Vec.filled(n, false), gone: Vec.filled(n, false), dressed: Vec.filled(n, false), grid: Vec.filled(n, Grid {}) }
     let backs: Vec<u64> = []
     let shop_kit: Vec<u64> = Vec.filled(n, NO_ARCADE)
     for i in 0..n {
@@ -218,7 +225,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
         // Liberty came with the streets outside the old walls.
         let m = w.bodies[s.volume.to_u64()].mid
         if plan.kit[i] == 15 && chance(dice(w.bodies[s.volume.to_u64()].building, 9, 5), if m.x < -950.0 || m.y > 1420.0 || m.x > 1130.0 { 62 } else { 8 }) { plan.kit[i] = 20 }
-        plan.gone[i] = w.landmark(s.volume) is .Some(_)
+        plan.gone[i] = w.landmark(s.volume) is .Some(_) || s.kind == FACE_ARCADE && behind_risorgimento(s.a, s.b)
         if s.kind == FACE_BACK { backs.push(i) }
     }
     // Ends of the walls that look at a street: a wall that starts at one is seen from there.
@@ -243,6 +250,8 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
         plan.kit[i] = 21
         plan.colour[i] = (dice(w.bodies[s.volume.to_u64()].building, 3, 1) % 6).to_u8()
     }
+    // Corners where the straight feet and eaves of church walls meet.
+    let joints: Vec<Joint> = []
     for i in 0..n {
         let s = w.walls[i]
         let alone = w.bodies[s.volume.to_u64()]
@@ -269,21 +278,24 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
         }
         if s.kind != FACE_STREET && s.kind != FACE_ARCADE && s.kind != FACE_PARTY && s.kind != FACE_GATE && (s.kind != FACE_COURT || s.high - s.ya < 6.0 || !at_corner(s, fronts) && !whole(alone) && plan.kit[i] != 21 && !sight.street[i]) || plan.gone[i] { continue }
         // Sheds have no storeys to show, church towers no windows.
-        if v.flags & 128 != 0 && v.area < 60.0 && s.kind != FACE_ARCADE && s.kind != FACE_GATE || v.flags & 64 != 0 && v.area < 30.0 { plan.plain[i] = true; continue }
+        if v.flags & 128 != 0 && v.area < 60.0 && s.kind != FACE_ARCADE && s.kind != FACE_GATE || v.flags & 64 != 0 && v.area < 30.0 { plan.plain[i] = true; if v.flags & 64 != 0 && len > 1.8 && s.high - s.low.max(ground) > 6.2 { p.put(l.mesh("belfry"), wall_frame(s, s.high).mul(scaled(len * 0.5, 0.0, 0.0, len / 4.0, 1.0)), 0xffd6_e0ea, s.seed, INST_MODULE); plan.dressed[i] = true } else if s.kind == FACE_PARTY { plan.dressed[i] = p.gable(l, s, sight.street[i]) }; continue }
         let kit = plan.kit[i].to_u64()
         let k = l.kits[kit]
         let arcaded = s.kind == FACE_ARCADE
         let shops = ground_kit(k, kit, v.building)
         let base = l.kits[shops].base
-        // Over a portico, or where a house rises behind its own lower part, a wall has windows. Others stay blind.
-        let hung = s.kind == FACE_GATE || s.kind == FACE_PARTY && s.other.to_u64() < w.bodies.len() && (w.bodies[s.other.to_u64()].flags & 1 != 0 || w.bodies[s.other.to_u64()].building == v.building || v.landmark != 0xffff || at_corner(s, fronts)) || s.kind == FACE_PARTY && own_kit(v, 0) == 12
-        if s.kind == FACE_PARTY && !hung { p.gable(l, s); continue }
+        // Over a portico, or where a house rises behind its own lower part, a wall has windows. So have two in three of those that
+        // show over the roofs from a street; the others are blind walls with a few windows of stairs.
+        let shown = s.kind == FACE_PARTY && sight.street[i] && bare_above(s) > k.cornice_h + 1.9 && chance(dice(v.building, 17, 3), 66)
+        let hung = shown || s.kind == FACE_GATE || s.kind == FACE_PARTY && s.other.to_u64() < w.bodies.len() && (w.bodies[s.other.to_u64()].flags & 1 != 0 || w.bodies[s.other.to_u64()].building == v.building || v.landmark != 0xffff || at_corner(s, fronts)) || s.kind == FACE_PARTY && own_kit(v, 0) == 12
+        if s.kind == FACE_PARTY && !hung { plan.dressed[i] = p.gable(l, s, sight.street[i]); continue }
         let c = house_colour(kit, plan.colour[i].to_u64())
-        let fr = Front { at: wall_frame(s, ground), length: len, kit, eaves: s.high - ground, seed: wall_key(i.to_u32()), house: v.building, tint: if c[0] > 0 { tint(c[0], c[1], c[2]) } else { 0 }, roof: v.flags & 8 == 0 && v.area > 90.0 && !under_french(v.mid, v.eaves), shops, fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low - 0.3 } else { 0.0 }, quiet: s.kind == FACE_COURT, pave: sight.paving(i, ground) }
+        let fr = Front { at: wall_frame(s, ground), length: len, kit, eaves: s.high - ground, seed: wall_key(i.to_u32()), house: v.building, tint: if c[0] > 0 { tint(c[0], c[1], c[2]) } else { 0 }, roof: v.flags & 8 == 0 && v.area > 90.0 && !under_french(v.mid, v.eaves), shops, fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low - 0.3 } else { 0.0 }, quiet: s.kind == FACE_COURT || shown, pave: sight.paving(i, ground) }
         if s.kind == FACE_GATE { p.mouth(l, fr.at, len, s.soffit - ground, kit == 4 || kit == 3, wall_tint(k, fr)) }
         let y0 = if arcaded || s.kind == FACE_GATE { s.soffit } else if hung { s.low.max(ground + 0.1).max(if v.flags & 1 != 0 { s.soffit } else { -1.0e9 }) } else { ground + base }
         let terrace = (arcaded || s.kind == FACE_GATE) && v.flags & 3 != 0 && len > (if s.kind == FACE_GATE { 0.4 } else { 2.0 }) && s.high - y0 < k.cornice_h + 1.9
         let low = !terrace && !fits(k, len, s.high, y0)
+        if low && hung { plan.dressed[i] = p.gable(l, s, sight.street[i]); continue }
         if low && (s.kind != FACE_STREET || s.high - ground < 3.0 || len < 0.4 || kit == 13) { plan.plain[i] = s.kind == FACE_STREET; continue }
         plan.covered[i] = true
         if low { p.low_house(l, fr); continue }
@@ -317,7 +329,9 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
             }
         }
         if terrace { p.terrace(l, fr) } else { plan.grid[i] = grid(k, fr, y0 - ground); p.front(l, fr) }
+        if kit == 13 && !terrace { for e in [s.a, s.b] { joints.push(Joint { at: e, foot: if fr.hang > 0.0 || arcaded { -1.0e9 } else { ground }, top: s.high - k.cornice_h, tint: wall_tint(k, fr) }) } }
     }
+    p.turn_corners(l, joints)
     for q in backs {
         let s = w.walls[q]
         let ground = s.ya.max(s.yb)
@@ -334,26 +348,74 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
     plan
 }
 
-/// A blind wall over a lower neighbour: stair windows, or old painted advertising.
-priv fn Placer.gable(mut p: Placer, l: Library, s: Wall) {
+/// An end of a church wall: where, the height of its foot (none below -1e8) and of its eaves, and its colour.
+@derive(Copy)
+struct Joint { at: math.Vec2, foot: f32, top: f32, tint: u32 }
+
+/// One post for the feet and one for the eaves of all walls that meet at a corner.
+priv fn Placer.turn_corners(mut p: Placer, l: Library, joints: [Joint]) {
+    let done: Map<(u64, i32), u32> = Map.new()
+    let feet: Map<u64, f32> = Map.new()
+    for j in joints { if j.foot > -1.0e8 { let k = spot_key(j.at); feet.insert(k, (feet.lookup(k) ?? -1.0e9).max(j.foot)) } }
+    for j in joints {
+        let k = spot_key(j.at)
+        if j.foot > -1.0e8 && done.lookup((k, 0)) is .None { done.insert((k, 0), 1); p.put(l.mesh("plinth_post"), move_to(j.at.x, feet.lookup(k) ?? j.foot, j.at.y), j.tint, 0, INST_MODULE) }
+        // Eaves of one height share theirs.
+        let y = (j.top * 4.0).round().to_i32()
+        if y != 0 && done.lookup((k, y)) is .None { done.insert((k, y), 1); p.put(l.mesh("crown_post"), move_to(j.at.x, j.top, j.at.y), j.tint, 0, INST_MODULE) }
+    }
+}
+
+/// Corners of church walls whose feet leave a gap: every end of a wall with a plinth needs a post.
+pub fn open_feet(p: Placer, l: Library) -> Vec<math.Vec3> {
+    let posts: Map<u64, u32> = Map.new()
+    let (post, foot) = (l.mesh("plinth_post"), l.mesh("plinth"))
+    for i in p.instances { if i.mesh == post { posts.insert(near_key(i.transform[3], i.transform[11]), 1) } }
+    // An end of a piece that no other piece goes on from in line and that has no post.
+    let ends: Map<u64, i32> = Map.new()
+    let at: Vec<math.Vec3> = []
+    for i in p.instances { if i.mesh == foot { for e in [-2.3f32, 2.3] {
+        let t = i.transform
+        let q = v3(t[3] + t[0] * e, t[7], t[11] + t[8] * e)
+        let k = near_key(q.x, q.z)
+        ends.insert(k, (ends.lookup(k) ?? 0) + (if e < 0.0 { 1 } else { 100 }))
+        at.push(q)
+    } } }
+    [q for q in at if ends.lookup(near_key(q.x, q.z)) != .Some(101) && !has_post(posts, q)]
+}
+
+priv fn near_key(x: f32, z: f32) -> u64 { ((x + 4096.0) * 5.0).round().to_u64() << 32 | ((z + 4096.0) * 5.0).round().to_u64() }
+
+priv fn has_post(posts: Map<u64, u32>, q: math.Vec3) -> bool {
+    for a in [-0.2f32, 0.0, 0.2] { for b in [-0.2f32, 0.0, 0.2] { if posts.lookup(near_key(q.x + a, q.z + b)) is .Some(_) { return true } } }
+    false
+}
+
+/// A blind wall over a lower neighbour: stair windows, or old painted advertising, and a row of tiles on its edge. `shown`
+/// ones always get something. Whether it did.
+priv fn Placer.gable(mut p: Placer, l: Library, s: Wall, shown: bool) -> bool {
     let low = s.low.max(s.ya.max(s.yb))
     let (h, len) = (s.high - low, s.a.distance(s.b))
-    if h < 3.4 || len < 4.5 { return }
+    if h < 1.6 || len < 0.6 { return false }
     let at = wall_frame(s, low)
+    if shown { p.put(l.mesh("gable_edge"), at.mul(scaled(0.0, h, 0.0, len, 1.0)), 0xffff_ffff, s.seed, INST_MODULE) }
+    if h < 3.4 || len < 3.0 { return false }
     let r = dice(s.seed, 5, 6)
     if h > 5.0 && len > 6.0 && chance(r, 34) {
         let size = (h * 0.68).min(len * 0.6).min(8.0) / 3.2
         p.put(l.mesh("wall/ghost_${GHOSTS[(r >> 8).to_u64() % 4]}"), at.mul(math.Transform { x_axis: v3(size, 0.0, 0.0), y_axis: v3(0.0, size, 0.0), z_axis: v3(0.0, 0.0, 1.0), translation: v3(len * 0.5, (h - size * 3.2) * 0.62, 0.02) }), 0xffff_ffff, r, INST_MODULE)
-        return
+        return true
     }
-    if chance(r >> 4, 35) { return }
-    let columns: u64 = if len > 9.0 && chance(r >> 12, 60) { 2 } else { 1 }
+    if !shown && (len < 4.5 || chance(r >> 4, 35)) { return false }
+    let columns = if shown { (len / 4.2).round().max(1.0).to_u64() } else if len > 9.0 && chance(r >> 12, 60) { 2u64 } else { 1 }
     let first = ((h - 0.4) / 3.3).to_u64()
     for c in 0..columns { for i in 0..first {
         let q = dice(s.seed, c.to_u32() + 40, i.to_u32())
-        if chance(q, 18) { continue }
+        // The top one of the middle column is always there.
+        if (i > 0 || c != columns / 2) && chance(q, if columns > 2 { 42 } else { 18 }) { continue }
         p.put(l.mesh("gable_window"), at.mul(move_to(len * (c.to_f32() + 1.0) / (columns.to_f32() + 1.0), h - 2.3 - 3.3 * i.to_f32(), 0.0)), 0xffff_ffff, q >> 2, INST_MODULE)
     } }
+    true
 }
 
 pub fn Placer.light(mut p: Placer, at: math.Transform, q: math.Vec3, lumens: f32) {
@@ -366,7 +428,7 @@ priv fn Placer.furniture(mut p: Placer, l: Library, w: Town) {
         let at = turn_to(t.at.x, t.at.y, t.at.z, t.yaw)
         let h = dice((t.at.x * 8.0).to_i32().to_u32(), (t.at.z * 8.0).to_i32().to_u32(), 1)
         let name: str = match t.kind {
-            1 => if flush(t.at) { continue } else { "fountain" }
+            1 => if flush(t.at) || at_angelica(t.at) { continue } else { "fountain" }
             2 => if t.variant == 0 { "lamp/teresa_wall" } else { "lamp/teresa_pole" }
             3 => if t.variant == 0 { "lantern/700" } else if t.variant == 1 { "lamp/casanova" } else { "lamp/piacentini" }
             4 => "lamp/impero"
@@ -394,6 +456,7 @@ priv fn Placer.furniture(mut p: Placer, l: Library, w: Town) {
             85 => if t.variant == 1 { "prop/stall" } else { "prop/greens" }
             87 => if t.variant < 6 { "prop/scooter" } else if t.variant < 13 { "prop/commuter" } else { "prop/motorbike" }
             86 => "stop/pole"
+            88 => "roadworks"
             _ => continue
         }
         if t.kind == 1 { let s = (t.size / 2.75).clamp(0.4, 2.5); p.put(l.mesh(name), at.mul(math.Transform.from_scale(v3(s, s.min(1.3), s))), 0xffff_ffff, h, 0); continue }
@@ -436,14 +499,16 @@ priv fn skin(tag: u32, w: Town, plan: Plan) -> Option<(u16, bool)> {
     if mat <= 36 {
         if plan.gone[id] { return .None }
         let far = plan.covered[id]
-        if mat == 34 { return .Some((M_SHELL_PLASTER, far)) }
-        if mat == 33 { return .Some((if plan.plain[id] { M_SHELL_PLASTER } else if bricks(plan.kit[id]) { M_BRICK } else { M_FACADE_COURT }, far)) }
+        if mat == 34 && (plan.grid[id].bays == 0 || plan.kit[id] == 13) { return .Some((M_SHELL_PLASTER, far)) }
+        if mat == 33 { return .Some((if plan.plain[id] { M_SHELL_PLASTER } else if plan.kit[id] == 12 && far { M_FACADE_BRICK } else if bricks(plan.kit[id]) { M_BRICK } else { M_FACADE_COURT }, far)) }
         if mat == 36 { return .Some((M_SHELL_PLASTER, far)) }
         let k = plan.kit[id].to_u16()
         if mat == 35 { return .Some((if k == 4 { M_ROMA } else { M_SHELL_PLASTER }, far)) }
         let v = w.bodies[w.walls[id].volume.to_u64()]
         if plan.plain[id] && k >= 18 && k < 20 { return .Some((M_BRICK, far)) }
         if k == 13 || plan.plain[id] { return .Some((M_SHELL_PLASTER, far)) }
+        if k == 12 && far { return .Some((M_FACADE_BRICK, far)) }
+        if k == 22 { return .Some((M_FACADE_REGIO, far)) }
         if bricks(plan.kit[id]) { return .Some((M_BRICK, far)) }
         if k == 11 { return .Some((M_FACADE_PALACE, far)) }
         // So does the strip of wall above an arcade without rooms.
@@ -467,12 +532,12 @@ pub fn ShellFile.tiles(s: ShellFile) -> u64 { s.head.len() / 32 }
 
 /// Bay width, ground floor and mean storey of each kit, for the windows that far walls draw.
 priv fn rhythm(kit: u64) -> [f32; 3] {
-    let all: [[f32; 3]; 22] = [[4.7, 7.4, 3.4], [4.6, 6.95, 3.5], [2.9, 7.75, 4.8], [3.1, 7.85, 4.07], [2.5, 8.7, 3.4], [3.8, 7.1, 3.8], [3.15, 4.2, 3.28], [3.4, 4.2, 3.28], [3.4, 3.9, 3.15], [4.0, 5.0, 4.03], [4.6, 4.6, 3.3], [5.0, 6.4, 6.4], [2.7, 5.0, 3.4], [5.2, 1.2, 7.5], [3.5, 4.5, 3.3], [3.3, 4.2, 3.18], [2.9, 4.0, 3.13], [4.4, 6.2, 5.2], [3.2, 3.5, 3.45], [3.0, 3.5, 4.4], [3.6, 4.3, 3.6], [3.1, 3.6, 3.15]]
+    let all: [[f32; 3]; 23] = [[4.7, 7.4, 3.4], [4.6, 6.95, 3.5], [2.9, 7.75, 4.8], [3.1, 7.85, 4.07], [2.5, 8.7, 3.4], [3.8, 7.1, 3.8], [3.15, 4.2, 3.28], [3.4, 4.2, 3.28], [3.4, 3.9, 3.15], [4.0, 5.0, 4.03], [4.6, 4.6, 3.3], [5.0, 6.4, 6.4], [2.7, 5.0, 3.4], [5.2, 1.2, 7.5], [3.5, 4.5, 3.3], [3.3, 4.2, 3.18], [2.9, 4.0, 3.13], [4.4, 6.2, 5.2], [3.2, 3.5, 3.45], [3.0, 3.5, 4.4], [3.6, 4.3, 3.6], [3.1, 3.6, 3.15], [4.3, 6.6, 4.33]]
     all[kit]
 }
 
 /// Whether far walls of this material draw their own windows.
-priv fn drawn(m: u16) -> bool { m >= M_FACADE && m <= M_FACADE_COURT || m >= M_FACADE_HOUSE && m < M_FACADE_HOUSE + 24 || m == M_FACADE_PALACE }
+priv fn drawn(m: u16) -> bool { m >= M_FACADE && m <= M_FACADE_COURT || m >= M_FACADE_HOUSE && m < M_FACADE_HOUSE + 24 || m == M_FACADE_PALACE || m == M_FACADE_BRICK || m == M_FACADE_REGIO }
 
 /// Bays from the left end, as `Placer.front` counts them, and storeys up, with the ground floor below 0, of a corner of wall
 /// `id`. `uv` is the shell's: metres from the wall's right end and above the ground. Then the wall's bits.
@@ -600,7 +665,7 @@ pub fn Geo.fill_cells(mut g: Geo, list: [gpuabi.GpuInstance]) {
     let keys: Vec<(u64, u64)> = []
     for i in 0..list.len() {
         let t = list[i].transform
-        let (x, z) = (((t[3] + 2048.0) * 0.25).clamp(0.0, 32767.0).to_u32(), ((t[11] + 2048.0) * 0.25).clamp(0.0, 32767.0).to_u32())
+        let (x, z) = (((t[3] + 10240.0) * 0.25).clamp(0.0, 32767.0).to_u32(), ((t[11] + 10240.0) * 0.25).clamp(0.0, 32767.0).to_u32())
         keys.push((list[i].flags.to_u64() << 32 | morton(x, z).to_u64(), i))
     }
     keys.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater } }

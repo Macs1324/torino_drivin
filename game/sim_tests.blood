@@ -6,7 +6,7 @@ fn test_city() -> Option<(world.World, traffic.Net, Vec<CarShape>)> needs { std.
     if !std.sys.Fs.exists("$dir/torino.world")? || !std.sys.Fs.exists("$dir/actors.geo")? { return .None }
     let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
     furnish(mut w)
-    let net = traffic.city(w)
+    let net = the_city(w)
     let shapes = car_shapes(std.sys.Fs.read("$dir/actors.geo")?)?
     .Some((move w, move net, move shapes))
 }
@@ -84,18 +84,18 @@ fn driven(at: Option<math.Vec3>, heading: f32, heat: i32, night: bool, ticks: u3
 /// Ticks of the long drives: the first bends and most of Via Po with two red lights on the way, or everything with WHOLE=1 and a long --timeout.
 fn far_enough() -> u32 needs { std.sys.Env } { if std.sys.Env.var("WHOLE").is_some() { 36000 } else { 12000 } }
 
-/// Three drives with other lights and other cars, so that one unlucky red does not decide; each has to be smooth.
+/// Six drives with other lights and other cars, so that unlucky reds do not decide: single drives reach 200 to 800 m. Each has to be smooth.
 test "the autopilot drives the hero route" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
     let ticks = far_enough()
     let sum: f32 = 0.0
-    for seed in 1..4u64 {
+    for seed in 1..7u64 {
         let .Some((p, hurt, metres)) = driven(.None, 0.0, 0, false, ticks, seed)? else { return }
         std.sys.Stdio.eprintln("hero $seed: $metres m, longest wait ${p.worst} s, damage $hurt")
         assert p.done || ticks == 12000
         assert p.worst < 25.0 && hurt < 0.05
         sum += metres
     }
-    assert sum / 3.0 > 400.0
+    assert sum / 6.0 > 400.0
 } }
 
 test "rain at night does not lock the autopilot in" { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {

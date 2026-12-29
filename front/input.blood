@@ -365,6 +365,17 @@ pub fn Input.ask(mut i: Input, b: Binds, set: Settings) -> contract.TickInput {
     }
 }
 
+/// The four ways of a hand at play, each by itself even while its opposite is held: bit 0 down, 1 left, 2 right, 3 up.
+pub fn Input.ways(i: Input, b: Binds) -> u8 {
+    let out: u8 = 0
+    let (x, y) = (i.axes[0], i.axes[1])
+    let far = x.hypot(y) > 0.55
+    for (k, act, pad, stick) in [(0u8, ACT_BRAKE, PAD_DOWN, y > x.abs()), (1, ACT_LEFT, PAD_LEFT, -x > y.abs()), (2, ACT_RIGHT, PAD_RIGHT, x > y.abs()), (3, ACT_GAS, PAD_UP, -y > x.abs())] {
+        if i.key(b.get(act, DEV_KEYS)) || i.key([81u16, 80, 79, 82][k.to_u64()]) || i.pad(pad) || far && stick { out = out | 1u8 << k }
+    }
+    out
+}
+
 /// Free look for the camera, from the newest device state. Mouse movement is used up by the call.
 pub fn Input.look(mut i: Input, set: Settings) -> Look {
     let r = radial(i.axes[2], i.axes[3], set)

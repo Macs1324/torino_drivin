@@ -4,7 +4,7 @@ namespace rules
 
 /// What the stories may know of this moment.
 @derive(Copy)
-pub struct Now { pub pos: math.Vec3 = math.Vec3 {}, pub minute: f32 = 0.0, pub rain: bool = false, pub mode: u32 = MODE_CAR, pub money: u32 = 0, pub speed: f32 = 0.0 }
+pub struct Now { pub pos: math.Vec3 = math.Vec3 {}, pub minute: f32 = 0.0, pub rain: bool = false, pub mode: u32 = MODE_CAR, pub money: u32 = 0, pub speed: f32 = 0.0, pub busy: bool = false }
 
 /// What a story wants the rest of the game to do or to show.
 @derive(Copy, Eq, Show)
@@ -153,6 +153,13 @@ pub fn Tale.post(t: Tale, b: Book, i: u32, n: Now) -> Option<Post> {
 // ---- effects ----------------------------------------------------------------------------------------
 
 priv fn Tale.tell(mut t: Tale, n: News) { if t.news.len() < 64 { t.news.push(n) } }
+
+/// The house pays: nothing is said of the money just spent.
+pub fn Tale.unpaid(mut t: Tale) {
+    let kept: Vec<News> = []
+    for n in t.news { if !(n is .Paid(_)) { kept.push(n) } }
+    t.news = move kept
+}
 
 pub fn Tale.begin(mut t: Tale, b: Book, quest: u32) {
     let f = b.quests[quest.to_u64()].fact.to_u64()
@@ -483,11 +490,12 @@ priv fn Tale.remark(mut t: Tale, b: Book, n: Now, dt: f32) {
     t.togo = 1.0e9
     if t.track is .Some(q) { if t.target(b, q, n) is .Some(p) { t.togo = (p.x - n.pos.x).hypot(p.y - n.pos.z) } }
     t.quiet = std.f32.max(t.quiet - dt, 0.0)
-    if t.quiet > 0.0 || t.shop.is_some() { return }
+    if t.quiet > 0.0 || t.shop.is_some() || n.busy { return }
     for i in 0..b.asides.len() {
         let a = b.asides[i]
         if t.fact(a.fact) != 0 || !t.holds(b, a.cond, n) { continue }
         t.facts[a.fact.to_u64()] = 1
+        if a.mark != 0 { t.facts[a.mark.to_u64()] = 1 }
         t.quiet = QUIET_S
         t.tell(.Aside(i.to_u32()))
         return

@@ -1,0 +1,73 @@
+/// The accordion: who hits every note is loved, who hits none is left alone, and noise costs more than silence.
+namespace rules
+
+/// Plays tune `which`: each note `off(i)` ticks from its moment, or not at all when that is over 100. Every `noise` ticks a key too many.
+fn perform(which: u32, noise: i32, off: |u64| -> i32) -> (Busking, u32) {
+    let b = Busking.begin(which, 7)
+    let out: Vec<contract.SimEvent> = []
+    let n: u64 = 0
+    let euro: u32 = 0
+    let until: [i32; 4] = [-9999; 4]
+    while !b.done() {
+        let hit: u8 = 0
+        while n < b.tune.notes.len() && b.tune.notes[n].free { n += 1 }
+        if n < b.tune.notes.len() && b.t + 1 >= b.tune.notes[n].at + std.num.min(off(n), 0) + (if off(n) > 0 && off(n) < 100 { off(n) } else { 0 }) {
+            if off(n) < 100 { hit = 1u8 << b.tune.notes[n].key; until[b.tune.notes[n].key.to_u64()] = b.t + b.tune.notes[n].long * 9 / 10 }
+            n += 1
+        }
+        if noise > 0 && b.t % noise == 0 { hit = hit | 2 }
+        let down: u8 = hit
+        for k in 0..4u64 { if until[k] > b.t { down = down | 1u8 << k.to_u8() } }
+        out.clear()
+        b.step(hit, down, 1, math.Vec3 {}, mut out)
+        assert out.len() < 16
+        if b.t > 0 && b.t % b.tune.bar == 0 { euro += b.given(b.draws(14), false) }
+    }
+    euro += b.given(b.draws(14), true)
+    (b, euro)
+}
+
+test "tunes are about a minute long, and their keys follow the height of the notes" {
+    for k in 0..3u32 {
+        let t = tune(k)
+        assert t.ends > 5400 && t.ends < 9000
+        let n: [u32; 4] = [0; 4]
+        let last = Note { at: -100 }
+        for q in t.notes {
+            assert q.pitch >= 64 && q.pitch <= 84 && q.at > last.at
+            if q.free { last.at = q.at; continue }
+            n[q.key.to_u64()] += 1
+            if last.pitch != 0 { assert (q.pitch == last.pitch) == (q.key == last.key) || q.key == 0 || q.key == 3 }
+            if last.pitch != 0 && q.key != last.key { assert (q.key > last.key) == (q.pitch > last.pitch) }
+            last = q
+        }
+        for x in n { assert x > 5 }
+        // The left hand stays within what the reeds have, in order.
+        for i in 1..t.backs.len() { assert t.backs[i].pitch >= 38 && t.backs[i].pitch <= 70 && t.backs[i].at >= t.backs[i - 1].at }
+    }
+}
+
+test "who plays well fills the case, who plays badly does not, and noise is worse than silence" {
+    for k in 0..3u32 {
+        let (good, purse) = perform(k, 0, { i => (i % 5).to_i32() - 2 })
+        assert good.missed == 0 && good.wrong == 0 && good.share() > 0.97 && stars(good.share()) == 3 && good.mood > 0.9
+        assert purse >= 9 && purse <= 48
+        let (fair, some) = perform(k, 0, { i => if i % 6 == 5 { 999 } else { 10 } })
+        assert stars(fair.share()) == 1 && some < purse
+        let (none, zero) = perform(k, 0, { _ => 999 })
+        assert none.fine + none.fair == 0 && zero == 0 && none.draws(14) == 1
+        let (noise, nothing) = perform(k, 50, { i => if i % 2 == 0 { 3 } else { 999 } })
+        assert noise.share() < 0.45 && nothing <= 2
+    }
+}
+
+test "a long note that is let go counts less" {
+    let b = Busking.begin(0, 3)
+    let out: Vec<contract.SimEvent> = []
+    let q = b.tune.notes[0]
+    while b.t < q.at + 40 { b.step(if b.t + 1 == q.at { 1u8 << q.key } else { 0 }, if b.t + 1 >= q.at && b.t < q.at + 20 { 1u8 << q.key } else { 0 }, 1, math.Vec3 {}, mut out) }
+    assert b.fair == 1 && b.fine == 0
+    let hushed = false
+    for e in out { if e.kind == contract.EVT_HUSH { hushed = true } }
+    assert hushed
+}

@@ -24,6 +24,10 @@ const ID_TABLE: u32 = 48
 const ID_SEAT: u32 = 256
 /// Guests and keepers among the people of a picture.
 const GUEST_ID: u32 = 0x5800_0000
+/// Rows of the crowd's memory that no walker, rider or worker has. A guest who shared one with a walker would vanish whenever that walker is near.
+const GUEST_ROWS: (u32, u32) = (0xbd0, 40)
+
+fn guest_id(k: u64) -> u32 { GUEST_ID + (k.to_u32() / GUEST_ROWS.1 << 16) + GUEST_ROWS.0 + k.to_u32() % GUEST_ROWS.1 }
 /// Beyond this nobody inside can be made out.
 const GUESTS_SEEN: f32 = 70.0
 const COUNTER_HIGH: f32 = 1.10
@@ -57,6 +61,8 @@ pub struct Places {
     /// The facts that bring something into the flat, how much each needs, and a bit for each that is there.
     brings: Vec<(Option<u32>, i32)> = []
     pub kept: u32 = 0
+    /// Share of the chairs of each room that are taken now.
+    taken: Vec<f32> = []
 }
 
 /// The rows of the cooked table.
@@ -298,8 +304,9 @@ fn Sim.places_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spo
     s.life.places.asked = if q.id % ROOM_IDS == ID_TABLE { s.life.places.seat_near(room, s.life.walker.pos) } else { q.id }
     if s.story_order(w, net, q) { return }
     if s.house_list(room) is .Some(k) { s.life.story.tale.shop = .Some(k); return }
-    if s.rules.save.money < q.arg { return }
-    s.rules.save.money -= q.arg
+    let euro = if s.on_the_house(room) { 0u32 } else { q.arg }
+    if s.rules.save.money < euro { return }
+    s.rules.save.money -= euro
     s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q.id, other: q.arg, tick: s.tick, pos: q.at, power: 1.0 })
     s.life.walker.begin(if q.kind == contract.USE_ORDER { contract.DOING_CUP } else { contract.DOING_WAIT })
     s.life.places.cup = if q.kind == contract.USE_ORDER { CUP_S } else { 2.5 }
@@ -326,15 +333,30 @@ fn Places.hash(x: Places, h: u64) -> u64 {
     out
 }
 
+/// When the chair of guest `k` is taken, 0 the first of his room to 1 the last. Guests of a room stand one after another in the list.
+fn Places.rank(x: Places, k: u64) -> f32 {
+    let me = x.guests[k]
+    let (n, before) = (0u32, 0u32)
+    let i = k
+    while i > 0 && x.guests[i - 1].place == me.place { i -= 1 }
+    while i < x.guests.len() && x.guests[i].place == me.place {
+        let g = x.guests[i]
+        if g.clip != 0 { n += 1; if g.look < me.look || g.look == me.look && i < k { before += 1 } }
+        i += 1
+    }
+    (before.to_f32() + 0.5) / n.to_f32()
+}
+
 /// Keepers and guests of the open rooms near `eye`, among the people of a picture.
 fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<contract.ActorView>) {
     for k in 0..x.guests.len() {
         let g = x.guests[k]
         let p = x.list[g.place.to_u64()]
         if p.door.distance(eye) > GUESTS_SEEN || !p.open(minute) { continue }
+        if g.clip != 0 && g.place.to_u64() < x.taken.len() && x.rank(k) >= x.taken[g.place.to_u64()] { continue }
         // Somebody of the stories keeps this counter now.
         if g.clip == 0 { let taken = false; for q in out { if q.pose.pos.distance(g.pos) < 0.9 { taken = true; break } }; if taken { continue } }
-        out.push(contract.ActorView { id: GUEST_ID + k.to_u32(), model: traffic.person_model(g.look), clip: g.clip, phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
+        out.push(contract.ActorView { id: guest_id(k), model: traffic.person_model(g.look), clip: g.clip, phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
     }
 }
 

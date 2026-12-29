@@ -6,10 +6,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools/gen"))
 import life
 keys = {int(k, 16) for k in re.findall(r"\[0x([0-9a-f]{8})", open(os.path.join(ROOT, "sound/spoken.blood")).read())}
 total, got, silent = {}, {}, []
-for f in ("main_a", "main_b", "side"):
+for f in ("main_a", "main_b", "side", "way"):
     t = open(os.path.join(ROOT, f"rules/tales/{f}.blood")).read()
     for who, text in re.findall(r"^(\w+): ([^|\n]+?) \|", t, re.M):
-        if who in ("note", "tu"): continue
+        if who in ("note", "tu", "you"): continue
         total[who] = total.get(who, 0) + 1
         if life.key(text) in keys: got[who] = got.get(who, 0) + 1
         else: silent.append((f, who, text))

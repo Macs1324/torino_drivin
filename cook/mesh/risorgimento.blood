@@ -1,0 +1,219 @@
+/// The front of Palazzo Carignano on Piazza Carlo Alberto, 1864 to 1871: pale stone columns two storeys high before red brick, a porch of
+/// nine arches between coupled columns, and a third storey over the middle with niches under round gables.
+/// The survey gives the plan of every pier; heights come from it and from free photographs.
+namespace cook.mesh
+
+const RIS_STONE: u16 = M_JUVARRA
+const RIS_BRICK: u16 = M_RED_BRICK
+const RIS_BELOW: f32 = 7.1
+const RIS_FLOOR: f32 = 8.3
+const RIS_HIGH: f32 = 19.4
+const RIS_ROOF: f32 = 21.5
+const RIS_PARAPET: f32 = 23.6
+const RIS_CROWN: f32 = 32.6
+/// Arches of the porch from the left: where each opens and closes.
+const RIS_ARCHES: [[f32; 2]; 9] = [[-35.9, -31.9], [-30.1, -25.8], [-24.0, -19.6], [-8.2, -4.0], [-2.2, 2.2], [3.9, 8.6], [19.9, 24.1], [26.0, 30.7], [32.2, 36.3]]
+/// The two parts that stand forward: from, to, and the door between their coupled columns.
+const RIS_WINGS: [[f32; 4]; 2] = [[-19.3, -8.8, -15.1, -12.45], [9.0, 19.65, 12.85, 16.0]]
+
+/// Whether a wall of the survey lies behind this front, which then takes its place.
+pub fn behind_risorgimento(from: math.Vec2, to: math.Vec2) -> bool {
+    let at = site(22).inverse()
+    for p in [from, to] {
+        let q = at.transform_point3(v3(p.x, 0.0, p.y))
+        if q.x.abs() > 41.45 || q.z < -3.35 || q.z > 2.2 { return false }
+    }
+    true
+}
+
+test "the front on Piazza Carlo Alberto covers its porch and no more" {
+    assert behind_risorgimento(v2(86.0, 238.9), v2(84.0, 242.5)) && behind_risorgimento(v2(63.8, 285.3), v2(61.9, 288.7)) && behind_risorgimento(v2(53.3, 298.8), v2(51.4, 302.3))
+    assert !behind_risorgimento(v2(82.3, 231.4), v2(86.5, 233.9)) && !behind_risorgimento(v2(46.5, 305.3), v2(42.6, 303.3)) && !behind_risorgimento(v2(36.4, 267.6), v2(50.2, 242.7))
+}
+
+/// A stone vase with a lid.
+priv fn Build.urn(mut b: Build, x: f32, y: f32, z: f32, h: f32, d: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(move_to(x, y, z))
+    let r = h * 0.3
+    b.lathe(RIS_STONE, [v2(r * 0.7, 0.0), v2(r * 0.7, h * 0.08), v2(r * 0.25, h * 0.14), v2(r * 0.3, h * 0.24), v2(r, h * 0.48), v2(r, h * 0.6), v2(r * 0.55, h * 0.68), v2(r * 0.75, h * 0.76), v2(r * 0.4, h * 0.86), v2(r * 0.12, h * 0.92), v2(r * 0.16, h * 0.97), v2(0.0, h)], segments(12, d), false)
+    b.xf = keep
+}
+
+/// A shaft of flat stone with rings of rough courses below and a plain foot, for the porch.
+priv fn Build.banded(mut b: Build, x: f32, z: f32, w: f32, d: u64) {
+    b.cuboid(RIS_STONE, v3(x - w, -1.2, z), v3(x + w, RIS_BELOW, z + 0.36), F_BACK | F_BOTTOM | F_TOP)
+    if d >= 3 { return }
+    b.cuboid(RIS_STONE, v3(x - w - 0.08, -1.2, z), v3(x + w + 0.08, 1.0, z + 0.48), F_BACK | F_BOTTOM)
+    b.cuboid(RIS_STONE, v3(x - w - 0.1, RIS_BELOW - 0.42, z), v3(x + w + 0.1, RIS_BELOW - 0.1, z + 0.5), F_BACK)
+    if d < 2 { for k in 0..7 { let y = 1.12 + 0.76 * k.to_f32(); b.cuboid(RIS_STONE, v3(x - w - 0.05, y, z), v3(x + w + 0.05, y + 0.5, z + 0.42), F_BACK) } }
+}
+
+/// The great window of the first floor in brick: arch, posts, a shield on top and a small window over it.
+priv fn Build.ris_window(mut b: Build, l: f32, r: f32, z: f32, half: f32, tall: bool, d: u64) {
+    let seg = segments(20, d)
+    let x = (l + r) * 0.5
+    let (foot, spring) = (RIS_FLOOR + 1.15, if tall { RIS_FLOOR + 6.4 } else { RIS_FLOOR + 4.9 })
+    let c = arch(x, half, spring, half, seg)
+    b.around_arch(RIS_BRICK, Rect { x0: l, x1: r, y0: RIS_FLOOR, y1: RIS_HIGH }, z, foot, c, 0.4)
+    b.arched_sash(M_FRAME_DARK, foot, spring, c, z - 0.34, 3, 4, std.num.max(d, 1))
+    if d >= 3 { return }
+    b.follow(RIS_STONE, foot, c, z, [v2(0.42, 0.0), v2(0.42, 0.12), v2(0.3, 0.2), v2(0.16, 0.1), v2(0.0, 0.12), v2(0.0, 0.0)])
+    for s in [-1.0f32, 1.0] { let q = x + s * (half + 0.62); b.cuboid(RIS_STONE, v3(q - 0.2, RIS_FLOOR, z), v3(q + 0.2, spring, z + 0.14), F_BACK); b.cuboid(RIS_STONE, v3(q - 0.26, spring - 0.05, z), v3(q + 0.26, spring + 0.25, z + 0.26), F_BACK) }
+    // Balusters before the window.
+    if d < 2 { b.parapet(RIS_STONE, [v3(x - half - 0.45, RIS_FLOOR, z + 0.18), v3(x + half + 0.45, RIS_FLOOR, z + 0.18)], 1.1, std.num.max(d, 1)) } else { b.cuboid(RIS_STONE, v3(x - half - 0.45, RIS_FLOOR, z), v3(x + half + 0.45, RIS_FLOOR + 1.1, z + 0.3), F_BACK) }
+    b.cuboid(RIS_STONE, v3(x - 0.26, spring + half - 0.1, z), v3(x + 0.26, spring + half + 0.62, z + 0.34), F_BACK)
+    if tall { return }
+    let y = spring + half + 1.15
+    b.cuboid(M_DARK, v3(x - 0.42, y, z), v3(x + 0.42, y + 1.0, z + 0.03), F_BACK)
+    b.cuboid(M_FRAME_DARK, v3(x - 0.03, y, z), v3(x + 0.03, y + 1.0, z + 0.06), F_BACK)
+    b.surround(RIS_STONE, Hole { x0: x - 0.42, x1: x + 0.42, y0: y, spring: y + 1.0 }, z, 1, band(0.26, 0.14))
+    b.hood(RIS_STONE, x - 1.05, x + 1.05, y + 1.4, z, [v2(0.0, -0.12), v2(0.1, -0.06), v2(0.26, 0.04), v2(0.26, 0.12), v2(0.0, 0.16)])
+    if d < 2 { for s in [-1.0f32, 1.0] { b.garland(RIS_STONE, x + s * 0.5, x + s * 1.3, y + 0.4, z + 0.08, 0.35, 0.12, d) } }
+}
+
+/// A run of cornice before the wings, the forward parts and the middle, `o` before their walls.
+priv fn ris_path(y: f32, o: f32, middle: bool) -> Vec<math.Vec3> {
+    if middle { return [v3(-19.3, y, -3.0), v3(-19.3 - o * 0.2, y, 0.15 + o), v3(-8.8, y, 0.15 + o), v3(-8.8, y, -1.4 + o), v3(9.0, y, -1.4 + o), v3(9.0, y, 0.15 + o), v3(19.65 + o * 0.2, y, 0.15 + o), v3(19.65, y, -3.0)] }
+    [v3(-41.3, y, -3.2), v3(-41.3, y, -1.4 + o), v3(-19.3, y, -1.4 + o), v3(-19.3, y, 0.35 + o), v3(-14.9, y, 0.35 + o), v3(-14.9, y, -1.0 + o), v3(-12.6, y, -1.0 + o), v3(-12.6, y, 0.35 + o), v3(-8.8, y, 0.35 + o), v3(-8.8, y, -1.4 + o)
+        v3(9.0, y, -1.4 + o), v3(9.0, y, 0.6 + o), v3(12.95, y, 0.6 + o), v3(12.95, y, -1.0 + o), v3(15.9, y, -1.0 + o), v3(15.9, y, 0.6 + o), v3(19.65, y, 0.6 + o), v3(19.65, y, -1.4 + o), v3(41.3, y, -1.4 + o), v3(41.3, y, -3.2)]
+}
+
+pub fn risorgimento(d: u64) -> Build {
+    let b = Build {}
+    let far = std.num.min(d + 1, 3)
+    let seg = segments(20, d)
+    let z: f32 = -1.4
+    // Nine arches of the porch, a great window over each.
+    for i in 0..9 {
+        let q = RIS_ARCHES[i]
+        let l: f32 = if i == 0 { -36.9 } else if i == 3 { -8.8 } else if i == 6 { 19.65 } else { (RIS_ARCHES[i - 1][1] + q[0]) * 0.5 }
+        let r: f32 = if i == 8 { 36.9 } else if i == 2 { -19.3 } else if i == 5 { 9.0 } else { (q[1] + RIS_ARCHES[i + 1][0]) * 0.5 }
+        let (x, half) = ((q[0] + q[1]) * 0.5, (q[1] - q[0]) * 0.5 - 0.25)
+        let c = arch(x, half, 4.35, half.min(2.0), seg)
+        b.around_arch(RIS_BRICK, Rect { x0: l, x1: r, y0: -1.2, y1: RIS_BELOW }, z, -0.1, c, 0.95)
+        if d < 3 {
+            b.follow(RIS_STONE, -0.1, c, z, [v2(0.5, 0.0), v2(0.5, 0.1), v2(0.36, 0.18), v2(0.18, 0.1), v2(0.0, 0.14), v2(0.0, -0.9)])
+            for s in [-1.0f32, 1.0] { b.cuboid(RIS_STONE, v3(x + s * (half + 0.22) - 0.3, 4.2, z - 0.4), v3(x + s * (half + 0.22) + 0.3, 4.5, z + 0.26), F_BACK) }
+            b.cuboid(RIS_STONE, v3(x - 0.24, 4.35 + half.min(2.0) - 0.08, z - 0.3), v3(x + 0.24, RIS_BELOW, z + 0.34), F_BACK)
+        }
+        b.ris_window(l, r, z, if i > 2 && i < 6 { 1.55 } else { 1.12 }, i > 2 && i < 6, d)
+    }
+    // Pilasters between the arches of the wings, half columns in the middle.
+    for x in [-36.4f32, -31.0, -24.9, -19.9, 20.1, 25.05, 31.45, 36.6] { b.banded(x, z, 0.55, d); b.great_pilaster(RIS_STONE, x, z, RIS_FLOOR, RIS_HIGH, 0.92, 0.3, false, far) }
+    for x in [-3.1f32, 3.05] { b.banded(x, z, 0.6, d); b.great_column(RIS_STONE, x, z + 0.28, RIS_FLOOR, RIS_HIGH, 0.46, false, far) }
+    // The ends: stone, with pilasters in pairs.
+    for s in [-1.0f32, 1.0] {
+        let (a, c) = ((s * 36.9).min(s * 41.3), (s * 36.9).max(s * 41.3))
+        b.quad(RIS_STONE, v3(a, RIS_FLOOR, z), v3(c, RIS_FLOOR, z), v3(c, RIS_HIGH, z), v3(a, RIS_HIGH, z))
+        b.pierced(RIS_STONE, a, c, -1.2, RIS_BELOW, z, Hole { x0: s * 38.6 - 0.9, x1: s * 38.6 + 0.9, y0: -0.1, spring: 2.9, rise: 0.9 }, 0.9, seg)
+        b.xf = turn_to(s * 41.3, 0.0, -2.3, s * std.f32.HALF_PI)
+        b.quad(RIS_STONE, v3(-0.92, -1.2, 0.0), v3(0.92, -1.2, 0.0), v3(0.92, RIS_ROOF, 0.0), v3(-0.92, RIS_ROOF, 0.0))
+        b.xf = math.Transform.IDENTITY
+        for x in [37.25f32, 40.55] { b.banded(s * x, z, 0.5, d) }
+        for x in [37.4f32, 39.0, 40.6] { b.great_pilaster(RIS_STONE, s * x, z, RIS_FLOOR, RIS_HIGH, 0.86, 0.3, false, far) }
+    }
+    // The parts that stand forward: coupled columns on both sides of a small door and a window.
+    for w in RIS_WINGS {
+        let front: f32 = if w[0] < 0.0 { 1.05 } else { 1.35 }
+        let m = (w[2] + w[3]) * 0.5
+        for side in [[w[0], w[2]], [w[3], w[1]]] {
+            // Walls behind the pair, then plinth, columns and the block over them.
+            b.cuboid(RIS_STONE, v3(side[0], -1.2, -1.9), v3(side[1], RIS_ROOF, -0.75), F_BOTTOM | F_BACK)
+            b.cuboid(RIS_STONE, v3(side[0] + 0.05, -1.2, -0.75), v3(side[1] - 0.05, 1.05, front), F_BACK | F_BOTTOM)
+            for t in [0.26f32, 0.74] {
+                let x = side[0] + (side[1] - side[0]) * t
+                b.great_column(RIS_STONE, x, front - 0.72, 1.05, RIS_BELOW, 0.5, false, far)
+                if d < 2 { let keep = b.xf; b.xf = keep.mul(move_to(x, 0.0, front - 0.72)); for y in [1.75f32, 2.75, 3.75] { b.lathe(RIS_STONE, [v2(0.48, y), v2(0.57, y + 0.04), v2(0.57, y + 0.5), v2(0.48, y + 0.54)], segments(20, d), false) }; b.xf = keep }
+                b.post(RIS_STONE, v3(x, RIS_FLOOR, front - 0.72), 1.15, 1.15, 1.25, std.num.max(d, 1))
+                b.great_column(RIS_STONE, x, front - 0.72, RIS_FLOOR + 1.25, RIS_HIGH, 0.46, false, d)
+            }
+            // Someone sits at ease on the cornice.
+            b.statue(RIS_STONE, (side[0] + side[1]) * 0.5, RIS_ROOF + 0.05, 0.75, 1.7, (side[0] + 60.0).to_u32(), d)
+        }
+        for y in [[RIS_BELOW, RIS_FLOOR], [RIS_HIGH, RIS_ROOF]] { b.quad(RIS_STONE, v3(w[2], y[0], -1.2), v3(w[3], y[0], -1.2), v3(w[3], y[1], -1.2), v3(w[2], y[1], -1.2)) }
+        let c = arch(m, 1.0, 13.0, 1.0, seg)
+        b.wall(RIS_STONE, Rect { x0: w[2], x1: w[3], y0: -1.2, y1: RIS_BELOW }, -1.25, [Rect { x0: m - 0.85, x1: m + 0.85, y0: 0.0, y1: 3.7 }])
+        b.recess(RIS_STONE, M_GATE, Rect { x0: m - 0.85, x1: m + 0.85, y0: 0.0, y1: 3.7 }, -1.25, 0.4, 0)
+        b.around_arch(RIS_BRICK, Rect { x0: w[2], x1: w[3], y0: RIS_FLOOR, y1: RIS_HIGH }, -1.25, 9.4, c, 0.4)
+        b.arched_sash(M_FRAME_DARK, 9.4, 13.0, c, -1.6, 2, 4, std.num.max(d, 1))
+        if d < 3 {
+            b.surround(RIS_STONE, Hole { x0: m - 0.85, x1: m + 0.85, y0: 0.0, spring: 3.7 }, -1.25, 1, band(0.3, 0.14))
+            b.follow(RIS_STONE, 9.4, c, -1.25, band(0.34, 0.16))
+            let round: Vec<math.Vec3> = []
+            for i in 0..seg { let (s, k) = (std.f32.TAU * i.to_f32() / seg.to_f32()).sin_cos(); round.push(v3(m + 0.62 * k, 5.5 + 0.62 * s, -1.25)) }
+            b.plate(M_DARK, [v2(p.x, p.y) for p in round], -1.22)
+            b.sweep(RIS_STONE, round, true, math.Vec3.Z, band(0.3, 0.2))
+            b.cuboid(M_DARK, v3(m - 0.4, 16.2, -1.25), v3(m + 0.4, 17.2, -1.21), F_BACK)
+            b.surround(RIS_STONE, Hole { x0: m - 0.4, x1: m + 0.4, y0: 16.2, spring: 17.2 }, -1.25, 1, band(0.26, 0.14))
+            if d < 2 { b.parapet(RIS_STONE, [v3(w[2] + 0.05, RIS_FLOOR, -0.7), v3(w[3] - 0.05, RIS_FLOOR, -0.7)], 1.1, std.num.max(d, 1)) }
+        }
+    }
+    // Balustrade of the great balcony over the middle arches, flags on it.
+    if d < 3 { b.parapet(RIS_STONE, [v3(-8.7, RIS_FLOOR, 0.1), v3(8.9, RIS_FLOOR, 0.1)], 1.1, std.num.max(d, 1)) }
+    b.cuboid(RIS_STONE, v3(-8.8, RIS_FLOOR - 0.5, -1.4), v3(9.0, RIS_FLOOR, 0.36), F_BACK)
+    // The two cornices that tie it all together.
+    b.rich_cornice(RIS_STONE, ris_path(RIS_FLOOR, 0.36, false), false, RIS_FLOOR - RIS_BELOW, 0.42, false, far)
+    b.rich_cornice(RIS_STONE, ris_path(RIS_ROOF, 0.42, false), false, RIS_ROOF - RIS_HIGH, 0.85, false, d)
+    for part in [[-41.3f32, -19.3, -1.0], [-19.3, -15.0, 0.6], [-15.0, -12.5, -0.8], [-12.5, -8.8, 0.6], [-8.8, 9.0, -1.0], [9.0, 12.9, 0.85], [12.9, 15.95, -0.8], [15.95, 19.65, 0.85], [19.65, 41.3, -1.0]] {
+        b.quad(RIS_STONE, v3(part[0], RIS_FLOOR + 0.02, part[2] + 0.4), v3(part[1], RIS_FLOOR + 0.02, part[2] + 0.4), v3(part[1], RIS_FLOOR + 0.02, -1.5), v3(part[0], RIS_FLOOR + 0.02, -1.5))
+        b.quad(M_ZINC, v3(part[0], RIS_ROOF + 0.03, part[2] + 1.0), v3(part[1], RIS_ROOF + 0.03, part[2] + 1.0), v3(part[1], RIS_ROOF + 0.1, -3.0), v3(part[0], RIS_ROOF + 0.1, -3.0))
+    }
+    // Over the wings a low attic with shields, a balustrade and vases at the corners.
+    for s in [-1.0f32, 1.0] {
+        let (a, c) = ((s * 19.4).min(s * 41.3), (s * 19.4).max(s * 41.3))
+        b.quad(RIS_BRICK, v3(a, RIS_ROOF, z), v3(c, RIS_ROOF, z), v3(c, RIS_PARAPET, z), v3(a, RIS_PARAPET, z))
+        b.sweep(RIS_STONE, if s < 0.0 { [v3(-41.3, RIS_PARAPET, -3.2), v3(-41.3, RIS_PARAPET, z), v3(-19.4, RIS_PARAPET, z)] } else { [v3(19.6, RIS_PARAPET, z), v3(41.3, RIS_PARAPET, z), v3(41.3, RIS_PARAPET, -3.2)] }, false, math.Vec3.Y, [v2(0.0, -0.4), v2(0.08, -0.36), v2(0.12, -0.2), v2(0.34, -0.08), v2(0.34, 0.0), v2(-0.5, 0.03)])
+        for x in [36.5f32, 31.2, 25.0, 20.2] { b.cuboid(RIS_STONE, v3(s * x - 0.6, RIS_ROOF, z), v3(s * x + 0.6, RIS_PARAPET - 0.3, z + 0.2), F_BACK) }
+        if d < 3 { for x in [33.9f32, 28.1, 22.6] { b.xf = move_to(0.0, 0.0, z); b.boss(RIS_STONE, 8, s * x, RIS_ROOF + 1.05, 0.5, 0.72, 0.24); b.xf = math.Transform.IDENTITY; if d < 2 { b.garland(RIS_STONE, s * x - 1.2, s * x + 1.2, RIS_ROOF + 1.5, z + 0.1, 0.5, 0.14, d) } } }
+        b.parapet(RIS_STONE, [v3(a + 0.4, RIS_PARAPET, z - 0.3), v3(c - 0.4, RIS_PARAPET, z - 0.3)], 1.25, std.num.max(d, 1))
+        b.cuboid(RIS_STONE, v3((s * 37.0).min(s * 41.3), RIS_ROOF, -3.2), v3((s * 37.0).max(s * 41.3), RIS_PARAPET + 1.35, z + 0.22), F_BOTTOM)
+        for x in [37.6f32, 39.1, 40.7] { b.urn(s * x, RIS_PARAPET + 1.35, z - 0.35, 2.0, d) }
+        for x in [31.2f32, 25.0] { b.post(RIS_STONE, v3(s * x, RIS_PARAPET, z - 0.3), 0.6, 0.6, 1.4, std.num.max(d, 1)); b.urn(s * x, RIS_PARAPET + 1.4, z - 0.3, 0.8, d) }
+    }
+    // The third storey over the middle.
+    let (y0, y1) = (RIS_PARAPET, RIS_CROWN - 1.6)
+    b.cuboid(RIS_STONE, v3(-19.3, RIS_ROOF, -2.6), v3(19.65, y0, -1.0), F_BOTTOM | F_BACK)
+    for i in 0..3 {
+        let (l, r) = (-8.8 + 5.933 * i.to_f32(), -8.8 + 5.933 * (i + 1).to_f32())
+        let c = arch((l + r) * 0.5, 1.2, y0 + 4.1, 1.2, seg)
+        b.around_arch(RIS_BRICK, Rect { x0: l, x1: r, y0, y1 }, z, y0 + 0.9, c, 0.4)
+        b.arched_sash(M_FRAME_DARK, y0 + 0.9, y0 + 4.1, c, z - 0.34, 2, 4, std.num.max(d, 1))
+        if d < 3 { b.follow(RIS_STONE, y0 + 0.9, c, z, band(0.42, 0.18)) }
+        if i > 0 { for e in [-0.62f32, 0.62] { b.great_pilaster(RIS_STONE, l + e, z, y0, y1, 0.7, 0.24, false, far) } }
+    }
+    for w in RIS_WINGS {
+        let m = (w[0] + w[1]) * 0.5
+        let face: f32 = -0.1
+        let niche = arch(m, 1.15, y0 + 4.2, 1.15, seg)
+        b.around_arch(RIS_STONE, Rect { x0: w[0], x1: w[1], y0: RIS_ROOF, y1 }, face, y0 + 0.9, niche, 0.9)
+        b.plate(RIS_STONE, outline(y0 + 0.9, niche), face - 0.88)
+        b.statue(RIS_STONE, m, y0 + 0.95, face - 0.25, 3.3, (w[0] + 90.0).to_u32(), d)
+        if d < 3 { b.follow(RIS_STONE, y0 + 0.9, niche, face, band(0.36, 0.2)) }
+        for s in [-1.0f32, 1.0] {
+            let e = if s < 0.0 { w[0] } else { w[1] }
+            b.xf = turn_to(e, 0.0, -1.5, s * std.f32.HALF_PI)
+            b.quad(RIS_STONE, v3(-1.4, RIS_ROOF, 0.0), v3(1.4, RIS_ROOF, 0.0), v3(1.4, y1, 0.0), v3(-1.4, y1, 0.0))
+            b.xf = math.Transform.IDENTITY
+            for t in [0.55f32, 1.75, 2.95] { b.great_pilaster(RIS_STONE, e - s * t, face, y0, y1, 0.72, 0.26, false, far) }
+            for t in [0.5f32, 1.9] { b.post(RIS_STONE, v3(e - s * t, RIS_CROWN + 2.0, face - 0.5), 0.8, 0.8, 0.9, std.num.max(d, 1)); b.urn(e - s * t, RIS_CROWN + 2.9, face - 0.5, 1.9, d) }
+        }
+        // A round gable with carving.
+        let half = (w[1] - w[0]) * 0.5
+        let bow: Vec<math.Vec3> = []
+        let n = segments(24, d)
+        for i in 0..=n { let t = 1.0 - 2.0 * i.to_f32() / n.to_f32(); bow.push(v3(m + half * t, RIS_CROWN + 1.9 * (1.0 - t * t), face + 0.25)) }
+        let fill: Vec<math.Vec2> = [v2(p.x, p.y) for p in bow]
+        fill.push(v2(m - half, RIS_CROWN - 0.02)); fill.push(v2(m + half, RIS_CROWN - 0.02))
+        b.extrude(RIS_STONE, fill, face - 1.4, face + 0.2)
+        b.sweep(RIS_STONE, bow, false, math.Vec3.Z, [v2(-0.1, 0.0), v2(-0.1, 0.4), v2(0.12, 0.7), v2(0.3, 0.75), v2(0.34, 0.6), v2(0.34, 0.0)])
+        if d < 2 { b.trophy(RIS_STONE, m, RIS_CROWN + 0.8, face + 0.3, 4.2, 1.1, 77, d) }
+    }
+    b.rich_cornice(RIS_STONE, ris_path(RIS_CROWN, 0.3, true), false, 1.6, 0.75, false, d)
+    b.parapet(RIS_STONE, [v3(-8.6, RIS_CROWN + 0.05, -1.5), v3(8.8, RIS_CROWN + 0.05, -1.5)], 1.4, std.num.max(d, 1))
+    b.quad(M_ZINC, v3(-19.3, RIS_CROWN + 0.04, 0.6), v3(19.65, RIS_CROWN + 0.04, 0.6), v3(19.65, RIS_CROWN + 0.1, -3.0), v3(-19.3, RIS_CROWN + 0.1, -3.0))
+    for x in [-3.0f32, 3.0] { b.urn(x, RIS_CROWN + 1.5, -1.5, 0.9, d) }
+    // The clock's round over the middle window.
+    if d < 3 { let round: Vec<math.Vec3> = []; for i in 0..seg { let (s, k) = (std.f32.TAU * i.to_f32() / seg.to_f32()).sin_cos(); round.push(v3(0.1 + 0.95 * k, RIS_ROOF + 0.9 + 0.95 * s, -0.95)) }; b.plate(M_STONE, [v2(p.x, p.y) for p in round], -0.9); b.sweep(RIS_STONE, round, true, math.Vec3.Z, band(0.42, 0.34)); for s in [-1.0f32, 1.0] { b.statue(RIS_STONE, s * 2.6, RIS_ROOF + 0.05, -0.3, 1.5, 31, d) } }
+    b
+}

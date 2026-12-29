@@ -16,6 +16,8 @@ pub enum Part {
     Balcony { w: f32, ends: bool, plants: bool }
     Roofing { kind: u64 }
     Prop { kind: u64 }
+    /// Half of a shop's name, in `names.blood`.
+    Word { i: u64 }
     Tree { i: u64, bare: bool }
     Tram { i: u64 }
     Landmark { i: u64 }
@@ -46,7 +48,7 @@ pub fn Library.mesh(l: Library, name: str) -> u32 {
 }
 
 priv const HEADS: [str; 4] = ["plain", "flat", "triangle", "curved"]
-priv const SHUTS: [str; 6] = ["open", "closed", "ajar", "split", "none", "roller"]
+priv const SHUTS: [str; 8] = ["open", "closed", "ajar", "split", "none", "roller", "roller_low", "roller_high"]
 
 pub fn storey_name(kit: str, i: u64, head: u8, shut: u8) -> str { "$kit/s$i/${HEADS[head.to_u64()]}/${SHUTS[shut.to_u64()]}" }
 
@@ -64,6 +66,7 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
         .Balcony { w, ends, plants } => "balcony/${(w * 10.0).round().to_u64()}${if ends { "" } else { "/run" }}${if plants { "/plants" } else { "" }}"
         .Roofing(kind) => roofing_name(kind)
         .Prop(kind) => prop_name(kind)
+        .Word(i) => word_name(i)
         .Tree { i, bare } => "tree/${species()[i].name}${if bare { "/bare" } else { "" }}"
         .Tram(i) => tram_name(i)
         .Landmark(i) => landmark_name(i)
@@ -91,6 +94,7 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
         .Balcony { w, ends, plants } => balcony(w, if w < 2.0 { 0.75 } else { 0.95 }, ends, plants, d)
         .Roofing(kind) => roofing(kind, d)
         .Prop(kind) => prop(kind, d)
+        .Word(i) => word_part(i, d)
         .Tree { i, bare } => tree(species()[i], bare, d)
         .Tram(i) => city_tram(i, d)
         .Landmark(i) => landmark(i, d)
@@ -105,7 +109,7 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
 }
 
 /// Window states a storey comes in.
-pub fn states(k: Kit) -> Vec<u8> { if k.louvres { [SHUT_OPEN, SHUT_CLOSED, SHUT_AJAR, SHUT_SPLIT] } else { [SHUT_NONE, SHUT_ROLLER] } }
+pub fn states(k: Kit) -> Vec<u8> { if k.louvres { [SHUT_OPEN, SHUT_CLOSED, SHUT_AJAR, SHUT_SPLIT] } else if k.name == "N" || k.name == "L" { [SHUT_NONE, SHUT_ROLLER, SHUT_LOW, SHUT_HIGH] } else { [SHUT_NONE, SHUT_ROLLER] } }
 
 pub fn catalogue(ks: [Kit]) -> Vec<Part> {
     let out: Vec<Part> = []
@@ -125,6 +129,7 @@ pub fn catalogue(ks: [Kit]) -> Vec<Part> {
     out.push(.Balcony { w: 2.3, ends: false, plants: false })
     for i in 0..ROOFINGS { out.push(.Roofing(i)) }
     for i in 0..PROPS { out.push(.Prop(i)) }
+    for i in 0..NAMES_ALL { out.push(.Word(i)) }
     for i in 0..TRAM_PARTS { out.push(.Tram(i)) }
     for i in 0..DETAILS { out.push(.Detail(i)) }
     for i in 0..GATES { out.push(.Gate(i)) }

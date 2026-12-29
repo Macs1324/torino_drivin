@@ -108,3 +108,17 @@ the opening is `0 < c.y < params.y` and `|c.x| < params.x`: glass in the inner h
 - In a facade part x runs along the wall, y up from the ground (or from the foot of the storey), and +z out of the wall. Props, trees and the tram face -z.
 - `tram/whole` and `tram/end`, `tram/middle`, `tram/joint` have no instances: the game moves them. So do bare trees `tree/<species>/bare`.
 - Shell sections 12 to 15 are the same surface for ray queries: every wall, also where modules stand, without the walls that landmarks replace. Vertices are in 1/128 m around `ShellTile.origin`; indices count from the first vertex of the file. Info word = material | owner << 8, where the owner is the facade (walls) or volume (roofs) number in `torino.world`.
+
+## `THIL`: hill and suburbs
+
+`build/land/hill.bin`, written by `tools/geo/hill.py`, read by `cook/mesh/hill.blood`. Container `contract/pak.blood`, version 1.
+
+| Kind | Element | Content |
+|---:|---|---|
+| 1 | 32 B | Tiles of the hill: first vertex, vertices, first index, indices, material, three spare |
+| 2 | 24 B | Position and normal, six f32 |
+| 3 | u32 | Indices |
+| 4 | 48 B | Things: x, y, z, yaw, width, height, depth, slope along x, slope along z, kind, seed, spare |
+| 5 | 16 B | Tiles of the suburbs: first wall, walls, first corner, corners |
+| 6 | 32 B | Walls: ax, az, bx, bz, low, high, kind, seed. Kinds: house, flats, works |
+| 7 | 16 B | Corners of roofs, three a triangle: x, y, z, kind |

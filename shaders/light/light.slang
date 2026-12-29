@@ -232,8 +232,8 @@ uint* grid_at(FrameData* f, float3 at) {
     return f.light.grid + (k.y * GRID_SIDE + k.x) * GRID_ROOM;
 }
 // The floodlights that may reach a place, a count and their numbers, or null. They count at any distance, unlike street lamps.
-static const uint FLOOD_COLUMNS = 200, FLOOD_ROWS = 168, FLOOD_ROOM = 32;
-static const float2 MAP_LOW = float2(-1664, -768);
+static const uint FLOOD_COLUMNS = 240, FLOOD_ROWS = 240, FLOOD_ROOM = 32;
+static const float2 MAP_LOW = float2(-1728, -1152);
 uint* floods_at(FrameData* f, float3 at) {
     if (f.light.flood_count == 0) return nullptr;
     float2 c = (at.xz - MAP_LOW) / 16;
@@ -258,8 +258,8 @@ LightRec* lamp_of(FrameData* f, Lamps l, uint i) {
 
 // Light of the street lamps, lux, on what lies beyond the lamps that are lights of their own.
 float3 glow_cell(FrameData* f, int2 c, float y, float3 n) {
-    if (any(c < 0) || c.x >= 800 || c.y >= 672) return 0;
-    float4 a = f.light.glow[(c.y * 800 + c.x) * 2], b = f.light.glow[(c.y * 800 + c.x) * 2 + 1];
+    if (any(c < 0) || c.x >= 960 || c.y >= 960) return 0;
+    float4 a = f.light.glow[(c.y * 960 + c.x) * 2], b = f.light.glow[(c.y * 960 + c.x) * 2 + 1];
     if (a.z <= 0) return 0;
     // Above and below the lamps their light falls off and comes at a slant.
     float up = a.w - y, k = b.x * b.x / (b.x * b.x + up * up);
@@ -356,7 +356,10 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     // Light that bounced inside a crevice has its colour (Jimenez). The rays saw the large shapes already.
     float3 a = 2.0404 * diffuse - 0.3324, b = -4.7951 * diffuse + 0.6417, k = 2.7552 * diffuse + 0.6903;
     // Under a roof the probes give too much of the day: calibrated on arcade walls against whole paths.
-    float roof = (1 - open_sky(f, f.eye + p + geo_n * 0.6, true)) * saturate(f.sun_dir.y * 12);
+    // A cornice is no roof: two metres before the wall the sky is open. Its edge on the squares of the map stood as stripes down the wall.
+    float roof = saturate(f.sun_dir.y * 12);
+    if (roof > 0) roof *= 1 - open_sky(f, f.eye + p + geo_n * 0.6, true);
+    if (roof > 0 && abs(geo_n.y) < 0.7) roof *= 1 - open_sky(f, f.eye + p + geo_n * 2.4, true);
     around.light *= 1 - 0.45 * roof;
     around.gloss *= 1 - 0.45 * roof;
     float3 open = lerp(1, max(ao, ((ao * a + b) * ao + k) * ao), 0.9);

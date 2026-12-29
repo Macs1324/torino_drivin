@@ -2,7 +2,7 @@
 /// `game/river.blood` moves them; the places of seat, pins and grips are the same there.
 namespace cook.mesh
 
-pub const RIVER_PARTS: u64 = 9
+pub const RIVER_PARTS: u64 = 11
 pub const M_DRAKE: u16 = 291
 pub const M_DUCK_GREY: u16 = 292
 pub const M_DUCK_BROWN: u16 = 293
@@ -11,7 +11,7 @@ pub const M_BEAK: u16 = 295
 pub const M_STRAW: u16 = 296
 pub const M_CART_GREEN: u16 = 297
 
-pub fn river_name(i: u64) -> str { (["ride/shell", "ride/shell_two", "ride/scull", "ride/drake", "ride/duck", "ride/rod", "ride/tackle", "ride/broom", "ride/cart"][i]).clone() }
+pub fn river_name(i: u64) -> str { (["ride/shell", "ride/shell_two", "ride/scull", "ride/drake", "ride/duck", "ride/rod", "ride/tackle", "ride/broom", "ride/cart", "ride/buoy", "ride/pennant"][i]).clone() }
 
 pub fn river_part(i: u64, d: u64) -> Build {
     match i {
@@ -23,7 +23,9 @@ pub fn river_part(i: u64, d: u64) -> Build {
         5 => fish_rod(d)
         6 => fish_tackle(d)
         7 => sweep_broom(d)
-        _ => sweep_cart(d)
+        8 => sweep_cart(d)
+        9 => race_buoy(d)
+        _ => club_pennant(d)
     }
 }
 
@@ -162,5 +164,29 @@ priv fn sweep_cart(d: u64) -> Build {
     b.tube(M_CHROME, [v3(-0.23, 1.00, 0.44), v3(0.23, 1.00, 0.44)], [0.016, 0.016], 8)
     b.cuboid(M_WING_BAR, v3(-0.2, 0.0, -0.22), v3(0.2, 0.16, -0.17), 0)
     b.cuboid(M_CHROME, v3(-0.272, 0.60, -0.274), v3(0.272, 0.66, -0.270), F_BACK)
+    b
+}
+
+/// A buoy of the rowers: a red ball with a white belt, a pole and a small flag. The water is at y = 0.
+priv fn race_buoy(d: u64) -> Build {
+    let b = Build {}
+    let n: u64 = [24u64, 16, 10, 6][d]
+    b.lathe(M_PLUSH, [v2(0.0, -0.22), v2(0.20, -0.16), v2(0.31, -0.02), v2(0.335, 0.08)], n, false)
+    b.lathe(M_BOAT_PAINT, [v2(0.335, 0.08), v2(0.345, 0.14), v2(0.335, 0.20)], n, false)
+    b.lathe(M_PLUSH, [v2(0.335, 0.20), v2(0.30, 0.32), v2(0.20, 0.43), v2(0.06, 0.48), v2(0.0, 0.485)], n, false)
+    b.tube(M_BOAT_PAINT, [v3(0.0, 0.46, 0.0), v3(0.0, 1.62, 0.0)], [0.016, 0.012], if d == 0 { 8 } else { 4 })
+    for s in [-1.0f32, 1.0] { b.sheet(M_PLUSH, if d < 2 { 6 } else { 2 }, 2) { u, v => let k = if s > 0.0 { v } else { 1.0 - v }; v3(0.012 + 0.46 * u, 1.58 - 0.30 * k * (1.0 - 0.7 * u) - 0.10 * u, 0.03 * (u * 5.0).sin() * u + s * 0.003) } }
+    b
+}
+
+/// The pennant of a rowers' club for a wall: red with a white belt, hanging from a stick. The wall is at z = 0, the stick at y = 0.
+priv fn club_pennant(d: u64) -> Build {
+    let b = Build {}
+    b.tube(M_BOAT_WOOD, [v3(-0.20, 0.0, 0.022), v3(0.20, 0.0, 0.022)], [0.008, 0.008], if d == 0 { 8 } else { 4 })
+    b.tube(M_BOAT_PAINT, [v3(-0.17, 0.0, 0.022), v3(0.0, 0.10, 0.008), v3(0.17, 0.0, 0.022)], [0.002], 4)
+    // Two edges run to the point; the belt goes across below the stick.
+    for (mat, y0, y1) in [(M_PLUSH, 0.0f32, 0.10f32), (M_BOAT_PAINT, 0.10, 0.19), (M_PLUSH, 0.19, 0.56)] {
+        b.sheet(mat, if d < 2 { 8 } else { 2 }, if d < 2 { 8 } else { 2 }) { u, v => let y = y0 + (y1 - y0) * (1.0 - v); let x = (u * 2.0 - 1.0) * 0.17 * (1.0 - y / 0.56); v3(x, -y, 0.018 + 0.006 * (x * 38.0 + y * 6.0).sin()) }
+    }
     b
 }

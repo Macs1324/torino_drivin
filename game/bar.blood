@@ -1,0 +1,331 @@
+/// A shift behind the bar of the cafe under the arcades: three stand at the counter, the machine hisses, the keeper has a look.
+/// Who wants what and what counts as right is in rules/bar.blood. docs/LIFE.md.
+///
+/// All places are in the frame of the counter: x along it away from the door, z towards the guests, the first guest's feet at 0.
+namespace game
+
+const BAR_ROOM: u32 = 1
+/// Where the three stand, from left to right as the lens sees them.
+const BAR_X: [f32; 3] = [1.10, 0.52, -0.06]
+/// The aisle behind the counter, the machine's group with the cup below it, and the line of the cups on the counter.
+const AISLE_Z: f32 = -1.40
+const WORK_X: f32 = 1.34
+const CUP_UNDER: (f32, f32, f32) = (1.50, 1.20, -0.93)
+const CUP_Z: f32 = -0.50
+const TOP_Y: f32 = 1.103
+const REGULAR_NAMES: [str; 4] = ["Nives", "Tullio", "Ada", "Bruno"]
+const REGULAR_LOOKS: [u16; 4] = [36, 42, 39, 45]
+const STRANGERS: [u16; 6] = [43, 38, 44, 35, 41, 37]
+const DRINKS: [(str, str); 4] = [("Un ristretto", "A short one"), ("Un caffè", "A coffee"), ("Un caffè lungo", "A long coffee"), ("Un macchiato", "Coffee with milk")]
+
+const LIFE_BARMAN: u32 = 32
+const W_BAR_BEST: u64 = 16
+const W_BAR_TIMES: u64 = 17
+const W_BAR_TIPS: u64 = 18
+
+pub struct Counter {
+    pub shift: rules.Shift = rules.Shift {}
+    at: math.Vec3 = math.Vec3 {}
+    /// Away from the door along the counter.
+    way: math.Vec3 = math.Vec3 {}
+    yaw: f32 = 0.0
+    door: math.Vec3 = math.Vec3 {}
+    from: f32 = 0.0
+    to: f32 = 0.0
+    there: bool = false
+    /// Along the aisle.
+    x: f32 = 1.34
+}
+
+/// From the table of the rooms: the first two places at the counter tell how it stands.
+fn counter_of(p: Places) -> Counter {
+    let c = Counter {}
+    let n: u64 = 0
+    for r in room_rows(ROOMS_TEXT) {
+        if r.room != "mulassano" { continue }
+        if r.kind == "counter" {
+            let q = math.Vec3.new(r.v[0], r.v[1], r.v[2])
+            if n == 0 { c.at = q } else if n == 1 { c.way = q.sub(c.at).normalize_or_zero(); c.there = true }
+            n += 1
+        }
+    }
+    for k in 0..p.list.len() { if p.list[k].id.to_u32() == BAR_ROOM { c.from = p.list[k].from.to_f32() * 60.0; c.to = p.list[k].to.to_f32() * 60.0; let d = p.list[k].door; c.yaw = (-c.way.z).atan2(c.way.x); c.at.y = d.y; c.door = c.frame().inverse().transform_point3(d) } }
+    c
+}
+
+fn Counter.frame(c: Counter) -> math.Transform { math.Transform.from_rotation_translation(math.Quat.from_rotation_y(c.yaw), c.at) }
+
+fn Counter.point(c: Counter, x: f32, y: f32, z: f32) -> math.Vec3 { c.frame().transform_point3(math.Vec3.new(x, y, z)) }
+
+fn Sim.bar_spots(mut s: Sim) {
+    let w = s.life.walker
+    let m = s.minute.to_f32()
+    if w.room.to_u32() != BAR_ROOM || !s.life.play.bar.there || m < s.life.play.bar.from || m > s.life.play.bar.to - 10.0 { return }
+    let (at, stand) = (s.life.play.bar.point(-0.95, 1.25, -0.30), s.life.play.bar.point(-0.85, 0.0, 0.10))
+    s.life.spots.moving.push(contract.Spot { id: L_BAR, kind: contract.USE_LIFE, verb: 5004, name: 5005, room: w.room, flags: contract.SPOT_ANY_SIDE, reach: 1.5, at, stand, face: walk.heading_of(at.sub(stand)), poised: true })
+}
+
+fn Sim.bar_in(mut s: Sim) {
+    s.life.walker.stance = contract.ON_FOOT
+    s.life.walker.vel = math.Vec3 {}
+    s.life.play.bar.x = WORK_X
+    s.life.play.bar.shift = rules.Shift {}
+    s.life.play.euro = 0
+    s.bar_stand(0.0)
+}
+
+fn Sim.bar_out(mut s: Sim, w: world.World) {
+    let q = s.life.play.bar.point(-0.75, 0.0, 0.75)
+    s.life.walker.put(walk.clear_place(w, q, 2.0) ?? q, walk.heading_of(s.life.play.bar.way.scale(-1.0)))
+}
+
+/// The barman steps along the aisle: to the machine, and to whoever gets his cup.
+fn Sim.bar_stand(mut s: Sim, dt: f32) {
+    let c = s.life.play.bar.shift
+    let to = if c.busy > 0.0 && s.life.play.stage == contract.PLAY_ON && c.places[c.last].state == rules.GUEST_DRINKS { (BAR_X[c.last] + 0.12).clamp(0.05, WORK_X) } else { WORK_X }
+    let was = s.life.play.bar.x
+    let step = (to - was).clamp(-2.1 * dt, 2.1 * dt)
+    s.life.play.bar.x = was + step
+    let p = s.life.play.bar.point(was + step, 0.0, AISLE_Z)
+    s.life.walker.pos = p
+    s.life.walker.shown = p.y
+    // Whoever still turns shuffles his feet, and the way to the counter ended in a turn.
+    s.life.walker.turn = 0.0
+    s.life.walker.gone += step.abs()
+    s.life.walker.heading = walk.heading_of(p.sub(s.life.play.bar.point(was + step, 0.0, AISLE_Z - 1.0)))
+    s.life.walker.vel = if dt > 0.0 { s.life.play.bar.way.scale(step / dt) } else { math.Vec3 {} }
+}
+
+fn Counter.voice(c: Counter, i: u64) -> u32 {
+    let who = c.shift.places[i].who
+    let man = !traffic.is_woman(face_of(who))
+    (if man { 2u32 } else { 0 }) + (who.to_u32() / 2 & 1)
+}
+
+fn face_of(who: u8) -> u16 { if who < 4 { REGULAR_LOOKS[who.to_u64()] } else { STRANGERS[(who.to_u64() - 4) % 6] } }
+
+fn Sim.bar_says(mut s: Sim, i: u64, word: u32) {
+    let at = s.life.play.bar.point(BAR_X[i], 1.55, -0.1)
+    s.thing(contract.THING_ORDER + 7 * s.life.play.bar.voice(i) + word, at, 0.9)
+}
+
+fn Sim.bar_tick(mut s: Sim, ways: u8, held: u8, key: bool, quit: bool) {
+    let under = s.life.play.bar.point(CUP_UNDER.0, CUP_UNDER.1, CUP_UNDER.2)
+    s.bar_stand(walk.DT)
+    match s.life.play.stage {
+        contract.PLAY_READY => {
+            if ways & 2 != 0 { s.play_leave() }
+            if key { s.life.play.bar.shift = rules.Shift.begin(s.rng.below(1_000_000).to_u32()); s.life.play.euro = 0; s.play_stage(contract.PLAY_ON); s.thing(contract.THING_LOCK, under, 0.8) }
+        }
+        contract.PLAY_ON => {
+            if quit { s.play_leave(); return }
+            let bits = s.life.play.bar.shift.step(ways, held, key)
+            let i = s.life.play.bar.shift.last
+            if bits & rules.BAR_ORDER != 0 { let g = s.life.play.bar.shift.places[i]; s.bar_says(i, if g.usual { 4 } else { [1u32, 0, 2, 3][g.drink.to_u64()] }) }
+            if bits & rules.BAR_RUNS != 0 || s.life.play.bar.shift.runs && s.tick % 6 == 0 { s.events.push(contract.SimEvent { kind: contract.EVT_POUR, other: 14, tick: s.tick, pos: under, power: 1.0 }) }
+            if bits & rules.BAR_MILK != 0 { s.thing(contract.THING_STEAM, under, 0.35) }
+            if bits & rules.BAR_AWAY != 0 { s.thing(contract.THING_KNOCK, under, 0.8) }
+            if bits & (rules.BAR_SERVED | rules.BAR_WRONG) != 0 {
+                let at = s.life.play.bar.point(BAR_X[i], TOP_Y, CUP_Z)
+                s.thing(contract.THING_CUP + s.rng.below(5).to_u32(), at, 0.7)
+                if bits & rules.BAR_SERVED != 0 { s.bar_says(i, 5); s.play_paid(s.life.play.bar.shift.gave, at) } else { s.bar_says(i, 6) }
+                s.thing(contract.THING_LOCK, under, 0.5)
+            }
+            if bits & rules.BAR_DONE != 0 { s.bar_over() }
+        }
+        _ => {
+            if s.life.play.t < 0.8 { return }
+            if key { s.play_stage(contract.PLAY_READY) } else if ways & 2 != 0 { s.play_leave() }
+        }
+    }
+}
+
+fn Sim.bar_over(mut s: Sim) {
+    let share = s.life.play.bar.shift.share()
+    let tips = s.life.play.bar.shift.tips
+    s.life.play.words[W_BAR_BEST] = std.num.max(s.life.play.words[W_BAR_BEST], (share * 1000.0).to_u32())
+    s.life.play.words[W_BAR_TIMES] += 1
+    s.life.play.words[W_BAR_TIPS] += tips
+    if rules.shift_stars(share) >= 2 { s.life.play.words[W_BITS] = s.life.play.words[W_BITS] | LIFE_BARMAN }
+    s.play_paid(rules.shift_wage(share), s.life.walker.pos)
+    s.play_stage(contract.PLAY_OVER)
+}
+
+/// Whoever did well behind this bar drinks for nothing before it.
+fn Sim.on_the_house(s: Sim, room: u32) -> bool { room == BAR_ROOM && s.life.play.words[W_BITS] & LIFE_BARMAN != 0 }
+
+fn Sim.bar_view(s: Sim, mut v: contract.PastimeView) {
+    let p = s.life.play.bar
+    v.pose = contract.Pose { pos: p.at, rot: math.Quat.from_rotation_y(p.yaw) }
+    v.other = contract.Pose { pos: p.door }
+    v.open = p.shift.fill
+    v.sway = std.f32.max(p.shift.busy, 0.0)
+    v.which = p.shift.last.to_u8()
+    if s.life.play.stage == contract.PLAY_READY { return }
+    for i in 0..3u64 { let g = p.shift.places[i]; if g.state != 0 { v.guests[i] = contract.BarView { model: face_of(g.who), tint: mix(g.who.to_u32() * 131 + 7), state: g.state, t: g.t, drink: g.drink } } }
+}
+
+/// The keeper leaves his place to the one who helps, and nobody else stands at the counter.
+fn Sim.bar_people(s: Sim, mut out: Vec<contract.ActorView>) {
+    if s.life.play.kind != contract.PLAY_BAR || s.life.play.stage == 0 { return }
+    let c = s.life.play.bar
+    let inv = c.frame().inverse()
+    let k: u64 = 0
+    while k < out.len() {
+        let q = inv.transform_point3(out[k].pose.pos)
+        if q.y.abs() < 1.0 && q.x > -1.6 && q.x < 3.2 && q.z < 1.0 && q.z > -2.2 {
+            if q.z < -0.9 { out[k].pose = contract.Pose { pos: c.point(2.62, 0.0, -1.45), rot: math.Quat.from_rotation_y(c.yaw + 1.9) } } else { let _ = out.swap_remove(k) catch { _ => return }; continue }
+        }
+        k += 1
+    }
+}
+
+/// From the end of the aisle by the door: the hands at the machine, the faces before it.
+fn Game.bar_look(g: Game) -> contract.Camera {
+    let v = g.town.now.play
+    let t = (g.seconds % 1000.0).to_f32()
+    let f = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
+    let pos = f.transform_point3(math.Vec3.new(-0.98 + 0.03 * (t * 0.13).sin(), 1.74, -1.72))
+    let to = f.transform_point3(math.Vec3.new(1.05, 1.16, -0.42)).sub(pos)
+    let rot = math.Quat.from_rotation_y(-walk.heading_of(to)).mul(math.Quat.from_rotation_x(to.y.atan2(to.x.hypot(to.z))))
+    contract.Camera { pose: contract.Pose { pos, rot }, vfov: 56.0, near: 0.06 }
+}
+
+fn Game.bar_show(mut g: Game, english: bool) {
+    let p = g.town.sim.life.play
+    let s = p.bar.shift
+    let c = front.Card {}
+    if p.stage == contract.PLAY_ON {
+        let q = front.Cup { at: s.at, fill: s.fill, milk: s.milk, runs: s.runs }
+        let f = p.bar.frame()
+        for i in 0..3u64 {
+            let b = s.places[i]
+            let thanks = b.state == rules.GUEST_DRINKS && b.t < 2.2
+            if b.state != rules.GUEST_WAITS && !thanks { continue }
+            let .Some(at) = g.on_picture(f.transform_point3(math.Vec3.new(BAR_X[i], 1.93, -0.05))) else { continue }
+            let (it, en) = if thanks { ("Grazie!", "Thank you!") } else if b.usual { ("Il solito", "The usual") } else { DRINKS[b.drink.to_u64()] }
+            q.orders[i] = front.Order { on: true, name: if b.who < 4 { front.Words.of(REGULAR_NAMES[b.who.to_u64()]) } else { front.Words {} }, says: said(english, it, en), left: if thanks { 0.0 } else { b.left / 24.0 }, x: at.x, y: at.y }
+        }
+        let b = s.places[s.at]
+        if b.state == rules.GUEST_WAITS && !b.usual { q.mark = rules.CUP_MARK[b.drink.to_u64()]; q.wants_milk = b.drink == rules.DRINK_MACCHIATO }
+        g.v.play.cup = q
+        if p.words[W_BAR_TIMES] == 0 && s.served < 2 { g.v.play.help = said(english, "Tieni premuto finché la tazza è al segno, poi servi", "Hold until the cup is at the mark, then serve") }
+        return
+    }
+    if p.stage == contract.PLAY_READY {
+        c.title = said(english, "Dietro il banco", "Behind the bar")
+        c.lines[0] = if p.words[W_BAR_TIMES] == 0 { said(english, "«Mi dai una mano un momento? Pago a fine turno.»", "\"Can you help me for a moment? I pay at the end.\"") } else { said(english, "«Bentornato. I soliti clienti, il solito caffè.»", "\"Welcome back. The same guests, the same coffee.\"") }
+        c.lines[1] = said(english, "Tieni premuto finché la tazza è al segno, poi servi.", "Hold until the cup is at the mark, then serve.")
+        c.lines[2] = said(english, "Chi torna dice solo «il solito»: ricordatelo.", "Whoever comes back just says \"the usual\": remember it.")
+        c.keys = [front.ACT_USE, front.ACT_GAS, front.ACT_LEFT]
+        c.does = [said(english, "comincia, servi", "begin, serve"), said(english, "caffè", "coffee"), said(english, "lascia", "leave")]
+    } else {
+        let n = rules.shift_stars(s.share())
+        c.title = said(english, "Fine turno", "End of the shift")
+        c.won = n.to_u8()
+        c.lines[0] = said(english, "${s.served} serviti, ${s.lost} andati via, ${s.wrong} tazze tornate", "${s.served} served, ${s.lost} left, ${s.wrong} cups came back")
+        c.lines[1] = said(english, "Paga ${rules.shift_wage(s.share())} €, mance ${s.tips} €", "Wage ${rules.shift_wage(s.share())} €, tips ${s.tips} €")
+        c.lines[2] = if n >= 2 { said(english, "«Da oggi qui il caffè lo offro io.»", "\"From today your coffee here is on me.\"") } else if s.wrong > 3 { said(english, "«Guarda il segno, non l'orologio.»", "\"Look at the mark, not at the clock.\"") } else { said(english, "«Riempi la tazza mentre arrivano.»", "\"Fill the cup while they come in.\"") }
+        c.keys = [front.ACT_USE, front.ACT_LEFT, front.ACT_USE]
+        c.does[0] = said(english, "ancora", "again")
+        c.does[1] = said(english, "lascia", "leave")
+    }
+    g.v.play.card = c
+}
+
+/// The barman's hands: one on the lever, one at the cup; and when he serves, the cup goes over the counter.
+fn bar_hands(v: contract.PastimeView, pose: contract.Pose, mut b: actors.Bearing) {
+    let f = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
+    let inv = pose.rot.conjugate()
+    let t = math.Transform.from_rotation_translation(inv, inv.mul_vec3(pose.pos.scale(-1.0))).mul(f)
+    let i = v.which.to_u64() % 3
+    let serves = v.sway > 0.02 && v.guests[i].state == rules.GUEST_DRINKS
+    // Seen by the barman, who faces the guests, the way to the door is on his right.
+    let right = if serves { t.transform_point3(math.Vec3.new(BAR_X[i], TOP_Y + 0.05, CUP_Z - 0.16)) } else { t.transform_point3(math.Vec3.new(CUP_UNDER.0 - 0.12, CUP_UNDER.1 + 0.02, CUP_UNDER.2 - 0.07)) }
+    let left = if serves { t.transform_point3(math.Vec3.new(BAR_X[i] + 0.45, TOP_Y + 0.02, -0.88)) } else { t.transform_point3(math.Vec3.new(1.68, 1.27, -1.04)) }
+    b.grips = [left, right]
+    b.grips_held = 1.0
+    b.bow = if serves { 0.20 } else { 0.10 }
+    b.nod = -0.18
+    b.look = if serves { 0.0 } else { -0.35 }
+}
+
+/// Where a guest is: place in the counter's frame, turn about y, metres walked and how much he walks.
+fn bar_path(state: u8, t: f32, x: f32, door: math.Vec3) -> (math.Vec3, f32, f32, f32) {
+    // From inside the door to before his place, then up to the counter.
+    let a = math.Vec3.new(door.x + 0.15, 0.0, door.z)
+    let m = math.Vec3.new(x, 0.0, 1.05)
+    let z = math.Vec3.new(x, 0.0, 0.0)
+    let (l0, l1) = (a.distance(m), 1.05f32)
+    let all = l0 + l1
+    let q = if state == rules.GUEST_COMES { smooth_to((t / 3.4).clamp(0.0, 1.0)) } else if state == rules.GUEST_GOES { 1.0 - smooth_to(((t - 0.35) / 3.05).clamp(0.0, 1.0)) } else { 1.0 }
+    let d = q * all
+    let pos = if d < l0 { a.lerp(m, d / l0) } else { m.lerp(z, (d - l0) / l1) }
+    let to = m.sub(a)
+    let way = to.x.atan2(to.z)
+    let front = std.f32.PI
+    let bend = smooth_to(((d - l0 + 0.45) / 0.8).clamp(0.0, 1.0))
+    let yaw = way + walk.turn_to(way, front) * bend
+    let moves = if state == rules.GUEST_COMES { ((3.4 - t) / 0.35).clamp(0.0, 1.0) } else if state == rules.GUEST_GOES { ((t - 0.25) / 0.35).clamp(0.0, 1.0) } else { 0.0 }
+    // Whoever leaves turns round first and walks with his face to the door.
+    if state == rules.GUEST_GOES { let back = way + std.f32.PI; let now = front + walk.turn_to(front, back) * smooth_to((t / 0.9).clamp(0.0, 1.0)); return (pos, now, all - d, moves) }
+    (pos, yaw, d, moves)
+}
+
+fn Scenery.cup_at(c: Scenery, f: math.Transform, at: math.Vec3, meal: u64, mut r: contract.RenderScene) {
+    let mesh = c.tables.meals[meal]
+    if mesh == NONE { return }
+    let t = f.mul(math.Transform.from_translation(at))
+    r.instances.push(contract.DynInstance { mesh, now: t, prev: t })
+}
+
+/// Guests with their hands on the counter, their cups, and the one under the machine.
+fn Scenery.bar_room(mut c: Scenery, mut r: contract.RenderScene) {
+    let v = c.playing
+    if v.kind != contract.PLAY_BAR || v.stage == 0 { return }
+    let f = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
+    let serves = v.sway > 0.3
+    if v.sway <= 0.0 { c.cup_at(f, math.Vec3.new(CUP_UNDER.0, CUP_UNDER.1, CUP_UNDER.2), 0, mut r) }
+    if v.open > 0.03 { r.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: f.transform_point3(math.Vec3.new(CUP_UNDER.0, CUP_UNDER.1 + 0.07, CUP_UNDER.2)), vel: math.Vec3.new(0.0, 0.09, 0.0), rate: 3.0, size: 0.009 }) }
+    for i in 0..3u64 {
+        let g = v.guests[i]
+        let who = g.model.to_u64()
+        if g.state == 0 || who >= c.persons.len() || c.person_mesh[who] == NONE { continue }
+        let (at, yaw, gone, moves) = bar_path(g.state, g.t, BAR_X[i], v.other.pos)
+        let p = c.persons[who]
+        let sex: u64 = if c.men[who] { 1 } else { 0 }
+        let walks = c.acts.pick(sex, DO_WALK, 0)
+        let b = actors.Bearing { plant: 0.0, size: 1.0 }
+        b.layers[0] = actors.Layer { clip: c.river.idle[sex], phase: (g.t * 0.12 + i.to_f32() * 0.3).fract(), w: 1.0 - moves }
+        b.layers[1] = actors.Layer { clip: walks, phase: (gone / std.f32.max(c.clips.cycle(walks, p.skeleton), 0.3)).fract(), w: moves }
+        // Hands come to the counter as he arrives, and leave it with him.
+        let hold = if g.state == rules.GUEST_COMES { ((g.t - 3.1) / 0.3).clamp(0.0, 1.0) } else if g.state == rules.GUEST_GOES { (1.0 - g.t / 0.3).clamp(0.0, 1.0) } else { 1.0 }
+        let lift: f32 = 0.0
+        if g.state == rules.GUEST_DRINKS {
+            lift = smooth_to(((g.t - 1.0) / 0.5).clamp(0.0, 1.0)) * (1.0 - smooth_to(((g.t - 2.0) / 0.5).clamp(0.0, 1.0))) + smooth_to(((g.t - 2.7) / 0.4).clamp(0.0, 1.0)) * (1.0 - smooth_to(((g.t - 3.4) / 0.4).clamp(0.0, 1.0)))
+            let here = math.Vec3.new(BAR_X[i], TOP_Y, CUP_Z)
+            // Until it is set down the barman has it in his hand.
+            if g.t > 0.55 { c.cup_at(f, here.lerp(math.Vec3.new(BAR_X[i] - 0.02, p.height * 0.832, -0.19), lift), if g.drink == rules.DRINK_MACCHIATO { 2 } else { 0 }, mut r) }
+        }
+        let low = TOP_Y + 0.035
+        b.grips = [math.Vec3.new(-0.20, low, -0.46), math.Vec3.new(0.17, low, -0.45).lerp(math.Vec3.new(0.07, p.height * 0.832 + 0.01, -0.20), lift)]
+        b.grips_held = smooth_to(hold)
+        b.bow = 0.07 * hold
+        b.nod = if lift > 0.3 { 0.05 } else { -0.10 * hold }
+        // He looks at the one behind the bar while he waits.
+        b.look = if g.state == rules.GUEST_WAITS { -0.4 * hold } else { 0.0 }
+        let turn = v.pose.rot.mul(math.Quat.from_rotation_y(yaw + std.f32.PI))
+        c.labour(who, BAR_ID + i.to_u32(), g.tint, contract.Pose { pos: f.transform_point3(at), rot: turn }, b, 1.0, mut r)
+    }
+}
+
+/// Its low half is a row of `actors.Crowd` that nobody else has.
+const BAR_ID: u32 = 0x7b20_0b20
+
+fn Robot.at_bar(mut r: Robot, s: rules.Shift, mut want: [bool; 5]) {
+    let (ways, serve) = s.hands((1.0 - r.skill) * (if s.come % 2 == 0 { 0.2f32 } else { -0.2 }))
+    for k in 0..4u64 { want[k] = ways >> k.to_u8() & 1 == 1 }
+    want[4] = serve
+    // A finger has to come up before it can press again.
+    for k in [0u64, 1, 2, 4] { if want[k] && r.down[k] { want[k] = false } }
+}

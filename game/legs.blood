@@ -100,9 +100,9 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Sol
 /// The line on the map as corners to walk along, up to arm's length of the person or the door at its end.
 fn Game.line_to_goal(g: Game, mut out: Vec<math.Vec2>) -> bool {
     let me = g.town.sim.person_pos()
-    // In a room straight to where one stands to use the door.
+    // In a room straight to where one stands to use the door or the counter.
     let l = g.town.sim.life
-    if l.walker.room != contract.OUTSIDE { if l.spots.find(l.spots.wish) is .Some(d) { if d.kind == contract.USE_DOOR { out.push(math.Vec2.new(d.stand.x, d.stand.z)); return true } } }
+    if l.walker.room != contract.OUTSIDE { if l.spots.find(l.spots.wish) is .Some(d) { if d.kind == contract.USE_DOOR || d.kind == contract.USE_ORDER { out.push(math.Vec2.new(d.stand.x, d.stand.z)); return true } } }
     let end = if g.tell.goal.x < 1.0e8 { g.tell.goal } else { if g.guide.to is .Some(q) { q } else { return false } }
     corners(if g.guide.on { g.guide.way } else { Way {} }, g.guide.at, me, end, 1.1, mut out)
     true
@@ -110,11 +110,16 @@ fn Game.line_to_goal(g: Game, mut out: Vec<math.Vec2>) -> bool {
 
 /// The same to the player's car.
 fn Game.line_to_car(mut g: Game, mut out: Vec<math.Vec2>) {
-    let me = g.town.sim.person_pos()
     let car = g.town.sim.cars[0].position()
+    g.line_to(math.Vec2.new(car.x, car.z), 1.6, mut out)
+}
+
+/// The same to any place, less `gap`.
+fn Game.line_to(mut g: Game, to: math.Vec2, gap: f32, mut out: Vec<math.Vec2>) {
+    let me = g.town.sim.person_pos()
     let way = Way {}
-    let _ = g.guide.foot.lead(g.town.probe.city, g.town.net, me, car, mut way)
-    corners(way, 0, me, math.Vec2.new(car.x, car.z), 1.6, mut out)
+    let _ = g.guide.foot.lead(g.town.probe.city, g.town.net, me, math.Vec3.new(to.x, me.y, to.y), mut way)
+    corners(way, 0, me, to, gap, mut out)
 }
 
 /// The corners of a way, some metres apart, and at last `end` less `gap`.
@@ -137,6 +142,7 @@ fn corners(w: Way, at: u64, me: math.Vec3, end: math.Vec2, gap: f32, mut out: Ve
 fn Game.feet(mut g: Game) -> contract.TickInput {
     let set = g.f.ui.set
     let raw = g.f.input.ask(g.f.ui.binds, set)
+    if g.town.sim.life.play.kind != contract.PLAY_NONE { g.hurry = false; return contract.TickInput { steer: raw.steer, buttons: raw.buttons & contract.BTN_INTERACT | g.f.input.ways(g.f.ui.binds).to_u32() << 24 } }
     if g.dressing {
         // Both hands are busy with buttons.
         let s = g.f.input.stride(g.f.ui.binds, set, 0.0)
@@ -196,6 +202,10 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
         g.stroll.solid = 1.0
         return g.stroll.settle(contract.Camera { pose: contract.Pose { pos, rot }, vfov: 38.0, near: 0.06, cut: g.rig_fresh }, 0.9, dt)
     }
+    if g.play_look(dt) is .Some(c) {
+        g.stroll.solid = 1.0
+        return g.stroll.settle(c, 0.9, dt)
+    }
     if g.talk_look() is .Some(c) {
         g.stroll.solid = 1.0
         let d = g.stroll.settle(c, 0.9, dt)
@@ -210,7 +220,7 @@ fn Game.within_reach(mut g: Game, dt: f32) {
     let w = g.town.now.walker
     let q = w.reach
     let r = g.v.reach
-    let on = !g.dressing && g.f.ui.flow.screen is .Drive && !g.town.sim.drives() && g.town.sim.life.door.stage is .None && (q.id != 0 || w.stance == contract.IN_SEAT && !w.leaving && w.since > walk.SIT_DOWN)
+    let on = !g.dressing && g.f.ui.flow.screen is .Drive && !g.town.sim.drives() && g.town.sim.life.door.stage is .None && g.town.sim.life.play.kind == contract.PLAY_NONE && (q.id != 0 || w.stance == contract.IN_SEAT && !w.leaving && w.since > walk.SIT_DOWN)
     if on {
         let english = g.f.ui.set.get(front.SET_LANG) == 1
         let (verb, name) = if q.id != 0 { g.town.sim.word_of(q, english) } else { let u = word(1); (if english { u.1 } else { u.0 }, "") }
@@ -331,7 +341,7 @@ fn Game.foot_help(mut g: Game, dt: f32) {
     }
     let s = g.town.sim.rules.save
     let q = g.town.now.walker
-    let (words, what) = if live && q.stance == contract.ON_FOOT && !g.dressing && s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, english, dt) } else { ("", 0u8) }
+    let (words, what) = if live && q.stance == contract.ON_FOOT && g.town.now.play.kind == contract.PLAY_NONE && !g.dressing && s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, english, dt) } else { ("", 0u8) }
     if what != 0 {
         g.v.tip = front.Words.of(words)
         let dev = g.f.input.device

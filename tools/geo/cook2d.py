@@ -48,7 +48,7 @@ LANDMARKS = [("mole", (631, 254), 30), ("palazzo_madama", (53, 26), 42), ("palaz
              ("san_carlo", (-268, 456), 22), ("santa_cristina", (-241, 469), 20), ("porta_nuova", (-548, 1032), 110), ("san_lorenzo", (-26, -103), 14),
              ("cappella_sindone", (60, -222), 14), ("torre_littoria", (-99, 71), 14), ("duomo", (30, -240), 30)]
 
-db = sqlite3.connect(f"file:{GEO}core_wide.gpkg?mode=ro", uri=True)
+db = sqlite3.connect(f"file:{GEO}core_big.gpkg?mode=ro", uri=True)
 
 
 def layer(name, *cols):
@@ -447,7 +447,20 @@ slip = ((v_bld >= nb) | small) & ~porch & (tall > 8) & (tall > 1.6 * np.sqrt(are
 log("sheds with a wrong height:", [(round(float(tall[v]), 1), round(float(area[v]))) for v in np.flatnonzero(slip)])
 h, eaves = np.where(slip, 3.0, h), np.where(slip, soil + 3.0, eaves)
 log("heights estimated:", int(missing.sum()), "of which 50 m2 or more:", int((missing & (area >= 50)).sum()))
-flat = small | (h < 6) | (area < 25) | ((ep == 3) & (v_bld < nb))
+# A stair head or a lift house that stands on a roof as a bare box goes down to the roof around it.
+rim = shapely.length(vol_g)
+heads = 0
+for v in np.flatnonzero((area < 60) & ~small & ~porch & (h > 6) & ~np.isin(kind, ("chiesa", "campanile", "castello", "palazzo a torre, grattacielo"))):
+    side = {}
+    for q in near[v]:
+        if v_bld[q] == v_bld[v] or eaves[q] < eaves[v]: side[q] = shapely.length(shapely.intersection(shapely.boundary(vol_g[v]), shapely.boundary(vol_g[q])))
+    low = [q for q in side if 0.8 < eaves[v] - eaves[q] < 9]
+    if not low or any(np.hypot(vol_g[v].centroid.x - p[0], vol_g[v].centroid.y - p[1]) < r + 12 for _, p, r in LANDMARKS): continue
+    if sum(side[q] for q in low) > 0.45 * rim[v]:
+        d = eaves[v] - max(eaves[q] for q in low)
+        h[v], eaves[v], heads = h[v] - d, eaves[v] - d, heads + 1
+log("stair heads let down to the roof:", heads)
+flat = small | (h < 6) | (area < 12) | ((ep == 3) & (v_bld < nb))
 shore = np.array([-1] * len(h))
 for n, (nm, p, r) in enumerate(LANDMARKS):
     c = shapely.get_coordinates(shapely.centroid(vol_g))
@@ -475,6 +488,8 @@ def shape(q):
 
 
 MAX_DEPTH = 8.0
+# Houses whose eaves differ by less share one roof. More would leave a blind wall in the middle of it.
+STEP = 1.2
 OVER = 0.5
 
 
@@ -542,7 +557,7 @@ def find(v):
 
 
 for p, q in zip(a, b):
-    if not flat[p] and not flat[q] and abs(eaves[p] - eaves[q]) < 4 and shore[p] == shore[q]:
+    if not flat[p] and not flat[q] and abs(eaves[p] - eaves[q]) < STEP and shore[p] == shore[q]:
         parent[find(p)] = find(q)
 groups = {}
 for v in range(len(h)):
@@ -686,7 +701,7 @@ trees = np.delete(trees, np.unique(i))
 log(len(trees), "trees;", len(np.unique(i)), "inside a building removed")
 
 # ---- OpenStreetMap: kept in its own sections, never mixed into the city file ----
-osm = json.load(open(GEO + "osm_wide.json"))["elements"]
+osm = json.load(open(GEO + "osm_big.json"))["elements"]
 to_utm = pyproj.Transformer.from_crs(4326, 32632, always_xy=True)
 
 

@@ -7,6 +7,7 @@ sound/spoken.blood is written from it, so that the game finds a line by its word
 """
 import json, os, re, subprocess, sys, wave
 import numpy as np
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../score"))
 import sound
 from sound import RATE, ROOT, read, seam, trim
 
@@ -89,10 +90,19 @@ def music():
         yield l, 200 + i, "music", 2, n, 0, "tools/score/score.py"
 
 
+def reeds():
+    """The accordion under the player's fingers: every third note, held long enough for the longest of rules/busk.blood."""
+    import players
+    for i in range(16):
+        x = players.play("accordion", 40 + 3 * i, 2.6, 0.7)
+        sound.write(f"reed_{i}", np.asarray(x, "f4").reshape(len(x), -1)[:, :1])
+        yield f"reed_{i}", 970 + i, "shot", 1, len(x), 0, "tools/score/players.py"
+
+
 def lines():
     good = {l.split("\t")[0]: l.split("\t")[1] for l in open(os.path.join(ROOT, "tools/gen/spoken.tsv")).read().splitlines()[1:]}
     names = {}
-    for f in ("main_a", "main_b", "side"):
+    for f in ("main_a", "main_b", "side", "way"):
         names |= dict(re.findall(r"^@person (\w+) \| ([^|]+?) \|", open(os.path.join(ROOT, f"rules/tales/{f}.blood")).read(), re.M))
     table, id_ = [], FIRST_LINE
     for l in open(os.path.join(ROOT, "build/life/talk.tsv")).read().splitlines():
@@ -125,6 +135,6 @@ if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(ROOT, "build/life/sound.tsv"), "w") as o:
         o.write("name\tid\tkind\tchannels\tframes\tlooped\tnote\n")
-        for r in (*music(), *places(), *lines()):
+        for r in (*music(), *places(), *reeds(), *lines()):
             o.write("\t".join(map(str, r)) + "\n")
     print(sum(1 for _ in open(os.path.join(ROOT, "build/life/sound.tsv"))) - 1, "clips")

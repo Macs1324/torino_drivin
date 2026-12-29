@@ -147,7 +147,7 @@ GDAL does the format work; a Blood tool (`tools/geoimport`) does everything else
 
 ```sh
 ogr2ogr -f GPKG core.gpkg DB_Topografico_EPSG32632.gpkg -spat 394900 4989900 397950 4992400   # ~30 s, 43 MB
-# the map reads core_wide.gpkg and osm_wide.json, the same cut with the Valentino and the Quadrilatero: see tools/fetch-geo.sh
+# the map reads core_big.gpkg and osm_big.json, the same cut with the Valentino, the Quadrilatero and Vanchiglia: see tools/fetch-geo.sh
 ogr2ogr -f CSV veh.tsv core.gpkg 010101_AREA_DI_CIRCOLAZIONE_VEICOLARE_ETRF2000 \
   -select ZONA,FONDO,SEDE,LIVELLO -lco GEOMETRY=AS_WKT -lco SEPARATOR=TAB                     # repeat per layer
 ogr2ogr -f CSV trees.csv alberate.csv -oo SEPARATOR=SEMICOLON -oo GEOM_POSSIBLE_NAMES=WKT_GEOM \

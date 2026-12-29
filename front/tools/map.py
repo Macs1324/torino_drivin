@@ -11,7 +11,7 @@ from shapely.ops import linemerge, unary_union
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pack import ROOT, write_pak
 
-SRC = os.path.join(ROOT, "data/raw/geo/core_wide.gpkg")
+SRC = os.path.join(ROOT, "data/raw/geo/core_big.gpkg")
 TMP = os.path.join(ROOT, "build/front-map")
 LAYERS = {"010107": "010107_ELEMENTO_STRADALE", "020102": "020102_EDIFICIO", "040101": "040101_AREA_BAGNATA_DI_CORSO_ACQUA",
           "060401": "060401_AREA_VERDE", "060101": "060101_BOSCO"}

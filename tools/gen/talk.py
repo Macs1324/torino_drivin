@@ -12,7 +12,7 @@ RATE, HOP = 24000, 240
 OUT = os.path.join(ROOT, "build/life/cut")
 
 
-def cuts(x, lines):
+def cuts(x, lines, starts={}):
     e = np.array([np.sqrt((x[i:i + HOP] ** 2).mean()) for i in range(0, len(x) - HOP, HOP)])
     loud = e > np.percentile(e, 95) * 0.02
     # A breath or a lip is no word.
@@ -40,6 +40,9 @@ def cuts(x, lines):
         for j in range(k, n + 1):
             for i in range(k - 1, j):
                 if best[k - 1][i] == np.inf:
+                    continue
+                t = starts.get(str(k - 1))
+                if t and i and not parts[i - 1][1] * HOP <= t * RATE <= parts[i][0] * HOP:
                     continue
                 spoken = sum(b - a for a, b in parts[i:j])
                 off = np.log(spoken / (length[k - 1] * speed)) ** 2 * (3 if lines[k - 1][0] != "<" else 0.3)
@@ -71,7 +74,8 @@ def main():
         # "mute" in the recipe: seconds from and to of a word that the model made up.
         for f, t in recipes[key].get("mute", []):
             x[int(f * RATE):int(t * RATE)] = 0
-        marks, cost = cuts(x, lines)
+        # "starts" in the recipe: before which second a line begins, by its number, where the lengths alone cut wrong.
+        marks, cost = cuts(x, lines, recipes[key].get("starts", {}))
         for t, (a, b) in zip(lines, marks):
             a, b = max(0, a * HOP - 960), min(len(x), b * HOP + 2400)
             y = x[a:b].copy()

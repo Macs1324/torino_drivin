@@ -54,16 +54,25 @@ adelina: Buongiorno. | Good morning.
 :polite                                                  a label
 ! set met.adelina & mood adelina 1                       effects
 -> end
+@aside musica phone mark barca if q.toro=1 & way toro 200-900   said once on the way; `phone`: a call; `mark`: puts a place on the map
+nives: Lines as in a talk, no choices. | ...
 @shop bicerin | Al Bicerin | Al Bicerin                  then: at SPOT hours, item KEY PRICE | it | en | it text | en text
 ```
 
-Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `dress`, `car` (the own car waits in a free space near by), `say`.
+Conditions, joined by `&`: `name`, `!name`, `name=3`, `name>=3`, `near SPOT`, `hour 17-21`, `money>=20`, `way QUEST FROM-TO` (that quest is followed and its goal is so many metres away), `night`, `rain`, `foot`, `car`, `bike`, `tram`. Effects: `set n`, `name=3`, `name+1`, `money -7`, `mood PERSON 1`, `page KEY`, `mark SPOT`, `quest KEY`, `next KEY`, `time 18:30`, `sleep`, `job N`, `go SPOT`, `dress`, `car` (the own car waits in a free space near by), `say`.
 
-More for a spot: `y N` (its floor, for rooms), `snap 0` (exactly there), `turn DEG`. More for a person: `coat N`, `wave on` (raises a hand from 16 m), `look bed|wardrobe|cat`. A post may ask `near SPOT`: somebody who only stands there while the player is near.
+More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above the sea of the city, not above the ground), `span N` (its height in metres: the camera steps back until it fits), `y N` (its floor, for rooms), `snap 0` (exactly there), `turn DEG`. More for a person: `coat N`, `wave on` (raises a hand from 16 m), `look bed|wardrobe|cat`. A post may ask `near SPOT`: somebody who only stands there while the player is near.
 
 - **Nobody appears in view.** People take a post unseen, or while the player is more than 150 m away. So a post must begin one step before the player is sent there.
 - **The first talk in the order of the text wins** whose condition holds. Lines for one night therefore stand before the everyday ones.
 - **A talk can be left at any answer.** Whatever a line has set until then must leave a way on; a test walks off in the middle of talks and still ends every story.
+- **On the way** something happens on every stretch of more than a few hundred metres (`rules/tales/way.blood`): a call, a remark, a view. At
+  least 40 s lie between two, none begins in a talk, at a counter or in a pastime.
+- **The key knows what one came for.** The person, the door or the counter that the step means goes before whatever is nearer (`Spots.wish`).
+- **Inside a room** the goal says `Esci` with a door when it is elsewhere, and the small map is away. `Il 13 è qui: sali` stands for the
+  distance when the tram waits with open doors.
+- **A taxi** has the goal of the story as the last row of its places.
+- **Pastimes** (docs/LIFE.md) give the facts `busked`, `rowed`, `served` (`Tale.lived`): a leaf in the notebook, and a remark of Adelina, Nives, Renzo.
 - **The goal** adds the hour when the person is not there yet, leads to a door from outside and to the person inside, and falls back to the open chapter when a side story ends. On the counter a dot marks what the step waits for.
 
 **Tests**: `blood test rules/tale_tests.blood` checks that every name exists, that every text has both languages, and plays every quest to its end with a reader who picks answers by chance.
@@ -86,6 +95,8 @@ More for a spot: `y N` (its floor, for rooms), `snap 0` (exactly there), `turn D
 `{"do":"story","quest":"toro","step":2}` puts a story at a step, `{"do":"story","meet":"beppe"}` puts the player before somebody. Facts: `story.quest`, `story.step`, `story.talk`, `story.answers`, `story.talking`, `story.counter`, `story.torets`, `story.parcels`, `story.sights`, `story.here` (the key would use the person the goal means, or who stands at the place it means), `story.goal_m`.
 
 `{"do":"walk","goal":true,"run":true}` walks to the goal, `"car":true` to the own car, `"order":true` to the counter of the room. `{"do":"pace","ticks":8}` lets more time pass per picture. `{"do":"gaze","at":[x,y,z]}` turns the head. `foot` restarts the walker, so `story` comes after it.
+
+`tests/run/story/play/make.py FILE.play > FILE.jsonl` writes a script from short lines (`go`, `talk adelina`, `taxi`, `order platti`); its head lists them.
 
 `tests/run/story/first_hour.jsonl` plays from the title to the first morning with the keys. `people.jsonl` shows people, a counter, notebook and map over the day; `screens.jsonl` the same in English with a pad; `late.jsonl` the last chapters.
 
@@ -110,8 +121,3 @@ More for a spot: `y N` (its floor, for rooms), `snap 0` (exactly there), `turn D
 
 On the terrace before the church of the Monte the parapet has a corner at 945, 1260 that points at the Mole. Ten people and the cat stand along it (`monte1` to `monte10`); they look at the city and turn only to somebody within 2.2 m. After the last talk `go accanto` starts the closing shot (`closing_camera` in `game/welcome.blood`): 26 s, with the last page line by line. A step of the player ends it; with reduced motion it is left out. They stay while the fact `colle` is set and the player is near, until he sleeps.
 
-## Open
-
-- Riding between the chapters' places by tram saves the long walks of chapter 5, but only the 13 is used by the text.
-- The Fontana Angelica is a statue without water, and the devil's knocker of Via XX Settembre is a shop front. Both are only told.
-- The driving jobs in the side stories of the baker, the last tram and the cello are covered by the tests of the rules, not by a play with the keys. So are the fountains, Tecla's window and the parts of the Pulce.

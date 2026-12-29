@@ -9,6 +9,8 @@ fn feet(mut s: contract.SoundScene, t: f32, dt: f32, at: math.Vec3, other: u32, 
     if t > 0.0 && ((t - dt) / every).floor() != k { s.events.push(contract.SimEvent { kind: contract.EVT_STEP, id: id * 2 + (k.to_u32() & 1), other, pos: at, power: 0.49, tick: 0 }) }
 }
 
+fn thing(mut s: contract.SoundScene, id: u32, at: math.Vec3, power: f32) { s.events.push(contract.SimEvent { kind: contract.EVT_THING, id, pos: at, power, tick: 0 }) }
+
 pub fn stroll(name: str, t: f32, dt: f32, mut s: contract.SoundScene) -> (u8, f32) {
     let me = math.Vec3 { x: 0.0, y: 0.0, z: -1.4 * t }
     s.listener.pos = math.Vec3 { x: 0.4, y: 1.7, z: me.z + 3.0 }
@@ -67,6 +69,50 @@ pub fn stroll(name: str, t: f32, dt: f32, mut s: contract.SoundScene) -> (u8, f3
             s.hear.talk = true
             s.hear.line = contract.SpokenLine { turn: 1, clip: match sound.spoken(sound.voice_key("", LINE)) { .Some(x) => x.0, .None => 0 }, pos: me.add(math.Vec3 { x: 0.3, y: 1.6, z: -1.2 }) }
         }
+    } else if name == "walk_reeds" {
+        // Under the player's own fingers: chords and a tune at full strength, coins, and a crowd that claps.
+        walks = false
+        me.z = 0.0
+        s.listener.pos.z = 3.6
+        s.space = contract.Acoustics { width_l: 2.6, width_r: 3.2, height: 6.5, open: 0.6, covered: true }
+        zone = sound.ZONE_ARCADE
+        minute = 1140.0
+        let at = me.add(math.Vec3 { x: 0.0, y: 0.95, z: -0.3 })
+        for k in 0..48u32 { if t < 14.0 && once(t, 0.5 + 0.28 * k.to_f32(), dt) { for q in [0u32, 4, 7] { if q == 0 || k % 3 == 0 { s.events.push(contract.SimEvent { kind: contract.EVT_NOTE, id: 57 + q + k * 5 % 12, other: 40, pos: at, power: 1.0, tick: 0 }) } } } }
+        for x in [4.0f32, 7.0, 12.0] { if once(t, x, dt) { event(mut s, contract.EVT_COINS, 1, me, 0.8) } }
+        if once(t, 14.5, dt) { event(mut s, contract.EVT_CLAP, 12, at, 1.0) }
+    } else if name == "walk_bar" {
+        walks = false
+        me.z = 0.0
+        s.listener.pos.z = 2.0
+        s.hear.room = contract.HEAR_CAFE
+        s.hear.guests = 0.6
+        s.space = contract.Acoustics { width_l: 3.0, width_r: 4.0, height: 4.2, open: 0.0, covered: true, absorb: 0.36 }
+        let at = me.add(math.Vec3 { x: 0.5, y: 1.2, z: -0.5 })
+        for k in 0..4u32 {
+            let from = 1.0 + 4.5 * k.to_f32()
+            if once(t, from, dt) { thing(mut s, contract.THING_ORDER + 7 * k + k, at, 0.9) }
+            if t > from + 1.0 && t < from + 2.6 { s.events.push(contract.SimEvent { kind: contract.EVT_POUR, other: 14, pos: at, power: 1.0, tick: 0 }) }
+            if once(t, from + 2.7, dt) { thing(mut s, contract.THING_STEAM, at, 0.35) }
+            if once(t, from + 3.2, dt) { thing(mut s, contract.THING_CUP + k, at, 0.7); thing(mut s, contract.THING_LOCK, at, 0.5); thing(mut s, contract.THING_ORDER + 7 * k + 5, at, 0.9) }
+        }
+    } else if name == "walk_cries" {
+        // Somebody drives through the market: each one who jumps aside cries out.
+        minute = 600.0
+        zone = sound.ZONE_MARKET
+        s.hear.crowd = 1.0
+        for k in 0..16u32 { if once(t, 0.6 + 0.62 * k.to_f32(), dt) { thing(mut s, contract.THING_CRY + k, me.add(math.Vec3 { x: 1.0, y: 1.5, z: -2.0 }), 0.95) } }
+        for k in 0..8u32 { if once(t, 10.8 + 1.1 * k.to_f32(), dt) { thing(mut s, contract.THING_MARKET + k, me.add(math.Vec3 { x: -4.0, y: 1.5, z: -6.0 }), 0.6) } }
+    } else if name == "walk_oars" {
+        walks = false
+        me.z = 0.0
+        s.listener.pos.z = 6.4
+        zone = sound.ZONE_RIVER
+        minute = 1080.0
+        s.hear.river = 1.0
+        for k in 0..9u32 { if once(t, 0.5 + 2.1 * k.to_f32(), dt) { thing(mut s, contract.THING_OAR + k % 5, me, 0.5) }; if once(t, 1.4 + 2.1 * k.to_f32(), dt) { thing(mut s, contract.THING_SLIDE + k % 3, me, 0.3) } }
+        for k in 0..8u32 { if once(t, 1.0 + 2.2 * k.to_f32(), dt) { s.events.push(contract.SimEvent { kind: contract.EVT_THING, id: contract.THING_COACH + k, other: 60, pos: math.Vec3 { x: 22.0, y: 1.5, z: 0.0 }, power: 0.5, tick: 0 }) } }
+        if once(t, 9.0, dt) { thing(mut s, contract.THING_CRAB, me, 0.9) }
     } else if name == "walk_dawn" { minute = 320.0; s.hear.crowd = 0.0 } else if name == "walk_night" {
         minute = 150.0
         s.hear.crowd = 0.1

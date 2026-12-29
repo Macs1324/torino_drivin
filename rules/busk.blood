@@ -1,0 +1,281 @@
+/// Playing the accordion under the arcades: the tunes, when a key counts as played, what the listeners think of it, and what they give.
+/// Time runs in ticks of 1/120 s. docs/LIFE.md.
+namespace rules
+
+pub const TUNES: u64 = 3
+/// Ticks before and after its moment in which a note still counts, and in which it counts as played well.
+pub const LATE: i32 = 15
+pub const SHARP: i32 = 6
+/// Ticks of silence before the first note, and after the last.
+pub const LEAD: i32 = 250
+const TAIL: i32 = 150
+
+// The four keys, by the height of the note.
+pub const KEY_DOWN: u8 = 0
+pub const KEY_LEFT: u8 = 1
+pub const KEY_RIGHT: u8 = 2
+pub const KEY_UP: u8 = 3
+
+/// `free` notes come along with the one before them.
+@derive(Copy)
+pub struct Note { pub at: i32 = 0, pub long: i32 = 0, pub key: u8 = 0, pub pitch: u8 = 0, pub free: bool = false }
+
+/// The left hand and the bass; it never misses.
+@derive(Copy)
+pub struct Back { pub at: i32 = 0, pub long: i32 = 0, pub pitch: u8 = 0, pub loud: f32 = 0.0 }
+
+pub struct Tune { pub notes: Vec<Note> = [], pub backs: Vec<Back> = [], pub ends: i32 = 0, pub beat: i32 = 60, pub bar: i32 = 180 }
+
+// What became of a note.
+pub const WAITS: u8 = 0
+pub const MISSED: u8 = 1
+pub const FAIR: u8 = 2
+pub const FINE: u8 = 3
+
+/// A tune that somebody plays now.
+pub struct Busking {
+    pub tune: Tune = Tune {}
+    pub t: i32 = 0
+    pub marks: Vec<u8> = []
+    /// The next note that is still open, the next of the left hand, and the note that a key holds.
+    pub next: u64 = 0
+    back: u64 = 0
+    held: Option<u64> = .None
+    pub fine: u32 = 0
+    pub fair: u32 = 0
+    pub missed: u32 = 0
+    pub row: u32 = 0
+    pub best_row: u32 = 0
+    /// Keys struck with no note there.
+    pub wrong: u32 = 0
+    /// What the listeners think of it, 0 to 1.
+    pub mood: f32 = 0.35
+    /// The last thing that happened, for the display: 1 missed, 2 fair, 3 fine, and the ticks since.
+    pub last: u8 = 0
+    pub since: i32 = 1000
+    dice: u32 = 1
+}
+
+// ---- the tunes ----
+// `D5:2 C5` is a note of two beats and another one of two; a length holds until the next one. `-` is a rest.
+
+/// "Sotto i portici": the theme of the game, a slow waltz.
+const THEME: str = "A4:2 G4:1 F4:2 A4:1 D5:2 C5:1 A4:3 Bb4:2 A4:1 G4:2 E4:1 F4:2 G4:1 G4:3 A4:2 G4:1 F4:2 A4:1 D5:2 F5:1 E5:3 D5:2 C5:1 Bb4:2 D5:1 A4:1 G4 E4 F4:3 F5:2 E5:1 C5:3 D5:2 C5:1 A4:3 Bb4:2 D5:1 A4:2 F4:1 G4:3 A4:3 A4:2 G4:1 F4:2 A4:1 D5:2 F5:1 E5:3 D5:2 C5:1 Bb4:2 D5:1 A4:1 G4 E4 F4:3"
+const THEME_CHORDS: str = "F2.A3.C4.F4 D3.A3.C4.F4 Bb2.A3.D4.F4 A2.A3.C4.F4 G2.Bb3.D4.F4 C3.Bb3.E4.G4 D3.A3.D4.F4 C3.G3.C4.F4 F2.A3.C4.E4 D3.A3.C4.F4 Bb2.Bb3.D4.F4 A2.A3.C#4.G4 D3.A3.D4.F4 Bb2.F3.D4.F4 C3.Bb3.D4.E4 F2.A3.C4.F4 D3.A3.D4.A4 A2.A3.C4.E4 Bb2.Bb3.D4.F4 F2.A3.C4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 E3.G3.Bb3.D4 A2.G3.C#4.E4 F2.A3.C4.E4 D3.A3.C4.F4 Bb2.Bb3.D4.F4 A2.A3.C#4.G4 D3.A3.D4.F4 Bb2.F3.D4.F4 C3.Bb3.D4.E4 F2.A3.C4.F4"
+
+/// "Valzer di Borgo Po": quick, in D minor; quavers follow the hand.
+const VALZER_A: str = "D5:.5 C#5 D5:1 F5 A5:2 F5:1 G5:.5 F5 G5:1 Bb5 A5:3 Bb5:.5 A5 G5:1 E5 A5:.5 G5 F5:1 D5 E5:1 C#5 E5 A4:3 D5:.5 C#5 D5:1 F5 A5:2 F5:1 G5:.5 F5 G5:1 Bb5 A5:3 Bb5:.5 A5 G5:1 E5 A5:.5 G5 F5:1 D5 E5:.5 F5 E5:1 C#5 D5:3"
+const VALZER_B: str = "C5:1 F5 A5 A5:2 G5:1 E5:1 G5 Bb5 Bb5:2 A5:1 A5:.5 Bb5 A5:1 F5 D5:2 F5:1 E5:1 D5 B4 C#5:3"
+const VALZER_END: str = "D5:.5 C#5 D5:1 F5 A5:2 F5:1 G5:.5 F5 G5:1 Bb5 A5:3 Bb5:.5 A5 G5:1 E5 A5:.5 G5 F5:1 D5 E5:.5 F5 E5:1 C#5 D5:3"
+const VALZER_A_CHORDS: str = "D3.A3.D4.F4 D3.A3.D4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 A2.G3.C#4.E4 A2.G3.C#4.E4 D3.A3.D4.F4 D3.A3.D4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 A2.G3.C#4.E4 D3.A3.D4.F4"
+const VALZER_B_CHORDS: str = "F2.A3.C4.F4 F2.A3.C4.F4 C3.Bb3.C4.E4 C3.Bb3.C4.E4 F2.A3.C4.F4 D3.A3.D4.F4 E3.G#3.B3.D4 A2.G3.C#4.E4"
+const VALZER_END_CHORDS: str = "D3.A3.D4.F4 D3.A3.D4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 G2.Bb3.D4.G4 D3.A3.D4.F4 A2.G3.C#4.E4 D3.A3.D4.F4"
+
+/// "Monferrina della Pietra": a dance in six quavers, every one of them played.
+const DANCE_A: str = "D5:2 B4:1 D5:2 B4:1 G5:2 F#5:1 E5:2 D5:1 E5:2 C5:1 E5:2 C5:1 D5:3 B4 D5:2 B4:1 D5:2 B4:1 G5:2 F#5:1 E5:2 C5:1 B4:1 C5 B4 A4:2 F#4:1 G4:3 -"
+const DANCE_B: str = "A4:2 B4:1 C5:2 A4:1 B4:2 C5:1 D5:3 C5:2 D5:1 E5:2 C5:1 D5:2 G5:1 D5:3 E5:2 G5:1 E5:2 C5:1 D5:2 G5:1 D5:2 B4:1 A4:1 B4 C5 A4:2 F#4:1 G4:3 -"
+const DANCE_A_CHORDS: str = "G2.G3.B3.D4 G2.G3.B3.D4 C3.G3.C4.E4 G2.G3.B3.D4 G2.G3.B3.D4 C3.G3.C4.E4 D3.F#3.A3.C4 G2.G3.B3.D4"
+const DANCE_B_CHORDS: str = "D3.F#3.A3.C4 G2.G3.B3.D4 D3.F#3.A3.C4 G2.G3.B3.D4 C3.G3.C4.E4 G2.G3.B3.D4 D3.F#3.A3.C4 G2.G3.B3.D4"
+
+/// `Bb4` as its MIDI number.
+fn pitch_of(s: str) -> u8 {
+    let b = std.bytes.of_str(s)
+    let at = [9u8, 11, 0, 2, 4, 5, 7][(b[0] - 65).to_u64() % 7].to_i32()
+    let turn: i32 = if b.len() > 2 && b[1] == 35 { 1 } else if b.len() > 2 && b[1] == 98 { -1 } else { 0 }
+    (12 * (b[b.len() - 1].to_i32() - 48 + 1) + at + turn).to_u8()
+}
+
+/// Adds a tune from `from` ticks on; every length is in beats. Returns where it ends.
+priv fn sing(mut t: Tune, text: str, from: i32, loose: bool) -> i32 {
+    let at = from
+    let long = t.beat
+    for w in text.split(" ") {
+        let name = w.clone()
+        let k = w.find(":") ?? 0
+        if k > 0 {
+            name = w[0..k].clone()
+            long = ((std.num.parse_f64(if w[k + 1..].starts_with(".") { "0${w[k + 1..]}" } else { w[k + 1..].clone() }) catch { _ => 1.0f64 }).to_f32() * t.beat.to_f32()).round().to_i32()
+        }
+        if name != "-" { t.notes.push(Note { at, long, pitch: pitch_of(name), free: loose && (at - from) % t.beat != 0 }) }
+        at += long
+    }
+    at
+}
+
+/// Bass on one, the chord on the other beats of a bar.
+priv fn strum(mut t: Tune, text: str, from: i32) {
+    let at = from
+    for c in text.split(" ") {
+        let p: [u8; 4] = [0; 4]
+        let n: u64 = 0
+        for x in c.split(".") { if n < 4 { p[n] = pitch_of(x.clone()); n += 1 } }
+        let six = t.bar == t.beat * 6
+        t.backs.push(Back { at, long: t.beat * (if six { 2 } else { 1 }), pitch: p[0], loud: 0.60 })
+        for k in if six { [2i32, 5] } else { [1i32, 2] } {
+            if k == 5 { t.backs.push(Back { at: at + t.beat * 3, long: t.beat * 2, pitch: p[2] - 12, loud: 0.50 }) }
+            for i in 1..4u64 { t.backs.push(Back { at: at + t.beat * k, long: t.beat * 45 / 100, pitch: p[i], loud: 0.26 }) }
+        }
+        at += t.bar
+    }
+}
+
+pub fn tune(which: u32) -> Tune {
+    let t = Tune {}
+    let end: i32 = 0
+    if which == 0 {
+        t.beat = 75
+        t.bar = 225
+        strum(mut t, "F2.A3.C4.F4 C3.Bb3.E4.G4", 0)
+        strum(mut t, THEME_CHORDS, t.bar * 2)
+        end = sing(mut t, THEME, t.bar * 2, false)
+    } else if which == 1 {
+        t.beat = 52
+        t.bar = 156
+        strum(mut t, "D3.A3.D4.F4 A2.G3.C#4.E4", 0)
+        end = t.bar * 2
+        for (words, chords) in [(VALZER_A, VALZER_A_CHORDS), (VALZER_B, VALZER_B_CHORDS), (VALZER_END, VALZER_END_CHORDS), (VALZER_B, VALZER_B_CHORDS), (VALZER_END, VALZER_END_CHORDS)] { strum(mut t, chords, end); end = sing(mut t, words, end, true) }
+    } else {
+        t.beat = 24
+        t.bar = 144
+        strum(mut t, "G2.G3.B3.D4 D3.F#3.A3.C4", 0)
+        end = t.bar * 2
+        for (words, chords) in [(DANCE_A, DANCE_A_CHORDS), (DANCE_A, DANCE_A_CHORDS), (DANCE_B, DANCE_B_CHORDS), (DANCE_A, DANCE_A_CHORDS), (DANCE_B, DANCE_B_CHORDS), (DANCE_A, DANCE_A_CHORDS)] { strum(mut t, chords, end); end = sing(mut t, words, end, false) }
+    }
+    t.ends = end
+    set_keys(mut t)
+    t
+}
+
+/// High notes on the high keys: each by its height among its neighbours, and always up when the tune goes up.
+priv fn set_keys(mut t: Tune) {
+    let n = t.notes.len()
+    let was: Option<Note> = .None
+    for i in 0..n {
+        if t.notes[i].free { continue }
+        let p = t.notes[i].pitch.to_i32()
+        let (lo, hi) = (p, p)
+        for k in i.saturating_sub(4)..std.num.min(i + 5, n) { if !t.notes[k].free { let q = t.notes[k].pitch.to_i32(); lo = std.num.min(lo, q); hi = std.num.max(hi, q) } }
+        let key = std.num.clamp((p - lo) * 4 / (hi - lo + 1), 0, 3)
+        if was is .Some(w) {
+            let d = p - w.pitch.to_i32()
+            let k = w.key.to_i32()
+            key = if d == 0 { k } else if d > 0 && key <= k { std.num.min(k + 1, 3) } else if d < 0 && key >= k { std.num.max(k - 1, 0) } else { key }
+        }
+        t.notes[i].key = key.to_u8()
+        was = .Some(t.notes[i])
+    }
+}
+
+pub fn Busking.begin(which: u32, seed: u32) -> Busking {
+    let t = tune(which)
+    let n = t.notes.len()
+    Busking { tune: move t, t: -LEAD, marks: Vec.filled(n, WAITS), dice: seed | 1 }
+}
+
+pub fn Busking.done(b: Busking) -> bool { b.t >= b.tune.ends + TAIL }
+
+/// Share of what could be had, 0 to 1.
+pub fn Busking.share(b: Busking) -> f32 {
+    let n = b.fine + b.fair + b.missed
+    if n == 0 { return 0.0 }
+    ((b.fine.to_f32() + 0.6 * b.fair.to_f32()) / n.to_f32() - 0.25 * b.wrong.to_f32() / n.to_f32()).clamp(0.0, 1.0)
+}
+
+/// 0 to 3: whoever gets one has played it through decently.
+pub fn stars(share: f32) -> u32 { if share >= 0.88 { 3 } else if share >= 0.70 { 2 } else if share >= 0.45 { 1 } else { 0 } }
+
+@overflow(wrap)
+priv fn Busking.roll(mut b: Busking) -> f32 {
+    b.dice = b.dice * 1664525 + 1013904223
+    (b.dice >> 8).to_f32() / 16777216.0
+}
+
+priv fn Busking.felt(mut b: Busking, how: f32, by: f32) { b.mood += (how - b.mood) * by }
+
+/// One tick. `hit` has the keys that went down in it, `down` those that are held: bit `KEY_*`. What sounds goes to `out` at `at`.
+pub fn Busking.step(mut b: Busking, hit: u8, down: u8, tick: u32, at: math.Vec3, mut out: Vec<contract.SimEvent>) {
+    b.t += 1
+    b.since += 1
+    while b.back < b.tune.backs.len() && b.tune.backs[b.back].at <= b.t {
+        let q = b.tune.backs[b.back]
+        out.push(contract.SimEvent { kind: contract.EVT_NOTE, id: q.pitch.to_u32(), other: q.long.to_u32(), tick, pos: at, power: q.loud })
+        b.back += 1
+    }
+    // Whoever lets a long note go too soon cuts it off.
+    if b.held is .Some(k) {
+        let q = b.tune.notes[k]
+        if b.t >= q.at + q.long * 3 / 4 { b.held = .None } else if down >> q.key & 1 == 0 {
+            b.held = .None
+            out.push(contract.SimEvent { kind: contract.EVT_HUSH, id: q.pitch.to_u32(), tick, pos: at })
+            if b.marks[k] == FINE { b.marks[k] = FAIR; b.fine -= 1; b.fair += 1 }
+            b.last = FAIR
+        }
+    }
+    for key in 0..4u8 { if hit >> key & 1 == 1 { b.strike(key, tick, at, mut out) } }
+    // What went by.
+    while b.next < b.tune.notes.len() && (b.marks[b.next] != WAITS || b.tune.notes[b.next].free && b.tune.notes[b.next].at <= b.t || b.tune.notes[b.next].at + LATE < b.t) {
+        let q = b.tune.notes[b.next]
+        if q.free {
+            // It sounds if the hand is in the tune.
+            let good = b.next > 0 && b.marks[b.next - 1] >= FAIR
+            b.marks[b.next] = if good { FAIR } else { MISSED }
+            if good { out.push(contract.SimEvent { kind: contract.EVT_NOTE, id: q.pitch.to_u32(), other: q.long.to_u32(), tick, pos: at, power: 0.80 }) }
+        } else if b.marks[b.next] == WAITS {
+            b.marks[b.next] = MISSED
+            b.missed += 1
+            b.row = 0
+            b.last = MISSED
+            b.since = 0
+            b.felt(0.0, 0.07)
+        }
+        b.next += 1
+    }
+}
+
+priv fn Busking.strike(mut b: Busking, key: u8, tick: u32, at: math.Vec3, mut out: Vec<contract.SimEvent>) {
+    let best: Option<u64> = .None
+    let other: Option<u64> = .None
+    let least = LATE + 1
+    let k = b.next
+    while k < b.tune.notes.len() && b.tune.notes[k].at <= b.t + LATE {
+        let q = b.tune.notes[k]
+        let off = (q.at - b.t).abs()
+        if b.marks[k] == WAITS && !q.free && off <= LATE {
+            if q.key == key { if off < least { least = off; best = .Some(k) } } else if other.is_none() { other = .Some(k) }
+        }
+        k += 1
+    }
+    if best is .Some(k) {
+        let q = b.tune.notes[k]
+        let fine = least <= SHARP
+        b.marks[k] = if fine { FINE } else { FAIR }
+        if fine { b.fine += 1 } else { b.fair += 1 }
+        b.row += 1
+        b.best_row = std.num.max(b.best_row, b.row)
+        b.last = b.marks[k]
+        b.since = 0
+        b.felt(if fine { 1.0 } else { 0.72 }, 0.05)
+        if q.long > b.tune.beat * 3 / 2 && q.long > 60 { b.held = .Some(k) }
+        out.push(contract.SimEvent { kind: contract.EVT_NOTE, id: q.pitch.to_u32(), other: std.num.max(q.at + q.long - b.t, 8).to_u32(), tick, pos: at, power: 1.0 })
+        return
+    }
+    // The wrong key at the right moment, or any key at the wrong one: a reed nobody asked for.
+    b.wrong += 1
+    b.row = 0
+    b.last = MISSED
+    b.since = 0
+    b.felt(0.0, 0.05)
+    let p = if other is .Some(k) { b.tune.notes[k].pitch.to_i32() } else if b.next < b.tune.notes.len() { b.tune.notes[b.next].pitch.to_i32() } else { 65 }
+    out.push(contract.SimEvent { kind: contract.EVT_NOTE, id: std.num.clamp(p + (if key >= KEY_RIGHT { 1 } else { -1 }), 40, 84).to_u32(), other: 0x1_0000 + 22, tick, pos: at, power: 0.55 })
+}
+
+/// Listeners who would stand here, of `room` places.
+pub fn Busking.draws(b: Busking, room: u32) -> u32 { std.num.min(1 + (b.mood * b.mood * 1.25 * room.to_f32()).to_u32(), room) }
+
+/// Once a bar: what one of `listeners` gives now, in euro. At the end of a tune (`last`) more hands go into pockets.
+pub fn Busking.given(mut b: Busking, listeners: u32, last: bool) -> u32 {
+    let sum: u32 = 0
+    let chance = ((b.mood - 0.42) * (if last { 0.75f32 } else { 0.050 })).max(0.0)
+    for _ in 0..listeners { if b.roll() < chance { sum += if b.roll() < 0.10 * b.mood { 5 } else if b.roll() < 0.4 { 2 } else { 1 } } }
+    sum
+}

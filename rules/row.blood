@@ -1,0 +1,156 @@
+/// A single shell on the Po: one key pulls while it is held, letting go brings the body forward for the next stroke. Long strokes with
+/// a clean end are fast; hurried ones are short, and blades that stay in the water catch. A course of buoys, and somebody to beat.
+/// Metres and seconds, 120 ticks a second. docs/LIFE.md.
+namespace rules
+
+pub const BUOYS: u64 = 9
+/// How near a buoy has to be passed, and what a missed one costs in seconds.
+pub const NEAR_BUOY: f32 = 9.0
+pub const BUOY_COSTS: f32 = 8.0
+/// Seconds of a whole pull and of the way forward.
+const PULL_S: f32 = 0.85
+const BACK_S: f32 = 1.30
+/// Seconds that the blades may stay in at the end of a pull.
+const LATE_S: f32 = 0.32
+const CRAB_S: f32 = 1.1
+const STEP_S: f32 = 1.0 / 120.0
+
+// What happened in a step.
+pub const ROW_CATCH: u32 = 1
+pub const ROW_FINISH: u32 = 2
+pub const ROW_CRAB: u32 = 4
+pub const ROW_BUOY: u32 = 8
+pub const ROW_MISS: u32 = 16
+pub const ROW_BUMP: u32 = 32
+pub const ROW_HOME: u32 = 64
+/// The stroke that ends was a long one, or a hurried one.
+pub const ROW_LONG: u32 = 128
+pub const ROW_SHORT: u32 = 256
+
+@derive(Copy)
+pub struct Rowing {
+    pub at: math.Vec2 = math.Vec2 {}
+    /// Where the bow points: 0 north, a quarter turn east.
+    pub heading: f32 = 0.0
+    pub v: f32 = 0.0
+    turn: f32 = 0.0
+    /// 0 at the catch, 1 at the end of the pull, and whether the blades are in.
+    pub slide: f32 = 0.0
+    pub pulls: bool = false
+    /// Where this pull began, and seconds that it has been over.
+    from: f32 = 0.0
+    late: f32 = 0.0
+    pub crab: f32 = 0.0
+    /// The key has to come up before it counts again.
+    spent: bool = false
+    pub t: f32 = 0.0
+    pub next: u64 = 0
+    pub missed: u32 = 0
+    nearest: f32 = 1.0e9
+    pub done: bool = false
+    pub strokes: u32 = 0
+    pub long: u32 = 0
+    pub crabs: u32 = 0
+    /// Of somebody's arms: 1 for the player.
+    pub force: f32 = 1.0
+}
+
+fn way(h: f32) -> math.Vec2 { math.Vec2.new(h.sin(), -h.cos()) }
+
+fn round(a: f32) -> f32 { (a + std.f32.PI).rem_euclid(std.f32.TAU) - std.f32.PI }
+
+pub fn Rowing.begin(at: math.Vec2, heading: f32, force: f32) -> Rowing { Rowing { at, heading, force } }
+
+/// One tick. `pull` is the key, `steer` -1 left to 1 right as seen over the bow. Returns `ROW_*` bits.
+pub fn Rowing.step(mut r: Rowing, pull: bool, steer: f32, buoys: [math.Vec2; 9]) -> u32 {
+    let out: u32 = 0
+    if !r.done { r.t += STEP_S }
+    let push: f32 = 0.0
+    if !pull { r.spent = false }
+    if r.crab > 0.0 {
+        r.crab = std.f32.max(r.crab - STEP_S, 0.0)
+        r.slide = std.f32.max(r.slide - STEP_S / CRAB_S, 0.0)
+        r.spent = pull
+    } else if r.pulls {
+        if r.slide < 1.0 && pull {
+            let share = 1.0 - r.from
+            r.slide = std.f32.min(r.slide + STEP_S / PULL_S, 1.0)
+            push = 3.2 * r.force * (std.f32.PI * (r.slide - r.from * 0.7) / (1.0 - r.from * 0.7)).sin() * (0.35 + 0.65 * share)
+        } else if pull {
+            r.late += STEP_S
+            r.v -= r.v * 0.35 * STEP_S
+            if r.late > LATE_S {
+                r.crab = CRAB_S
+                r.crabs += 1
+                r.pulls = false
+                r.spent = true
+                r.v *= 0.55
+                out = out | ROW_CRAB
+            }
+        } else {
+            r.pulls = false
+            r.strokes += 1
+            // Long is from well forward to nearly the end.
+            let good = r.slide - r.from > 0.80
+            if good { r.long += 1 }
+            out = out | ROW_FINISH | (if good { ROW_LONG } else { ROW_SHORT })
+        }
+    } else if pull && !r.spent {
+        r.pulls = true
+        r.from = r.slide
+        r.late = 0.0
+        // Who comes forward too fast stops the boat with his own weight.
+        r.v -= r.v * 0.10 * r.slide
+        out = out | ROW_CATCH
+    } else { r.slide = std.f32.max(r.slide - STEP_S / BACK_S, 0.0) }
+    let want = steer.clamp(-1.0, 1.0) * (0.09 + 0.075 * r.v)
+    r.turn += (want - r.turn) * 2.6 * STEP_S
+    r.heading = round(r.heading + r.turn * STEP_S)
+    r.v = std.f32.max(r.v + (push - 0.055 * r.v * r.v - 0.06 * r.v - 0.22 * r.turn.abs() * r.v) * STEP_S, 0.0)
+    r.at = r.at.add(way(r.heading).scale(r.v * STEP_S))
+    if !r.done && r.next < BUOYS {
+        let far = r.at.distance(buoys[r.next])
+        r.nearest = std.f32.min(r.nearest, far)
+        // The nearest moment counts, not the first.
+        let home = r.next + 1 == BUOYS
+        if r.nearest < NEAR_BUOY && (far > r.nearest + 0.4 || far < 3.0 || home) { r.pass(true); out = out | ROW_BUOY } else if far > r.nearest + 16.0 && !home { r.pass(false); out = out | ROW_MISS }
+        if r.next == BUOYS { r.done = true; out = out | ROW_HOME }
+    }
+    out
+}
+
+priv fn Rowing.pass(mut r: Rowing, near: bool) { if !near { r.missed += 1 }; r.next += 1; r.nearest = 1.0e9 }
+
+/// The boat meets the bank: `out` leads back to the water.
+pub fn Rowing.bump(mut r: Rowing, out: math.Vec2) {
+    r.at = r.at.add(out.scale(0.03))
+    r.v *= 0.97
+    r.heading = round(r.heading + round(out.x.atan2(-out.y) - r.heading).clamp(-1.0, 1.0) * 0.6 * STEP_S)
+}
+
+/// Two boats side by side keep an oar's length.
+pub fn Rowing.apart(mut r: Rowing, other: math.Vec2) {
+    let d = r.at.sub(other)
+    let far = d.length()
+    if far < 6.4 && far > 0.01 { r.at = r.at.add(d.scale((6.4 - far) / far * 0.02)) }
+}
+
+/// Seconds with what the missed buoys cost.
+pub fn Rowing.time(r: Rowing) -> f32 { r.t + BUOY_COSTS * r.missed.to_f32() }
+
+/// What somebody who can row does now: `aside` metres off the buoys, and `haste` 0 to 1 of coming forward too short.
+pub fn Rowing.hands(r: Rowing, buoys: [math.Vec2; 9], aside: f32, haste: f32) -> (bool, f32) {
+    let k = std.num.min(r.next, BUOYS - 1)
+    let to = buoys[k].sub(r.at)
+    let d = to.normalize_or_zero()
+    let p = to.add(math.Vec2.new(-d.y, d.x).scale(aside))
+    let off = round(p.x.atan2(-p.y) - r.heading)
+    let pull = if r.crab > 0.0 { false } else if r.pulls { r.slide < 1.0 } else { r.slide <= haste * 0.7 }
+    (pull, (off * 3.0).clamp(-1.0, 1.0))
+}
+
+/// 0 to 3: home at all, within twenty seconds of the other boat, before it, and by more than eight.
+pub fn row_stars(mine: f32, other: f32) -> u32 { if mine < other - 8.0 { 3 } else if mine < other { 2 } else if mine < other + 20.0 { 1 } else { 0 } }
+
+/// Arms of who rows beside the player, after `wins` of his: every win brings a stronger one, up to the third.
+pub fn rival_force(wins: u32) -> f32 { [0.80f32, 0.89, 0.97][std.num.min(wins, 2).to_u64()] }

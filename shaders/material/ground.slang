@@ -10,9 +10,9 @@ float unit(uint h) { return (h & 0xffff) / 65535.0; }
 uint cell_of(int a, int b, uint salt) { return hash(uint(a) * 7919u ^ hash(uint(b) + salt * 193u)); }
 
 // Distance to the middle of the nearest lane in metres, 4 when far, and which way its street runs.
-float lane_at(FrameData* f, float2 at, float texel) { return tex2d[NonUniformResourceIndex(fx_of(f).street)].SampleLevel(samplers[CLAMP], (at - float2(-1664, -768)) / float2(3200, 2688), clamp(log2(texel / 0.7), 0, 6)).r * 4; }
+float lane_at(FrameData* f, float2 at, float texel) { return tex2d[NonUniformResourceIndex(fx_of(f).street)].SampleLevel(samplers[CLAMP], (at - float2(-1728, -1152)) / 3840.0, clamp(log2(texel / 0.7), 0, 6)).r * 4; }
 float2 street_at(FrameData* f, float2 at) {
-    float k = round(tex2d[NonUniformResourceIndex(fx_of(f).street)].SampleLevel(samplers[POINT_CLAMP], (at - float2(-1664, -768)) / float2(3200, 2688), 0).g * 31.875);
+    float k = round(tex2d[NonUniformResourceIndex(fx_of(f).street)].SampleLevel(samplers[POINT_CLAMP], (at - float2(-1728, -1152)) / 3840.0, 0).g * 31.875);
     float a = radians(27.3 + 5.625 * k);
     return float2(cos(a), sin(a));
 }

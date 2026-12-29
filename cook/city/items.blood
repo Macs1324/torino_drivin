@@ -71,6 +71,7 @@ pub fn place_items(raw: Raw, w: world.World, g: Graph, mut m: world.Map) -> str 
         put(w, p, math.Vec2 { x: if q[0] > 945.0 { -0.1 } else { -0.76 }, y: if q[0] > 945.0 { -1.0 } else { -0.65 } }, world.PROP_BENCH, 0, mut m)
         t.add(p, 1.2)
     }
+    by_hand(w, mut t, mut m)
     tram_stops(w, mut t, mut m)
     shelters(w, mut t, mut m)
     signs(w, g, mut t, mut m)
@@ -78,11 +79,13 @@ pub fn place_items(raw: Raw, w: world.World, g: Graph, mut m: world.Map) -> str 
     cafes(w, mut t, mut m)
     arcades(w, mut t, mut m)
     stalls(w, mut t, mut m)
-    market(w, mut t, mut m)
+    market(w, mut t, mut m, math.Vec2 { x: -135.0, y: -545.0 }, -27.7, 16, 28, 110)
+    // The small market of Piazza Santa Giulia, in the open half of the square behind the church.
+    market(w, mut t, mut m, math.Vec2 { x: 1170.0, y: 128.0 }, 46.7, 3, 6, 16)
     plates(w, mut m)
-    let count: [u32; 17] = [0; 17]
+    let count: [u32; 18] = [0; 18]
     for i in from..m.street_props.len() { let k = m.street_props[i].kind; if k >= world.PROP_SHELTER { count[(k - world.PROP_SHELTER).to_u64()] += 1 } }
-    "items: ${count[0]} shelters, ${count[1]} tables, ${count[2]} parasols, ${count[3]} planters, ${count[4]} kiosks, ${count[5]} container rows, ${count[6]} post boxes, ${count[7]} meters, ${count[8]} bollards, ${count[9]} signs, ${count[10]} name plates, ${count[11]} book stalls, ${count[12]} lemon trees, ${count[13] + count[14]} flower and greens stalls, ${count[15]} tram stop poles, ${count[16]} scooters and motorcycles"
+    "items: ${count[0]} shelters, ${count[1]} tables, ${count[2]} parasols, ${count[3]} planters, ${count[4]} kiosks, ${count[5]} container rows, ${count[6]} post boxes, ${count[7]} meters, ${count[8]} bollards, ${count[9]} signs, ${count[10]} name plates, ${count[11]} book stalls, ${count[12]} lemon trees, ${count[13] + count[14]} flower and greens stalls, ${count[15]} tram stop poles, ${count[16]} scooters and motorcycles, ${count[17]} roadworks"
 }
 
 /// A roof behind every stop pole with 2 m of footway to spare.
@@ -413,16 +416,62 @@ priv fn stalls(w: world.World, mut t: Taken, mut m: world.Map) {
     }
 }
 
-/// Rows of market stands on the paved parts of Porta Palazzo, turned with the square, wherever no lane, track or tree is.
-priv fn market(w: world.World, mut t: Taken, mut m: world.Map) {
-    let mid = math.Vec2 { x: -135.0, y: -545.0 }
-    let turn: f32 = -27.7 * std.f32.PI / 180.0
+/// The nearest place to `p` with `r` metres of room, at most 9 m away.
+priv fn near_free(w: world.World, t: Taken, p: math.Vec2, r: f32) -> Option<math.Vec2> {
+    for ring in 0..19 { for i in 0..16 {
+        let (s, c) = (i.to_f32() * std.f32.TAU / 16.0).sin_cos()
+        let q = p.add(math.Vec2 { x: c, y: s }.scale(ring.to_f32() * 0.5))
+        if room_for(w, t, q, r) { return .Some(q) }
+    } }
+    .None
+}
+
+/// What the stories and the squares need at a known place: benches in the shade of Piazza Maria Teresa and Piazza Santa Giulia, and the three
+/// digs that the pensioners watch (`scavo1` to `scavo3` of rules/tales/places.blood).
+priv fn by_hand(w: world.World, mut t: Taken, mut m: world.Map) {
+    for q in [[-119.0f32, 38.0], [60.0, 680.0], [470.0, 890.0]] {
+        let done = false
+        for step in 0..63u32 { let ring = if step < 19 { step } else { step - 19 }; for i in 0..16 { for turn in 0..4 {
+            if done { continue }
+            let (s, c) = (i.to_f32() * std.f32.TAU / 16.0).sin_cos()
+            let p = math.Vec2 { x: q[0] + c * ring.to_f32() * 0.5, y: q[1] + s * ring.to_f32() * 0.5 }
+            let (sn, cs) = (turn.to_f32() * std.f32.PI * 0.25 + 0.48).sin_cos()
+            let d = math.Vec2 { x: cs, y: sn }
+            // On the footway if it is wide enough, else in the roadway beside the lanes.
+            let banned = world.TRI_WATER | world.TRI_STAIRS | world.TRI_COVERED | world.TRI_PRIVATE | (if step < 19 { world.TRI_VEHICLE } else { 0 })
+            if !stands(w, t, p, 0.95, banned) || !stands(w, t, p.add(d.scale(0.85)), 0.95, banned) || !stands(w, t, p.sub(d.scale(0.85)), 0.95, banned) { continue }
+            put(w, p, math.Vec2 { x: d.y, y: -d.x }, world.PROP_DIG, 0, mut m)
+            t.add(p, 2.4)
+            done = true
+        } } }
+    }
+    // (middle, half length along, half width, turn): two rows that face each other.
+    for q in [[468.0f32, 936.0, 20.0, 9.0, -27.7], [1180.0, 118.0, 13.0, 9.0, 46.7]] {
+        let a = q[4] * std.f32.PI / 180.0
+        let d = math.Vec2 { x: std.f32.cos(a), y: -std.f32.sin(a) }
+        let out = math.Vec2 { x: d.y, y: -d.x }
+        for side in [-1.0f32, 1.0] {
+            let s = -q[2]
+            while s <= q[2] {
+                if near_free(w, t, math.Vec2 { x: q[0], y: q[1] }.add(d.scale(s)).add(out.scale(side * q[3])), 0.8) is .Some(p) {
+                    put(w, p, out.scale(-side), world.PROP_BENCH, 0, mut m)
+                    t.add(p, 1.4)
+                }
+                s += 6.5
+            }
+        }
+    }
+}
+
+/// Rows of market stands on the paved parts of a square about `mid`, turned with it by `degrees`, wherever no lane, track or tree is.
+priv fn market(w: world.World, mut t: Taken, mut m: world.Map, mid: math.Vec2, degrees: f32, rows: i32, places: i32, most: u32) {
+    let turn: f32 = degrees * std.f32.PI / 180.0
     let d = math.Vec2 { x: std.f32.cos(turn), y: -std.f32.sin(turn) }
     let out = math.Vec2 { x: d.y, y: -d.x }
     let count: u32 = 0
-    for row in -16i32..=16 { for i in -28i32..=28 {
+    for row in -rows..=rows { for i in -places..=places {
         // Every seventh place is a way through, and half of the blocks are left open to walk.
-        if count >= 110 || (i + 28) % 7 == 6 || mix(((i + 28) / 7 * 16 + (row + 16) / 4).to_u32(), 71) % 100 < 45 { continue }
+        if count >= most || (i + 28) % 7 == 6 || mix(((i + 28) / 7 * 16 + (row + 16) / 4).to_u32(), 71) % 100 < 45 { continue }
         // Two rows stand back to back, then comes an aisle.
         let p = mid.add(d.scale(i.to_f32() * 3.7)).add(out.scale(row.to_f32() * 5.2 + (if row % 2 == 0 { 0.8 } else { -0.8 })))
         let face = if row % 2 == 0 { out.scale(-1.0) } else { out }

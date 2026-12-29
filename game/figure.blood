@@ -245,6 +245,8 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     b.plant = if f.plant > 0.02 { f.plant } else { 0.0 }
     toward(mut f.astride, if cycle.ridden { 1.0 } else { 0.0 }, dt, 0.10)
     if cycle.ridden { f.hold_on(mut b, cycle, p.skeleton.pelvis, dt) }
+    if c.playing.kind == contract.PLAY_BUSK && now.stance == contract.IN_SEAT { b.which = 3; b.arms = actors.Layer { clip: m.drive, phase: 0.0, w: 1.0 }; b.bank += 0.03 * c.playing.sway; b.nod = -0.12 + 0.05 * c.playing.sway }
+    if c.playing.kind == contract.PLAY_BAR && c.playing.stage != 0 { bar_hands(c.playing, pose, mut b) }
     // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
     let open = rain > 0.12 && now.stance == contract.ON_FOOT && now.room == contract.OUTSIDE && now.doing == contract.DOING_NOTHING && !roofed(w, pose.pos)
     f.dry = if first { if open { 1.0f32 } else { 0.0f32 } } else if open { std.f32.min(f.dry + dt / 0.5, 1.0) } else { std.f32.max(f.dry - dt / 0.35, 0.0) }
@@ -264,7 +266,8 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     f.head = pose.rot.mul_vec3(f.bones[5].transform_point3(p.skeleton.joints[5].inverse_bind.inverse().translation)).add(pose.pos)
     f.view = contract.ActorView { id: FIGURE_ID, model: now.model, pose, vel: v, tint: now.tint }
     f.lamp = now.lamp && now.stance == contract.ON_FOOT
-    f.shown = true
+    // In a boat it is drawn with its oars.
+    f.shown = c.playing.kind != contract.PLAY_ROW || c.playing.stage == 0
     c.figure = f
 }
 

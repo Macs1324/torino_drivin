@@ -1,0 +1,123 @@
+/// The three plays by the buttons of a player, in the whole city: each begins, goes, ends, pays, leaves the person on the ground, and stays saved.
+namespace game
+
+fn press_and_let_go(mut s: Sim, w: world.World, net: traffic.Net, buttons: u32) {
+    s.step(w, net, contract.TickInput { buttons }, { => 0u64 })
+    s.step(w, net, contract.TickInput {}, { => 0u64 })
+}
+
+test "music, a race and a shift are played with five keys and paid" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { seed: 5, people: 300, save: rules.Save { foot: true, fx: 129.8, fz: 149.3, fy: -1.3, minute: 700.0, money: 10 } })
+    for kind in [contract.PLAY_BAR, contract.PLAY_ROW, contract.PLAY_BUSK] {
+        let had = s.rules.save.money
+        s.play_begin(kind, 0)
+        while s.life.play.stage != contract.PLAY_READY { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        // The card is still coming out of the dark, and F counts already.
+        for _ in 0..20u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        assert s.life.play.kind == kind && s.life.play.stage == contract.PLAY_READY
+        assert s.life.walker.turn.abs() < 0.001
+        press_and_let_go(mut s, w, net, contract.BTN_INTERACT)
+        assert s.life.play.stage == contract.PLAY_ON
+        let r = Robot { skill: 1.0 }
+        let n: u32 = 0
+        while s.life.play.stage == contract.PLAY_ON && n < 120 * 260 {
+            n += 1
+            let want: [bool; 5] = [false; 5]
+            match kind { contract.PLAY_BUSK => r.at_reeds(s.life.play.busk, mut want), contract.PLAY_ROW => r.at_oars(s.life.play.row, mut want), _ => r.at_bar(s.life.play.bar.shift, mut want) }
+            r.down = want
+            let b: u32 = if want[4] { contract.BTN_INTERACT } else { 0 }
+            for k in 0..4u64 { if want[k] { b = b | contract.BTN_PLAY_DOWN << k.to_u32() } }
+            s.step(w, net, contract.TickInput { buttons: b }, { => 0u64 })
+        }
+        std.sys.Stdio.eprintln("play $kind: ${n / 120} s, ${s.rules.save.money - had} euros, ${s.life.play.listeners} listen")
+        assert s.life.play.stage == contract.PLAY_OVER && n > 120 * 60 && s.rules.save.money > had
+        for _ in 0..120u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        press_and_let_go(mut s, w, net, contract.BTN_PLAY_LEFT)
+        for _ in 0..150u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        let q = s.life.walker
+        assert s.life.play.kind == contract.PLAY_NONE && q.stance == contract.ON_FOOT && q.dark == 0.0
+        let g = world.ground(w, q.pos.x, q.pos.z, q.pos.y + 0.5)
+        assert g.found && (g.y - q.pos.y).abs() < 0.2 && g.flags & world.TRI_WATER == 0
+    }
+    let save = rules.Save {}
+    s.play_save(mut save)
+    assert save.life[W_BITS] & (LIFE_BUSKED | LIFE_ROWED | LIFE_BARMAN) == LIFE_BUSKED | LIFE_ROWED | LIFE_BARMAN
+    assert save.life[W_ROW_WINS] == 1 && save.life[W_BAR_TIMES] == 1 && save.life[W_BUSK_TIMES] == 1 && save.life[W_BAR_BEST] > 950
+    assert s.on_the_house(BAR_ROOM)
+    // The people of the stories hear of all three.
+    for what in ["busked", "rowed", "served"] { assert s.life.story.has(what) }
+} }
+
+test "guests of the cafes and the bar share no row with a walker" {
+    for k in 0..200u64 { let row = guest_id(k) & 0xffff; assert row >= 0xbd0 && row < 0xbf8 && guest_id(k) >> 24 == GUEST_ID >> 24 }
+    for i in 0..3u32 { let row = BAR_ID + i & 0xffff; assert row >= 0xb20 && row < 0xb40 }
+}
+
+test "nobody walks through the case or before the lens of whoever plays" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { seed: 5, people: 2000, save: rules.Save { foot: true, fx: 129.8, fz: 149.3, fy: -1.3, minute: 1110.0, money: 10 } })
+    for q in s.life.play.hears { std.sys.Stdio.eprintln("${q.1} places"); assert q.1 >= 6 }
+    s.play_begin(contract.PLAY_BUSK, 0)
+    let b = s.life.rides.buskers[0]
+    let lens = b.at.add(walk.ahead(b.heading + LENS_TURN).scale(LENS_FAR))
+    let (near, bad) = (0u32, 0u32)
+    for n in 0..120 * 120u32 {
+        s.step(w, net, contract.TickInput {}, { => 0u64 })
+        if n < 120 * 20 || n % 12 != 0 { continue }
+        for i in 0..s.traffic.people.state.len() {
+            if s.traffic.people.state[i] == 0 { continue }
+            let p = s.traffic.person_at(net, i).pos
+            let q = math.Vec3.new(p.x, b.at.y, p.z)
+            if (p.y - b.at.y).abs() > 1.0 || flat_gap(p, b.at) > 6.0 { continue }
+            near += 1
+            if flat_gap(q, b.case_at()) < 0.35 || passes(b.at, lens, q) < 0.4 { bad += 1 }
+        }
+    }
+    std.sys.Stdio.eprintln("$near within 6 m, $bad in the way")
+    assert near > 1000 && bad * 200 < near
+} }
+
+test "who only sits in the boat is called in after five minutes, without a prize" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { seed: 5, people: 0, density: 0.0, save: rules.Save { foot: true, fx: 129.8, fz: 149.3, fy: -1.3, minute: 700.0, money: 10 } })
+    s.play_begin(contract.PLAY_ROW, 0)
+    for _ in 0..150u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    press_and_let_go(mut s, w, net, contract.BTN_INTERACT)
+    let n: u32 = 0
+    while s.life.play.stage == contract.PLAY_ON && n < 120 * 400 { n += 1; s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    assert s.life.play.stage == contract.PLAY_OVER && n > 120 * 290 && n < 120 * 320
+    assert s.rules.save.money == 10 && s.life.play.words[W_ROW_BEST] == 0 && s.life.play.words[W_BITS] & LIFE_ROWED == 0
+} }
+
+test "whoever jumps aside for the car cries out once, in a voice of his own" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { seed: 5, people: 300, save: rules.Save { foot: true, fx: 129.8, fz: 149.3, fy: -1.3, minute: 700.0 } })
+    for i in 0..2u32 {
+        s.events.clear()
+        s.life.play.cried = 0.0
+        for _ in 0..3u32 { s.events.push(contract.SimEvent { kind: contract.EVT_NEAR_MISS, id: i, other: 1, power: 0.8 }); s.cries() }
+        let man = !traffic.is_woman(traffic.person_model(s.traffic.people.look[i.to_u64()]))
+        let n: u32 = 0
+        for e in s.events { if e.kind == contract.EVT_THING { n += 1; assert e.id >= contract.THING_CRY + (if man { 8u32 } else { 0 }) && e.id < contract.THING_CRY + (if man { 16u32 } else { 8 }) } }
+        assert n == 1
+    }
+} }
+
+test "a buoy floats beside a hull and never in it, and a cafe fills chair by chair" { provide { std.sys.SystemFs } {
+    let b = contract.Pose { pos: math.Vec3.new(10.0, 0.0, 5.0), rot: math.Quat.from_rotation_y(0.7) }
+    for i in 0..41u32 { for j in 0..21u32 {
+        let q = math.Vec2.new(8.0 + 0.1 * i.to_f32(), 4.0 + 0.1 * j.to_f32())
+        let p = pushed(q, b)
+        let l = b.rot.conjugate().mul_vec3(math.Vec3.new(p.x - 10.0, 0.0, p.y - 5.0))
+        assert p.distance(q) < 0.8 && (l.z.abs() > 2.0 || l.x.abs() > 0.70)
+    } }
+    assert pushed(math.Vec2.new(40.0, 5.0), b).x == 40.0
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { seed: 5, people: 0, save: rules.Save { foot: true, fx: 129.8, fz: 149.3, fy: -1.3, minute: 700.0 } })
+    for k in 0..s.life.places.list.len() {
+        let (n, half) = (0u32, 0u32)
+        for i in 0..s.life.places.guests.len() { let g = s.life.places.guests[i]; if g.clip != 0 && g.place.to_u64() == k { n += 1; if s.life.places.rank(i) < 0.5 { half += 1 } } }
+        assert half == n / 2
+    }
+} }

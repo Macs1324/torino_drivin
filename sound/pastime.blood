@@ -1,0 +1,79 @@
+/// The sounds of what one does for pleasure or for a wage: an accordion under the player's own fingers, a coffee that runs, and single things.
+namespace sound
+
+/// Recorded reeds: every third pitch from `REED_LOW` on.
+pub const CLIP_REED: u32 = 970
+priv const REED_LOW: u32 = 40
+priv const REED_CLIPS: u32 = 16
+priv const REEDS: u64 = 14
+priv const L_KEYS: f32 = 0.42
+pub const CLIP_COFFEE_RUN: u32 = 343
+pub const CLIP_CLAP: u32 = 346
+/// Clip of the first single thing of `contract.EVT_THING`.
+pub const CLIP_THINGS: u32 = 330
+
+/// One key that is down, or the coffee machine: `left` seconds until it is let go.
+@derive(Copy)
+priv struct Key { v: Voice = Voice {}, pitch: u32 = 0, rate: f32 = 1.0, left: f32 = 0.0 }
+
+pub struct Keys { priv keys: Vec<Key>, priv at: math.Vec3 = math.Vec3 {}, priv place: Place3 = Place3 {}, priv run: Key = Key {}, priv run_at: math.Vec3 = math.Vec3 {}, priv run_place: Place3 = Place3 {}, priv x: Vec<f32> }
+
+pub fn Keys.new() -> Keys { Keys { keys: Vec.filled(REEDS, Key {}), x: zeros(BLOCK) } }
+
+/// A note begins: `id` its pitch, `other` how many ticks it lasts, with bit 16 for a wrong one.
+pub fn Keys.press(mut k: Keys, bank: Bank, e: contract.SimEvent) {
+    let best: u64 = 0
+    for i in 0..REEDS {
+        // The same reed again: the old sound dies away under the new one.
+        if k.keys[i].v.playing() && k.keys[i].pitch == e.id { k.keys[i].left = 0.0 }
+        if !k.keys[i].v.playing() || k.keys[best].v.playing() && k.keys[i].left < k.keys[best].left { best = i }
+    }
+    let p = std.num.max(std.num.min(e.id, 100), 30)
+    let n = std.num.min(((p + 1).saturating_sub(REED_LOW)) / 3, REED_CLIPS - 1)
+    let wrong = e.other & 0x1_0000 != 0
+    let q = Key { pitch: e.id, left: (e.other & 0xffff).to_f32() / 120.0, rate: std.f32.pow(2.0, (p.to_f32() - (REED_LOW + 3 * n).to_f32()) / 12.0) * (if wrong { 0.955 } else { 1.0 }) }
+    q.v.start(bank, CLIP_REED + n, 0.0)
+    q.v.gain = Ramp { v: 0.0 }
+    q.v.gain.to(unit(e.power) * q.v.clip.gain)
+    k.keys[best] = q
+    k.at = finite3(e.pos)
+}
+
+pub fn Keys.hush(mut k: Keys, pitch: u32) { for q in mut k.keys { if q.pitch == pitch || pitch == 0 { q.left = 0.0 } } }
+
+/// Coffee runs for `s` seconds more.
+pub fn Keys.pour(mut k: Keys, bank: Bank, pos: math.Vec3, s: f32) {
+    if !k.run.v.playing() { k.run.v.start(bank, CLIP_COFFEE_RUN, 0.0) }
+    k.run.left = s
+    k.run_at = finite3(pos)
+}
+
+/// Adds one block to `dry` and to what the walls answer.
+pub fn Keys.block(mut k: Keys, bank: Bank, ear: Ear, mut m: Vec<f32>, mut dry: Bus, mut send: Vec<f32>) {
+    clear(mut m)
+    let any = false
+    for q in mut k.keys {
+        if !q.v.playing() { continue }
+        any = true
+        q.left -= BLOCK_S
+        if q.left < 0.0 { q.v.gain.to(q.v.gain.v * 0.78); if q.v.gain.v < 0.0008 { q.v.id = 0; continue } } else if q.v.gain.d != 0.0 { q.v.gain = Ramp { v: q.v.gain.v } }
+        q.v.play(bank, q.rate, mut m, mut k.x)
+    }
+    if any {
+        let a = ear.aim(k.at, math.Vec3 {}, 3.0)
+        k.place.to(a.l, a.r, a.send)
+        for i in 0..BLOCK { m[i] *= L_KEYS }
+        place(m, mut k.place, mut dry, mut send)
+    }
+    if !k.run.v.playing() { return }
+    clear(mut m)
+    k.run.left -= BLOCK_S
+    let want = if k.run.left > 0.0 { 0.5 * k.run.v.clip.gain } else { 0.0 }
+    k.run.v.gain.to(k.run.v.gain.v + (want - k.run.v.gain.v) * 0.12)
+    k.run.v.play(bank, 1.0, mut m, mut k.x)
+    let a = ear.aim(k.run_at, math.Vec3 {}, 2.0)
+    k.run_place.to(a.l, a.r, a.send)
+    for i in 0..BLOCK { m[i] *= L_KEYS }
+        place(m, mut k.run_place, mut dry, mut send)
+    if want == 0.0 && k.run.v.gain.v < 0.0008 { k.run.v.id = 0 }
+}

@@ -5,7 +5,15 @@ new                    a new game through the menu, until the player stands in P
 at X Z DEG MINUTE [weather]   stand there at that minute
 quest KEY STEP         for a script that begins in the middle
 go [run]               walk to the goal and up to it
-to X Z                 walk there
+to X Z                 walk there by the pavements
+order NAME [KEYS]      in a shop: walk to the counter, open it, a picture, then the keys, and leave
+counter NAME [KEYS] [x] the same once the counter is open; x leaves it with the key
+gaze X Y Z             look there
+photo NAME             a photograph of what is seen
+money N | sky MINUTE WEATHER
+fetch                  walk to the car and get in
+drive N [NAME]         the autopilot drives to the next N places, stops at each and takes a picture on the way
+enter                  the key at a door, until one is inside
 taxi                   to the next kerb, hail one, leave out the wait, get in and ride to where the story leads
 here                   the key would now do what the step asks for
 use                    the key at whatever is within reach
@@ -55,9 +63,67 @@ def step(a):
             put(do="wait", until="foot.busy == false", timeout_ticks=60000)
             wait(40)
     elif w == "to":
-        put(do="walk", to=[float(r[0]), float(r[1])], run=True)
+        put(do="walk", to=[float(r[0]), float(r[1])], path=True, run=True)
         wait(1)
         put(do="wait", until="foot.busy == false", timeout_ticks=60000)
+    elif w == "enter":
+        key("F")
+        put(do="wait", until="foot.room > 0", timeout_ticks=1800)
+        wait(240)
+    elif w == "order":
+        put(do="walk", order=True)
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=6000)
+        wait(60)
+        put(do="shot", name=r[0] + "_at", warmup=6)
+        key("F")
+        step(["counter"] + r)
+    elif w == "counter":
+        put(do="wait", until="story.counter == true", timeout_ticks=900)
+        wait(90)
+        put(do="shot", name=r[0], warmup=10)
+        for k in r[1] if len(r) > 1 else "e":
+            key({"e": "Return", "d": "Down"}[k])
+            wait(60)
+        put(do="shot", name=r[0] + "_got", warmup=6)
+        if "x" in r[1:2] + r[2:]: key("Escape")
+        put(do="wait", until="story.counter == false", timeout_ticks=900)
+        wait(120)
+        put(do="dump", name="after_" + r[0])
+    elif w == "gaze":
+        put(do="gaze", at=[float(x) for x in r])
+        wait(40)
+    elif w == "photo":
+        key("P")
+        put(do="wait", until="ui.screen == Photo", timeout_ticks=600)
+        wait(60)
+        put(do="shot", name=r[0], warmup=10)
+        key("Return")
+        wait(120)
+        key("Escape")
+        put(do="wait", until="ui.screen == Drive", timeout_ticks=600)
+        wait(60)
+    elif w == "money": put(do="world", money=int(r[0]))
+    elif w == "sky": put(do="world", minute=int(r[0]), weather=r[1])
+    elif w == "fetch":
+        put(do="walk", car=True, run=True)
+        wait(1)
+        put(do="wait", until="foot.busy == false", timeout_ticks=20000)
+        key("F")
+        put(do="wait", until="foot.drives == true", timeout_ticks=1200)
+        wait(120)
+    elif w == "drive":
+        for i in range(int(r[0])):
+            wait(240)
+            put(do="assert", that="rules.phase < 3")
+            put(do="autopilot", file="goal")
+            wait(1200)
+            put(do="shot", name=f"{r[1] if len(r) > 1 else 'drive'}{i + 1}", warmup=6)
+            put(do="wait", until="autopilot.left < 12", timeout_ticks=60000)
+            put(do="autopilot", file="")
+            put(do="key", key="Down", hold_ticks=200)
+            wait(300)
+            put(do="dump", name=f"at{i + 1}")
     elif w == "taxi":
         put(do="walk", taxi=True)
         wait(1)

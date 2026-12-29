@@ -71,7 +71,7 @@ fn Sim.story_save(s: Sim, mut save: rules.Save) { save.tale = s.life.story.tale.
 fn Sim.moment(s: Sim) -> rules.Now {
     let q = s.life.walker
     let mode = if q.stance == contract.IN_CAR { rules.MODE_CAR } else if q.stance == contract.IN_RIDE { if s.life.using.kind == contract.USE_BIKE { rules.MODE_BIKE } else { rules.MODE_TRAM } } else { rules.MODE_FOOT }
-    rules.Now { pos: s.person_pos(), minute: s.minute.to_f32(), rain: s.weather.rain > 0.15, mode, money: s.rules.save.money, speed: if s.drives() { s.cars[0].vel.length() } else { q.vel.length() } }
+    rules.Now { pos: s.person_pos(), minute: s.minute.to_f32(), rain: s.weather.rain > 0.15, mode, money: s.rules.save.money, speed: if s.drives() { s.cars[0].vel.length() } else { q.vel.length() }, busy: q.stance == contract.ON_FOOT && s.life.using.id != 0 }
 }
 
 priv fn Sim.dice(s: Sim) -> u32 { (s.tick ^ (s.tick >> 7)) & 0xffff }
@@ -88,6 +88,9 @@ fn Sim.story_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
         // What the rest of the game did is news to the stories.
         if n.mode == rules.MODE_TRAM && !s.life.story.has("rode.tram") || n.mode == rules.MODE_BIKE && !s.life.story.has("rode.bike") { s.life.story.tale.rode(n.mode) }
         for c in 1..4u32 { if s.rules.save.cars[c.to_u64()].owned && !s.life.story.has("own.$c") { s.life.story.tale.owns(c) } }
+        for (what, times) in [("busked", W_BUSK_TIMES), ("rowed", W_ROW_TIMES), ("served", W_BAR_TIMES)] {
+            if s.life.play.words[times] > 0 && !s.life.story.has(what) { s.life.story.tale.lived(what) }
+        }
         s.purse(money)
         s.cast(w, net)
         // The door that the way leads through, or whoever it leads to, goes before what is next to it.
@@ -95,6 +98,7 @@ fn Sim.story_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tick
         s.life.spots.wish = 0
         if s.life.story.tale.track is .Some(q) { if s.life.story.tale.goal(s.life.story.book, q, n) is .Some(o) { if o.to is .Person(p) { s.life.spots.wish = SPOT_PERSON + p } } }
         if s.life.story.tale.track is .Some(q) { if s.aim(q) is .Some(p) { for d in s.life.spots.fixed { if d.kind == contract.USE_DOOR && d.room == mine && d.at == p { s.life.spots.wish = d.id } } } }
+        if s.at_goal_shop(n) { s.life.spots.wish = s.counter_near() }
     }
     s.turn_folk()
     s.carry_news(w, net)
@@ -324,6 +328,30 @@ fn Sim.story_spots(mut s: Sim, net: traffic.Net) {
     }
 }
 
+/// Whether the way leads to the very shop that the player stands in.
+fn Sim.at_goal_shop(s: Sim, n: rules.Now) -> bool {
+    let mine = s.life.walker.room
+    if mine == contract.OUTSIDE { return false }
+    let x = s.life.story
+    let .Some(q) = x.tale.track else { return false }
+    let .Some(o) = x.tale.goal(x.book, q, n) else { return false }
+    let .Spot(at) = o.to else { return false }
+    for k in 0..x.book.shops.len() { if x.book.shops[k].spot == at && s.room_of_shop(k.to_u32()) == mine { return true } }
+    false
+}
+
+/// The nearest place at a counter of the room the player is in, 0 for none.
+fn Sim.counter_near(s: Sim) -> u32 {
+    let best: u32 = 0
+    let least: f32 = 1.0e9
+    for d in s.life.spots.fixed {
+        if d.room != s.life.walker.room || !d.poised || d.kind != contract.USE_ORDER { continue }
+        let far = flat_gap(d.stand, s.life.walker.pos)
+        if far < least { least = far; best = d.id }
+    }
+    best
+}
+
 /// The room whose counter is shop `k` of the book: its door is where the book has the shop. 0 for a stall in the street.
 fn Sim.room_of_shop(s: Sim, k: u32) -> u16 {
     let q = s.life.story.book.spots[s.life.story.book.shops[k.to_u64()].spot.to_u64()]
@@ -438,6 +466,8 @@ fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.T
         STORY_BUY => { if s.life.story.tale.shop is .Some(k) {
             let item = s.life.story.book.shops[k.to_u64()].items.at + std.num.max(i.b, 0).to_u32()
             if s.life.story.tale.buy(s.life.story.book, item, n, mut money, dice) && !s.places_bought(s.life.story.book.facts[s.life.story.book.items[item.to_u64()].key.to_u64()][4..].clone()) {
+                // A coffee for whoever has worked here costs nothing.
+                if money > -4 && s.on_the_house(s.life.walker.room.to_u32()) { money = 0; s.life.story.tale.unpaid() }
                 // Full power is a cup from the machine, for whoever listens.
                 let name = s.life.story.book.text(s.life.story.book.items[item.to_u64()].name, false)
                 let cup: f32 = if name.contains("affè") || name.contains("icerin") || name.contains("arocchino") { 1.0 } else { 0.5 }

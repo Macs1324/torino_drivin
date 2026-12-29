@@ -12,10 +12,12 @@ priv fn power_at(x: [f32], hz: f32) -> f32 {
     2.0 * std.f32.sqrt(a * a + b * b) / x.len().to_f32()
 }
 
-priv fn hold(model: u16, rpm: f32, throttle: f32, blocks: u64) -> Vec<f32> {
+priv fn hold(model: u16, rpm: f32, throttle: f32, blocks: u64) -> Vec<f32> { hold_hurt(model, rpm, throttle, blocks, 0.0) }
+
+priv fn hold_hurt(model: u16, rpm: f32, throttle: f32, blocks: u64, hurt: f32) -> Vec<f32> {
     let e = Engine.new()
     e.pick(model)
-    let v = contract.VehicleView { model, rpm, throttle, torque: throttle * 200.0, gear: 3 }
+    let v = contract.VehicleView { model, rpm, throttle, torque: throttle * 200.0, gear: 3, steam: hurt }
     let a = zeros(BLOCK)
     let b = zeros(BLOCK)
     let out: Vec<f32> = []
@@ -54,4 +56,22 @@ test "load makes it louder and the output stays finite" {
         for v in hard { b += v * v }
         assert std.f32.is_finite(a) && std.f32.is_finite(b) && b > 2.0 * a
     }
+}
+
+test "a wrecked engine stumbles: its strength changes from beat to beat" {
+    let uneven: [f32; 2] = [0.0; 2]
+    for k in 0..2u64 {
+        let x = hold_hurt(0, 3000.0, 0.8, 180, [0.0f32, 0.9][k])
+        assert loudest(x) < 1.8
+        // One turn of the crank at 3000 rpm is 960 samples.
+        let (sum, dev, last): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for i in 0..x.len() / 960 {
+            let e: f32 = 0.0
+            for v in x[i * 960..i * 960 + 960] { e += v * v }
+            if i > 0 { dev += (e - last).abs(); sum += e }
+            last = e
+        }
+        uneven[k] = dev / sum
+    }
+    assert uneven[1] > 1.6 * uneven[0]
 }

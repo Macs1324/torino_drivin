@@ -1,0 +1,305 @@
+/// What the display shows while somebody plays at something: a card before and after, and over the play itself the stave of the
+/// accordion, the stroke of the boat, the orders at the bar. docs/LIFE.md.
+namespace front
+
+/// A note on its way: seconds until its moment and seconds that it is held, which of the four keys, and what became of it (`rules.WAITS` on).
+@derive(Copy)
+pub struct Mark { pub x: f32 = 0.0, pub long: f32 = 0.0, pub key: u8 = 0, pub how: u8 = 0, pub small: bool = false }
+
+@derive(Copy)
+pub struct Stave {
+    pub marks: [Mark; 28] = [Mark {}; 28]
+    pub n: u64 = 0
+    /// What came of the last key: 1 missed, 2 fair, 3 fine, and the seconds since.
+    pub last: u8 = 0
+    pub since: f32 = 9.0
+    pub row: u32 = 0
+}
+
+/// The stroke of a boat: `slide` 0 fully forward to 1 at the end of the pull, the next buoy and how far it lies to the right.
+@derive(Copy)
+pub struct Oars {
+    pub slide: f32 = 0.0
+    pub pulls: bool = false
+    pub crab: bool = false
+    pub waits: bool = false
+    pub kmh: f32 = 0.0
+    pub buoy: u8 = 1
+    pub turn: f32 = 0.0
+    pub far: f32 = 0.0
+    pub first: bool = false
+    pub missed: u8 = 0
+    pub secs: f32 = 0.0
+    /// 1 a long stroke, 2 a short one, 3 a blade that caught, 4 a buoy, 5 a missed one, and seconds since.
+    pub last: u8 = 0
+    pub since: f32 = 9.0
+}
+
+/// Somebody at the bar: name, what he said, what is left of his patience, and where his head is on the screen.
+@derive(Copy)
+pub struct Order { pub on: bool = false, pub name: Words = Words {}, pub says: Words = Words {}, pub left: f32 = 1.0, pub x: f32 = 0.5, pub y: f32 = 0.5, pub gave: u8 = 0 }
+
+/// The cup under the machine. `mark` is how full it has to be, below 0 while nobody told.
+@derive(Copy)
+pub struct Cup {
+    pub orders: [Order; 3] = [Order {}; 3]
+    pub at: u64 = 0
+    pub fill: f32 = 0.0
+    pub milk: bool = false
+    pub runs: bool = false
+    pub mark: f32 = -1.0
+    pub wants_milk: bool = false
+}
+
+/// Before and after: what it is, a few lines to choose from, and the keys.
+@derive(Copy)
+pub struct Card {
+    pub title: Words = Words {}
+    pub lines: [Words; 3] = [Words {}; 3]
+    pub rows: [Words; 4] = [Words {}; 4]
+    /// Stars of each row, 0 to 3; 9 is a row that is still shut, 8 one without stars.
+    pub stars: [u8; 4] = [8; 4]
+    pub n: u64 = 0
+    pub at: u64 = 0
+    /// Stars of what is over; 8 for none.
+    pub won: u8 = 8
+    pub keys: [u8; 3] = [ACT_USE; 3]
+    pub does: [Words; 3] = [Words {}; 3]
+}
+
+@derive(Copy)
+pub struct Pastime {
+    /// `contract.PLAY_*`.
+    pub kind: u8 = 0
+    /// How much of the card and of the play shows.
+    pub card_on: f32 = 0.0
+    pub play_on: f32 = 0.0
+    pub card: Card = Card {}
+    pub stave: Stave = Stave {}
+    pub oars: Oars = Oars {}
+    pub cup: Cup = Cup {}
+    /// How it goes, 0 to 1, what it has brought so far, and seconds since that changed.
+    pub mood: f32 = 0.0
+    pub euro: u32 = 0
+    pub paid_s: f32 = 9.0
+    /// One line of help over the play, for the first try.
+    pub help: Words = Words {}
+}
+
+priv fn draw_pastime(mut p: Pen, s: UiState, q: Pastime, r: Rect, dev: u8) {
+    let base = p.alpha
+    p.alpha = base * q.play_on
+    if p.alpha > 0.004 && q.kind == contract.PLAY_BUSK { stave(mut p, q, r) }
+    if p.alpha > 0.004 && q.kind == contract.PLAY_ROW { oars(mut p, s, q.oars, r, dev); help_line(mut p, q.help, r.x + r.w * 0.5, r.bottom() - 188.0) }
+    if p.alpha > 0.004 && q.kind == contract.PLAY_BAR { cup(mut p, s, q, r, dev) }
+    p.alpha = base * q.card_on
+    if p.alpha > 0.004 { play_card(mut p, s, q.card, r, dev) }
+    p.alpha = base
+}
+
+/// Three stars, `n` of them lit, from `x` on.
+priv fn stars(mut p: Pen, n: u8, x: f32, y: f32, size: f32) {
+    for i in 0..3u8 {
+        p.start()
+        let c = x + (i.to_f32() * 2.4 + 1.0) * size
+        for k in 0..10u32 { let a = k.to_f32() * 0.628_318_5; let d = if k % 2 == 0 { size } else { size * 0.42 }; p.point(c + d * a.sin(), y - d * a.cos()) }
+        if i < n { p.fill(p.pal.accent) } else { p.stroke(fade(PIETRA, 0.5), 1.5, true) }
+    }
+}
+
+priv fn play_card(mut p: Pen, s: UiState, c: Card, r: Rect, dev: u8) {
+    let w: f32 = 620.0
+    let lines: f32 = 0.0
+    for l in c.lines { if l.n > 0 { lines += 1.0 } }
+    let step: f32 = 46.0
+    let h = 86.0 + (if c.won < 8 { 54.0f32 } else { 0.0 }) + lines * 34.0 + c.n.to_f32() * step + (if c.n > 0 { 12.0f32 } else { 0.0 }) + 66.0
+    let (x, y) = (r.x, r.bottom() - h)
+    p.round_rect(Rect { x, y, w, h }, 3.0, if p.solid { NOTTE } else { fade(NOTTE, 0.84) })
+    p.double_rule(x + 26.0, y + 26.0, 40.0, p.pal.accent)
+    let _ = p.raw(c.title.b[0..c.title.n], x + 54.0, y + 46.0 + p.cap(T_CARD) * 0.5, T_CARD, CALCE, LEFT)
+    let at = y + 86.0
+    if c.won < 8 { stars(mut p, c.won, x + 54.0, at + 18.0, 17.0); at += 54.0 }
+    for l in c.lines { if l.n > 0 { let _ = p.raw(l.b[0..l.n], x + 54.0, at + 20.0, fitting(p, l.b[0..l.n], T_BODY, w - 80.0), PIETRA, LEFT); at += 34.0 } }
+    if c.n > 0 { at += 6.0 }
+    for i in 0..c.n {
+        let mid = at + step * 0.5
+        let shut = c.stars[i] == 9
+        if i == c.at { p.rect(x + 26.0, at, w - 52.0, step, fade(CALCE, 0.09)); p.double_rule(x + 26.0, at + 8.0, step - 16.0, p.pal.accent) }
+        let _ = p.raw(c.rows[i].b[0..c.rows[i].n], x + 54.0, mid + p.cap(T_BODY) * 0.5, T_BODY, if shut { fade(PIETRA, 0.45) } else if i == c.at { CALCE } else { PIETRA }, LEFT)
+        if c.stars[i] < 4 { stars(mut p, c.stars[i], x + w - 130.0, mid, 11.0) }
+        at += step
+    }
+    let foot = y + h - 34.0
+    let kx = x + 54.0
+    for i in 0..3u64 {
+        if c.does[i].n == 0 { continue }
+        let g = p.symbol(dev, s.binds.get(c.keys[i], dev), kx, foot, 28.0, CALCE)
+        let t = p.raw(c.does[i].b[0..c.does[i].n], kx + g + 10.0, foot + p.cap(T_LABEL) * 0.5, T_LABEL, PIETRA, LEFT)
+        kx += g + 10.0 + t + 30.0
+    }
+}
+
+/// An arrow head in a disc: which of the four keys.
+priv fn arrow(mut p: Pen, key: u8, x: f32, y: f32, size: f32, rgba: u32) {
+    let (dx, dy) = [(0.0f32, 1.0f32), (-1.0, 0.0), (1.0, 0.0), (0.0, -1.0)][key.to_u64()]
+    p.start()
+    p.point(x + dx * size, y + dy * size)
+    p.point(x - dx * size * 0.55 - dy * size * 0.85, y - dy * size * 0.55 + dx * size * 0.85)
+    p.point(x - dx * size * 0.55 + dy * size * 0.85, y - dy * size * 0.55 - dx * size * 0.85)
+    p.fill(rgba)
+}
+
+/// Four lines, one for each key and the highest on top; notes come from the right and count in the ring.
+priv fn stave(mut p: Pen, q: Pastime, r: Rect) {
+    let w: f32 = std.f32.min(r.w * 0.62, 1040.0)
+    let gap: f32 = 42.0
+    let h = gap * 3.0 + 64.0
+    let (x, y) = (r.x + (r.w - w) * 0.5, r.bottom() - h - 8.0)
+    p.shade(x, y, w, h, fade(NOTTE, 0.80), fade(NOTTE, 0.55), fade(NOTTE, 0.55), fade(NOTTE, 0.80))
+    let ring = x + 150.0
+    let speed = (w - 200.0) / 2.6
+    let line: [f32; 4] = [y + 32.0 + gap * 3.0, y + 32.0 + gap * 2.0, y + 32.0 + gap, y + 32.0]
+    for k in 0..4u8 { p.rect(x + 20.0, line[k.to_u64()] - 1.0, w - 40.0, 2.0, fade(PIETRA, 0.30)) }
+    // The moment itself.
+    p.rect(ring - 1.0, y + 14.0, 2.0, h - 28.0, fade(CALCE, 0.35))
+    for k in 0..4u8 { p.ring(ring, line[k.to_u64()], 19.0, fade(CALCE, 0.55), 2.0) }
+    let old = p.clip_to(Rect { x: x + 6.0, y, w: w - 12.0, h })
+    for i in 0..q.stave.n {
+        let m = q.stave.marks[i]
+        let at = ring + m.x * speed
+        let ly = line[m.key.to_u64()]
+        let near = (1.0 - (at - (x + w - 90.0)) / 80.0).clamp(0.0, 1.0)
+        let c = if m.how == 3 { p.pal.accent } else if m.how == 2 { CALCE } else if m.how == 1 { p.pal.bad } else { CALCE }
+        let a = near * (if m.how == 0 { 1.0f32 } else { (1.0 + m.x / 0.5).clamp(0.0, 1.0) * (if m.how == 1 { 0.5f32 } else { 0.9 }) })
+        if m.small { p.disc(at, ly, 6.0, fade(c, a * 0.8)); continue }
+        if m.long > 0.55 {
+            // Held until the bar has gone by.
+            let from = if m.how >= 2 { std.f32.max(at, ring) } else { at }
+            let to = at + (m.long - 0.12) * speed
+            if to > from { p.round_rect(Rect { x: from, y: ly - 5.0, w: to - from, h: 10.0 }, 5.0, fade(c, a * 0.55)) }
+        }
+        let grow = if m.how >= 2 { 1.0 + 0.5 * (-m.x / 0.3).clamp(0.0, 1.0) } else { 1.0 }
+        if m.how >= 2 { p.ring(std.f32.max(at, ring), ly, 17.0 * grow, fade(c, a), 3.0); continue }
+        p.disc(at, ly, 17.0, fade(c, a))
+        arrow(mut p, m.key, at, ly, 9.0, fade(NOTTE, a))
+    }
+    p.unclip(old)
+    // What the listeners think, under it all, and what lies in the case.
+    p.rect(x, y + h, w, 5.0, fade(NOTTE, 0.7))
+    p.rect(x, y + h, w * q.mood.clamp(0.0, 1.0), 5.0, if q.mood < 0.3 { p.pal.bad } else { p.pal.accent })
+    let b = p.take_buf()
+    b.push_u64(q.euro.to_u64())
+    b.push_str(" €")
+    let hot = 1.0 - ease((q.paid_s / 1.2).clamp(0.0, 1.0))
+    let pw = p.wide_raw(T_CARD, b) + 36.0
+    p.round_rect(Rect { x: x + w + 14.0, y: y + h - 55.0, w: pw, h: 60.0 }, 3.0, plate(p))
+    let _ = p.raw(b, x + w + 32.0, y + h - 25.0 + p.cap(T_CARD) * 0.5, T_CARD, blend(CALCE, p.pal.accent, hot), LEFT)
+    p.buf = move b
+    if q.stave.row >= 8 {
+        let c = p.take_buf()
+        c.push_u64(q.stave.row.to_u64())
+        c.push_str("×")
+        let _ = p.raw(c, x + 74.0, y + h * 0.5 + p.cap(T_CARD) * 0.5, T_CARD, p.pal.accent, CENTRE)
+        p.buf = move c
+    }
+    help_line(mut p, q.help, x + w * 0.5, y - 41.0)
+}
+
+/// One sentence on a plate, for the first try.
+priv fn help_line(mut p: Pen, t: Words, x: f32, y: f32) {
+    if t.n == 0 { return }
+    let w = p.wide_raw(T_BODY, t.b[0..t.n]) + 44.0
+    p.round_rect(Rect { x: x - w * 0.5, y: y - 25.0, w, h: 50.0 }, 3.0, plate(p))
+    let _ = p.raw(t.b[0..t.n], x, y + p.cap(T_BODY) * 0.5, T_BODY, CALCE, CENTRE)
+}
+
+/// The slide between its two ends, the key at the end where it is wanted next; over it the next buoy, beside it place, time and speed.
+priv fn oars(mut p: Pen, s: UiState, q: Oars, r: Rect, dev: u8) {
+    let w: f32 = 560.0
+    let (x, y) = (r.x + (r.w - w) * 0.5, r.bottom() - 92.0)
+    p.round_rect(Rect { x: x - 30.0, y: y - 34.0, w: w + 60.0, h: 104.0 }, 3.0, plate(p))
+    // Forward is on the right, the way the boat goes.
+    let track = Rect { x: x + 24.0, y: y + 12.0, w: w - 48.0, h: 10.0 }
+    p.round_rect(track, 5.0, fade(PIETRA, 0.28))
+    let good = Rect { x: track.x + track.w * 0.86, y: track.y - 5.0, w: track.w * 0.14 + 6.0, h: 20.0 }
+    let ends = Rect { x: track.x - 6.0, y: track.y - 5.0, w: track.w * 0.07 + 6.0, h: 20.0 }
+    p.round_rect(good, 5.0, if q.pulls { fade(p.pal.accent, 0.30) } else { p.pal.accent })
+    p.round_rect(ends, 5.0, if q.pulls { p.pal.accent } else { fade(p.pal.accent, 0.30) })
+    let at = track.x + track.w * (1.0 - q.slide)
+    let c = if q.crab { p.pal.bad } else { CALCE }
+    p.disc(at, track.y + 5.0, if q.pulls { 17.0 } else { 13.0 }, c)
+    if q.pulls { p.rect(at, track.y + 2.0, std.f32.max(good.x + good.w * 0.5 - at, 0.0), 6.0, fade(c, 0.45)) }
+    let _ = p.symbol(dev, s.binds.get(ACT_GAS, dev), x + w - 40.0, y + 50.0, 26.0, if q.pulls { p.pal.accent } else { CALCE })
+    // What became of the last stroke or buoy.
+    let hot = 1.0 - ease((q.since / 1.4).clamp(0.0, 1.0))
+    if q.last > 0 && hot > 0.01 {
+        let (it, en) = match q.last { 1 => ("lungo", "long"), 2 => ("corto", "short"), 3 => ("pala incastrata", "caught a crab"), 4 => ("boa", "buoy"), _ => ("boa mancata", "missed") }
+        let _ = p.raw(std.bytes.of_str(if p.lang == 1 { en } else { it }), x + w * 0.5, y + 50.0 + p.cap(T_LABEL) * 0.5, T_LABEL, fade(if q.last == 1 || q.last == 4 { p.pal.accent } else { p.pal.bad }, hot), CENTRE)
+    }
+    let b = p.take_buf()
+    b.push_str(if q.first { "1°" } else { "2°" })
+    let _ = p.raw(b, x, y + 50.0 + p.cap(T_CARD) * 0.5, T_CARD, if q.first { p.pal.accent } else { CALCE }, LEFT)
+    p.buf = move b
+    let d = p.take_buf()
+    let secs = q.secs.to_u32()
+    d.push_u64((secs / 60).to_u64())
+    d.push_str(if secs % 60 < 10 { ":0" } else { ":" })
+    d.push_u64((secs % 60).to_u64())
+    let _ = p.raw(d, x + 62.0, y + 50.0 + p.cap(T_BODY) * 0.5, T_BODY, PIETRA, LEFT)
+    p.buf = move d
+    // The next buoy: its number, and an arrow that leans to where it lies.
+    let (bx, by) = (r.x + r.w * 0.5 + 330.0 * (q.turn * 0.7).clamp(-1.0, 1.0), r.y + 60.0)
+    p.disc(bx, by, 30.0, plate(p))
+    let a = q.turn.clamp(-1.6, 1.6)
+    p.start()
+    p.point(bx + 43.0 * a.sin(), by - 43.0 * a.cos())
+    p.point(bx + 28.0 * (a - 0.42).sin(), by - 28.0 * (a - 0.42).cos())
+    p.point(bx + 28.0 * (a + 0.42).sin(), by - 28.0 * (a + 0.42).cos())
+    p.fill(p.pal.accent)
+    let e = p.take_buf()
+    e.push_u64(q.buoy.to_u64())
+    let _ = p.raw(e, bx, by + p.cap(T_CARD) * 0.5, T_CARD, CALCE, CENTRE)
+    p.buf = move e
+}
+
+/// Over each head what he said, below it the cup with its marks, and the keys for coffee and milk.
+priv fn cup(mut p: Pen, s: UiState, q: Pastime, r: Rect, dev: u8) {
+    for i in 0..3u64 {
+        let o = q.cup.orders[i]
+        if !o.on { continue }
+        let picked = i == q.cup.at
+        let w = std.f32.max(p.wide_raw(T_BODY, o.says.b[0..o.says.n]), p.wide_raw(T_LABEL, o.name.b[0..o.name.n])) + 36.0
+        let h: f32 = if o.name.n > 0 { 78.0 } else { 52.0 }
+        let (x, y) = (o.x * p.w - w * 0.5, o.y * p.h - h)
+        p.round_rect(Rect { x, y, w, h }, 3.0, if picked { NOTTE } else { fade(NOTTE, 0.62) })
+        if o.name.n > 0 { let _ = p.raw(o.name.b[0..o.name.n], x + w * 0.5, y + 20.0 + p.cap(T_LABEL) * 0.5, T_LABEL, PIETRA, CENTRE) }
+        let _ = p.raw(o.says.b[0..o.says.n], x + w * 0.5, y + h - 28.0 + p.cap(T_BODY) * 0.5, T_BODY, if picked { CALCE } else { PIETRA }, CENTRE)
+        if o.left > 0.0 { p.rect(x, y + h - 5.0, w, 5.0, fade(PIETRA, 0.25)); p.rect(x, y + h - 5.0, w * o.left, 5.0, if o.left < 0.3 { p.pal.bad } else if picked { p.pal.accent } else { PIETRA }) }
+        if picked { p.start(); p.point(x + w * 0.5 - 11.0, y + h); p.point(x + w * 0.5 + 11.0, y + h); p.point(x + w * 0.5, y + h + 13.0); p.fill(p.pal.accent) }
+    }
+    let w: f32 = 640.0
+    let (x, y) = (r.x + (r.w - w) * 0.5, r.bottom() - 118.0)
+    p.round_rect(Rect { x, y, w, h: 118.0 }, 3.0, plate(p))
+    let bar = Rect { x: x + 84.0, y: y + 24.0, w: w - 168.0, h: 26.0 }
+    let _ = p.symbol(dev, s.binds.get(ACT_GAS, dev), x + 28.0, bar.y + 13.0, 28.0, if q.cup.runs { p.pal.accent } else { CALCE })
+    let _ = p.symbol(dev, s.binds.get(ACT_BRAKE, dev), x + w - 56.0, bar.y + 13.0, 28.0, if q.cup.milk { p.pal.accent } else if q.cup.wants_milk { CALCE } else { fade(PIETRA, 0.5) })
+    p.round_rect(bar, 4.0, fade(PIETRA, 0.20))
+    for k in 0..3u64 {
+        let m = [0.32f32, 0.54, 0.80][k]
+        let on = (q.cup.mark - m).abs() < 0.01
+        p.rect(bar.x + bar.w * (m - 0.055), bar.y, bar.w * 0.11, bar.h, if on { fade(p.pal.accent, 0.75) } else { fade(PIETRA, 0.28) })
+        let (it, en) = [("ristretto", "short"), ("caffè", "coffee"), ("lungo", "long")][k]
+        let _ = p.raw(std.bytes.of_str(if p.lang == 1 { en } else { it }), bar.x + bar.w * m, bar.y + 58.0 + p.cap(T_LABEL) * 0.5, T_LABEL, if on { CALCE } else { fade(PIETRA, 0.75) }, CENTRE)
+    }
+    let c = if q.cup.milk { CALCE } else { 0xff2a_4a78u32 }
+    p.rect(bar.x, bar.y + 6.0, bar.w * q.cup.fill.clamp(0.0, 1.0), bar.h - 12.0, c)
+    p.rect(bar.x + bar.w * q.cup.fill.clamp(0.0, 1.0) - 1.5, bar.y - 4.0, 3.0, bar.h + 8.0, CALCE)
+    let _ = p.raw(std.bytes.of_str(if p.lang == 1 { "milk" } else { "latte" }), x + w - 42.0, bar.y + 58.0 + p.cap(T_LABEL) * 0.5, T_LABEL, if q.cup.wants_milk || q.cup.milk { CALCE } else { fade(PIETRA, 0.6) }, CENTRE)
+    let b = p.take_buf()
+    b.push_u64(q.euro.to_u64())
+    b.push_str(" €")
+    let hot = 1.0 - ease((q.paid_s / 1.2).clamp(0.0, 1.0))
+    let _ = p.raw(b, x + 42.0, bar.y + 58.0 + p.cap(T_LABEL) * 0.5, T_LABEL, blend(CALCE, p.pal.accent, hot), CENTRE)
+    p.buf = move b
+    help_line(mut p, q.help, x + w * 0.5, y - 41.0)
+}

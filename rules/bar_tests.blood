@@ -1,0 +1,65 @@
+/// The bar: the right cup in time earns, the wrong one comes back, and nobody waits for ever.
+namespace rules
+
+/// Plays a shift with cups `off` from their mark. Keys are pressed and let go like fingers do.
+fn work(seed: u32, off: f32, lazy: u32) -> Shift {
+    let s = Shift.begin(seed)
+    let was: u8 = 0
+    let n: u32 = 0
+    for k in 0..60000u32 {
+        n = k
+        let (ways, serve) = if lazy > 0 && k % lazy != 0 && !s.runs { (0u8, false) } else { s.hands(off) }
+        if ways & 7 != 0 && ways == was { ways = 0 }
+        let bits = s.step(ways & (255 - was), ways, serve)
+        was = ways
+        if bits & BAR_DONE != 0 { break }
+    }
+    assert s.done() && n < 30000 && s.served + s.lost == 14
+    s
+}
+
+test "good hands serve everybody and are paid for it" {
+    for seed in 1..9u32 {
+        let s = work(seed * 77, 0.01, 0)
+        assert s.lost == 0 && s.wrong == 0 && s.fine == 14 && s.known == 4
+        assert shift_stars(s.share()) == 3 && s.tips >= 8 && s.tips <= 20
+        assert s.t > 100.0 && s.t < 200.0
+    }
+}
+
+test "cups that are a little off are drunk, cups that are wrong come back" {
+    let s = work(5, 0.08, 0)
+    assert s.fine == 0 && s.wrong == 0 && s.tips == 0 && shift_stars(s.share()) < 3
+    let bad = work(5, 0.16, 0)
+    assert bad.served == 0 && bad.lost == 14 && bad.wrong > 14 && shift_stars(bad.share()) == 0
+}
+
+test "nobody at the bar: all of them leave" {
+    let s = Shift.begin(3)
+    for _ in 0..60000u32 { if s.step(0, 0, false) & BAR_DONE != 0 { break } }
+    assert s.lost == 14 && s.share() == 0.0 && shift_wage(0.0) == 2
+}
+
+test "every regular orders the same twice, and the second time without saying what" {
+    for seed in 1..20u32 {
+        let s = Shift.begin(seed * 13)
+        let first: [u8; 4] = [9; 4]
+        for b in s.list {
+            let (who, drink, usual) = (b.who, b.drink, b.usual)
+            if who > 3 { assert !usual; continue }
+            if usual { assert first[who.to_u64()] == drink } else { assert first[who.to_u64()] == 9; first[who.to_u64()] = drink }
+        }
+    }
+}
+
+test "a cup that runs over is thrown away, and so is one on purpose" {
+    let s = Shift.begin(1)
+    let bits: u32 = 0
+    for _ in 0..400u32 { bits = bits | s.step(0, 8, false) }
+    assert bits & BAR_AWAY != 0 && bits & BAR_RUNS != 0
+    let q = Shift.begin(1)
+    for _ in 0..60u32 { q.step(0, 8, false) }
+    assert q.fill > 0.15
+    for k in 0..80u32 { q.step(if k == 0 { 1 } else { 0 }, 1, false) }
+    assert q.fill == 0.0 && !q.milk
+}

@@ -51,6 +51,7 @@ pub struct Life {
     pub story: Story = Story {}
     pub places: Places = Places {}
     pub rides: Rides = Rides {}
+    pub play: Pastime = Pastime {}
 }
 
 /// Rows of the seats of the street among the ids of FOOT.
@@ -187,6 +188,7 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
     s.ride_step(w, net, i, key)
     s.story_step(w, net, i, key)
     s.places_step(w, net, i, key)
+    s.play_step(w, net)
 
     if s.life.walker.stance != contract.IN_CAR && s.life.walker.stance != contract.IN_RIDE { s.life.leave = 0 }
     s.life.spots.moving.clear()
@@ -203,6 +205,7 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
         contract.AT_DOOR => { s.step_door(w); return }
         _ => ()
     }
+    if s.life.play.kind != contract.PLAY_NONE { s.play_on(w, net, i, hit); return }
     if s.life.door.stage is .Round { s.step_round(w) }
     let rides = s.life.walker.stance == contract.IN_RIDE
     let free = (rides || s.life.walker.free()) && s.life.walker.doing == contract.DOING_NOTHING
@@ -210,7 +213,7 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
     if free || seated {
         if !rides { s.offer(net) }
         s.ride_spots(net)
-        if !rides { s.story_spots(net); s.places_spots(net) }
+        if !rides { s.story_spots(net); s.places_spots(net); s.play_spots(net) }
         s.life.reach = s.life.spots.pick(s.life.walker, last)
         if key && s.life.reach.id != 0 { s.use_spot(w, net, s.life.reach) } else if key && seated { s.get_up() }
     } else if key && s.life.there { s.finish() }
@@ -234,6 +237,7 @@ fn Sim.gather(mut s: Sim, net: traffic.Net) {
     s.life.around.clear()
     for q in s.life.near { if (q.pose.pos.y - p.y).abs() < 1.5 && s.life.around.people.len() < 60 { s.life.around.people.push(walk.Other { pos: q.pose.pos, vel: q.vel }) } }
     s.work_beside(p)
+    s.busk_beside(p)
     for k in s.life.story.near {
         let f = s.life.story.folk[k.to_u64()]
         if f.on && !f.thing && s.life.around.people.len() < 64 { s.life.around.people.push(walk.Other { pos: f.pos, vel: math.Vec3.ZERO }) }
@@ -371,6 +375,7 @@ fn Sim.tell(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
         2 => s.places_used(w, net, q)
         3 => s.story_used(w, net, q)
         4 => s.ride_used(w, net, q)
+        6 => s.play_used(w, net, q)
         _ => ()
     }
     // Something that is over at once leaves the hands free.
@@ -549,5 +554,6 @@ fn Life.hash(l: Life, h: u64) -> u64 {
     k = l.story.hash(k)
     k = l.places.hash(k)
     k = l.rides.hash(k)
+    k = l.play.hash(k)
     k ^ (l.using.id.to_u64() << 32 | l.door.t.to_bits().to_u64()) ^ l.leave.to_u64() << 61
 }

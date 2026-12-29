@@ -1,0 +1,188 @@
+/// A shift behind the bar: who comes, what they drink, how full a cup has to be, and what they leave on the counter. Regulars say what
+/// they want once; after that it is "the usual". 120 ticks a second. docs/LIFE.md.
+namespace rules
+
+pub const BAR_GUESTS: u64 = 14
+pub const BAR_PLACES: u64 = 3
+
+pub const DRINK_RISTRETTO: u8 = 0
+pub const DRINK_COFFEE: u8 = 1
+pub const DRINK_LUNGO: u8 = 2
+pub const DRINK_MACCHIATO: u8 = 3
+/// How full the cup of each has to be, and how far off still counts as right, and as drinkable.
+pub const CUP_MARK: [f32; 4] = [0.32, 0.54, 0.80, 0.54]
+pub const CUP_RIGHT: f32 = 0.055
+pub const CUP_FAIR: f32 = 0.115
+/// Share of a cup in a second.
+const RUN: f32 = 0.40
+
+const WALK_S: f32 = 3.4
+const DRINK_S: f32 = 4.0
+const PATIENCE_S: f32 = 24.0
+/// Holding the key of the milk this long pours the cup away.
+const AWAY_S: f32 = 0.55
+
+pub const GUEST_NONE: u8 = 0
+pub const GUEST_COMES: u8 = 1
+pub const GUEST_WAITS: u8 = 2
+pub const GUEST_DRINKS: u8 = 3
+pub const GUEST_GOES: u8 = 4
+
+// What happened in a step.
+pub const BAR_ORDER: u32 = 1
+pub const BAR_SERVED: u32 = 2
+pub const BAR_WRONG: u32 = 4
+pub const BAR_LEFT: u32 = 8
+pub const BAR_RUNS: u32 = 16
+pub const BAR_MILK: u32 = 32
+pub const BAR_AWAY: u32 = 64
+pub const BAR_DONE: u32 = 128
+pub const BAR_STOPS: u32 = 256
+
+/// `who` 0 to 3 are the regulars, with a drink each that never changes; `usual` is their second time.
+@derive(Copy)
+pub struct BarGuest { pub who: u8 = 0, pub drink: u8 = 0, pub usual: bool = false, pub state: u8 = 0, pub t: f32 = 0.0, pub left: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Booked { pub who: u8 = 0, pub drink: u8 = 0, pub usual: bool = false }
+
+pub const REGULARS: [u8; 4] = [DRINK_RISTRETTO, DRINK_MACCHIATO, DRINK_LUNGO, DRINK_COFFEE]
+
+@derive(Copy)
+pub struct Shift {
+    pub places: [BarGuest; 3] = [BarGuest {}; 3]
+    list: [Booked; 14] = [Booked {}; 14]
+    pub come: u64 = 0
+    wait: f32 = 0.0
+    pub at: u64 = 1
+    pub fill: f32 = 0.0
+    pub milk: bool = false
+    pub runs: bool = false
+    away: f32 = 0.0
+    /// The cup is on its way or a new one is taken.
+    pub busy: f32 = 0.0
+    pub t: f32 = 0.0
+    pub points: f32 = 0.0
+    pub served: u32 = 0
+    pub lost: u32 = 0
+    pub wrong: u32 = 0
+    pub fine: u32 = 0
+    /// Usuals that were right at once.
+    pub known: u32 = 0
+    pub tips: u32 = 0
+    /// Euros of the last guest, and place, for the picture.
+    pub gave: u32 = 0
+    pub last: u64 = 0
+    dice: u32 = 1
+}
+
+@overflow(wrap)
+priv fn Shift.roll(mut s: Shift) -> f32 { s.dice = s.dice * 1_664_525 + 1_013_904_223; (s.dice >> 8).to_f32() / 16_777_216.0 }
+
+pub fn Shift.begin(seed: u32) -> Shift {
+    let s = Shift { dice: seed | 1, wait: 0.6 }
+    // Every regular comes twice, the second time at least four guests later; strangers in between.
+    let order: [u8; 14] = [0, 4, 1, 2, 5, 3, 0, 4, 6, 1, 3, 2, 7, 5]
+    let spin = (s.roll() * 3.99).to_u8()
+    let seen: [bool; 4] = [false; 4]
+    for i in 0..BAR_GUESTS {
+        let w = order[i]
+        if w < 4 { let k = (w + spin) % 4; s.list[i] = Booked { who: k, drink: REGULARS[k.to_u64()], usual: seen[k.to_u64()] }; seen[k.to_u64()] = true } else { s.list[i] = Booked { who: w, drink: (s.roll() * 3.99).to_u8() } }
+    }
+    s
+}
+
+pub fn Shift.done(s: Shift) -> bool { s.come == BAR_GUESTS && s.places[0].state == 0 && s.places[1].state == 0 && s.places[2].state == 0 }
+
+/// `hit` and `held` are the four ways: bit 0 milk, 1 and 2 the guest to the left and right, 3 coffee. `serve` puts the cup before the guest.
+pub fn Shift.step(mut s: Shift, hit: u8, held: u8, serve: bool) -> u32 {
+    let out: u32 = 0
+    s.t += STEP_S
+    s.wait -= STEP_S
+    for i in 0..BAR_PLACES {
+        let g = s.places[i]
+        if g.state == GUEST_NONE { continue }
+        g.t += STEP_S
+        match g.state {
+            GUEST_COMES => if g.t >= WALK_S { g.state = GUEST_WAITS; g.t = 0.0; s.last = i; out = out | BAR_ORDER }
+            GUEST_WAITS => { g.left -= STEP_S; if g.left <= 0.0 { g.state = GUEST_GOES; g.t = 0.0; s.lost += 1; s.last = i; out = out | BAR_LEFT } }
+            GUEST_DRINKS => if g.t >= DRINK_S { g.state = GUEST_GOES; g.t = 0.0 }
+            _ => if g.t >= WALK_S { g = BarGuest {} }
+        }
+        s.places[i] = g
+    }
+    if s.come < BAR_GUESTS && s.wait <= 0.0 {
+        let free = BAR_PLACES
+        for k in 0..BAR_PLACES { let i = (s.come + k) % BAR_PLACES; if s.places[i].state == GUEST_NONE { free = i; break } }
+        if free < BAR_PLACES {
+            let b = s.list[s.come]
+            s.places[free] = BarGuest { who: b.who, drink: b.drink, usual: b.usual, state: GUEST_COMES, left: PATIENCE_S }
+            s.come += 1
+            // It fills up towards the middle of the shift.
+            s.wait = 9.5 - 4.0 * (s.come.to_f32() / BAR_GUESTS.to_f32() * std.f32.PI).sin()
+        }
+    }
+    if hit & 2 != 0 { s.at = s.at.saturating_sub(1) }
+    if hit & 4 != 0 { s.at = std.num.min(s.at + 1, BAR_PLACES - 1) }
+    if s.busy > 0.0 { s.busy -= STEP_S; s.runs = false; return out | (if s.done() { BAR_DONE } else { 0u32 }) }
+    let run = held & 8 != 0
+    if run && !s.runs { out = out | BAR_RUNS }
+    if !run && s.runs { out = out | BAR_STOPS }
+    s.runs = run
+    if run { s.fill += RUN * STEP_S }
+    if hit & 1 != 0 && s.fill > 0.05 && !s.milk { s.milk = true; out = out | BAR_MILK }
+    s.away = if held & 1 != 0 { s.away + STEP_S } else { 0.0 }
+    if s.fill > 1.0 || s.away > AWAY_S && s.fill > 0.0 { s.fresh(0.7); out = out | BAR_AWAY }
+    if serve && s.fill > 0.05 && s.places[s.at].state == GUEST_WAITS {
+        let g = s.places[s.at]
+        let off = (s.fill - CUP_MARK[g.drink.to_u64()]).abs()
+        s.last = s.at
+        if off > CUP_FAIR || s.milk != (g.drink == DRINK_MACCHIATO) {
+            // The cup comes back, and so does the question.
+            s.wrong += 1
+            s.places[s.at].left = g.left - 5.0
+            s.points -= 0.15
+            out = out | BAR_WRONG
+        } else {
+            let right = off <= CUP_RIGHT
+            let quick = g.left / PATIENCE_S
+            s.served += 1
+            if right { s.fine += 1 }
+            if g.usual { s.known += 1 }
+            s.points += (if right { 0.8f32 } else { 0.5 }) + 0.2 * std.f32.min(quick * 1.6, 1.0)
+            s.gave = if right && quick > 0.3 { if g.usual { 2 } else if s.roll() < 0.6 { 1 } else { 0 } } else { 0 }
+            s.tips += s.gave
+            s.places[s.at].state = GUEST_DRINKS
+            s.places[s.at].t = 0.0
+            out = out | BAR_SERVED
+        }
+        s.fresh(0.45)
+    }
+    if s.done() { out = out | BAR_DONE }
+    out
+}
+
+/// A clean cup.
+priv fn Shift.fresh(mut s: Shift, busy: f32) { s.fill = 0.0; s.milk = false; s.runs = false; s.away = 0.0; s.busy = busy }
+
+/// 0 to 1.
+pub fn Shift.share(s: Shift) -> f32 { (s.points / BAR_GUESTS.to_f32()).clamp(0.0, 1.0) }
+
+pub fn shift_stars(share: f32) -> u32 { if share >= 0.86 { 3 } else if share >= 0.66 { 2 } else if share >= 0.40 { 1 } else { 0 } }
+
+/// What the owner pays beside the tips.
+pub fn shift_wage(share: f32) -> u32 { 2 + (10.0 * share).to_u32() }
+
+/// What a practised hand does now: milk, left, right, coffee and serve. `off` is how far it misses the mark.
+pub fn Shift.hands(s: Shift, off: f32) -> (u8, bool) {
+    let best = s.at
+    let least: f32 = 1.0e9
+    for i in 0..BAR_PLACES { let g = s.places[i]; if g.state == GUEST_WAITS && g.left < least { least = g.left; best = i } }
+    if least > 1.0e8 || s.busy > 0.0 { return (0, false) }
+    if best < s.at { return (2, false) }
+    if best > s.at { return (4, false) }
+    let g = s.places[best]
+    if s.fill < CUP_MARK[g.drink.to_u64()] + off { return (8, false) }
+    if g.drink == DRINK_MACCHIATO && !s.milk { return (1, false) }
+    (0, true)
+}

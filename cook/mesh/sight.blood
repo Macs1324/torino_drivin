@@ -6,13 +6,17 @@ const LOOK_H: f32 = 1.65
 /// How far a walker may stand from a wall for it to need its parts. Beyond this drawn windows are enough.
 const LOOKS: [f32; 6] = [5.0, 10.0, 18.0, 30.0, 48.0, 75.0]
 
-/// One flag for each wall. Walls of kinds other than street and court are left out, and so are those outside the streets a player can reach.
+/// The same for the top of a wall over the roofs.
+const OVERLOOKS: [f32; 6] = [16.0, 30.0, 48.0, 75.0, 110.0, 160.0]
+
+/// One flag for each wall. Backs of arcades and passages are left out, and so are those outside the streets a player can reach.
 pub fn seen_walls(w: world.World, walls: [Wall]) -> Vec<bool> needs { std.tasks.Tasks } {
     let all: Vec<u64> = [i for i in 0..walls.len()]
     std.tasks.par_map_dynamic(all, 256) { i => seen_wall(w, walls[i]) }
 }
 
 priv fn seen_wall(w: world.World, s: Wall) -> bool {
+    if s.kind == FACE_PARTY { return seen_above(w, s) }
     if s.kind != FACE_COURT && s.kind != FACE_STREET { return false }
     let mid = s.a.lerp(s.b, 0.5)
     if !world.in_city(mid.x, mid.y, 20.0) { return false }
@@ -33,6 +37,33 @@ priv fn seen_wall(w: world.World, s: Wall) -> bool {
                     if !g.found || g.flags & (world.TRI_PRIVATE | world.TRI_WATER) != 0 { continue }
                     if world.ray(w, v3(p.x, y, p.y), v3(q.x, g.y + LOOK_H, q.y)).is_none() { return true }
                 }
+            }
+        }
+    }
+    false
+}
+
+/// How much of a wall over a lower neighbour is bare, in metres.
+pub fn bare_above(s: Wall) -> f32 { s.high - s.low.max(s.ya.max(s.yb)) }
+
+/// Whether the part of a wall that stands over its neighbour's roof shows from a street or a square near by.
+priv fn seen_above(w: world.World, s: Wall) -> bool {
+    let mid = s.a.lerp(s.b, 0.5)
+    let (len, h) = (s.a.distance(s.b), bare_above(s))
+    if h < 1.6 || len < 0.8 || !world.in_city(mid.x, mid.y, 20.0) { return false }
+    let d = s.b.sub(s.a).scale(1.0 / len)
+    let out = v2(d.y, -d.x)
+    let foot = s.ya.max(s.yb)
+    for t in [0.12f32, 0.5, 0.88] {
+        let p = s.a.lerp(s.b, t).add(out.scale(0.12))
+        for turn in [0.0f32, -0.4, 0.4, -0.85, 0.85, -1.2, 1.2] {
+            let (sn, cs) = turn.sin_cos()
+            let dir = v2(out.x * cs - out.y * sn, out.x * sn + out.y * cs)
+            for far in OVERLOOKS {
+                let q = p.add(dir.scale(far))
+                let g = world.ground(w, q.x, q.y, foot + 8.0)
+                if !g.found || g.flags & (world.TRI_PRIVATE | world.TRI_WATER) != 0 { continue }
+                if world.ray(w, v3(p.x, s.high - 0.5, p.y), v3(q.x, g.y + LOOK_H, q.y)).is_none() { return true }
             }
         }
     }
@@ -103,4 +134,9 @@ pub fn look(w: world.World, walls: [Wall]) -> Sight needs { std.tasks.Tasks } {
 /// Low walls in sight of a street that got no parts and would stand there as bare plaster.
 pub fn bare_walls(w: Town, sight: Sight, plan: Plan) -> Vec<u64> {
     [i for i in 0..w.walls.len() if sight.street[i] && !plan.covered[i] && !plan.gone[i] && w.walls[i].high - w.walls[i].ya.max(w.walls[i].yb) > 1.9 && w.walls[i].high - w.walls[i].ya.max(w.walls[i].yb) < 4.8 && w.walls[i].a.distance(w.walls[i].b) > 1.0 && w.bodies[w.walls[i].volume.to_u64()].flags & 65 == 0]
+}
+
+/// Walls over a lower neighbour that show from a street, high enough for a storey, and got neither windows nor an old advertisement.
+pub fn bare_gables(w: Town, sight: Sight, plan: Plan) -> Vec<u64> {
+    [i for i in 0..w.walls.len() if w.walls[i].kind == FACE_PARTY && sight.street[i] && !plan.covered[i] && !plan.gone[i] && !plan.dressed[i] && bare_above(w.walls[i]) > 3.4 && w.walls[i].a.distance(w.walls[i].b) > 3.0 && w.bodies[w.walls[i].volume.to_u64()].flags & 65 == 0]
 }

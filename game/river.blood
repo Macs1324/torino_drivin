@@ -7,15 +7,18 @@ const WORK_FISH: u8 = 0
 const WORK_SELL: u8 = 1
 const WORK_BUY: u8 = 2
 const WORK_SWEEP: u8 = 3
+/// Who lends a boat.
+const WORK_COACH: u8 = 4
 
 /// Somebody who stays at a place while the hour is right.
 @derive(Copy)
 pub struct Worker { kind: u8 = 0, at: math.Vec3 = math.Vec3 {}, heading: f32 = 0.0, dice: u32 = 0 }
 
-/// Whether they are there: anglers all day, the market until two, sweepers before the city fills.
-fn on_duty(kind: u8, minute: f32) -> bool {
+/// Whether they are there: anglers and the coach all day unless it rains, the market until two, sweepers before the city fills.
+fn on_duty(kind: u8, minute: f32, rain: f32) -> bool {
     match kind {
-        WORK_FISH => minute >= 390.0 && minute < 1170.0
+        WORK_FISH => minute >= 390.0 && minute < 1170.0 && rain < 0.4
+        WORK_COACH => minute >= 435.0 && minute < 1140.0 && rain < 0.4
         WORK_SELL => minute >= 360.0 && minute < 1170.0
         WORK_BUY => minute >= 450.0 && minute < 1140.0
         _ => minute >= 300.0 && minute < 690.0
@@ -55,6 +58,7 @@ fn workers(w: world.World, net: traffic.Net) -> Vec<Worker> {
         at.y = world.ground(w, at.x, at.z, p.y + 0.5).y
         out.push(Worker { kind: WORK_FISH, at, heading: walk.heading_of(n), dice: scramble(i.to_i32(), 5, 3) })
     } }
+    if quay_at(w, COACH_Z) is .Some(p) { let n = off_quay(w, COACH_Z); let at = p.sub(n.scale(0.75)); at.y = world.ground(w, at.x, at.z, p.y + 0.5).y; out.push(Worker { kind: WORK_COACH, at, heading: walk.heading_of(n.scale(-1.0)), dice: 9 }) }
     // Behind every stand one who sells, before every second one who chooses.
     for p in w.map.street_props {
         if p.kind != world.PROP_GREENS && p.kind != world.PROP_FLOWERS { continue }
@@ -92,7 +96,7 @@ fn workers(w: world.World, net: traffic.Net) -> Vec<Worker> {
 fn Sim.work_around(mut s: Sim, p: math.Vec3) {
     let minute = s.minute.to_f32()
     for q in s.life.rides.workers {
-        if (q.at.x - p.x).abs() > 26.0 || (q.at.z - p.z).abs() > 26.0 || !on_duty(q.kind, minute) { continue }
+        if (q.at.x - p.x).abs() > 26.0 || (q.at.z - p.z).abs() > 26.0 || !on_duty(q.kind, minute, s.weather.rain) { continue }
         s.obstacles.push(traffic.Obstacle { pos: q.at, dir: walk.ahead(q.heading), vel: math.Vec3.ZERO, half_len: 0.35, half_width: 0.3, walks: true })
     }
 }
@@ -100,7 +104,7 @@ fn Sim.work_around(mut s: Sim, p: math.Vec3) {
 fn Sim.work_beside(mut s: Sim, p: math.Vec3) {
     let minute = s.minute.to_f32()
     for q in s.life.rides.workers {
-        if (q.at.x - p.x).abs() > 4.0 || (q.at.z - p.z).abs() > 4.0 || (q.at.y - p.y).abs() > 1.5 || !on_duty(q.kind, minute) || s.life.around.people.len() >= 60 { continue }
+        if (q.at.x - p.x).abs() > 4.0 || (q.at.z - p.z).abs() > 4.0 || (q.at.y - p.y).abs() > 1.5 || !on_duty(q.kind, minute, s.weather.rain) || s.life.around.people.len() >= 60 { continue }
         s.life.around.people.push(walk.Other { pos: q.at, vel: math.Vec3.ZERO })
     }
 }
@@ -128,6 +132,10 @@ struct River {
     tackle: u32 = 0xffff_ffff
     broom: u32 = 0xffff_ffff
     cart: u32 = 0xffff_ffff
+    buoy: u32 = 0xffff_ffff
+    pennant: u32 = NONE
+    /// The coach's shell at the quay.
+    berth: math.Transform = math.Transform {}
     idle: [u32; 2] = [0; 2]
     works: Vec<Worker> = []
     /// The middle of every raft, and from the quay out.
@@ -138,13 +146,18 @@ struct River {
     old: Vec<math.Transform>
     seen: Vec<u32>
     picture: u32 = 1
+    /// Seconds until a duck and a seller are heard again.
+    quack_s: f32 = 2.0
+    call_s: f32 = 1.0
 }
 
 /// Rows of `old`: shells, sculls, ducks, brooms.
 const OLD_SCULL: u64 = 4
 const OLD_DUCK: u64 = 20
 const OLD_BROOM: u64 = 50
-const OLD_ROWS: u64 = 58
+const OLD_MINE: u64 = 58
+const OLD_BUOY: u64 = 64
+const OLD_ROWS: u64 = 73
 
 fn River.new() -> River { River { old: Vec.filled(OLD_ROWS, math.Transform {}), seen: Vec.filled(OLD_ROWS, 0u32) } }
 
@@ -156,6 +169,8 @@ fn River.find(mut v: River, g: render.Geo, acts: Repertoire) {
     v.tackle = g.mesh("ride/tackle") ?? NONE
     v.broom = g.mesh("ride/broom") ?? NONE
     v.cart = g.mesh("ride/cart") ?? NONE
+    v.buoy = g.mesh("ride/buoy") ?? NONE
+    v.pennant = g.mesh("ride/pennant") ?? NONE
     v.idle = [acts.pick(0, DO_IDLE, 0), acts.pick(1, DO_IDLE, 0)]
 }
 
@@ -172,6 +187,7 @@ fn River.settle(mut v: River, w: world.World, q: Rides) {
         v.raft_out[i] = n
         v.level = at.y
     }
+    if quay_at(w, COACH_Z) is .Some(p) { let n = off_quay(w, COACH_Z); let at = p.add(n.scale(0.62)); at.y = v.level; v.berth = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-walk.heading_of(math.Vec3.new(-n.z, 0.0, n.x))), at) }
 }
 
 /// One thing that moves, with where it was.
@@ -251,17 +267,25 @@ fn Scenery.riverside(mut c: Scenery, now: contract.SimView, mut r: contract.Rend
     let minute = now.time.minute
     let clock = r.seconds
     if c.river.level != 0.0 && math.Vec3.new(760.0, c.river.level, 1090.0).distance(eye) < 620.0 {
-        if minute >= 435.0 && minute < 1140.0 { c.scullers(clock, eye, mut r) }
+        // The others keep off the course.
+        if now.play.kind == contract.PLAY_ROW && now.play.stage != 0 { c.regatta(eye, mut r) } else if on_duty(WORK_COACH, minute, now.weather.rain) { c.scullers(clock, eye, mut r); c.moored(mut r) }
         c.ducks(clock, eye, mut r)
     }
     let shown: u32 = 0
     for k in 0..c.river.works.len() {
         let q = c.river.works[k]
         let far = q.at.distance(eye)
-        if far > 88.0 || shown >= 60 || !on_duty(q.kind, minute) { continue }
+        if far > 88.0 || shown >= 60 || !on_duty(q.kind, minute, now.weather.rain) || q.kind == WORK_BUY && !buys(minute, now.time.day_of_year) { continue }
         shown += 1
         c.at_work(k, q, far, clock, mut r)
     }
+}
+
+/// The coach's shell at the quay, its sculls laid along it.
+fn Scenery.moored(mut c: Scenery, mut r: contract.RenderScene) {
+    let t = c.river.berth
+    c.river.put(OLD_MINE, c.river.shell[0], 1, 1.0, t, mut r)
+    for k in 0..2u64 { c.river.put(OLD_MINE + 1 + k, c.river.scull, 0, 1.0, t.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(1.62).mul(math.Quat.from_rotation_z(-0.02)), math.Vec3.new(if k == 0 { -0.09 } else { 0.10 }, 0.27, 1.35))), mut r) }
 }
 
 fn Scenery.scullers(mut c: Scenery, clock: f64, eye: math.Vec3, mut r: contract.RenderScene) {
@@ -347,12 +371,12 @@ fn Scenery.at_work(mut c: Scenery, k: u64, q: Worker, far: f32, clock: f64, mut 
     let t = (clock % 3600.0).to_f32()
     let fade = actors.fade_at(far, 72.0, 86.0)
     let m = traffic.person_model(q.dice >> 3)
-    let who: u64 = if q.kind == WORK_SWEEP { [42u64, 44, 45][(q.dice % 3).to_u64()] } else if m == 16 { 43 } else { m.to_u64() }
+    let who: u64 = if q.kind == WORK_COACH { 43 } else if q.kind == WORK_SWEEP { [42u64, 44, 45][(q.dice % 3).to_u64()] } else if m == 16 { 43 } else { m.to_u64() }
     let sex: u64 = if c.men[who] { 1 } else { 0 }
     let id = WORK_ID + (k.to_u32() / 144 << 12) * 3 + 0xb40 + k.to_u32() % 144
     let turn = math.Quat.from_rotation_y(-q.heading)
     let here = math.Transform.from_rotation_translation(turn, q.at)
-    if q.kind == WORK_SELL || q.kind == WORK_BUY {
+    if q.kind == WORK_SELL || q.kind == WORK_BUY || q.kind == WORK_COACH {
         let doing = if q.kind == WORK_BUY { DO_LOOK } else if q.dice % 3 == 0 { DO_TALK } else if q.dice % 3 == 1 { DO_IDLE } else { DO_LISTEN }
         let v = contract.ActorView { id, model: who.to_u16(), pose: contract.Pose { pos: q.at, rot: turn }, tint: q.dice }
         let act = actors.Act { clip: c.acts.pick(sex, doing, q.dice >> 7), phase: (t / 15.0 + unit_of(q.dice)).fract(), size: 0.96 + 0.08 * unit_of(q.dice >> 5) }

@@ -1,10 +1,10 @@
 /// Things on and along the walls that are not one bay wide: dormers, chimneys, aerials, pipes, corner stones.
 namespace cook.mesh
 
-pub const ROOFINGS: u64 = 17
+pub const ROOFINGS: u64 = 23
 
 pub fn roofing_name(kind: u64) -> str {
-    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap", "laundry/a", "laundry/b", "cooler", "dish", "foot", "foot/corner", "eaves/far"]
+    let n: Vec<str> = ["dormer/triangle", "dormer/arch", "chimney/a", "chimney/b", "aerial", "pipe", "quoin", "chimney/c", "corner_pier", "cap", "laundry/a", "laundry/b", "cooler", "dish", "foot", "foot/corner", "eaves/far", "wall/meters", "wall/junction", "wall/pots", "wall/vent", "wall/devil", "wall/lorenzo"]
     n[kind].clone()
 }
 
@@ -20,6 +20,12 @@ pub fn roofing(kind: u64, d: u64) -> Build {
     if kind == 12 { return cooler(d) }
     if kind == 13 { return dish(d) }
     if kind == 16 { return far_eaves() }
+    if kind == 17 { return meters(d) }
+    if kind == 18 { return junction(d) }
+    if kind == 19 { return sill_pots(d) }
+    if kind == 20 { return vent(d) }
+    if kind == 21 { return devil(d) }
+    if kind == 22 { return lorenzo_steps(d) }
     if kind == 14 || kind == 15 { return foot(kind == 15) }
     if kind == 8 { return corner_pier() }
     chimney(5, d)
@@ -141,6 +147,115 @@ priv fn cooler(d: u64) -> Build {
         for i in 0..5 { let y = -0.16 + 0.08 * i.to_f32(); let e = (0.0441 - y * y).max(0.001).sqrt(); b.cuboid(M_WHITE, v3(-0.1 - e, y - 0.006, 0.364), v3(-0.1 + e, y + 0.006, 0.372), F_BACK) }
         b.tube(M_WHITE, [v3(0.34, -0.2, 0.1), v3(0.44, -0.3, 0.05), v3(0.44, -1.3, 0.03)], [0.018], 5)
     }
+    b
+}
+
+/// The gas meters of a house behind a small steel door, and the yellow pipe that goes up to its flats. The origin is on the wall at the pavement.
+priv fn meters(d: u64) -> Build {
+    let b = Build {}
+    b.cuboid(M_STEEL, v3(-0.23, 0.84, 0.0), v3(0.23, 1.42, 0.022), F_BACK)
+    let bend = [v3(0.16, 1.40, 0.02), v3(0.16, 1.47, 0.05), v3(0.16, 3.9, 0.05)]
+    b.tube(M_YELLOW, bend, [0.016], if d == 0 { 8 } else { 4 })
+    if d > 1 { return b }
+    b.slab(M_STEEL, v3(-0.20, 0.87, 0.022), v3(0.20, 1.39, 0.034), 0.004)
+    for i in 0..4 { let y = 1.24 + 0.028 * i.to_f32(); b.cuboid(M_SHOP_BLACK, v3(-0.12, y, 0.034), v3(0.12, y + 0.011, 0.0346), F_BACK) }
+    b.cuboid(M_YELLOW, v3(-0.09, 1.09, 0.034), v3(0.03, 1.17, 0.0347), F_BACK)
+    b.text(M_SHOP_BLACK, "GAS", -0.03, 1.13, 0.0352, 0.035, 0.005)
+    b.boss(M_BRASS, 8, 0.15, 1.10, 0.014, 0.014, 0.04)
+    for y in [2.1f32, 3.2] { b.cuboid(M_IRON, v3(0.135, y, 0.0), v3(0.185, y + 0.025, 0.07), F_BACK) }
+    b
+}
+
+/// A grey box of the telephone company with its bundle of cables, clamped to the wall as far as the string course.
+priv fn junction(d: u64) -> Build {
+    let b = Build {}
+    b.slab(M_ROLLER, v3(-0.13, 1.75, 0.0), v3(0.13, 2.12, 0.09), 0.012)
+    let sides: u64 = if d == 0 { 6 } else { 3 }
+    for i in 0..3 {
+        let x = -0.05 + 0.05 * i.to_f32()
+        let lean = [0.012f32, -0.01, 0.018][i]
+        b.tube(M_SHOP_BLACK, [v3(x, 2.10, 0.03), v3(x + lean, 2.7, 0.022), v3(x - lean, 3.3, 0.022), v3(x + lean * 0.5, 3.9, 0.022)], [0.008], sides)
+    }
+    b.tube(M_ROLLER, [v3(0.0, 0.8, 0.02), v3(0.0, 1.76, 0.02)], [0.016], sides)
+    if d > 1 { return b }
+    for y in [2.45f32, 3.0, 3.55] { b.cuboid(M_IRON, v3(-0.085, y, 0.0), v3(0.085, y + 0.014, 0.034), F_BACK) }
+    b.cuboid(M_WHITE, v3(-0.05, 1.98, 0.09), v3(0.05, 2.03, 0.0915), F_BACK)
+    for x in [-0.09f32, 0.09] { b.boss(M_STEEL, 6, x, 1.80, 0.009, 0.009, 0.096) }
+    b
+}
+
+/// Pots of herbs in a row on a window sill 1.3 m wide.
+priv fn sill_pots(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..4 {
+        let x = [-0.44f32, -0.13, 0.16, 0.46][i]
+        let r = [0.075f32, 0.062, 0.08, 0.058][i]
+        b.xf = move_to(x, 0.0, 0.02)
+        b.lathe(M_ROOF, [v2(r * 0.7, 0.0), v2(r, r * 1.7), v2(r * 1.12, r * 1.7), v2(r * 1.12, r * 2.0), v2(r * 0.9, r * 2.0), v2(0.0, r * 1.8)], segments(14, d), false)
+        let n: u64 = if d == 0 { 26 } else if d == 1 { 14 } else { 6 }
+        for k in 0..n {
+            let h = dice(k.to_u32(), i.to_u32(), 77)
+            let a = (h & 0xff).to_f32() / 255.0 * std.f32.TAU
+            let (s, c) = a.sin_cos()
+            let (out, up) = (r * (0.4 + (h >> 8 & 255).to_f32() / 200.0), r * (2.2 + (h >> 16 & 255).to_f32() / 110.0))
+            let w = if d == 0 { 0.05f32 } else { 0.08 }
+            let p = v3(c * out, up, s * out)
+            b.card(M_SHRUB, v3(p.x - s * w, p.y - w, p.z + c * w), v3(p.x + s * w, p.y - w, p.z - c * w), v3(p.x + s * w + c * w, p.y + w * 1.4, p.z - c * w + s * w), v3(p.x - s * w + c * w, p.y + w * 1.4, p.z + c * w + s * w), v3(c * 0.5, 0.8, s * 0.5).normalize_or_zero())
+        }
+        b.xf = math.Transform.IDENTITY
+    }
+    b
+}
+
+/// The knocker of the devil's door: a bronze face with horns, and two snakes in its mouth that make the ring. The origin is between the eyes, on the leaf.
+priv fn devil(d: u64) -> Build {
+    let b = Build {}
+    let n = segments(20, d)
+    let z = DEVIL_LEAF
+    b.xf = move_to(0.0, 0.0, z)
+    let m = M_BRASS
+    b.boss(m, n, 0.0, 0.0, 0.105, 0.135, 0.075)
+    b.boss(m, n, 0.0, -0.10, 0.075, 0.075, 0.07)
+    if d > 2 { return b }
+    for s in [-1.0f32, 1.0] {
+        // Brow, eye, cheek, ear and horn.
+        b.tube(m, [v3(s * 0.012, 0.030, 0.082), v3(s * 0.045, 0.052, 0.078), v3(s * 0.085, 0.045, 0.050)], [0.013, 0.015, 0.007], 7)
+        b.xf = move_to(s * 0.040, 0.018, z + 0.055); b.lathe(M_SHOP_BLACK, [v2(0.0, -0.012), v2(0.012, 0.0), v2(0.0, 0.012)], 8, false)
+        b.xf = move_to(s * 0.052, -0.035, z + 0.04); b.lathe(m, [v2(0.0, -0.03), v2(0.027, -0.008), v2(0.024, 0.015), v2(0.0, 0.028)], 10, false)
+        b.xf = move_to(0.0, 0.0, z)
+        b.tube(m, [v3(s * 0.095, 0.03, 0.02), v3(s * 0.15, 0.07, 0.03), v3(s * 0.17, 0.12, 0.025)], [0.022, 0.016, 0.003], 7)
+        b.tube(m, [v3(s * 0.05, 0.10, 0.045), v3(s * 0.085, 0.16, 0.06), v3(s * 0.075, 0.215, 0.05), v3(s * 0.045, 0.245, 0.035)], [0.022, 0.018, 0.011, 0.003], 8)
+        // A snake from the mouth down and round; both heads meet below.
+        b.tube(m, [v3(s * 0.018, -0.105, 0.075), v3(s * 0.055, -0.125, 0.085), v3(s * 0.095, -0.175, 0.07), v3(s * 0.10, -0.24, 0.06), v3(s * 0.07, -0.295, 0.06), v3(s * 0.022, -0.318, 0.065)], [0.013, 0.015, 0.016, 0.016, 0.015, 0.019], if d == 0 { 9 } else { 5 })
+        b.tube(m, [v3(s * 0.025, -0.045, 0.08), v3(s * 0.055, -0.06, 0.07), v3(s * 0.08, -0.05, 0.05)], [0.010, 0.008, 0.003], 6)
+    }
+    b.tube(m, [v3(0.0, 0.035, 0.07), v3(0.0, -0.01, 0.097), v3(0.0, -0.045, 0.102)], [0.010, 0.015, 0.019], 8)
+    b.boss(M_SHOP_BLACK, 10, 0.0, -0.098, 0.034, 0.016, 0.0755)
+    b.tube(m, [v3(0.0, -0.135, 0.062), v3(0.0, -0.17, 0.075), v3(0.0, -0.195, 0.06)], [0.024, 0.014, 0.002], 8)
+    // Its plate on the wood.
+    b.xf = move_to(0.0, 0.0, z)
+    b.boss(m, n, 0.0, -0.02, 0.15, 0.20, 0.012)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+/// How far the leaves of `wall/portal` lie behind the wall.
+const DEVIL_LEAF: f32 = -0.20
+
+/// Three steps before the portal of San Lorenzo, and the marble plate beside it.
+priv fn lorenzo_steps(d: u64) -> Build {
+    let b = Build {}
+    for i in 0..2 { let e = 0.34 * (1 - i).to_f32(); b.slab(M_STONE, v3(-1.75 - e, -0.4, 0.0), v3(1.75 + e, 0.13 * (i + 1).to_f32(), 0.42 + e), 0.012) }
+    b.slab(M_MARBLE, v3(2.15, 1.55, 0.0), v3(3.05, 2.15, 0.03), 0.006)
+    if d < 2 { b.title(M_SHOP_BLACK, "REAL CHIESA", 2.6, 1.98, 0.0308, 0.085); b.title(M_SHOP_BLACK, "DI SAN LORENZO", 2.6, 1.84, 0.0308, 0.072); b.title(M_SHOP_BLACK, "G. GUARINI 1668", 2.6, 1.69, 0.0308, 0.055) }
+    b
+}
+
+/// A round vent with its grid, as every kitchen has one.
+priv fn vent(d: u64) -> Build {
+    let b = Build {}
+    b.boss(M_STEEL, segments(18, d), 0.0, 0.0, 0.086, 0.086, 0.022)
+    if d < 2 { for i in 0..5 { let y = -0.04 + 0.02 * i.to_f32(); let e = (0.0036 - y * y).max(0.0).sqrt(); b.cuboid(M_SHOP_BLACK, v3(-e, y - 0.004, 0.0), v3(e, y + 0.004, 0.024), F_BACK) } }
     b
 }
 

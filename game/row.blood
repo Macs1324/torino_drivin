@@ -1,0 +1,342 @@
+/// Rowing from the Murazzi: the coach on the quay, his shell, a course of nine buoys down the river and back, and somebody to beat.
+/// How a stroke goes is in rules/row.blood. docs/LIFE.md.
+namespace game
+
+/// Where the coach stands, along the quay.
+const COACH_Z: f32 = 1040.0
+/// The buoys: share of the reach, and metres right of its middle as one goes down the river.
+const BUOY_AT: [(f32, f32); 9] = [(0.20, 14.0), (0.36, 4.0), (0.52, 15.0), (0.68, 8.0), (0.76, -6.0), (0.66, -16.0), (0.50, -6.0), (0.33, -15.0), (0.16, -8.0)]
+const START_AT: (f32, f32) = (0.10, 10.0)
+/// Seconds from the coach's first word to the start.
+const START_S: f32 = 2.2
+const RIVALS: [str; 3] = ["Berto", "Lidia", "Osvaldo"]
+
+const LIFE_ROWED: u32 = 8
+const LIFE_PENNANT: u32 = 16
+const W_ROW_WINS: u64 = 8
+/// Best time in tenths of a second.
+const W_ROW_BEST: u64 = 9
+const W_ROW_TIMES: u64 = 10
+
+@derive(Copy)
+pub struct Regatta {
+    pub me: rules.Rowing = rules.Rowing {}
+    pub him: rules.Rowing = rules.Rowing {}
+    buoys: [math.Vec2; 9] = [math.Vec2 {}; 9]
+    level: f32 = 0.0
+    /// The coach and from the quay out; false where the city has no such quay.
+    coach: math.Vec3 = math.Vec3 {}
+    out: math.Vec3 = math.Vec3 {}
+    there: bool = false
+    /// Long and short strokes in a row, and seconds since the coach spoke.
+    good: u32 = 0
+    bad: u32 = 0
+    said_s: f32 = 0.0
+    /// The last thing that happened, for the display: 1 a long stroke, 2 a short one, 3 a blade that caught, 4 a buoy, 5 a missed one.
+    pub last: u8 = 0
+    pub since: f32 = 9.0
+}
+
+fn river_spot(at: (f32, f32)) -> math.Vec2 {
+    let (p, d) = reach_at(at.0)
+    math.Vec2.new(p.x - d.z * at.1, p.z + d.x * at.1)
+}
+
+fn regatta(w: world.World) -> Regatta {
+    let r = Regatta {}
+    for i in 0..9u64 { r.buoys[i] = river_spot(BUOY_AT[i]) }
+    let .Some(p) = quay_at(w, COACH_Z) else { return r }
+    r.out = off_quay(w, COACH_Z)
+    r.coach = p.sub(r.out.scale(0.75))
+    r.coach.y = world.ground(w, r.coach.x, r.coach.z, p.y + 0.5).y
+    let q = p.add(r.out.scale(4.0))
+    r.level = world.ground(w, q.x, q.z, p.y + 1.0).y
+    r.there = true
+    r
+}
+
+fn Sim.can_row(s: Sim) -> bool { s.life.play.row.there && on_duty(WORK_COACH, s.minute.to_f32(), s.weather.rain) }
+
+fn Sim.row_spots(mut s: Sim) {
+    let q = s.life.play.row
+    let far = flat_gap(q.coach, s.life.walker.pos)
+    if far > 14.0 || !s.can_row() { return }
+    let on = q.coach.sub(q.out.scale(1.3))
+    s.life.spots.moving.push(contract.Spot { id: L_ROW, kind: contract.USE_LIFE, verb: 5002, name: 5003, flags: contract.SPOT_ANY_SIDE, reach: 2.6, at: q.coach.add(math.Vec3.new(0.0, 1.2, 0.0)), stand: on, face: walk.heading_of(q.out), poised: true })
+    if far < 11.0 && s.life.play.greeted <= 0.0 { s.life.play.greeted = 60.0; s.ride_event(contract.EVT_VOICE, if s.life.play.words[W_BITS] & LIFE_ROWED != 0 { 13 } else { 10 }, q.coach.add(math.Vec3.new(0.0, 1.5, 0.0)), 1.0) }
+}
+
+fn Sim.row_place(mut s: Sim) {
+    let q = s.life.play.row
+    let go = river_spot(START_AT)
+    let to = q.buoys[0].sub(go)
+    let h = to.x.atan2(-to.y)
+    // The other one is six metres ahead: so he is seen.
+    let side = math.Vec2.new(-to.y, to.x).normalize_or_zero().scale(3.4)
+    s.life.play.row.me = rules.Rowing.begin(go.sub(side), h, 1.0)
+    s.life.play.row.him = rules.Rowing.begin(go.add(side).add(to.normalize_or_zero().scale(6.0)), h, rules.rival_force(s.life.play.words[W_ROW_WINS]))
+    s.life.play.row.good = 0
+    s.life.play.row.bad = 0
+    s.life.play.row.said_s = 0.0
+    s.life.play.row.since = 9.0
+    s.life.walker.stance = contract.ON_FOOT
+    s.row_seat()
+}
+
+/// The body goes where the boat goes.
+fn Sim.row_seat(mut s: Sim) {
+    let r = s.life.play.row
+    s.life.walker.pos = math.Vec3.new(r.me.at.x, r.level, r.me.at.y)
+    s.life.walker.shown = r.level
+    s.life.walker.heading = r.me.heading
+}
+
+fn Sim.row_out(mut s: Sim, w: world.World) {
+    let q = s.life.play.row
+    let at = q.coach.sub(q.out.scale(1.5))
+    s.life.walker.put(walk.clear_place(w, at, 4.0) ?? at, walk.heading_of(q.out))
+}
+
+fn Sim.coach_says(mut s: Sim, word: u32, wait: f32) {
+    if s.life.play.row.said_s < wait { return }
+    s.life.play.row.said_s = 0.0
+    // He walks along with the boat, but the voice comes over the water.
+    let q = s.life.play.row
+    let me = math.Vec3.new(q.me.at.x, q.level + 1.5, q.me.at.y)
+    s.events.push(contract.SimEvent { kind: contract.EVT_THING, id: contract.THING_COACH + word, other: 60, tick: s.tick, pos: me.sub(q.out.scale(22.0)), power: 0.5 })
+}
+
+fn Sim.thing(mut s: Sim, id: u32, at: math.Vec3, power: f32) { s.events.push(contract.SimEvent { kind: contract.EVT_THING, id, tick: s.tick, pos: at, power }) }
+
+fn wet_at(w: world.World, p: math.Vec2, level: f32) -> bool { let g = world.ground(w, p.x, p.y, level + 1.0); g.found && g.flags & world.TRI_WATER != 0 }
+
+fn Sim.row_tick(mut s: Sim, w: world.World, ways: u8, held: u8, key: bool) {
+    s.life.play.row.since += walk.DT
+    s.life.play.row.said_s += walk.DT
+    match s.life.play.stage {
+        contract.PLAY_READY => {
+            if ways & 2 != 0 { s.play_leave() }
+            if key || ways & 8 != 0 {
+                if s.life.play.t > 0.0 { s.row_place() }
+                s.play_stage(contract.PLAY_ON)
+                s.life.play.row.said_s = 99.0
+                s.coach_says(0, 0.0)
+            }
+        }
+        contract.PLAY_ON => {
+            if key { s.play_leave(); return }
+            if s.life.play.t < START_S { return }
+            let q = s.life.play.row
+            let steer: f32 = if held & 6 == 2 { -1.0 } else if held & 6 == 4 { 1.0 } else { 0.0 }
+            let bits = s.life.play.row.me.step(held & 8 != 0, steer, q.buoys)
+            let (pull, turn) = q.him.hands(q.buoys, 5.0, 0.0)
+            let his = s.life.play.row.him.step(pull, turn, q.buoys)
+            s.life.play.row.me.apart(q.him.at)
+            s.life.play.row.him.apart(q.me.at)
+            let r = s.life.play.row.me
+            let here = math.Vec3.new(r.at.x, q.level + 0.2, r.at.y)
+            let on = walk.ahead(r.heading)
+            // Bow and stern keep off the walls.
+            for d in [3.9f32, -3.7] { if !wet_at(w, math.Vec2.new(r.at.x + on.x * d, r.at.y + on.z * d), q.level) {
+                let (m, _) = reach_at((((r.at.x - REACH[0][0]) * (REACH[2][0] - REACH[0][0]) + (r.at.y - REACH[0][1]) * (REACH[2][1] - REACH[0][1])) / 115_594.0).clamp(0.02, 0.98))
+                s.life.play.row.me.bump(math.Vec2.new(m.x - r.at.x, m.z - r.at.y).normalize_or_zero())
+                s.coach_says(4, 6.0)
+            } }
+            if bits & rules.ROW_CATCH != 0 { s.thing(contract.THING_OAR + s.rng.below(5).to_u32(), here, 0.5) }
+            if his & rules.ROW_CATCH != 0 { s.thing(contract.THING_OAR + s.rng.below(5).to_u32(), math.Vec3.new(q.him.at.x, q.level, q.him.at.y), 0.35) }
+            if bits & rules.ROW_FINISH != 0 {
+                s.thing(contract.THING_SLIDE + s.rng.below(3).to_u32(), here, 0.3)
+                let long = bits & rules.ROW_LONG != 0
+                s.life.play.row.good = if long { q.good + 1 } else { 0 }
+                s.life.play.row.bad = if long { 0 } else { q.bad + 1 }
+                s.row_note(if long { 1 } else { 2 })
+                if s.life.play.row.bad >= 3 { s.coach_says(3, 9.0) } else if s.life.play.row.good == 6 { s.coach_says(2, 9.0) } else if r.t > 9.0 && r.t < 12.0 { s.coach_says(1, 6.0) }
+            }
+            if bits & rules.ROW_CRAB != 0 { s.thing(contract.THING_CRAB, here, 0.9); s.row_note(3) }
+            if bits & (rules.ROW_BUOY | rules.ROW_MISS) != 0 {
+                s.ride_event(contract.EVT_TICK, 0, here, 1.0)
+                s.row_note(if bits & rules.ROW_BUOY != 0 { 4 } else { 5 })
+                if r.next == 4 { s.coach_says(5, 3.0) } else if r.next == 8 { s.coach_says(6, 3.0) }
+            }
+            s.row_seat()
+            if r.done { s.row_over() } else if r.t > ROW_MOST_S { s.row_over() }
+        }
+        _ => {
+            // Both boats run out.
+            s.life.play.row.me.step(false, 0.0, s.life.play.row.buoys)
+            s.life.play.row.him.step(false, 0.0, s.life.play.row.buoys)
+            s.row_seat()
+            if s.life.play.t < 0.8 { return }
+            if key { s.row_place(); s.play_stage(contract.PLAY_READY) } else if ways & 2 != 0 { s.play_leave() }
+        }
+    }
+}
+
+/// Then the coach calls in whoever is still out.
+const ROW_MOST_S: f32 = 300.0
+
+fn Sim.row_note(mut s: Sim, what: u8) { s.life.play.row.last = what; s.life.play.row.since = 0.0 }
+
+/// Seconds the other one needs in all, with what is still before him at the pace he had.
+fn Regatta.his_time(r: Regatta) -> f32 {
+    if r.him.done { return r.him.time() }
+    let rest: f32 = 0.0
+    let from = r.him.at
+    for k in r.him.next..rules.BUOYS { rest += from.distance(r.buoys[k]); from = r.buoys[k] }
+    r.me.t + rest / std.f32.max(std.f32.min(3.2 * r.him.force.sqrt(), 3.4), 1.0)
+}
+
+/// Home, or called in by the coach: that is no time and no prize.
+fn Sim.row_over(mut s: Sim) {
+    let r = s.life.play.row
+    if !r.me.done { s.life.play.at = 0; s.life.play.euro = 0; s.play_stage(contract.PLAY_OVER); return }
+    let mine = r.me.time()
+    let stars = rules.row_stars(mine, r.his_time())
+    let old = s.life.play.words[W_ROW_BEST]
+    let tenths = (mine * 10.0).round().to_u32()
+    s.life.play.words[W_ROW_BEST] = if old == 0 { tenths } else { std.num.min(old, tenths) }
+    s.life.play.words[W_ROW_TIMES] += 1
+    s.life.play.at = stars.to_u64()
+    s.life.play.euro = 0
+    let bits = s.life.play.words[W_BITS] | LIFE_ROWED
+    if stars >= 2 {
+        s.play_paid(10 + 5 * std.num.min(s.life.play.words[W_ROW_WINS], 2) + (if stars == 3 { 5u32 } else { 0 }), s.life.walker.pos)
+        s.life.play.words[W_ROW_WINS] += 1
+        if s.life.play.words[W_ROW_WINS] >= 3 { bits = bits | LIFE_PENNANT }
+    }
+    s.life.play.words[W_BITS] = bits
+    s.ride_event(contract.EVT_GONG, 0, s.life.walker.pos, 1.0)
+    s.life.play.row.said_s = 99.0
+    s.coach_says(if stars >= 2 { 2 } else { 7 }, 0.0)
+    s.play_stage(contract.PLAY_OVER)
+}
+
+/// The moment of the stroke as `stroke_at` wants it.
+fn stroke_of(r: rules.Rowing) -> f32 { if r.pulls { 0.40 * r.slide * 0.97 } else { 0.40 + 0.56 * (1.0 - r.slide) } }
+
+fn boat_pose(r: rules.Rowing, level: f32) -> contract.Pose { contract.Pose { pos: math.Vec3.new(r.at.x, level, r.at.y), rot: math.Quat.from_rotation_y(-r.heading) } }
+
+fn Sim.row_view(s: Sim, mut v: contract.PastimeView) {
+    let r = s.life.play.row
+    v.pose = boat_pose(r.me, r.level)
+    v.open = stroke_of(r.me)
+    v.other = boat_pose(r.him, r.level)
+    v.other_open = stroke_of(r.him)
+    v.which = std.num.min(r.me.next, 8).to_u8()
+    v.sway = r.me.v
+}
+
+/// From behind the stern over whoever rows, down the river.
+fn Game.row_look(mut g: Game, dt: f32) -> contract.Camera {
+    let v = g.scenery.playing
+    let h = front.heading_of(v.pose.rot)
+    let first = g.v.play.play_on < 0.01 && g.v.play.card_on < 0.01
+    g.row_turn = if first { h } else { h - walk.turn_to(g.row_turn, h) * (-dt / 0.55).exp() }
+    let on = walk.ahead(g.row_turn)
+    let pos = v.pose.pos.sub(on.scale(6.4)).add(math.Vec3.new(0.0, 2.05, 0.0))
+    let to = v.pose.pos.add(on.scale(9.0)).add(math.Vec3.new(0.0, 0.35, 0.0)).sub(pos)
+    let rot = math.Quat.from_rotation_y(-walk.heading_of(to)).mul(math.Quat.from_rotation_x(to.y.atan2(to.x.hypot(to.z))))
+    contract.Camera { pose: contract.Pose { pos, rot }, vfov: 48.0, near: 0.1 }
+}
+
+fn Game.row_show(mut g: Game, english: bool) {
+    let p = g.town.sim.life.play
+    let r = p.row
+    let wins = p.words[W_ROW_WINS]
+    let rival = RIVALS[std.num.min(wins, 2).to_u64()]
+    if p.stage == contract.PLAY_ON {
+        let to = r.buoys[std.num.min(r.me.next, 8)].sub(r.me.at)
+        let him: u64 = r.him.next
+        let ahead = if r.me.next != him { r.me.next > him } else { let b = r.buoys[std.num.min(him, 8)]; r.me.at.distance(b) < r.him.at.distance(b) }
+        g.v.play.oars = front.Oars { slide: r.me.slide, pulls: r.me.pulls, crab: r.me.crab > 0.0, kmh: r.me.v * 3.6, buoy: std.num.min(r.me.next + 1, 9).to_u8(), turn: walk.turn_to(r.me.heading, to.x.atan2(-to.y)), far: to.length(), first: ahead, missed: r.me.missed.to_u8(), secs: r.me.time(), last: r.last, since: r.since, waits: p.t < START_S }
+        if p.words[W_ROW_TIMES] == 0 && r.me.long < 6 { g.v.play.help = said(english, "Tieni premuto per tirare, lascia per tornare avanti", "Hold to pull, let go to come forward") }
+        return
+    }
+    let c = front.Card {}
+    if p.stage == contract.PLAY_READY {
+        c.title = front.Words.of("Piero")
+        c.lines[0] = if wins == 0 { said(english, "«Nove boe, giù e ritorno. Berto è lento: battilo.»", "\"Nine buoys, down and back. Berto is slow: beat him.\"") } else if wins == 1 { said(english, "«Lidia rema da vent'anni. Colpi lunghi.»", "\"Lidia has rowed for twenty years. Long strokes.\"") } else { said(english, "«Osvaldo ha vinto a Pavia. Vediamo.»", "\"Osvaldo won at Pavia. Let us see.\"") }
+        c.lines[1] = said(english, "Tieni premuto per tirare, lascia per tornare avanti.", "Hold to pull, let go to come forward.")
+        if p.words[W_ROW_BEST] > 0 { let t = clock_text(p.words[W_ROW_BEST]); c.lines[2] = said(english, "Il tuo tempo: $t", "Your time: $t") }
+        c.keys = [front.ACT_USE, front.ACT_GAS, front.ACT_LEFT]
+        c.does = [said(english, "via", "go"), said(english, "tira", "pull"), said(english, "torna a riva", "back to the quay")]
+    } else {
+        let mine = clock_text((r.me.time() * 10.0).round().to_u32())
+        let his = clock_text((r.his_time() * 10.0).round().to_u32())
+        let who = if p.at >= 2 { RIVALS[std.num.min(wins.saturating_sub(1), 2).to_u64()] } else { rival }
+        c.title = front.Words.of("$mine")
+        c.won = p.at.to_u8()
+        if !r.me.done { c.title = front.Words.of(if english { "Out of time" } else { "Fuori tempo" }) }
+        c.lines[0] = said(english, "$who: $his. Boe mancate: ${r.me.missed}", "$who: $his. Buoys missed: ${r.me.missed}")
+        c.lines[1] = if p.at >= 2 && wins == 3 { said(english, "${p.euro} €, e il gagliardetto della società va in casa tua.", "${p.euro} €, and the club's pennant goes to your flat.") } else if p.at >= 2 { said(english, "«Offre lui: ${p.euro} €.»", "\"He pays: ${p.euro} €.\"") } else if r.me.crabs > 2 { said(english, "«Fuori la pala appena hai finito di tirare.»", "\"Blades out as soon as the pull is over.\"") } else if r.me.long * 2 < r.me.strokes { said(english, "«Hai fretta. Torna avanti fino in fondo.»", "\"You are in a hurry. Come all the way forward.\"") } else { said(english, "«Bei colpi. Ora stringi le curve.»", "\"Good strokes. Now tighten the turns.\"") }
+        c.keys = [front.ACT_USE, front.ACT_LEFT, front.ACT_USE]
+        c.does[0] = said(english, "ancora", "again")
+        c.does[1] = said(english, "torna a riva", "back to the quay")
+    }
+    g.v.play.card = c
+}
+
+fn clock_text(tenths: u32) -> str { let s = tenths / 10 % 60; "${tenths / 600}:${if s < 10 { "0" } else { "" }}$s,${tenths % 10}" }
+
+/// Where a buoy floats while boat `b` goes by: beside the hull, not in it.
+fn pushed(q: math.Vec2, b: contract.Pose) -> math.Vec2 {
+    let on = b.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let (x, z) = (q.x - b.pos.x, q.y - b.pos.z)
+    let along = x * on.x + z * on.z
+    let side = x * -on.z + z * on.x
+    // The hull is slim at both ends, and the buoy comes back slowly behind it.
+    let keep = 0.72 * smooth_to((4.6 - along.abs()) / 2.6)
+    if side.abs() >= keep { return q }
+    let by = (if side < 0.0 { -keep } else { keep }) - side
+    math.Vec2.new(q.x - on.z * by, q.y + on.x * by)
+}
+
+/// Both boats, the buoys, and what the blades do to the water.
+fn Scenery.regatta(mut c: Scenery, eye: math.Vec3, mut r: contract.RenderScene) {
+    let v = c.playing
+    let t = r.seconds.to_f32() % 1000.0
+    for i in 0..9u64 {
+        let q = pushed(pushed(river_spot(BUOY_AT[i]), v.pose), v.other)
+        let p = math.Vec3.new(q.x, c.river.level + 0.03 * (t * 1.1 + i.to_f32()).sin(), q.y)
+        let turn = math.Quat.from_rotation_y(i.to_f32()).mul(math.Quat.from_rotation_x(0.05 * (t * 0.9 + 2.0 * i.to_f32()).sin()))
+        c.river.put(OLD_BUOY + i, c.river.buoy, 0, 1.0, math.Transform.from_rotation_translation(turn, p), mut r)
+    }
+    let me = c.figure.view
+    c.sculler(OLD_MINE, v.pose, v.open, c.figure.model.to_u64(), FIGURE_ID, me.tint, 1.0, mut r)
+    c.sculler(OLD_MINE + 3, v.other, v.other_open, 20, ROW_ID + 7, 4711, actors.fade_at(v.other.pos.distance(eye), 380.0, 440.0), mut r)
+}
+
+/// A single shell with whoever rows it, `p` through the stroke.
+fn Scenery.sculler(mut c: Scenery, row: u64, pose: contract.Pose, p: f32, who: u64, id: u32, tint: u32, fade: f32, mut r: contract.RenderScene) {
+    if who >= c.persons.len() || fade <= 0.0 { return }
+    let q = stroke_at(p)
+    // The bow of the model points to +z.
+    let turn = pose.rot.mul(math.Quat.from_rotation_y(std.f32.PI)).mul(math.Quat.from_rotation_x(-0.012 * q.seat))
+    let boat = math.Transform.from_rotation_translation(turn, pose.pos.add(math.Vec3.new(0.0, 0.012 * (r.seconds.to_f32() % 1000.0 * 1.3).sin(), 0.0)))
+    c.river.put(row, c.river.shell[0], 1, fade, boat, mut r)
+    let b = actors.Bearing { plant: 1.0, hips_held: 1.0, grips_held: 1.0, bow: q.bow, nod: 0.25 * q.bow }
+    b.layers[0] = actors.Layer { clip: c.river.idle[if c.men[who] { 1u64 } else { 0 }], phase: 0.0, w: 1.0 }
+    b.hips = math.Vec3.new(0.0, 0.29, q.seat)
+    for a in 0..2u64 {
+        let side: f32 = if a == 0 { -1.0 } else { 1.0 }
+        let t = scull_at(q, side, 0.0)
+        c.river.put(row + 1 + a, c.river.scull, 0, fade, boat.mul(t), mut r)
+        b.feet[a] = actors.Tread { hold: math.Vec3.new(0.10 * side, 0.19, -0.64), held: 1.0 }
+        let hand = t.transform_point3(math.Vec3.new(-0.73, 0.0, 0.0))
+        b.grips[a] = math.Vec3.new(hand.x, hand.y + (if a == 0 { 0.02 } else { -0.01 }), hand.z)
+        // Where the blade is in, the water stands up a little.
+        if q.dip > 0.2 && p > 0.02 && p < 0.38 {
+            let blade = boat.mul(t).transform_point3(math.Vec3.new(1.75, 0.0, 0.0))
+            blade.y = c.river.level + 0.03
+            r.emitters.push(contract.Emitter { kind: contract.EMIT_SPRAY, pos: blade, vel: math.Vec3.new(0.0, 0.55, 0.0), rate: if p < 0.10 { 90.0 } else { 26.0 }, size: 0.045 })
+        }
+    }
+    c.labour(who, id, tint, contract.Pose { pos: boat.translation, rot: turn }, b, fade, mut r)
+}
+
+fn Robot.at_oars(mut r: Robot, q: Regatta, mut want: [bool; 5]) {
+    let (pull, steer) = q.me.hands(q.buoys, 0.0, (1.0 - r.skill) * 1.5)
+    want[3] = pull
+    want[1] = steer < -0.35
+    want[2] = steer > 0.35
+}

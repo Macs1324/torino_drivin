@@ -1,0 +1,317 @@
+/// Playing the accordion in a musician's place: he gets up and listens, passers-by stop, coins fall into the case.
+/// What counts as played well is in rules/busk.blood. docs/LIFE.md.
+namespace game
+
+/// Places for listeners before each musician.
+const HEAR_MOST: u32 = 16
+/// Where the lens stands, seen from him: to his right, metres away and high. Nobody stands in its way.
+const LENS_TURN: f32 = 1.02
+const LENS_FAR: f32 = 3.7
+const LENS_HIGH: f32 = 1.42
+const MUSICIANS: [str; 5] = ["Dino", "Ettore", "Remo", "Aldo", "Vito"]
+const TITLES: [str; 3] = ["Sotto i portici", "Valzer di Borgo Po", "Monferrina della Pietra"]
+
+/// Half circles before each musician, nearest first: where the ground is even, nothing stands and the lens looks past.
+fn hear_places(w: world.World, mut net: traffic.Net) {
+    let walls: Vec<world.Wall> = Vec.with_capacity(64)
+    let all = buskers(w, net)
+    for k in 0..all.len() {
+        let b = all[k]
+        let n: u32 = 0
+        for ring in 0..5u32 {
+            let far = 2.5 + 0.85 * ring.to_f32()
+            let step = 0.88 / far
+            for i in 0..13u32 {
+                let turn = ((i + 1) / 2).to_f32() * step * (if i % 2 == 0 { 1.0f32 } else { -1.0 }) + 0.5 * step * (ring % 2).to_f32()
+                let dice = scramble(k.to_i32(), (ring * 13 + i).to_i32(), 23)
+                turn += 0.10 * (unit_of(dice) - 0.5)
+                if turn.abs() > 1.35 || n >= HEAR_MOST { continue }
+                let p = b.at.add(walk.ahead(b.heading + turn).scale(far + 0.24 * (unit_of(dice >> 8) - 0.5)))
+                // Nobody stands at the lens, between it and him, or in the case.
+                let lens = b.at.add(walk.ahead(b.heading + LENS_TURN).scale(LENS_FAR))
+                let line = b.at.sub(lens).scale(1.0 / LENS_FAR)
+                let along = p.sub(lens).dot(line)
+                if flat_gap(p, lens) < 2.2 || along > 0.0 && flat_gap(p, lens.add(line.scale(along))) < 0.75 || flat_gap(p, b.case_at()) < 0.9 { continue }
+                let .Some(g) = walk.footing(w, p.x, p.z, b.at.y) else { continue }
+                p.y = g.y
+                // The pots of the shops stand along the wall, and only the picture knows them.
+                if (g.y - b.at.y).abs() > 0.06 || g.flags & world.TRI_VEHICLE != 0 || walk.gap(w, p, 1.0, mut walls) < 0.65 || !seen_past(w, b.at, p) { continue }
+                net.hear_from(p, b.at.sub(p).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero(), k.to_u32())
+                n += 1
+            }
+        }
+    }
+}
+
+/// Whether a body can walk straight from `a` to `b`: no wall at the hips, to the left and to the right.
+fn seen_past(w: world.World, a: math.Vec3, b: math.Vec3) -> bool {
+    let d = b.sub(a).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero()
+    let side = math.Vec3.new(-d.z, 0.0, d.x).scale(0.22)
+    let up = math.Vec3.new(0.0, 0.8, 0.0)
+    for k in [-1.0f32, 1.0] { if a.distance(b) > 0.3 && world.ray(w, a.add(up).add(side.scale(k)), b.add(up).add(side.scale(k))).is_some() { return false } }
+    true
+}
+
+/// How near the straight way from `a` to `b` comes to `p`, on the ground.
+fn passes(a: math.Vec3, b: math.Vec3, p: math.Vec3) -> f32 {
+    let d = b.sub(a)
+    let k = ((p.x - a.x) * d.x + (p.z - a.z) * d.z) / std.f32.max(d.x * d.x + d.z * d.z, 1.0e-4)
+    flat_gap(a.lerp(b, k.clamp(0.0, 1.0)), p)
+}
+
+fn heard_at(net: traffic.Net, musicians: u64) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = Vec.filled(musicians, (0u32, 0u32))
+    for i in 0..net.nooks.len() {
+        let n = net.nooks[i]
+        if n.why != traffic.NOOK_HEAR || n.with.to_u64() >= musicians { continue }
+        let q = out[n.with.to_u64()]
+        out[n.with.to_u64()] = if q.1 == 0 { (i.to_u32(), 1u32) } else { (q.0, q.1 + 1) }
+    }
+    out
+}
+
+/// How many stop for a musician of the street at this hour: some at noon, most when the lamps come on.
+fn draws_at(minute: f32, room: u32) -> u32 {
+    let dusk = 1.0 - ((minute - 1130.0).abs() / 170.0).clamp(0.0, 1.0)
+    std.num.min(2 + (5.0 * dusk).to_u32(), room)
+}
+
+/// Twice in a second: passers-by stop where music is, and go when they have heard enough.
+fn Sim.audiences(mut s: Sim, w: world.World, net: traffic.Net) {
+    let me = s.person_pos()
+    for k in 0..s.life.rides.buskers.len() {
+        let b = s.life.rides.buskers[k]
+        if flat_gap(b.at, me) > 90.0 && s.watch.is_none() { continue }
+        let (first, room) = s.life.play.hears[k]
+        if room == 0 { continue }
+        let mine = s.life.play.kind == contract.PLAY_BUSK && s.life.play.which == k
+        let n: u32 = 0
+        for j in first..first + room { if s.traffic.hears(j) { n += 1 } }
+        let want = if mine && s.life.play.stage == contract.PLAY_ON { s.life.play.busk.draws(room) } else if mine { n } else if plays(s.minute.to_f32()) { draws_at(s.minute.to_f32(), room) } else { 0u32 }
+        // A minute is long for somebody on his way; it is short when the tune is good.
+        let stays: f32 = if !mine { 80.0 } else { 40.0 + 200.0 * s.life.play.busk.mood }
+        let r = s.rng.unit_f32()
+        if n > want && r < 0.35 || n > 0 && r < n.to_f32() * 0.5 / stays {
+            let j = first + s.rng.below(room.to_u64()).to_u32()
+            for i in 0..room { let q = first + (j - first + i) % room; if s.traffic.hears(q) { s.traffic.walk_on(net, q); n -= 1; break } }
+        }
+        if n < want && (mine || r < 0.30) {
+            let dice = s.rng.below(65536).to_u32()
+            if s.traffic.passer(net, b.at, if mine { 15.0 } else { 9.0 }, dice) is .Some((i, at)) {
+                for j in first..first + room {
+                    if s.traffic.hears(j) { continue }
+                    // Nobody comes across the case or between him and his listeners.
+                    let to = net.nooks[j.to_u64()].pos
+                    if passes(at, to, b.case_at()) > 0.75 && passes(at, to, b.at) > 1.1 && seen_past(w, at, to) { s.traffic.stop_at(net, i, j); n += 1; break }
+                }
+            }
+        }
+        if mine { s.life.play.listeners = n }
+    }
+}
+
+/// Whether stool, case and accordion are out: in the hours of the musicians, and until the player has got up.
+fn set_out(minute: f32, p: contract.PastimeView) -> bool { plays(minute) || p.kind == contract.PLAY_BUSK && p.stage != 0 }
+
+/// Who sits there is in the way of those who walk.
+fn Sim.busk_beside(mut s: Sim, p: math.Vec3) {
+    if !plays(s.minute.to_f32()) { return }
+    for b in s.life.rides.buskers { if flat_gap(b.at, p) < 4.0 && s.life.around.people.len() < 60 { for q in [b.at.add(walk.ahead(b.heading).scale(0.12)), b.case_at()] { s.life.around.people.push(walk.Other { pos: q, vel: math.Vec3.ZERO }) } } }
+}
+
+/// Passers-by go round the stool and the case, and round the lens while the player has the instrument. The box reaches into the wall
+/// behind, so that the way round is always the open side.
+fn Sim.busk_block(mut s: Sim) {
+    let me = s.person_pos()
+    let mine = s.life.play.kind == contract.PLAY_BUSK && s.life.play.stage != 0
+    if !mine && !plays(s.minute.to_f32()) { return }
+    for k in 0..s.life.rides.buskers.len() {
+        let b = s.life.rides.buskers[k]
+        if flat_gap(b.at, me) > 60.0 || s.obstacles.len() >= 60 { continue }
+        let (far, wide, aside) = if mine && s.life.play.which == k { (LENS_FAR * LENS_TURN.cos() + 0.5, 2.3f32, 1.4f32) } else { (flat_gap(b.at, b.case_at()) + 0.35, 0.6f32, 0.0f32) }
+        s.obstacles.push(traffic.Obstacle { pos: b.at.add(walk.ahead(b.heading + 1.5707964).scale(aside)), dir: walk.ahead(b.heading), half_len: far, half_width: wide })
+    }
+}
+
+/// Where the musician stands while somebody else plays: at the wall beside his stool, on the side away from the lens.
+fn Busker.aside(b: Busker) -> (math.Vec3, f32) {
+    let q = b.at.add(walk.ahead(b.heading - 1.5707964).scale(1.05)).add(walk.ahead(b.heading).scale(0.12))
+    (q, b.heading + 0.75)
+}
+
+fn Sim.busk_spots(mut s: Sim) {
+    if !plays(s.minute.to_f32()) || s.life.walker.room != contract.OUTSIDE { return }
+    let p = s.life.walker.pos
+    for k in 0..s.life.rides.buskers.len() {
+        let b = s.life.rides.buskers[k]
+        let far = flat_gap(b.at, p)
+        if far > 4.0 { continue }
+        let stand = b.at.add(walk.ahead(b.heading - 0.62).scale(1.45))
+        s.life.spots.moving.push(contract.Spot { id: L_BUSK + k.to_u32(), kind: contract.USE_LIFE, verb: 5000, name: 5001, flags: contract.SPOT_ANY_SIDE, reach: 2.7, at: b.at.add(math.Vec3.new(0.0, 1.0, 0.0)), stand, face: b.heading + 3.1415927 - 0.62, poised: true })
+        // A friend says hello by himself.
+        if s.life.play.words[W_BITS] & LIFE_FRIEND != 0 && far < 3.6 && s.life.play.greeted <= 0.0 { s.life.play.greeted = 90.0; s.ride_event(contract.EVT_VOICE, 13, b.at.add(math.Vec3.new(0.0, 1.2, 0.0)), 1.0) }
+    }
+}
+
+fn Sim.busk_in(mut s: Sim, w: world.World) {
+    let b = s.life.rides.buskers[s.life.play.which]
+    s.life.walker.pos = b.at
+    s.life.walker.shown = b.at.y
+    s.life.walker.heading = b.heading
+    s.life.walker.stance = contract.IN_SEAT
+    s.life.walker.seat = 0.474
+    s.life.walker.since = 5.0
+    s.life.play.euro = 0
+    // The hardest tune that is open.
+    for k in 0..rules.TUNES { if s.life.play.opened(k) { s.life.play.at = k } }
+}
+
+fn Sim.busk_out(mut s: Sim, w: world.World) {
+    let b = s.life.rides.buskers[s.life.play.which]
+    let q = b.at.add(walk.ahead(b.heading - 0.62).scale(1.45))
+    s.life.walker.put(walk.clear_place(w, q, 3.0) ?? q, b.heading - 0.3)
+}
+
+/// One tune opens the next, once it was played decently.
+fn Pastime.opened(p: Pastime, k: u64) -> bool { k == 0 || rules.stars(p.words[W_TUNES + k - 1].to_f32() * 0.001) > 0 }
+
+fn Sim.busk_tick(mut s: Sim, ways: u8, held: u8, key: bool, first: bool) {
+    let b = s.life.rides.buskers[s.life.play.which]
+    let reeds = b.at.add(math.Vec3.new(0.0, 0.95, 0.0)).add(walk.ahead(b.heading).scale(0.3))
+    match s.life.play.stage {
+        contract.PLAY_READY => {
+            let n = rules.TUNES
+            if ways & 8 != 0 { s.life.play.at = (s.life.play.at + n - 1) % n }
+            if ways & 1 != 0 { s.life.play.at = (s.life.play.at + 1) % n }
+            if ways & 2 != 0 { s.play_leave() }
+            if key && s.life.play.opened(s.life.play.at) {
+                s.life.play.busk = rules.Busking.begin(s.life.play.at.to_u32(), s.rng.below(1_000_000).to_u32())
+                s.life.play.euro = 0
+                s.play_stage(contract.PLAY_ON)
+            }
+        }
+        contract.PLAY_ON => {
+            s.life.play.busk.step(ways, held, s.tick, reeds, mut s.events)
+            let (t, bar, ends, mood) = (s.life.play.busk.t, s.life.play.busk.tune.bar, s.life.play.busk.tune.ends, s.life.play.busk.mood)
+            if t > 0 && t % bar == 0 && t < ends { let e = s.life.play.busk.given(s.life.play.listeners, false); s.play_paid(e, b.case_at()) }
+            if t == ends + 20 {
+                s.ride_event(contract.EVT_CLAP, s.life.play.listeners, reeds, mood * s.life.play.listeners.to_f32() / 12.0)
+                let e = s.life.play.busk.given(s.life.play.listeners, true)
+                s.play_paid(e, b.case_at())
+            }
+            if s.life.play.busk.done() { s.busk_over() } else if key { s.life.play.busk.mood = 0.2; s.play_stage(contract.PLAY_READY) }
+        }
+        _ => {
+            if s.life.play.t < 0.8 { return }
+            if key || ways & 1 != 0 || ways & 8 != 0 { s.play_stage(contract.PLAY_READY) } else if ways & 2 != 0 { s.play_leave() }
+        }
+    }
+}
+
+fn Sim.busk_over(mut s: Sim) {
+    let k = W_TUNES + s.life.play.at
+    let share = s.life.play.busk.share()
+    let stars = rules.stars(share)
+    s.life.play.words[k] = std.num.max(s.life.play.words[k], (share * 1000.0).to_u32())
+    s.life.play.words[W_BUSK_EURO] += s.life.play.euro
+    s.life.play.words[W_BUSK_TIMES] += 1
+    let bits = s.life.play.words[W_BITS] | LIFE_BUSKED
+    if stars >= 2 { bits = bits | LIFE_FRIEND }
+    if stars >= 2 && s.life.play.at == 2 { bits = bits | LIFE_ACCORDION }
+    s.life.play.words[W_BITS] = bits
+    s.play_stage(contract.PLAY_OVER)
+}
+
+fn Sim.busk_view(s: Sim, mut v: contract.PastimeView) {
+    let p = s.life.play
+    let b = s.life.rides.buskers[p.which]
+    v.pose = contract.Pose { pos: b.at, rot: math.Quat.from_rotation_y(-b.heading) }
+    if p.stage == contract.PLAY_ON && p.busk.t < p.busk.tune.ends {
+        // Out for a bar and in for a bar.
+        let x = p.busk.t.to_f32() / p.busk.tune.bar.to_f32() * std.f32.PI
+        v.open = 0.5 - 0.42 * x.cos()
+        v.sway = (x * 0.5).sin()
+        v.t = p.busk.t.to_f32()
+    } else { v.open = 0.10 }
+}
+
+/// From his right side, a little ahead of him: his hands, the faces before him and the arcade behind them.
+fn Game.busk_look(g: Game) -> contract.Camera {
+    let p = g.town.now.play
+    let b = g.town.sim.life.rides.buskers[p.which.to_u64()]
+    let t = (g.seconds % 1000.0).to_f32()
+    let drift = 0.05 * (t * 0.13).sin()
+    let pos = b.at.add(walk.ahead(b.heading + LENS_TURN + drift).scale(LENS_FAR)).add(math.Vec3.new(0.0, LENS_HIGH + 0.05 * (t * 0.17).sin(), 0.0))
+    let to = b.at.add(walk.ahead(b.heading - 0.35).scale(0.85)).add(math.Vec3.new(0.0, 0.92, 0.0)).sub(pos)
+    let rot = math.Quat.from_rotation_y(-walk.heading_of(to)).mul(math.Quat.from_rotation_x(to.y.atan2(to.x.hypot(to.z))))
+    contract.Camera { pose: contract.Pose { pos, rot }, vfov: 46.0, near: 0.08 }
+}
+
+fn Game.busk_show(mut g: Game, english: bool) {
+    let p = g.town.sim.life.play
+    let who = MUSICIANS[p.which % 5]
+    let c = front.Card {}
+    let q = p.busk
+    if p.stage == contract.PLAY_READY {
+        c.title = front.Words.of(who)
+        let known = p.words[W_BITS] & LIFE_FRIEND != 0
+        c.lines[0] = if known { said(english, "«Fai pure, ti ascolto volentieri.»", "\"Go on, I like to listen to you.\"") } else { said(english, "«Vuoi provare? Il cappello è tuo.»", "\"Want to try? The hat is yours.\"") }
+        c.lines[1] = said(english, "Premi la freccia della nota quando arriva nell'anello.", "Press the note's arrow when it reaches the ring.")
+        c.n = 3
+        c.at = p.at
+        for k in 0..3u64 { c.rows[k] = front.Words.of(TITLES[k]); c.stars[k] = if !p.opened(k) { 9 } else { rules.stars(p.words[W_TUNES + k].to_f32() * 0.001).to_u8() } }
+        c.keys = [front.ACT_USE, front.ACT_BRAKE, front.ACT_LEFT]
+        c.does = [if p.opened(p.at) { said(english, "suona", "play") } else { said(english, "prima il brano sopra", "first the one above") }, said(english, "scegli", "choose"), said(english, "alzati", "get up")]
+    } else if p.stage == contract.PLAY_OVER {
+        let n = rules.stars(q.share())
+        c.title = front.Words.of(TITLES[p.at])
+        c.won = n.to_u8()
+        c.lines[0] = said(english, "${p.euro} € nella custodia, ${q.best_row} note di fila", "${p.euro} € in the case, ${q.best_row} notes in a row")
+        c.lines[1] = if n >= 2 && p.at == 2 { said(english, "«La mia vecchia fisarmonica è tua: è a casa tua.»", "\"My old accordion is yours: it is at your place.\"") } else if n == 3 { said(english, "«Bravo! Si sono fermati tutti.»", "\"Bravo! Everybody stopped.\"") } else if n == 2 { said(english, "«Hai orecchio. Torna quando vuoi.»", "\"You have an ear. Come back any time.\"") } else if n == 1 { said(english, "«Ascolta il basso: uno, due, tre.»", "\"Listen to the bass: one, two, three.\"") } else { said(english, "«Più piano. Prima ascolta, poi suona.»", "\"Slower. First listen, then play.\"") }
+        c.keys = [front.ACT_USE, front.ACT_LEFT, front.ACT_USE]
+        c.does[0] = said(english, "ancora", "again")
+        c.does[1] = said(english, "alzati", "get up")
+    } else {
+        g.v.play.mood = q.mood
+        if p.words[W_BITS] & LIFE_BUSKED == 0 && q.fine + q.fair < 12 { g.v.play.help = said(english, "Premi la freccia quando la nota arriva nell'anello", "Press the arrow when the note reaches the ring") }
+        let s = front.Stave { last: q.last, since: q.since.to_f32() / 120.0, row: q.row }
+        let k = q.next.saturating_sub(6)
+        while k < q.tune.notes.len() && s.n < 28 {
+            let m = q.tune.notes[k]
+            let x = (m.at - q.t).to_f32() / 120.0
+            if x > 3.2 { break }
+            if x > -1.6 { s.marks[s.n] = front.Mark { x, long: m.long.to_f32() / 120.0, key: m.key, how: q.marks[k], small: m.free }; s.n += 1 }
+            k += 1
+        }
+        g.v.play.stave = s
+        return
+    }
+    g.v.play.card = c
+}
+
+/// The bellows between the hands of whoever sits at `here`.
+fn Scenery.squeeze(mut c: Scenery, turn: math.Quat, at: math.Vec3, open: f32, fade: f32, mut r: contract.RenderScene) {
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    actors.pose_accordion(open, mut bones)
+    let box = math.Transform.from_rotation_translation(turn.mul(math.Quat.from_rotation_x(0.14)), at.add(turn.mul_vec3(math.Vec3.new(0.03, 0.665, -0.265))))
+    actors.put_beast(bones, 2, c.wild.mesh[actors.ACCORDION], 0, fade, box, box, bones[0..0], mut r)
+}
+
+/// The eyes and hands of a script at the stave.
+fn Robot.at_reeds(mut r: Robot, b: rules.Busking, mut want: [bool; 5]) {
+    while r.n < b.tune.notes.len() {
+        let q = b.tune.notes[r.n]
+        if q.free { r.n += 1; continue }
+        let dice = scramble(r.n.to_i32(), b.tune.ends, 9)
+        let good = unit_of(dice) < r.skill
+        let off: i32 = if good { (dice >> 9 & 3).to_i32() - 2 } else { 9 }
+        if b.t + 2 < q.at + off { break }
+        let key = q.key.to_u64()
+        if good || dice >> 12 & 3 != 0 {
+            if !good && dice >> 12 & 3 == 1 { key = (key + 1) % 4 }
+            r.until[key] = q.at + std.num.max(q.long * 82 / 100, 8)
+        }
+        r.n += 1
+    }
+    for k in 0..4u64 { want[k] = r.until[k] > b.t }
+}

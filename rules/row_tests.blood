@@ -1,0 +1,65 @@
+/// The shell: rhythm is speed, haste and blades left in the water are not, and the buoys count.
+namespace rules
+
+const COURSE: [[f32; 2]; 9] = [[811.0, 999.0], [782.0, 1045.0], [739.0, 1080.0], [711.0, 1129.0], [706.0, 1160.0], [734.0, 1137.0], [759.0, 1088.0], [803.0, 1050.0], [836.0, 1006.0]]
+
+fn course() -> [math.Vec2; 9] { let b: [math.Vec2; 9] = [math.Vec2 {}; 9]; for i in 0..9u64 { b[i] = math.Vec2.new(COURSE[i][0], COURSE[i][1]) }; b }
+
+fn race(force: f32, haste: f32, held: f32) -> Rowing {
+    let b = course()
+    let r = Rowing.begin(math.Vec2.new(837.4, 979.3), -2.2, force)
+    let over: f32 = 0.0
+    for _ in 0..60000u32 {
+        let (pull, steer) = r.hands(b, 0.0, haste)
+        // Who holds on too long.
+        if r.pulls && !pull { over += 1.0 / 120.0; if over < held { pull = true } } else { over = 0.0 }
+        r.step(pull, steer, b)
+        if r.done { break }
+    }
+    r
+}
+
+test "long strokes win, short ones lose, and a blade that stays in catches" {
+    let good = race(1.0, 0.0, 0.0)
+    assert good.done
+    // Whoever is home has his time, however long he drifts.
+    let after = good
+    for _ in 0..600u32 { after.step(false, 0.0, course()) }
+    assert after.time() == good.time()
+    assert good.missed == 0 && good.crabs == 0 && good.long == good.strokes
+    assert good.t > 100.0 && good.t < 210.0
+    let hurried = race(1.0, 0.9, 0.0)
+    assert hurried.done && hurried.time() > good.time() + 20.0 && hurried.long < 2
+    let late = race(1.0, 0.0, 0.4)
+    assert late.done && late.crabs > 20 && late.strokes < 4 && late.time() > good.time() + 40.0
+    // A little late does not matter.
+    assert race(1.0, 0.0, 0.15).crabs == 0
+}
+
+test "the first one to beat is beaten by most, the third only by who rows well" {
+    let me = race(1.0, 0.0, 0.0).time()
+    let mid = race(1.0, 0.45, 0.0).time()
+    let others = [race(rival_force(0), 0.0, 0.0).time(), race(rival_force(1), 0.0, 0.0).time(), race(rival_force(7), 0.0, 0.0).time()]
+    assert others[0] > others[1] && others[1] > others[2]
+    assert row_stars(me, others[0]) == 3 && row_stars(me, others[2]) >= 2
+    assert row_stars(mid, others[0]) >= 2 && row_stars(mid, others[2]) < 2
+}
+
+test "nobody rows, nobody moves; the key held down for good is no way to row" {
+    let b = course()
+    let r = Rowing.begin(math.Vec2.new(837.4, 979.3), -2.2, 1.0)
+    for _ in 0..1200u32 { r.step(false, 0.0, b) }
+    assert r.v == 0.0 && r.strokes == 0
+    for _ in 0..2400u32 { r.step(true, 0.0, b) }
+    assert r.crabs == 1 && r.strokes == 0 && r.v < 0.5
+}
+
+test "a buoy that was left aside counts as missed and the way goes on to the next" {
+    let b = course()
+    let r = Rowing.begin(math.Vec2.new(837.4, 979.3), -2.2, 1.0)
+    let bits: u32 = 0
+    for _ in 0..40000u32 { let q = r; if r.next == 2 { q.next = 3 }; let (pull, steer) = q.hands(b, 0.0, 0.0); bits = bits | r.step(pull, steer, b); if r.done { break } }
+    assert r.done
+    assert r.missed == 1
+    assert bits & ROW_MISS != 0 && r.time() > r.t + 7.9
+}

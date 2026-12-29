@@ -119,6 +119,9 @@ pub fn Scenery.beasts(mut c: Scenery, now: contract.SimView, own: contract.Vehic
     } }
     c.music(now, mut r)
     c.riverside(now, mut r)
+    c.bar_room(mut r)
+    c.voices(now, eye, dt)
+    c.keepsakes(now.play.won, eye, mut r)
 }
 
 /// Where the animal nearest to the person is, for a camera of a script: 0 a pram, 1 a cat, 2 a flock, 3 a dog.
@@ -455,49 +458,37 @@ fn Beasts.frighten(mut b: Beasts, w: world.World, f: u64, first: u64, from: math
 // ---- buskers ----
 
 const PLAYER_ROW: u32 = 0x7b00_0bff
-/// Who stands and listens: metres before and beside the player, and which clip.
-const AUDIENCE: [(f32, f32, u64); 3] = [(2.2, -1.5, DO_LISTEN), (3.1, -1.25, DO_IDLE), (2.3, 1.7, DO_LOOK)]
 
 fn Scenery.music(mut c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
-    if !plays(now.time.minute) || c.persons.len() < 46 || c.wild.mesh[actors.ACCORDION] == NONE { return }
+    if !set_out(now.time.minute, now.play) || c.persons.len() < 46 || c.wild.mesh[actors.ACCORDION] == NONE { return }
     let eye = r.cam.pose.pos
     let t = r.seconds.to_f32() % 3600.0
-    let bones: [math.Transform; 52] = [math.Transform {}; 52]
     for k in 0..c.wild.buskers.len() {
         let b = c.wild.buskers[k]
         let far = b.at.distance(eye)
-        if far > 90.0 { continue }
+        // Who plays past the hours has the only stool that is still out.
+        if far > 90.0 || !plays(now.time.minute) && now.play.which.to_u64() != k { continue }
         let fade = actors.fade_at(far, 75.0, 88.0)
         let turn = math.Quat.from_rotation_y(-b.heading)
         let here = math.Transform.from_rotation_translation(turn, b.at)
         for (mesh, at) in [(c.wild.stool, here), (c.wild.case, math.Transform.from_rotation_translation(turn.mul(math.Quat.from_rotation_y(3.1415927)), b.case_at()))] { if mesh != NONE { r.instances.push(contract.DynInstance { mesh, fade, now: at, prev: at }) } }
         let who: u64 = [44u64, 42, 45, 43, 41][k % 5]
         let p = c.persons[who]
+        let mine = now.play.kind == contract.PLAY_BUSK && now.play.stage != 0 && now.play.which.to_u64() == k
         // He leans into the tune.
         let sway = (t * 1.9 + k.to_f32()).sin()
-        let v = contract.ActorView { id: PLAYER_ROW - k.to_u32() * 4, model: who.to_u16(), pose: contract.Pose { pos: b.at.add(math.Vec3.new(0.0, 0.59 - p.skeleton.pelvis, 0.0)), rot: turn.mul(math.Quat.from_rotation_z(0.03 * sway)) }, tint: 77 + k.to_u32() * 31 }
+        let v = contract.ActorView { id: PLAYER_ROW - k.to_u32(), model: who.to_u16(), pose: contract.Pose { pos: b.at.add(math.Vec3.new(0.0, 0.59 - p.skeleton.pelvis, 0.0)), rot: turn.mul(math.Quat.from_rotation_z(0.03 * sway)) }, tint: 77 + k.to_u32() * 31 }
+        if mine {
+            // Somebody else sits on his stool: he stands beside it and listens.
+            let (q, h) = b.aside()
+            v.pose = contract.Pose { pos: q, rot: math.Quat.from_rotation_y(-h) }
+            let _ = c.crowd.add(p, c.clips, actors.Act { clip: c.acts.pick(1, DO_LISTEN, k.to_u32()), phase: (t / 17.0).fract(), look: -0.5 }, v, c.person_mesh[who], fade, actors.effort_at(far), mut r)
+            c.squeeze(c.playing.pose.rot.mul(math.Quat.from_rotation_z(0.03 * c.playing.sway)), c.playing.pose.pos, c.playing.open, fade, mut r)
+            continue
+        }
         let act = actors.Act { clip: c.acts.pick(1, DO_SIT, 0), phase: (t / 14.0).fract(), arms: c.wild.drives[1], arms_phase: 0.0, which: 3, look: 0.35 * (t * 0.4).sin(), nod: -0.12 + 0.05 * sway }
         let _ = c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade, actors.effort_at(far), mut r)
-        actors.pose_accordion(0.5 + 0.5 * sway, mut bones)
-        let box = math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_x(0.14)), b.at.add(turn.mul_vec3(math.Vec3.new(0.03, 0.665, -0.265))))
-        actors.put_beast(bones, 2, c.wild.mesh[actors.ACCORDION], 0, fade, box, box, bones[0..0], mut r)
-        for i in 0..3u64 {
-            let (on, side, what) = AUDIENCE[i]
-            let dice = scramble(k.to_i32(), i.to_i32(), 41 + (now.time.minute / 9.0).to_u32())
-            if dice % 3 == 0 { continue }
-            let d = walk.ahead(b.heading)
-            let q = b.at.add(d.scale(on)).add(math.Vec3.new(-d.z, 0.0, d.x).scale(side))
-            // They make room for the player.
-            let off = q.sub(now.walker.pose.pos).mul(math.Vec3.new(1.0, 0.0, 1.0))
-            let gap = off.length()
-            if now.walker.stance == contract.ON_FOOT && gap < 0.95 { q = q.add(if gap > 0.05 { off.scale((0.95 - gap) / gap) } else { math.Vec3.new(0.95, 0.0, 0.0) }) }
-            let m = traffic.person_model(dice >> 4)
-            if m.to_u64() >= c.persons.len() || m == 16 { continue }
-            let o = c.persons[m.to_u64()]
-            let w = contract.ActorView { id: PLAYER_ROW - k.to_u32() * 4 - 1 - i.to_u32(), model: m, pose: contract.Pose { pos: q, rot: math.Quat.from_rotation_y(-(walk.heading_of(b.at.sub(q)))) }, tint: dice }
-            let sex: u64 = if c.men[m.to_u64()] { 1 } else { 0 }
-            let _ = c.crowd.add(o, c.clips, actors.Act { clip: c.acts.pick(sex, what, dice >> 7), phase: (t / 17.0 + unit_of(dice)).fract(), size: 0.96 + 0.08 * unit_of(dice >> 5) }, w, c.person_mesh[m.to_u64()], fade, actors.effort_at(far), mut r)
-        }
+        c.squeeze(v.pose.rot, b.at, 0.5 + 0.5 * sway, fade, mut r)
     }
 }
 

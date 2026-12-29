@@ -21,7 +21,7 @@ all() { local bad=0 p; for p in $(jobs -p); do wait "$p" || bad=1; done; ((bad =
 tool() { step "build_$1" "$2 contract world native gpuabi package.lock" "BLOOD_DB=$db/tool-$1 blood build $3 --release -o build/$1"; }
 
 bash tools/gen/check.sh || exit 1
-[[ -e data/raw/geo/core_wide.gpkg ]] || bash tools/fetch-geo.sh > $log/fetch_geo.log 2>&1 & 
+[[ -e data/raw/geo/core_big.gpkg ]] || bash tools/fetch-geo.sh > $log/fetch_geo.log 2>&1 & 
 bash tools/fetch-assets.sh > $log/fetch_assets.log 2>&1 & 
 tool cook-city cook/city cook.city.main &
 tool cook-mesh cook/mesh cook.mesh.main &
@@ -32,10 +32,10 @@ step dem "render/atmos/horizon.py tools/geo/outline.py world/map.blood" 'mkdir -
 all
 
 T=tools/tex/texlib.py
-( step city2d "tools/geo/cook2d.py tools/geo/outline.py world/map.blood data/raw/geo/core_wide.gpkg data/raw/geo/osm_wide.json data/raw/geo/alberate.csv data/raw/geo/dtm5.tif" "python3 -I tools/geo/cook2d.py" &&
+( step city2d "tools/geo/cook2d.py tools/geo/outline.py world/map.blood data/raw/geo/core_big.gpkg data/raw/geo/osm_big.json data/raw/geo/alberate.csv data/raw/geo/dtm5.tif" "python3 -I tools/geo/cook2d.py" &&
   step city "build/cook-city data/cooked/work/city2d.bin" "build/cook-city" &&
-  step hill "tools/geo/hill.py tools/geo/outline.py data/cooked/shell.bin data/raw/geo/dtm10_wide.tif" "python3 -I tools/geo/hill.py" ) &
-step map "front/tools/map.py data/raw/geo/core_wide.gpkg" "python3 -I front/tools/map.py" &
+  step hill "tools/geo/hill.py tools/geo/suburbs.py tools/geo/outline.py data/cooked/horizon.pak data/cooked/shell.bin data/raw/geo/dtm10_wide.tif" "python3 -I tools/geo/hill.py" ) &
+step map "front/tools/map.py data/raw/geo/core_big.gpkg" "python3 -I front/tools/map.py" &
 ( step tex_scans "tools/tex/bake.py tools/tex/recipes.py $T" "python3 tools/tex/bake.py" &&
   step tex_street "tools/tex/street.py $T" "python3 tools/tex/street.py" ) &
 ( step tex_drawn "tools/tex/draw.py $T" "python3 tools/tex/draw.py"; step tex_derived "tools/tex/derive.py $T" "python3 tools/tex/derive.py" ) &

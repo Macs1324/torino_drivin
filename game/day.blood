@@ -1,0 +1,103 @@
+/// The day of the city: how many are out at which hour of which day, who sits in the cafes, and what one hears of it — cries of those who
+/// jump aside, sellers who call, ducks. docs/LIFE.md.
+namespace game
+
+const MONDAY: u32 = 0
+const SATURDAY: u32 = 5
+const SUNDAY: u32 = 6
+
+fn along_hours(hours: [(f32, f32)], m: f32) -> f32 {
+    for i in 1..hours.len() { if m <= hours[i].0 { return hours[i - 1].1 + (hours[i].1 - hours[i - 1].1) * ((m - hours[i - 1].0) / (hours[i].0 - hours[i - 1].0)).clamp(0.0, 1.0) } }
+    hours[hours.len() - 1].1
+}
+
+/// How many of those who live here are out: work and school from half past seven, the walk before dinner, quiet after eleven. On Monday
+/// morning the shops are shut; from Thursday to Saturday the evening is long, and on Saturday afternoon everybody is in Via Garibaldi.
+/// In the rain half of them stay in.
+fn footfall(minute: f64, day: u16, rain: f32) -> f32 {
+    let hours: [(f32, f32); 13] = [(0.0, 0.10), (120.0, 0.04), (330.0, 0.03), (450.0, 0.34), (540.0, 0.5), (660.0, 0.70), (780.0, 0.82), (900.0, 0.74), (1020.0, 0.92), (1170.0, 0.94), (1290.0, 0.70), (1380.0, 0.30), (1440.0, 0.10)]
+    let m = minute.to_f32()
+    let share = along_hours(hours, m)
+    let week = rules.weekday(day)
+    if week == SUNDAY && m < 900.0 { share *= 0.65 }
+    if week == MONDAY && m > 500.0 && m < 930.0 { share *= 0.8 }
+    if week == SATURDAY && m > 840.0 && m < 1230.0 { share = std.f32.min(share * 1.15, 1.0) }
+    if (week == 3 || week == 4 || week == SATURDAY) && (m > 1230.0 || m < 120.0) { share = std.f32.min(share * 1.5, 1.0) }
+    share * (1.0 - 0.45 * std.f32.clamp(rain, 0.0, 1.0))
+}
+
+/// How many chairs of the cafes are taken: a cup before work, lunch, and the aperitivo from six on.
+fn at_table(minute: f32, day: u16) -> f32 {
+    let hours: [(f32, f32); 12] = [(0.0, 0.3), (420.0, 0.35), (500.0, 0.75), (600.0, 0.5), (735.0, 0.6), (790.0, 0.9), (870.0, 0.5), (1020.0, 0.65), (1100.0, 1.0), (1215.0, 1.0), (1290.0, 0.65), (1440.0, 0.35)]
+    let week = rules.weekday(day)
+    let share = along_hours(hours, minute)
+    if week == SATURDAY || week == SUNDAY { std.f32.min(share + 0.15, 1.0) } else { share }
+}
+
+/// Buyers at the market: until two, on Saturday until the evening, on Sunday nobody.
+fn buys(minute: f32, day: u16) -> bool {
+    let week = rules.weekday(day)
+    week != SUNDAY && minute >= 450.0 && minute < (if week == SATURDAY { 1140.0f32 } else { 850.0 })
+}
+
+/// Whoever jumps aside for the player says so, one at a time.
+fn Sim.cries(mut s: Sim) {
+    s.life.play.cried = std.f32.max(s.life.play.cried - walk.DT, 0.0)
+    if s.life.play.cried > 0.0 { return }
+    for k in 0..s.events.len() {
+        let e = s.events[k]
+        if e.kind != contract.EVT_NEAR_MISS || e.other != 1 || e.power < 0.2 { continue }
+        let man = !traffic.is_woman(traffic.person_model(s.traffic.people.look[e.id.to_u64()]))
+        let word = (if man { 8u32 } else { 0 }) + s.rng.below(8).to_u32()
+        s.thing(contract.THING_CRY + word, e.pos.add(math.Vec3.new(0.0, 1.5, 0.0)), 0.55 + 0.4 * e.power)
+        s.life.play.cried = 0.6
+        return
+    }
+}
+
+/// Twice a second: a cafe that nobody of us looks at fills and empties with the hour.
+fn Sim.fill_tables(mut s: Sim) {
+    let me = s.person_pos()
+    let share = at_table(s.minute.to_f32(), s.day)
+    for k in 0..s.life.places.list.len() {
+        if k >= s.life.places.taken.len() { s.life.places.taken.push(share) } else if flat_gap(s.life.places.list[k].door, me) > 75.0 { s.life.places.taken[k] = share }
+    }
+}
+
+/// Voices of the picture: a duck near by, a seller at work. `clock` runs on in every picture.
+fn Scenery.voices(mut c: Scenery, now: contract.SimView, eye: math.Vec3, dt: f32) {
+    c.river.quack_s -= dt
+    c.river.call_s -= dt
+    let roll = scramble(c.river.picture.to_i32(), 3, 77)
+    if c.river.quack_s <= 0.0 && now.time.minute > 330.0 && now.time.minute < 1260.0 {
+        c.river.quack_s = 3.0 + 9.0 * unit_of(roll)
+        for f in 0..5u64 { if c.river.level != 0.0 && c.river.raft[f].distance(eye) < 45.0 { c.wild.heard.push(contract.SimEvent { kind: contract.EVT_THING, id: contract.THING_DUCK + (roll >> 9) % 3, other: 5, pos: c.river.raft[f], power: 0.5 }); break } }
+    }
+    if c.river.call_s <= 0.0 {
+        c.river.call_s = 1.0
+        if !buys(now.time.minute, now.time.day_of_year) { return }
+        let n = c.river.works.len()
+        for i in 0..std.num.min(n, 400u64) {
+            let q = c.river.works[(i + roll.to_u64()) % n]
+            let far = q.at.distance(eye)
+            if q.kind != WORK_SELL || far > 38.0 || far < 2.0 { continue }
+            c.river.call_s = 4.5 + 7.0 * unit_of(roll >> 5)
+            let m = traffic.person_model(q.dice >> 3)
+            c.wild.heard.push(contract.SimEvent { kind: contract.EVT_THING, id: contract.THING_MARKET + (if traffic.is_woman(m) { 0u32 } else { 4 }) + (roll >> 11) % 4, other: 5, pos: q.at.add(math.Vec3.new(0.0, 1.5, 0.0)), power: 0.6 })
+            return
+        }
+    }
+}
+
+test "a day has its hours, and a week its days" {
+    // 17 October 2026 is a Saturday.
+    let (sat, mon, wed) = (290u16, 292u16, 294u16)
+    assert rules.weekday(sat) == SATURDAY && rules.weekday(mon) == MONDAY
+    assert footfall(1395.0, wed, 0.0) < 0.30 && footfall(1430.0, wed, 0.0) < 0.15 && footfall(1100.0, wed, 0.0) > 0.9
+    assert footfall(1395.0, sat, 0.0) > footfall(1395.0, mon, 0.0) * 1.4 && footfall(1000.0, sat, 0.0) > footfall(1000.0, mon, 0.0)
+    assert footfall(600.0, mon, 0.0) < footfall(600.0, wed, 0.0) && footfall(600.0, sat, 1.0) < footfall(600.0, sat, 0.0) * 0.6
+    assert at_table(1150.0, wed) == 1.0 && at_table(960.0, wed) < 0.6
+    assert buys(600.0, mon) && !buys(960.0, mon) && buys(960.0, sat) && !buys(600.0, 291)
+    let m: f64 = 0.0
+    while m <= 1440.0 { for d in 288u16..295u16 { let f = footfall(m, d, 0.0); assert f > 0.0 && f <= 1.0 }; m += 7.0 }
+}

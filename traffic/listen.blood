@@ -1,0 +1,61 @@
+/// Listeners: passers-by who stop before somebody who plays, and walk on when they have heard enough. Where they may stand comes from the
+/// game, as places of `NOOK_HEAR` that nobody of the crowd takes by himself.
+namespace traffic
+
+pub const NOOK_HEAR: u8 = 6
+
+/// One more place to stand and listen, of group `with`. Only before the first `Traffic` is made of this net.
+pub fn Net.hear_from(mut n: Net, pos: math.Vec3, dir: math.Vec3, with: u32) { n.nooks.push(Nook { pos, dir, why: NOOK_HEAR, with, roofed: true }) }
+
+/// Somebody who walks by within `far` of `p` and could stop, chosen by `dice`: his row and where he is.
+pub fn Traffic.passer(t: Traffic, net: Net, p: math.Vec3, far: f32, dice: u32) -> Option<(u64, math.Vec3)> {
+    let n: u32 = 0
+    let out: Option<(u64, math.Vec3)> = .None
+    for i in 0..t.people.state.len() {
+        if t.people.state[i] != WALK_ON || t.people.nook[i] != NONE || t.people.mate[i] != NONE || !t.person_by(i, p, far) || net.crossing[t.people.lane[i].to_u64()] != NONE { continue }
+        let at = t.person_at(net, i).pos
+        if (at.y - p.y).abs() > 0.6 || t.has_mate(i) { continue }
+        n += 1
+        // Every one of them with the same chance.
+        if scatter(dice + n) % n == 0 { out = .Some((i, at)) }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn scatter(x: u32) -> u32 { let h = (x ^ (x >> 15)) * 0x2c1b_3c6d; h ^ (h >> 13) }
+
+/// Two who walk together are not parted.
+priv fn Traffic.has_mate(t: Traffic, i: u64) -> bool { for k in t.people.mate { if k == i.to_u32() { return true } }; false }
+
+/// Person `i` leaves the way and walks to place `k`.
+pub fn Traffic.stop_at(mut t: Traffic, net: Net, i: u64, k: u32) {
+    if t.people.taken[k.to_u64()] != NONE { return }
+    let p = t.person_at(net, i).pos
+    let q = net.nooks[k.to_u64()].pos
+    t.people.nook[i] = k
+    t.people.taken[k.to_u64()] = i.to_u32()
+    t.people.ox[i] = p.x - q.x
+    t.people.oz[i] = p.z - q.z
+    t.people.state[i] = WALK_ALIGHT
+    t.people.timer[i] = 0.0
+}
+
+/// Whoever listens at `k` walks on, from where he left the way.
+pub fn Traffic.walk_on(mut t: Traffic, net: Net, k: u32) {
+    let i = t.people.taken[k.to_u64()]
+    if i == NONE || i == KEPT { return }
+    let r = i.to_u64()
+    let p = t.person_at(net, r).pos
+    t.people.taken[k.to_u64()] = NONE
+    t.people.nook[r] = NONE
+    t.people.ox[r] = 0.0
+    t.people.oz[r] = 0.0
+    let q = t.person_at(net, r).pos
+    t.people.ox[r] = p.x - q.x
+    t.people.oz[r] = p.z - q.z
+    t.people.state[r] = WALK_ON
+}
+
+/// Whether somebody stands at `k` or is on the way there.
+pub fn Traffic.hears(t: Traffic, k: u32) -> bool { let i = t.people.taken[k.to_u64()]; i != NONE && i != KEPT }

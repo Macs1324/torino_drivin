@@ -70,6 +70,7 @@ pub struct Mixer {
     radio: Radio
     theme: Theme
     around: Around
+    keys: Keys
     speaker: Speaker
     master: Master
     horn: Horn
@@ -131,7 +132,7 @@ pub fn Mixer.new(move bank: Bank) -> Mixer {
     let m = Mixer {
         bank: move bank, ear: Ear {}, room: Room.new(), engine: Engine.new(), tyres: Tyres.new(), scrape: Scrape.new()
         hits: Vec.filled(HIT_VOICES, Hit {}), shots: Vec.filled(SHOTS, Shot {}), feet: Vec.filled(FEET, Shot {}), due: Vec.filled(LATER, Due {}), springs: Vec.filled(POINTS, Spring {}), toll: 0, toll_s: 0.0, toll_at: math.Vec3 {}, cars: Cars.new(), trams: Trams.new(), ambience: Ambience.new()
-        radio: Radio.new(), theme: Theme.new(), around: Around.new(), speaker: Speaker {}, master: Master.new(), horn: Horn {}, siren: Siren {}, own: bus(), world: bus(), beds: bus(), life: bus(), said: bus(), echo: bus(), music: bus(), ui: zeros(BLOCK), speech: zeros(BLOCK)
+        radio: Radio.new(), theme: Theme.new(), around: Around.new(), keys: Keys.new(), speaker: Speaker {}, master: Master.new(), horn: Horn {}, siren: Siren {}, own: bus(), world: bus(), beds: bus(), life: bus(), said: bus(), echo: bus(), music: bus(), ui: zeros(BLOCK), speech: zeros(BLOCK)
         send: zeros(BLOCK), a: zeros(BLOCK), b: zeros(BLOCK), tail_at: Place3 {}, front_at: Place3 {}, left_at: Place3 {}, right_at: Place3 {}
         front_dull: Lp {}, tail_dull: Lp {}, own_veil: Veil {}, world_veil: Veil {}, beds_veil: Veil {}, echo_veil: Veil {}, boom_l: svf(112.0, 1.1), boom_r: svf(118.0, 1.1), cabin: Ramp {}
         own_gain: Ramp {}, world_gain: Ramp {}, bed_gain: Ramp {}, life_gain: Ramp {}, echo_gain: Ramp {}, shut: 0.0, room_db: 0.0, music_gain: Ramp {}, ui_gain: Ramp {}, talk: Voice {}, then_say: 0, talking: 0.0, voice_gain: Ramp {}, duck: 0.0, still_s: 0.0, zone: ZONE_STREET
@@ -312,6 +313,11 @@ priv fn Mixer.hear(mut m: Mixer, e: contract.SimEvent, s: contract.SoundScene) {
         contract.EVT_SKID => m.hit(HIT_TREAD, 0.5, e.pos, 0)
         contract.EVT_COINS => m.hit(HIT_COIN, 0.35 + 0.2 * p, e.pos, 9600)
         contract.EVT_VOICE => if s.mix.voice > 0.0 { m.shot(SAY_STREET + e.id % 20, e.pos, 0.8 * std.f32.min(s.mix.voice, 1.0), 2.5) }
+        contract.EVT_NOTE => m.keys.press(m.bank, e)
+        contract.EVT_HUSH => m.keys.hush(e.id)
+        contract.EVT_POUR => m.keys.pour(m.bank, e.pos, e.other.to_f32() / 120.0)
+        contract.EVT_CLAP => m.shot(CLIP_CLAP, e.pos, 0.15 + 0.6 * p, 5.0)
+        contract.EVT_THING => m.shot(if e.id >= contract.THING_SHOP { CLIP_STEAM + e.id - contract.THING_SHOP } else { CLIP_THINGS + e.id }, e.pos, p, if e.other == 0 { 3.0 } else { e.other.to_f32() })
         contract.EVT_FLOCK => m.shot(CLIP_PIGEONS, e.pos, 0.9, 6.0)
         contract.EVT_MEOW => m.shot(CLIP_MEOW, e.pos, 0.35, 2.0)
         contract.EVT_HOUR => { m.toll = std.num.min(e.id, 12); m.toll_s = 0.0; m.toll_at = finite3(e.pos) }
@@ -527,6 +533,7 @@ priv fn Mixer.sources(mut m: Mixer, s: contract.SoundScene) {
         m.feet[i].v.play(m.bank, m.feet[i].rate, mut m.a, mut m.b)
         put(mut m.a, L_FEET, mut flat, mut m.feet[i].at, mut m.life, mut m.send)
     }
+    if !s.mix.paused { m.keys.block(m.bank, m.ear, mut m.a, mut m.life, mut m.send) }
     if !s.mix.paused && (m.speaker.now.playing() || m.speaker.old.playing()) {
         clear(mut m.a)
         m.speaker.now.play(m.bank, 1.0, mut m.a, mut m.b)

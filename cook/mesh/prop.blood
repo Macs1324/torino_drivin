@@ -1,14 +1,14 @@
 /// Street furniture. Origins sit on the ground under the middle of the object unless noted; fronts face -z.
 namespace cook.mesh
 
-priv const NAMES: [str; 43] = [
+priv const NAMES: [str; 44] = [
     "lantern/700", "lamp/impero", "lamp/teresa_wall", "lamp/teresa_pole", "lamp/teresa_globe", "lamp/casanova", "lamp/piacentini", "lamp/torch", "lamp/gas_wall", "lamp/teresa_span"
     "toret", "bollard", "chain_post", "bin", "bench", "newsstand", "signal/pole", "signal/hung", "stop/pole", "stop/shelter"
     "sign/no_entry", "sign/pass_right", "sign/no_stopping", "sign/yield", "sign/one_way", "sign/parking", "sign/ztl", "tram_pole", "wire", "rosette"
-    "planter", "table", "parasol", "display_case", "bikes", "recycling", "post_box", "meter", "monument", "horseman", "fountain", "balcony/modern", "book_stall"
+    "planter", "table", "parasol", "display_case", "bikes", "recycling", "post_box", "meter", "monument", "horseman", "fountain", "balcony/modern", "book_stall", "roadworks"
 ]
 
-pub const PROPS: u64 = 43
+pub const PROPS: u64 = 44
 
 pub fn prop_name(kind: u64) -> str { NAMES[kind].clone() }
 
@@ -19,7 +19,7 @@ pub fn prop(kind: u64, d: u64) -> Build {
     else if kind == 16 { signal(true, d) } else if kind == 17 { signal(false, d) } else if kind == 18 { stop_pole(d, "13", "15") } else if kind == 19 { shelter(d) }
     else if kind < 27 { sign(kind - 20, d) } else if kind == 27 { tram_pole(d) } else if kind == 28 { wire(d) } else if kind == 29 { rosette(d) }
     else if kind == 30 { planter(d) } else if kind == 31 { table(d) } else if kind == 32 { parasol(d) } else if kind == 33 { display_case(d) } else if kind == 34 { bikes(d) }
-    else if kind == 35 { recycling(d) } else if kind == 36 { post_box(d) } else if kind == 37 { meter(d) } else if kind == 38 { monument(d) } else if kind == 39 { horseman(d) } else if kind == 40 { fountain(d) } else if kind == 41 { modern_balcony(d) } else { book_stall(d) }
+    else if kind == 35 { recycling(d) } else if kind == 36 { post_box(d) } else if kind == 37 { meter(d) } else if kind == 38 { monument(d) } else if kind == 39 { horseman(d) } else if kind == 40 { fountain(d) } else if kind == 41 { modern_balcony(d) } else if kind == 42 { book_stall(d) } else { roadworks(d) }
 }
 
 pub fn Build.finial(mut b: Build, x: f32, y: f32, z: f32, s: f32) {
@@ -677,6 +677,70 @@ priv fn horseman(d: u64) -> Build {
     b
 }
 
+/// A trench in the street, 3.6 by 2 m with what stands round it: boards of red and white, two lamps, a heap of earth with its shovel, a pipe that waits.
+priv fn roadworks(d: u64) -> Build {
+    let b = Build {}
+    let (w, l): (f32, f32) = (1.78, 0.98)
+    // The hole is a dark sheet inside a ragged edge of broken paving: nobody can look over the boards into its corners.
+    let edge: Vec<math.Vec3> = []
+    let low: Vec<math.Vec2> = []
+    for i in 0..18 {
+        let a = i.to_f32() * std.f32.TAU / 18.0
+        let (s, c) = a.sin_cos()
+        let r = 1.0 + 0.16 * unit(dice(i.to_u32(), 9, 3))
+        // A long rounded box.
+        edge.push(v3(0.95 * c.signum() * c.abs().sqrt() * r - 0.4, 0.03, 0.36 * s.signum() * s.abs().sqrt() * r))
+        low.push(v2(edge[i].x, edge[i].z))
+    }
+    b.sweep(M_ROAD, edge, true, math.Vec3.Y, [v2(-0.10, -0.03), v2(-0.05, 0.02), v2(0.02, 0.012), v2(0.05, -0.02)])
+    for i in 1..17 { b.triangle(M_SHOP_BLACK, [edge[0].add(v3(0.0, -0.022, 0.0)), edge[i + 1].add(v3(0.0, -0.022, 0.0)), edge[i].add(v3(0.0, -0.022, 0.0))], [math.Vec3.Y, math.Vec3.Y, math.Vec3.Y], [low[0], low[i + 1], low[i]]) }
+    b.tube(M_YELLOW, [v3(-1.4, 0.05, 0.06), v3(-0.4, 0.03, 0.02), v3(0.5, 0.05, -0.04)], [0.055], if d == 0 { 12 } else { 6 })
+    // The heap at its side.
+    let n = segments(16, d)
+    b.xf = move_to(1.12, 0.0, 0.2).mul(math.Transform.from_scale(v3(0.8, 0.85, 0.8)))
+    b.sheet(M_BARK_PLANE, n, 6) { u, v => let (s, c) = (u * std.f32.TAU).sin_cos(); let r = 0.72 * (1.0 - v) * (1.0 + 0.14 * (u * std.f32.TAU * 3.0).sin() + 0.08 * (u * std.f32.TAU * 7.0).cos()); v3(c * r, 0.62 * (1.0 - (1.0 - v) * (1.0 - v) * 0.4 - 0.6 * (1.0 - v)), -s * r * 0.95) }
+    b.xf = math.Transform.IDENTITY
+    b.tube(M_SHOP_WOOD, [v3(1.05, 0.38, 0.15), v3(0.78, 1.38, 0.02)], [0.017], 6)
+    if d < 3 { b.slab(M_STEEL, v3(0.98, 0.18, 0.12), v3(1.18, 0.46, 0.16), 0.006) }
+    // Boards on four sides.
+    for q in [[0.0f32, -l, w, 0.0], [0.0, l, w, 0.0], [-w, 0.0, l, 1.0], [w, 0.0, l, 1.0]] {
+        b.xf = turn_to(q[0], 0.0, q[1], if q[3] > 0.5 { std.f32.HALF_PI } else { 0.0 })
+        for y in [0.32f32, 0.86] {
+            b.cuboid(M_WHITE, v3(-q[2], y, -0.012), v3(q[2], y + 0.17, 0.012), 0)
+            let k = (q[2] * 2.0 / 0.42).round().to_u64()
+            let step = q[2] * 2.0 / k.to_f32()
+            if d < 3 { for i in 0..k { if i % 2 == 0 { let x = -q[2] + step * i.to_f32(); b.cuboid(M_RED, v3(x, y + 0.002, -0.0135), v3(x + step, y + 0.168, 0.0135), 0) } } }
+        }
+        for x in [-q[2] + 0.05, q[2] - 0.05] {
+            b.cuboid(M_STEEL, v3(x - 0.02, 0.0, -0.035), v3(x + 0.02, 1.06, -0.014), 0)
+            b.cuboid(M_SHOP_BLACK, v3(x - 0.07, 0.0, -0.24), v3(x + 0.07, 0.07, 0.24), F_BOTTOM)
+        }
+    }
+    b.xf = math.Transform.IDENTITY
+    for x in [-w + 0.05, w - 0.05] {
+        b.xf = move_to(x, 1.05, -l)
+        b.lathe(M_YELLOW, [v2(0.0, 0.0), v2(0.05, 0.0), v2(0.05, 0.06), v2(0.0, 0.06)], segments(12, d), false)
+        b.lathe(M_LIGHT_AMBER, [v2(0.0, 0.06), v2(0.075, 0.07), v2(0.08, 0.17), v2(0.06, 0.21), v2(0.0, 0.215)], segments(14, d), false)
+    }
+    b.xf = move_to(0.55, 0.0, -l - 0.05)
+    // "Men at work" on its triangle.
+    let t: Vec<math.Vec2> = [v2(-0.42, 1.12), v2(0.42, 1.12), v2(0.0, 1.85)]
+    b.xf = turn_to(0.55, 0.0, -l - 0.05, std.f32.PI)
+    b.plate(M_RED, t, 0.0)
+    b.plate(M_WHITE, [v2(-0.30, 1.19), v2(0.30, 1.19), v2(0.0, 1.71)], 0.003)
+    if d < 2 {
+        b.tube(M_SHOP_BLACK, [v3(-0.06, 1.24, 0.006), v3(-0.03, 1.36, 0.006), v3(0.0, 1.46, 0.006)], [0.022], 5)
+        b.tube(M_SHOP_BLACK, [v3(0.03, 1.24, 0.006), v3(-0.02, 1.36, 0.006)], [0.02], 5)
+        b.tube(M_SHOP_BLACK, [v3(0.0, 1.43, 0.006), v3(0.08, 1.35, 0.006), v3(0.15, 1.27, 0.006)], [0.012], 5)
+        b.boss(M_SHOP_BLACK, 8, 0.012, 1.505, 0.026, 0.026, 0.008)
+        b.boss(M_SHOP_BLACK, 8, 0.16, 1.235, 0.06, 0.035, 0.008)
+    }
+    b.quad(M_STEEL, v3(0.42, 1.12, -0.002), v3(-0.42, 1.12, -0.002), v3(-0.01, 1.85, -0.002), v3(0.01, 1.85, -0.002))
+    b.tube(M_STEEL, [v3(-0.3, 0.0, -0.12), v3(0.0, 1.6, -0.02), v3(0.3, 0.0, -0.12)], [0.014], 5)
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
 /// Round basin 5 m across with a raised bowl and falling water.
 priv fn fountain(d: u64) -> Build {
     let b = Build {}
@@ -686,7 +750,7 @@ priv fn fountain(d: u64) -> Build {
     b.lathe(M_GRANITE, [v2(0.5, 0.3), v2(0.42, 0.7), v2(0.25, 1.0), v2(0.22, 1.45), v2(0.35, 1.6), v2(1.1, 1.85), v2(1.2, 1.95), v2(1.1, 1.98), v2(0.3, 1.8), v2(0.12, 2.3), v2(0.0, 2.35)], s, false)
     b.lathe(M_WATER, [v2(1.1, 1.93), v2(0.2, 1.93)], s, false)
     let n: u64 = [16u64, 12, 8, 4][d]
-    for i in 0..n { let e = ring(i.to_f32() * std.f32.TAU / n.to_f32()); let p: Vec<math.Vec3> = []; for j in 0..=5 { let t = j.to_f32() / 5.0; p.push(e.scale(1.18 + 0.45 * t).add(v3(0.0, 1.95 - 1.5 * t * t, 0.0))) }; b.tube(M_WATER, p, [0.012], 3) }
+    for i in 0..n { let e = ring(i.to_f32() * std.f32.TAU / n.to_f32()); let p: Vec<math.Vec3> = []; for j in 0..=5 { let t = j.to_f32() / 5.0; p.push(e.scale(1.18 + 0.45 * t).add(v3(0.0, 1.95 - 1.5 * t * t, 0.0))) }; b.tube(M_WHITE, p, [0.012], 3) }
     b
 }
 
