@@ -1,0 +1,150 @@
+/// Officers on foot. A police car that cannot get through to somebody who stands lets one out, and he runs the rest of the way;
+/// once the matter is settled he walks off and is taken away where nobody looks.
+namespace rules
+
+/// `ActorView.id` of the officers, plus the number of their car, and the row of `actors.geo`'s people they look like.
+pub const OFFICER_ID: u32 = 0xc800_0be0
+const MODEL_OFFICER: u16 = 16
+
+const RUNS: f32 = 5.2
+const WALKS: f32 = 1.5
+/// How close he comes, and how close counts as beside the player.
+const HALTS: f32 = 1.9
+const BESIDE: f32 = 3.2
+/// Seconds a car stands before its officer gets out.
+const OUT_AFTER: f32 = 0.7
+/// The longest way he runs, metres, and the most points of it.
+const RUN_WAY: f32 = 230.0
+const WAY_MOST: u64 = 64
+
+/// `way` is the middle of the streets that lead him there, `at` the next point of it.
+pub struct Officer { pub on: bool = false, pub pos: math.Vec3 = math.Vec3 {}, pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, pub v: f32 = 0.0, held: f32 = 0.0, way: Vec<math.Vec3> = [], at: u64 = 0, lost: f32 = 0.0, round: f32 = 1.0 }
+
+/// Whether he stands beside somebody at `p`.
+pub fn Officer.beside(o: Officer, p: math.Vec3) -> bool { o.on && flat(o.pos, p) < BESIDE && (o.pos.y - p.y).abs() < 3.0 }
+
+/// He gets out of the car at `pos` on its left.
+fn Officer.leave(mut o: Officer, w: world.World, pos: math.Vec3, dir: math.Vec3) {
+    o.on = true
+    o.held = 0.0
+    o.lost = 0.0
+    o.v = 0.0
+    o.dir = dir
+    o.pos = pos.add(math.Vec3 { x: dir.z, y: 0.0, z: -dir.x }.scale(1.35))
+    o.pos.y = world.ground(w, o.pos.x, o.pos.z, pos.y + 0.5).y
+}
+
+/// The streets from `pos` to `to`, whichever way cars may drive in them. Whether that is a way one can run.
+fn Officer.find(mut o: Officer, w: world.World, mut r: world.Router, mut lanes: Vec<u32>, pos: math.Vec3, dir: math.Vec3, to: math.Vec3) -> bool {
+    o.way.clear()
+    o.at = 0
+    if in_sight(w, pos, to) { return true }
+    let (Some(a), Some(b)) = (world.lane_near(w, pos, dir), world.lane_near(w, to, math.Vec3 {})) else { return false }
+    let best: f32 = RUN_WAY
+    for back in [false, true] {
+        let (from, goal) = if back { (b, a) } else { (a, b) }
+        if from.lane == goal.lane && from.s > goal.s { continue }
+        world.route_with(w, mut r, from.lane, goal.lane, mut lanes)
+        if lanes.is_empty() { continue }
+        let far = goal.s - from.s
+        for i in 0..lanes.len() - 1 { far += w.map.lanes[lanes[i].to_u64()].len }
+        if far >= best { continue }
+        best = far
+        o.way.clear()
+        let s = from.s
+        for i in 0..lanes.len() {
+            let end = if i + 1 == lanes.len() { goal.s } else { w.map.lanes[lanes[i].to_u64()].len }
+            while s < end && o.way.len() < WAY_MOST { o.way.push(world.lane_at(w, lanes[i], s).pos); s += 4.0 }
+            s = 0.0
+        }
+        if back { o.way.reverse() }
+    }
+    best < RUN_WAY
+}
+
+/// The next point on his way to `to`: straight there when nothing is between, else along the way of the car.
+priv fn Officer.heads(mut o: Officer, w: world.World, to: math.Vec3) -> Option<math.Vec3> {
+    if in_sight(w, o.pos, to) { return .Some(to) }
+    while o.at < o.way.len() && flat(o.way[o.at], o.pos) < 3.5 { o.at += 1 }
+    if o.at < o.way.len() { return .Some(o.way[o.at]) }
+    .None
+}
+
+/// Out of every car, by the shortest way.
+priv fn clear_of(p: math.Vec3, around: [Body]) -> math.Vec3 {
+    let q = p
+    for b in around {
+        let (x, z) = (q.x - b.pos.x, q.z - b.pos.z)
+        if b.red || x.abs() + z.abs() > 9.0 { continue }
+        let along = x * b.dir.x + z * b.dir.z
+        let across = z * b.dir.x - x * b.dir.z
+        let (dx, dz) = (b.half_len + 0.35 - along.abs(), b.half_width + 0.35 - across.abs())
+        if dx <= 0.0 || dz <= 0.0 { continue }
+        if dz < dx { let k = std.f32.copysign(dz, across); q.x -= b.dir.z * k; q.z += b.dir.x * k } else { let k = std.f32.copysign(dx, along); q.x += b.dir.x * k; q.z += b.dir.z * k }
+    }
+    q
+}
+
+/// One tick. `to` is where he stops, beside `who`, whom he looks at there; without `after` he goes his own way.
+fn Officer.step(mut o: Officer, w: world.World, around: [Body], to: math.Vec3, who: math.Vec3, after: bool) {
+    let halts: f32 = if flat(to, who) > 0.5 { 0.45 } else { HALTS }
+    let gap = flat(o.pos, to)
+    let goal: Option<math.Vec3> = if after { o.heads(w, to) } else { .Some(o.pos.add(o.dir.scale(4.0))) }
+    let want: f32 = if after { if gap < halts || goal.is_none() { 0.0 } else if gap < 7.0 { WALKS + (gap - halts) * 0.5 } else { RUNS } } else { WALKS }
+    let face = if after && gap < halts + 0.15 { who } else if after && gap < 7.0 { to } else { goal ?? to }
+    let d = level(math.Vec3 { x: face.x - o.pos.x, y: 0.0, z: face.z - o.pos.z })
+    if d.length() > 0.5 { let turned = o.dir.lerp(d, 6.0 * TICK).normalize_or_zero(); if turned.length() > 0.5 { o.dir = turned } else { o.dir = math.Vec3 { x: d.z, y: 0.0, z: -d.x } } }
+    o.v += (want - o.v).clamp(-9.0 * TICK, 4.0 * TICK)
+    if o.v <= 0.01 { o.v = 0.0; return }
+    let next = clear_of(o.pos.add(o.dir.scale(o.v * TICK)), around)
+    // Before the nose of a car he goes round it.
+    if flat(next, o.pos) < 0.4 * o.v * TICK {
+        let side = math.Vec3 { x: -o.dir.z, y: 0.0, z: o.dir.x }.scale(o.v * TICK * o.round)
+        next = clear_of(o.pos.add(side), around)
+        if flat(next, o.pos) < 0.4 * o.v * TICK { o.round = -o.round }
+    }
+    // Nobody walks through a wall.
+    let ahead = next.add(o.dir.scale(0.4))
+    if world.ray(w, math.Vec3 { x: o.pos.x, y: o.pos.y + 1.0, z: o.pos.z }, math.Vec3 { x: ahead.x, y: o.pos.y + 1.0, z: ahead.z }) is .Some(_) { o.v = 0.0; o.lost += TICK; return }
+    let g = world.ground(w, next.x, next.z, o.pos.y + 0.4)
+    if !g.found || (g.y - o.pos.y).abs() > 0.6 { o.v = 0.0; o.lost += TICK; return }
+    next.y = o.pos.y + (g.y - o.pos.y) * 0.2
+    o.pos = next
+}
+
+pub fn Officer.view(o: Officer, i: u32) -> contract.ActorView {
+    contract.ActorView { id: OFFICER_ID + i, model: MODEL_OFFICER, clip: if o.v > 0.2 { 1 } else { 0 }, phase: i.to_f32() * 0.23, pose: contract.Pose { pos: o.pos, rot: math.Quat.from_rotation_y(std.f32.atan2(-o.dir.x, -o.dir.z)) }, vel: o.dir.scale(o.v), tint: 0x51u32 + i * 0x2f5 }
+}
+
+/// Where an officer goes to: up to a person, or to the driver's door of his car, on the left.
+priv fn Police.door(k: Police, at: math.Vec3) -> math.Vec3 {
+    for b in k.around { if b.id == PREY && flat(b.pos, at) < 1.0 { return at.add(math.Vec3 { x: b.dir.z, y: 0.0, z: -b.dir.x }.scale(b.half_width + 0.55)) } }
+    at
+}
+
+/// Officers of a chase: who gets out, who goes where, and who is taken away. `far` metres is as far as one runs now.
+fn Police.officers(mut k: Police, w: world.World, player: math.Vec3, wanted: bool, busted: bool, far: f32) {
+    let stands = wanted && k.known_vel.length() < 2.0
+    for i in 0..k.units.len() {
+        let gap = flat(k.units[i].d.pos, k.known)
+        if !k.units[i].walker.on {
+            let waits = stands && k.units[i].d.on && k.units[i].d.v < 1.0 && gap < far
+            k.units[i].walker.held = if waits { k.units[i].walker.held + TICK } else { std.f32.min(k.units[i].walker.held, 0.0) }
+            if k.units[i].walker.held > OUT_AFTER {
+                k.units[i].walker.held = -2.0
+                let d = k.units[i].d.body(0)
+                if k.units[i].walker.find(w, mut k.router, mut k.scratch, d.pos, d.dir, k.known) { k.units[i].walker.leave(w, d.pos, d.dir) }
+            }
+            continue
+        }
+        let after = stands || busted
+        let o = k.units[i].walker.pos
+        k.units[i].walker.lost = if after { std.f32.max(k.units[i].walker.lost - 0.2 * TICK, 0.0) } else { k.units[i].walker.lost }
+        let who = if busted { player } else { k.known }
+        k.units[i].walker.step(w, k.around, k.door(who), who, after)
+        let gone = flat(o, player)
+        if gone > 160.0 || ((!after || k.units[i].walker.lost > 4.0) && gone > 12.0 && !in_sight(w, o, player)) { k.units[i].walker.on = false }
+    }
+}
+
+pub fn Police.people(k: Police, mut out: Vec<contract.ActorView>) { for i in 0..k.units.len() { if k.units[i].walker.on { out.push(k.units[i].walker.view(i.to_u32())) } } }

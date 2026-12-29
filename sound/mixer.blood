@@ -30,7 +30,7 @@ priv const L_VOICE: f32 = 0.55
 /// Somebody who stands there and speaks; steps; the score.
 priv const L_SAID: f32 = 0.80
 priv const L_FEET: f32 = 0.34
-priv const L_THEME: f32 = 0.80
+priv const L_THEME: f32 = 1.05
 
 /// A recorded one-shot in the world.
 @derive(Copy)
@@ -107,6 +107,8 @@ pub struct Mixer {
     echo_gain: Ramp
     /// 1 behind the door of a room.
     shut: f32
+    /// Decibels by which the city makes room for the score.
+    room_db: f32
     music_gain: Ramp
     ui_gain: Ramp
     /// The spoken line, the one that follows it, and how far the rest steps back for it, 0 to 1.
@@ -132,7 +134,7 @@ pub fn Mixer.new(move bank: Bank) -> Mixer {
         radio: Radio.new(), theme: Theme.new(), around: Around.new(), speaker: Speaker {}, master: Master.new(), horn: Horn {}, siren: Siren {}, own: bus(), world: bus(), beds: bus(), life: bus(), said: bus(), echo: bus(), music: bus(), ui: zeros(BLOCK), speech: zeros(BLOCK)
         send: zeros(BLOCK), a: zeros(BLOCK), b: zeros(BLOCK), tail_at: Place3 {}, front_at: Place3 {}, left_at: Place3 {}, right_at: Place3 {}
         front_dull: Lp {}, tail_dull: Lp {}, own_veil: Veil {}, world_veil: Veil {}, beds_veil: Veil {}, echo_veil: Veil {}, boom_l: svf(112.0, 1.1), boom_r: svf(118.0, 1.1), cabin: Ramp {}
-        own_gain: Ramp {}, world_gain: Ramp {}, bed_gain: Ramp {}, life_gain: Ramp {}, echo_gain: Ramp {}, shut: 0.0, music_gain: Ramp {}, ui_gain: Ramp {}, talk: Voice {}, then_say: 0, talking: 0.0, voice_gain: Ramp {}, duck: 0.0, still_s: 0.0, zone: ZONE_STREET
+        own_gain: Ramp {}, world_gain: Ramp {}, bed_gain: Ramp {}, life_gain: Ramp {}, echo_gain: Ramp {}, shut: 0.0, room_db: 0.0, music_gain: Ramp {}, ui_gain: Ramp {}, talk: Voice {}, then_say: 0, talking: 0.0, voice_gain: Ramp {}, duck: 0.0, still_s: 0.0, zone: ZONE_STREET
         minute: 1000.0, last_tick: 0, fresh: true, seed: 7, rng: seeded(5)
     }
     m.horn.tune(3)
@@ -293,7 +295,7 @@ priv fn Mixer.hear(mut m: Mixer, e: contract.SimEvent, s: contract.SoundScene) {
         // Something bought: coins, and over a counter with a coffee machine what follows from them.
         contract.EVT_PLACES => {
             m.shot(CLIP_COINS, e.pos, 0.45, 3.0)
-            if m.around.room == contract.HEAR_CAFE {
+            if m.around.room == contract.HEAR_CAFE && e.power > 0.9 {
                 m.after(0.7, CLIP_ESPRESSO, e.pos.add(m.ear.ahead.scale(1.6)), 0.34)
                 m.after(11.0, CLIP_CUP, e.pos, 0.55)
             }
@@ -434,11 +436,13 @@ priv fn Mixer.control(mut m: Mixer, s: contract.SoundScene) {
     m.voice_gain.to(clamp(mix.voice, 0.0, 2.0) * L_VOICE)
     let hush: f32 = if mix.paused { 0.25 } else { 1.0 }
     let g = clamp(mix.world, 0.0, 2.0) * hush * db((if h.talk { -6.0 } else { -3.0 }) * m.talking)
-    let behind = db(-9.0 * m.shut)
+    let give: f32 = if m.theme.playing() == 0 { 0.0 } else if h.ending { -5.0 } else { -2.0 }
+    m.room_db += (give - m.room_db) * follow(1.2, BLOCK_S)
+    let behind = db(m.room_db - 9.0 * m.shut)
     let k: f32 = 0.09
     m.own_gain.to(m.own_gain.v + (clamp(mix.engine, 0.0, 2.0) * hush * (0.5 + 0.5 * dip) - m.own_gain.v) * k * 2.0)
     m.world_gain.to(m.world_gain.v + (g * behind - m.world_gain.v) * k)
-    m.life_gain.to(m.life_gain.v + (clamp(mix.world, 0.0, 2.0) * hush * db(-3.0 * m.talking) - m.life_gain.v) * k)
+    m.life_gain.to(m.life_gain.v + (clamp(mix.world, 0.0, 2.0) * hush * db(m.room_db - 3.0 * m.talking) - m.life_gain.v) * k)
     // On foot there is no engine whose slider the walls could follow.
     m.echo_gain.to(m.echo_gain.v + (hush * (if mix.engine > 0.0 { clamp(mix.engine, 0.0, 2.0) * (0.5 + 0.5 * dip) } else { std.f32.max(clamp(mix.world, 0.0, 2.0), clamp(mix.voice, 0.0, 1.0)) }) - m.echo_gain.v) * k * 2.0)
     m.bed_gain.to(m.bed_gain.v + (g * behind * dip * L_AMBIENCE - m.bed_gain.v) * k)

@@ -13,7 +13,7 @@ test "the table of rooms has what the game counts on" {
     }
     assert rooms >= 12 && shut == rooms && floors >= rooms
     assert room_name(BICERIN_ROOM) == "Al Bicerin"
-    let p = Place { id: 1, name: "", trade: 0, from: 8, to: 21, door: math.Vec3 {} }
+    let p = Place { id: 1, key: "", name: "", trade: 0, from: 8, to: 21, door: math.Vec3 {} }
     assert p.open(8.0 * 60.0) && !p.open(21.0 * 60.0) && !p.open(120.0)
 }
 
@@ -82,4 +82,26 @@ test "every room offers its door to whoever faces it, at every hour it is open a
     }
     std.sys.Stdio.eprintln("${doors.len()} doors, $asked times asked")
     assert doors.len() >= 20 && bad == 0
+} }
+
+test "every free seat of every room has a place for the lens that is not in the sitter's face" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    let probe = front.CityProbe.new(w)
+    let (seats, near) = (0u32, 0u32)
+    for r in s.life.rooms {
+        probe.here = .Some(r)
+        probe.bodies.clear()
+        for g in s.life.places.guests { if r.holds(g.pos) { probe.bodies.push(front.Body { foot: g.pos, high: if g.clip == 0 { 1.8 } else { 1.36 } }) } }
+        for q in s.life.spots.fixed {
+            if q.kind != contract.USE_SIT || q.room != r.id { continue }
+            seats += 1
+            let h = front.SeatHunt.new(q.stand, q.face, q.face)
+            while !h.over() { h.step(mut probe, 1.0) }
+            let back = if h.found() is .Some(x) { x.back } else { 0.0 }
+            if back < 1.35 { near += 1; std.sys.Stdio.eprintln("room ${r.id} seat ${q.id % ROOM_IDS}: the lens stands $back m away") }
+        }
+    }
+    std.sys.Stdio.eprintln("$seats seats, $near too near")
+    assert seats > 60 && near == 0
 } }

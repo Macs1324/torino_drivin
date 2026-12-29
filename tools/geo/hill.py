@@ -31,6 +31,7 @@ NX, NZ = (X1 - X0) // CELL, (Z1 - Z0) // CELL
 GRASS, WOOD, WATER, TOWN = range(4)
 # The order of `hill_name` in cook/mesh/hill.blood.
 GROVE, LONE, HOUSE, BLOCK, TREE = range(5)
+WOOD_H = 19  # the tallest of the three trees of `Placer.hill`
 # From here on the order of `bank_name` in cook/mesh/bank.blood.
 ARCH, SHUT, BLIND, COPING, ROWING, BARGE, RAIL, LAMP, WEIR, TURF, PLANT, TURF_SMALL, SPAN, PIER = range(5, 19)
 WATER_Y = -24.72
@@ -211,6 +212,13 @@ def banks(r):
     return kept
 
 
+def view_line(x, z):
+    """How high a tree may stand before it hides the city from the terrace of the Cappuccini: `view_line` of cook/city/check.blood."""
+    dx, dz = x - 946, 1277 - z
+    d, heading = np.hypot(dx, dz), np.degrees(np.arctan2(dx, dz))
+    return 1e9 if dz < 0 or d > 420 or not -62 <= heading <= 8 else 44.6 - .115 * d
+
+
 def lawns(r):
     """Turf on the city's grass in squares of 4 and 2 m, trees on its wild slopes beyond the river, plants at the water's edge."""
     m = shell((6, 7, 8, 9, 3))
@@ -253,8 +261,12 @@ def lawns(r):
             tilt = np.hypot(gx, gz)
             if y < -20 or tilt < (.16 if T[i, 0] in (6, 7) else .3) or r.random() > .9: continue
             # The square before the church stays open.
-            if np.hypot(px - 966, pz - 1300) < 30: continue
-            out.append((px, y - .2, pz, 0, r.uniform(.6, 1.05), r.uniform(.5, .85), 1, 0, 0, TREE, r.integers(1 << 20), 0))
+            if np.hypot(px - 966, pz - 1300) < 30 or np.hypot(px - 941, pz - 1285) < 27: continue
+            high, wide = r.uniform(.6, 1.05), r.uniform(.5, .85)
+            # The mesh is WOOD_H high.
+            k = min((view_line(px, pz) - y) / (WOOD_H * high), 1)
+            if k * high < .2: continue
+            out.append((px, y - .2, pz, 0, high * k, wide * max(k, .6), 1, 0, 0, TREE, r.integers(1 << 20), 0))
     trees = len(out)
     # Willows and reeds where grass or gravel meets the water.
     wet = kind == 9
@@ -367,7 +379,11 @@ def main(out):
             px, pz = x + r.uniform(-2.6, 2.6), z + r.uniform(-2.6, 2.6)
             q = cell(px, pz)
             if q is None or not in_city[q] or not wood[q]: continue
-            things.append((px, float(ground(px, pz)) - .2, pz, 0, r.uniform(.75, 1.15), r.uniform(.7, 1.05), 1, 0, 0, TREE, r.integers(1 << 20), 0)); inner += 1
+            if np.hypot(px - 941, pz - 1285) < 27: continue
+            y, high, wide = float(ground(px, pz)), r.uniform(.75, 1.15), r.uniform(.7, 1.05)
+            k = min((view_line(px, pz) - y) / (WOOD_H * high), 1)
+            if k * high < .2: continue
+            things.append((px, y - .2, pz, 0, high * k, wide * max(k, .6), 1, 0, 0, TREE, r.integers(1 << 20), 0)); inner += 1
     # Houses: the box around each volume.
     houses = 0
     for whole, tall in L["house"]:

@@ -25,8 +25,9 @@ const GUEST_ID: u32 = 0x5800_0000
 /// Beyond this nobody inside can be made out.
 const GUESTS_SEEN: f32 = 70.0
 const COUNTER_HIGH: f32 = 1.10
-/// Seconds over a cup.
+/// Seconds over a cup, and until an empty one is cleared away.
 const CUP_S: f32 = 14.0
+const CLEARED_S: f32 = 90.0
 
 /// One line of the table.
 pub struct RoomRow { pub room: str, pub kind: str, pub text: str, pub v: [f32; 10] }
@@ -36,7 +37,7 @@ pub struct RoomRow { pub room: str, pub kind: str, pub text: str, pub v: [f32; 1
 struct Guest { place: u16, pos: math.Vec3, heading: f32, clip: u16, look: u32 }
 
 /// A room as the game knows it.
-pub struct Place { pub id: u16, pub name: str, pub trade: u8, pub from: u8, pub to: u8, pub door: math.Vec3, outer: u32 = 0 }
+pub struct Place { pub id: u16, pub key: str, pub name: str, pub trade: u8, pub from: u8, pub to: u8, pub door: math.Vec3, shop: Option<u32> = .None }
 
 /// What PLACES has to remember from tick to tick. It is part of the simulation: only ticks and their inputs may change it.
 pub struct Places {
@@ -45,6 +46,15 @@ pub struct Places {
     guests: Vec<Guest> = []
     /// Seconds left over the cup in the hand.
     cup: f32 = 0.0
+    /// Where a cup would stand at each seat and counter: the spot's id and the point.
+    tops: Vec<(u32, math.Vec3)> = []
+    /// What was served last, for how long yet, and the spot from which the open list of the house was asked for.
+    pub served: contract.ServedView = contract.ServedView {}
+    clears: f32 = 0.0
+    asked: u32 = 0
+    /// The facts that bring something into the flat, how much each needs, and a bit for each that is there.
+    brings: Vec<(Option<u32>, i32)> = []
+    pub kept: u32 = 0
 }
 
 /// The rows of the cooked table.
@@ -90,7 +100,6 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
     let id: u16 = 0
     let trade: u8 = 0
     let count: u32 = 0
-    let seats: u32 = 0
     let walls: Vec<world.Wall> = Vec.with_capacity(256)
     for r in room_rows(ROOMS_TEXT) {
         let v = r.v
@@ -100,7 +109,6 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 id = v[0].to_u16()
                 trade = v[8].to_u8()
                 count = 0
-                seats = 0
                 let own = contract.SPOT_PLACES + id.to_u32() * ROOM_IDS
                 let deep = v[6] - 0.35
                 let (mid, sill) = (before(v, -0.35 - deep * 0.5, 0.0), before(v, 0.0, 1.25))
@@ -123,20 +131,22 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 if g.found { foot.y = g.y }
                 let (out, inn) = (heading_of(v[3]), heading_of(v[7]))
                 let q = math.Vec3.new(v[4], v[5], v[6])
-                spots[k - 2] = contract.Spot { stand: foot.add(walk.ahead(out).scale(0.9)), at: foot.add(math.Vec3.new(0.0, 1.25, 0.0)), face: out + std.f32.PI, arg2: 1, ..spots[k - 2] }
+                // It may be in another room: the hall of the stair.
+                let within: u16 = 0
+                for o in rooms { if o.id != id && o.holds(foot.add(math.Vec3.new(0.0, 0.5, 0.0))) { within = o.id } }
+                spots[k - 2] = contract.Spot { room: within, stand: if within != 0 { foot } else { foot.add(walk.ahead(out).scale(0.9)) }, at: foot.add(math.Vec3.new(0.0, 1.25, 0.0)), face: out + std.f32.PI, arg2: 1, ..spots[k - 2] }
                 spots[k - 1] = contract.Spot { stand: q, at: q.add(walk.ahead(inn).scale(0.4)).add(math.Vec3.new(0.0, 1.25, 0.0)), face: inn, arg2: 1, ..spots[k - 1] }
             }
             "seat" => {
-                // Counted apart from the counters, as `places_start` counts the guests: or people sit in each other's lap.
-                seats += 1
-                if regular(id, seats, trade) { continue }
+                count += 1
+                if v[7] > 0.5 { continue }
                 // `y` of the table is the height of the seat above the floor of the city's frame.
                 let own_room = rooms[rooms.len() - 1]
                 let floor = own_room.floor.y
                 let p = math.Vec3.new(v[0], floor, v[2])
                 // The chairs of the terrace stand before the wall.
                 let within = if own_room.holds(p) { id } else { contract.OUTSIDE }
-                spots.push(contract.Spot { id: own + ID_SEAT + seats, kind: contract.USE_SIT, name: 2090, room: within, at: math.Vec3.new(v[0], floor + 0.8, v[2]), reach: 1.2, stand: p, face: heading_of(v[3]), poised: true, flags: contract.SPOT_ANY_SIDE, arg: ((v[1] - floor) * 1000.0).to_u32() })
+                spots.push(contract.Spot { id: own + ID_SEAT + count, kind: contract.USE_SIT, name: 2090, room: within, at: math.Vec3.new(v[0], floor + 0.8, v[2]), reach: 1.2, stand: p, face: heading_of(v[3]), poised: true, flags: contract.SPOT_ANY_SIDE, arg: ((v[1] - floor) * 1000.0).to_u32() })
             }
             "counter" => {
                 count += 1
@@ -145,7 +155,7 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 let at = p.add(walk.ahead(h).scale(0.45))
                 at.y += 1.15
                 let drinks = trade == SHOP_CAFE || trade == SHOP_BAR
-                spots.push(contract.Spot { id: own + ID_COUNTER + count, kind: if drinks { contract.USE_ORDER } else { contract.USE_SHOP }, name: ware(id, trade), room: id, at, reach: 1.5, stand: p, face: h, poised: true, arg: price(id, trade) })
+                spots.push(contract.Spot { id: own + ID_COUNTER + count, kind: if drinks { contract.USE_ORDER } else { contract.USE_SHOP }, name: if lists(trade) { 2093 } else { ware(id, trade) }, room: id, at, reach: 1.5, stand: p, face: h, poised: true, arg: price(id, trade) })
             }
             "stand" => if trade == SHOP_BOOKS || trade == SHOP_ANTIQUES || trade == PLACE_HOME {
                 count += 1
@@ -160,11 +170,8 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
     }
 }
 
-/// Whether a guest has seat `n` of a room: the same ones every day, about two of five.
-fn regular(room: u16, n: u32, trade: u8) -> bool {
-    let share: u32 = if trade == SHOP_BARBER { 34 } else if trade == SHOP_BOOKS || trade == SHOP_ANTIQUES || trade == PLACE_HOME { 0 } else if trade == PLACE_CHURCH { 25 } else { 40 }
-    mix(room.to_u32() * 977 + n) % 100 < share
-}
+/// Houses that sell from a list in rules/tales (a test holds each to have one).
+fn lists(trade: u8) -> bool { trade == SHOP_CAFE || trade == SHOP_BAR || trade == SHOP_SWEETS }
 
 fn mix(x: u32) -> u32 { let h = x.wrapping_mul(0x9e37_79b1); (h ^ h >> 15).wrapping_mul(0x85eb_ca77) >> 7 }
 
@@ -181,25 +188,29 @@ const BICERIN_ROOM: u16 = 6
 /// Once, when a game starts from `save`. `Sim.places_save` puts back what has to stay.
 fn Sim.places_start(mut s: Sim, save: rules.Save) {
     let p = Places {}
-    let count: u32 = 0
     let last = ""
+    // Counted as `places_rooms` counts, so that the ids are the same.
+    let count: u32 = 0
     for r in room_rows(ROOMS_TEXT) {
         let v = r.v
         if r.kind == "name" { last = r.text.clone(); continue }
         if r.kind == "room" {
-            p.list.push(Place { id: v[0].to_u16(), name: last.clone(), trade: v[8].to_u8(), from: v[9].to_u8(), to: 0, door: math.Vec3.new(v[1], v[2], v[3]) })
+            p.list.push(Place { id: v[0].to_u16(), key: r.room.clone(), name: last.clone(), trade: v[8].to_u8(), from: v[9].to_u8(), to: 0, door: math.Vec3.new(v[1], v[2], v[3]), shop: s.life.story.book.find("shop", r.room) })
             count = 0
             continue
         }
+        if r.kind == "thing" { let (fact, _) = keepsake(r.text); p.brings.push((s.life.story.book.fact(fact), if fact.starts_with("q.") { rules.DONE } else { 1 })); continue }
         if p.list.is_empty() { continue }
         let k = p.list.len() - 1
-        if r.kind == "shut" { p.list[k].to = v[0].to_u8(); continue }
         let (id, trade) = (p.list[k].id, p.list[k].trade)
-        if r.kind == "seat" { count += 1 }
-        let sits = r.kind == "seat" && regular(id, count, trade)
+        if r.kind == "shut" { p.list[k].to = v[0].to_u8(); continue }
+        if r.kind == "seat" || r.kind == "counter" || r.kind == "stand" && (trade == SHOP_BOOKS || trade == SHOP_ANTIQUES || trade == PLACE_HOME) {
+            count += 1
+            if v[5] != 0.0 || v[4] != 0.0 { p.tops.push((contract.SPOT_PLACES + id.to_u32() * ROOM_IDS + (if r.kind == "seat" { ID_SEAT } else { ID_COUNTER }) + count, math.Vec3.new(v[4], v[5], v[6]))) }
+        }
         let look = mix(id.to_u32() * 7919 + p.guests.len().to_u32())
         let at = math.Vec3.new(v[0], p.list[k].door.y, v[2])
-        if sits { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: if look % 3 == 0 { 4 } else { 9 }, look }) }
+        if r.kind == "seat" && v[7] > 0.5 { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: if look % 3 == 0 { 4 } else { 9 }, look }) }
         if r.kind == "keeper" { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: 0, look }) }
     }
     s.life.places = p
@@ -213,6 +224,16 @@ pub fn Place.open(p: Place, minute: f64) -> bool { let h = minute / 60.0; h >= p
 
 /// Every tick, before the person moves. `key` is true in the tick in which the key went down.
 fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, key: bool) {
+    if s.tick % 60 == 0 {
+        s.life.places.kept = 0
+        for i in 0..std.num.min(s.life.places.brings.len(), 32u64) { let (fact, least) = s.life.places.brings[i]; if fact is .Some(f) { if s.life.story.tale.fact(f) >= least { s.life.places.kept |= 1u32 << i.to_u32() } } }
+    }
+    if s.life.places.clears > 0.0 {
+        s.life.places.clears -= walk.DT
+        s.life.places.served.warm = ((s.life.places.clears - CLEARED_S) / CUP_S).clamp(0.0, 1.0)
+        if s.life.places.clears <= 0.0 || s.life.walker.room == 0 { s.life.places.clears = 0.0; s.life.places.served = contract.ServedView {} }
+    }
+    if s.life.story.tale.shop is .None { s.life.places.asked = 0 }
     if s.life.places.cup > 0.0 {
         s.life.places.cup -= walk.DT
         let own = s.life.using.id >> 28 == 2
@@ -232,6 +253,27 @@ fn Sim.places_step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.Tic
     if changed { s.life.spots.renew() }
 }
 
+/// The list of what a house sells, if the stories have one for it.
+fn Sim.house_list(s: Sim, room: u32) -> Option<u32> {
+    for p in s.life.places.list { if p.id.to_u32() == room { return p.shop } }
+    .None
+}
+
+/// Something was bought from the list of a shop. In a house of ours it is put before the guest, and the list closes; else false.
+fn Sim.places_bought(mut s: Sim, key: str) -> bool {
+    let q = s.life.places.asked
+    if q == 0 || s.life.walker.room == 0 { return false }
+    s.life.story.tale.shop = .None
+    s.life.places.asked = 0
+    let what = served_as(key)
+    for t in s.life.places.tops { if t.0 == q { s.life.places.served = contract.ServedView { what, at: t.1, yaw: s.life.walker.heading * -1.0 + 0.5, warm: 1.0 } } }
+    s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q, other: what.to_u32(), tick: s.tick, pos: s.life.walker.pos, power: if what > 0 && what <= HOT { 1.0 } else { 0.5 } })
+    s.life.walker.begin(contract.DOING_CUP)
+    s.life.places.cup = CUP_S
+    s.life.places.clears = CUP_S + CLEARED_S
+    true
+}
+
 /// Every tick in which the hands are free: push spots that move into `s.life.spots.moving`.
 fn Sim.places_spots(mut s: Sim, net: traffic.Net) {
     let q = s.life.walker
@@ -239,7 +281,7 @@ fn Sim.places_spots(mut s: Sim, net: traffic.Net) {
     for p in s.life.places.list { if p.id == q.room && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR) {
         let at = q.pos.add(walk.ahead(q.heading).scale(0.5))
         at.y += 1.0
-        s.life.spots.moving.push(contract.Spot { id: contract.SPOT_PLACES + p.id.to_u32() * ROOM_IDS + ID_TABLE, kind: contract.USE_ORDER, name: ware(p.id, p.trade), room: p.id, at, reach: 1.6, flags: contract.SPOT_SEATED | contract.SPOT_ANY_SIDE, arg: price(p.id, p.trade) })
+        s.life.spots.moving.push(contract.Spot { id: contract.SPOT_PLACES + p.id.to_u32() * ROOM_IDS + ID_TABLE, kind: contract.USE_ORDER, name: 2093, room: p.id, at, reach: 1.6, flags: contract.SPOT_SEATED | contract.SPOT_ANY_SIDE, arg: price(p.id, p.trade) })
     } }
 }
 
@@ -247,7 +289,11 @@ fn Sim.places_spots(mut s: Sim, net: traffic.Net) {
 fn Sim.places_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot) {
     if q.kind == contract.USE_READ { s.life.walker.begin(contract.DOING_READ); s.life.places.cup = CUP_S; return }
     if q.kind != contract.USE_ORDER && q.kind != contract.USE_SHOP { return }
+    let room = (q.id - contract.SPOT_PLACES) / ROOM_IDS
+    // At a table the cup comes to the seat.
+    s.life.places.asked = if q.id % ROOM_IDS == ID_TABLE { s.life.places.seat_near(room, s.life.walker.pos) } else { q.id }
     if s.story_order(w, net, q) { return }
+    if s.house_list(room) is .Some(k) { s.life.story.tale.shop = .Some(k); return }
     if s.rules.save.money < q.arg { return }
     s.rules.save.money -= q.arg
     s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, id: q.id, other: q.arg, tick: s.tick, pos: q.at, power: 1.0 })
@@ -258,7 +304,23 @@ fn Sim.places_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spo
 /// `contract.CMD_PLACES`: what a menu of PLACES asked for.
 fn Sim.places_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput) {}
 
-fn Places.hash(x: Places, h: u64) -> u64 { (h ^ x.cup.to_bits().to_u64()).wrapping_mul(0x1_0000_01b3) }
+/// The seat of `room` whose cup would stand nearest to `p`.
+fn Places.seat_near(x: Places, room: u32, p: math.Vec3) -> u32 {
+    let best: u32 = 0
+    let least: f32 = 1.6
+    for t in x.tops {
+        if (t.0 - contract.SPOT_PLACES) / ROOM_IDS != room || t.0 % ROOM_IDS < ID_SEAT { continue }
+        let d = (t.1.x - p.x).hypot(t.1.z - p.z)
+        if d < least { least = d; best = t.0 }
+    }
+    best
+}
+
+fn Places.hash(x: Places, h: u64) -> u64 {
+    let out = h
+    for v in [x.cup.to_bits(), x.clears.to_bits(), x.asked, x.served.what.to_u32()] { out = (out ^ v.to_u64()).wrapping_mul(0x1_0000_01b3) }
+    out
+}
 
 /// Keepers and guests of the open rooms near `eye`, among the people of a picture.
 fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<contract.ActorView>) {
@@ -266,6 +328,8 @@ fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<
         let g = x.guests[k]
         let p = x.list[g.place.to_u64()]
         if p.door.distance(eye) > GUESTS_SEEN || !p.open(minute) { continue }
+        // Somebody of the stories keeps this counter now.
+        if g.clip == 0 { let taken = false; for q in out { if q.pose.pos.distance(g.pos) < 0.9 { taken = true; break } }; if taken { continue } }
         out.push(contract.ActorView { id: GUEST_ID + k.to_u32(), model: traffic.person_model(g.look), clip: g.clip, phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
     }
 }
@@ -274,6 +338,7 @@ fn Places.views(x: Places, eye: math.Vec3, tick: u32, minute: f64, mut out: Vec<
 fn places_word(id: u16) -> (str, str) {
     match id {
         2090 => ("Sedia", "Chair")
+        2093 => ("La lista", "The list")
         2091 => ("Un vecchio libro", "An old book")
         2092 => ("Il cartellino", "The label")
         2100 => ("Un caffè, 1 €", "A coffee, 1 €")

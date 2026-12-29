@@ -7,6 +7,8 @@ struct Stands {
     sign: u32 = 0xffff_ffff
     /// A stop's pole with its board, for lines 13 and 15 and for 16.
     pole: [u32; 2] = [0xffff_ffff; 2]
+    /// The inside of the taxi.
+    cabin: u32 = 0xffff_ffff
     /// Whole, frame, fork, wheel of the bicycle and of the scooter; crank and pedal.
     whole: [u32; 2] = [0xffff_ffff; 2]
     frame: [u32; 2] = [0xffff_ffff; 2]
@@ -37,6 +39,7 @@ fn Stands.of(g: render.Geo) -> Stands {
     s.board = g.mesh("ride/board") ?? NONE
     s.sign = g.mesh("ride/stand") ?? NONE
     s.pole = [g.mesh("ride/pole") ?? NONE, g.mesh("ride/pole_16") ?? NONE]
+    s.cabin = g.mesh("ride/taxi") ?? NONE
     let kinds: [str; 2] = ["bike", "kick"]
     for k in 0..2 {
         s.whole[k] = g.mesh("ride/${kinds[k]}") ?? NONE
@@ -143,8 +146,11 @@ fn Scenery.signs(mut c: Scenery, now: contract.SimView, mut r: contract.RenderSc
         if s.carrier != 0 {
             let found = false
             for q in c.rails { if q.id == s.carrier { base = place(q.pose); found = true; break } }
+            // Or with the taxi.
+            if !found { for q in c.drawn { if q.id == s.carrier { base = place(q.pose); found = true; break } } }
             if !found { continue }
             old = base
+            for q in c.drawing { if q.id == s.carrier && !c.fresh { old = place(q.pose); break } }
             for q in c.railing { if q.id == s.carrier && !c.fresh { old = place(q.pose); break } }
         }
         let n = s.n.to_u64()

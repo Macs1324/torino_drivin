@@ -194,3 +194,15 @@ test "model 1: chart" {
     let chart = verify.Spec.render_statechart(m, "signal", sp.try_explore(.{ name: "signal", deadlock: true }))
     assert dbg(chart.clone()).contains("PROVED") && !chart.contains("unreachable")
 }
+
+test "a tram whose rails share a street gets its green after the shortest green of the others" {
+    let p = Timing { roads: 2, min_green: 80, max_green: 260 }
+    let s = Signal { stage: 0, phase: .Green, t: 20 }
+    let n: u32 = 0
+    // Cars wait at both, and never stop coming.
+    while !(s.stage == 1 && s.phase is .Green) && n < 1000 { if signal_step(s, p, SignalAct { roads: 3, rails: 2 }) is .Some(q) { s = q }; n += 1 }
+    assert n <= 60 + 30 + 20 + 2
+    // It keeps the green as long as a tram is there, up to the longest one.
+    for _ in 0..200u32 { if signal_step(s, p, SignalAct { roads: 3, rails: 2 }) is .Some(q) { s = q } }
+    assert s.stage == 1 && s.phase is .Green
+}

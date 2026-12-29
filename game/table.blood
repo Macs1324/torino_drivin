@@ -1,0 +1,76 @@
+/// Small things that change in the rooms: the hands of every clock, and the cup or plate that came with an order, with its steam.
+namespace game
+
+/// What an item of a shop looks like on the table: `got.KEY` of rules/tales, and the mesh in places.geo. Numbers from 1.
+const SERVED: [(str, str); 18] = [
+    ("espresso", "set/coffee"), ("caffesospeso", "set/coffee"), ("cappuccino", "set/d_cappuccino"), ("marocchino", "set/d_cappuccino"), ("cioccolata", "set/d_chocolate"), ("bicerin", "set/bicerin")
+    ("vermouth", "set/d_vermouth"), ("torta", "set/d_cake"), ("tramezzino", "set/d_tramezzino"), ("gelato", "set/d_gelato"), ("pinguino", "set/d_pinguino"), ("gianduiotti", "set/d_gianduiotti")
+    ("pasticcini", "set/d_petits"), ("cornetto", "set/d_croissant"), ("violette", "set/d_petits"), ("cremino", "set/d_gianduiotti"), ("coppa", "set/d_gelato"), ("spremuta", "set/d_vermouth")
+]
+/// The first six of `SERVED` steam.
+const HOT: u8 = 6
+/// Hands of clocks further away than this are not drawn: a fifth of a pixel.
+const HANDS_SEEN: f32 = 45.0
+
+fn served_as(key: str) -> u8 {
+    for i in 0..SERVED.len() { if SERVED[i].0 == key { return i.to_u8() + 1 } }
+    0
+}
+
+@derive(Copy)
+struct Dial { at: math.Vec3, yaw: f32, size: f32 }
+
+struct Tables { hour: u32 = 0xffff_ffff, minute: u32 = 0xffff_ffff, meals: Vec<u32> = [], dials: Vec<Dial> = [], things: Vec<(u32, math.Transform)> = [] }
+
+/// What a row `thing` waits for, and its mesh.
+fn keepsake(text: str) -> (str, str) { let i = text.find(":") ?? 0; (text[0..i].clone(), text[i + 1..text.len()].clone()) }
+
+fn Tables.of(g: render.Geo) -> Tables {
+    let t = Tables { hour: g.mesh("set/hand_hour") ?? NONE, minute: g.mesh("set/hand_minute") ?? NONE }
+    for q in SERVED { t.meals.push(g.mesh(q.1) ?? NONE) }
+    for r in room_rows(ROOMS_TEXT) {
+        if r.kind == "thing" { t.things.push((g.mesh("set/${keepsake(r.text).1}") ?? NONE, math.Transform.from_rotation_translation(math.Quat.from_rotation_y(r.v[4]), math.Vec3.new(r.v[1], r.v[2], r.v[3])))) }
+        if r.kind == "clock" { t.dials.push(Dial { at: math.Vec3.new(r.v[0], r.v[1], r.v[2]), yaw: r.v[3], size: r.v[4] }) }
+    }
+    t
+}
+
+/// How far the hands have turned from twelve, clockwise in radians: hour and minute.
+fn hands_at(minute: f32) -> (f32, f32) { ((minute / 720.0).fract() * std.f32.TAU, (minute / 60.0).fract() * std.f32.TAU) }
+
+fn Dial.hand(q: Dial, turn: f32) -> math.Transform {
+    math.Transform.from_rotation_translation(math.Quat.from_rotation_y(q.yaw).mul(math.Quat.from_rotation_z(-turn)), q.at).mul(math.Transform.from_scale(math.Vec3.new(q.size, q.size, q.size)))
+}
+
+fn Scenery.tables(c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
+    let eye = r.cam.pose.pos
+    let (h, m) = hands_at(now.time.minute)
+    for q in c.tables.dials {
+        let far = q.at.distance(eye)
+        if far > HANDS_SEEN || c.tables.hour == NONE { continue }
+        let fade = actors.fade_at(far, HANDS_SEEN - 8.0, HANDS_SEEN)
+        let (a, b) = (q.hand(h), q.hand(m))
+        r.instances.push(contract.DynInstance { mesh: c.tables.hour, fade, now: a, prev: a })
+        r.instances.push(contract.DynInstance { mesh: c.tables.minute, fade, now: b, prev: b })
+    }
+    for i in 0..std.num.min(c.tables.things.len(), 32u64) {
+        let (mesh, at) = c.tables.things[i]
+        if now.kept >> i.to_u32() & 1 == 1 && mesh != NONE && at.translation.distance(eye) < HANDS_SEEN { r.instances.push(contract.DynInstance { mesh, now: at, prev: at }) }
+    }
+    let s = now.served
+    if s.what == 0 || s.what.to_u64() > c.tables.meals.len() { return }
+    let mesh = c.tables.meals[s.what.to_u64() - 1]
+    if mesh == NONE || s.at.distance(eye) > HANDS_SEEN { return }
+    let t = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(s.yaw), s.at)
+    r.instances.push(contract.DynInstance { mesh, now: t, prev: t })
+    if s.what <= HOT && s.warm > 0.0 { r.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: s.at.add(math.Vec3.new(0.0, 0.07, 0.0)), vel: math.Vec3.new(0.0, 0.13, 0.0), rate: 9.0 * s.warm, size: 0.02 }) }
+}
+
+test "the hands show the hour" {
+    let (h, m) = hands_at(15.0 * 60.0 + 30.0)
+    assert (h - 3.5 / 12.0 * std.f32.TAU).abs() < 1.0e-4 && (m - std.f32.PI).abs() < 1.0e-4
+    // At three the hour hand points to the reader's right: along the dial's own x, which for a dial that looks south is east.
+    let p = Dial { at: math.Vec3 {}, yaw: 0.0, size: 1.0 }.hand(hands_at(180.0).0).transform_point3(math.Vec3.new(0.0, 1.0, 0.0))
+    assert p.x > 0.99 && p.y.abs() < 0.01
+    assert served_as("bicerin") <= HOT && served_as("vermouth") > HOT && served_as("zafferano") == 0
+}

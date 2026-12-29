@@ -75,6 +75,9 @@ pub fn inspect(w: world.World) -> Report {
     let lo = world.ground(w, 890.0, 815.0, 0.0).y
     r.lines.push("check: Piazza Vittorio falls ${tenth(hi - lo)} m, from ${tenth(hi)} to ${tenth(lo)}")
     if hi - lo < 6.5 || hi - lo > 7.9 { r.faults += 1 }
+    let towers = spikes(w)
+    for t in towers { r.lines.push("check: a shed as high as a tower: $t") }
+    r.faults += towers.len().to_u32()
     let trips: Vec<(str, math.Vec3, math.Vec3)> = [
         ("Via Po to Gran Madre", math.Vec3 { x: 300.0, y: 0.0, z: 230.0 }, math.Vec3 { x: 1080.0, y: -14.0, z: 975.0 })
         ("Gran Madre to Via Po", math.Vec3 { x: 1080.0, y: -14.0, z: 975.0 }, math.Vec3 { x: 300.0, y: 0.0, z: 230.0 })
@@ -102,6 +105,46 @@ pub fn inspect(w: world.World) -> Report {
         if out.is_empty() { r.faults += 1 }
     }
     r
+}
+
+/// Sheds and garages far higher than they are wide: slips of the survey that would stand over the roofs as bare towers.
+priv fn spikes(w: world.World) -> Vec<str> {
+    let low: Vec<f32> = Vec.filled(w.map.volumes.len(), 1.0e9)
+    for f in w.map.facades { let v = f.volume.to_u64(); low[v] = std.f32.min(low[v], std.f32.min(f.ya, f.yb)) }
+    let out: Vec<str> = []
+    for i in 0..w.map.volumes.len() {
+        let v = w.map.volumes[i]
+        if v.flags & world.VOL_MINOR == 0 || v.flags & world.VOL_PORCH != 0 || low[i] > 1.0e8 { continue }
+        let h = v.eaves - low[i]
+        if is_spike(h, v.area) {
+            let p = w.map.ring_points[w.map.rings[v.ring.to_u64()].first.to_u64()]
+            out.push("${tenth(h)} m on ${tenth(v.area)} m2 at ${tenth(p.x)}, ${tenth(p.y)}")
+        }
+    }
+    out
+}
+
+pub fn is_spike(high: f32, area: f32) -> bool { high > 12.0 && high > 3.0 * std.f32.sqrt(area) }
+
+/// How high a tree may stand here before it hides the city from the terrace of the Cappuccini: 46 m up at (946, 1277), looking
+/// over the river from Via Po to the north. `tools/geo/hill.py` keeps the woods under the same line.
+pub fn view_line(x: f32, z: f32) -> f32 {
+    let (dx, dz) = (x - 946.0, 1277.0 - z)
+    let d = std.f32.hypot(dx, dz)
+    let heading = std.f32.atan2(dx, dz) * 180.0 / std.f32.PI
+    if dz < 0.0 || d > 420.0 || heading < -62.0 || heading > 8.0 { return 1.0e9 }
+    44.6 - 0.115 * d
+}
+
+test "the view from the Monte is free towards the Mole and nowhere else" {
+    assert view_line(900.0, 1100.0) < 26.0
+    assert view_line(1000.0, 1400.0) > 1.0e8 && view_line(1100.0, 1200.0) > 1.0e8
+}
+
+test "a shed on 48 square metres may not rise 100 m, a hall may be as high as a house" {
+    assert is_spike(100.7, 48.0)
+    assert !is_spike(3.0, 6.0)
+    assert !is_spike(17.0, 1800.0)
 }
 
 /// Seconds for `n` rounds of one query at places along the lanes, and something that depends on every answer.

@@ -29,7 +29,11 @@ pub fn place_trees(raw: Raw, w: world.World, mut m: world.Map) -> u32 {
         let g = world.ground(w, p.x, p.z, HIGH)
         if !g.found || g.flags & (world.TRI_WATER | world.TRI_DECK) != 0 { continue }
         let id = m.trees.len().to_u32()
-        m.trees.push(world.Tree { x: p.x, y: g.y, z: p.z, height: t.height, crown: t.crown, stem: t.stem, species: t.species.to_u16(), seed: mix(id, 77) })
+        // The view from the Monte over the river stays open.
+        let cap = view_line(p.x, p.z) - g.y
+        if cap < 4.0 { continue }
+        let k = std.f32.min(cap / t.height, 1.0)
+        m.trees.push(world.Tree { x: p.x, y: g.y, z: p.z, height: t.height * k, crown: t.crown * k, stem: t.stem, species: t.species.to_u16(), seed: mix(id, 77) })
         m.add_post(p.x, g.y, p.z, std.f32.clamp(t.height * 0.014, 0.08, 0.4), t.stem, world.POST_TREE | id)
     }
     dropped

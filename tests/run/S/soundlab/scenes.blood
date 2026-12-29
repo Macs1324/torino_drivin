@@ -245,10 +245,13 @@ pub fn render(names: Vec<str>, seconds: f32, range: u8, bank_path: str, dir: str
             let f = k * 256 / 800
             if f != shown {
                 shown = f
-                let (zone, minute) = play(name, f.to_f32() / 60.0, 1.0 / 60.0, mut d, mut s)
+                let part = name.split("+")
+                let (zone, minute) = play(part[0].clone(), f.to_f32() / 60.0, 1.0 / 60.0, mut d, mut s)
                 tick += 1
                 for e in mut s.events { e.tick = tick }
                 m.place(zone, minute)
+                // `walk_street+music` is the scene with nothing but its music, `+city` the one without it.
+                if part.len() > 1 { if part[1] == "music" { s.mix.world = 0.0; s.mix.voice = 0.0; s.points.clear() } else { s.mix.music = 0.0 } }
             }
             let a = std.perf.now_ns()
             sound.mix(mut m, s, mut out)
@@ -262,7 +265,7 @@ pub fn render(names: Vec<str>, seconds: f32, range: u8, bank_path: str, dir: str
             for c in std.bytes.of_str("$v\n") { rows.push(c) }
         }
         std.sys.Fs.write("$dir/$name.ns", rows)?
-        std.sys.Stdio.write_out("$name  ${timing(mut ns)}\n")?
+        std.sys.Stdio.write_out("$name  ${timing(mut ns)}  before levelling ${std.text.fmt_f32_fixed(m.master.loudness(), 1)} LUFS\n")?
     }
     std.sys.Stdio.write_out("all  ${timing(mut all)}\n")?
 }

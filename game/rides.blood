@@ -26,6 +26,8 @@ const R_HOP: u32 = 0x4000_0016
 
 /// Metres from a stop's pole within which somebody waits for the tram, and the seconds it may take at most.
 const AT_STOP: f32 = 14.0
+/// Seconds after which a tram that was near and is not there counts as held up.
+const HELD_UP: f32 = 40.0
 const WAIT_MOST: f32 = 40.0
 /// Metres to the next stop from which a ride there may be left out.
 const HOP_LEAST: f32 = 80.0
@@ -171,8 +173,11 @@ fn Sim.wait_at_stop(mut s: Sim, w: world.World, net: traffic.Net) {
         if stop == 0xffff_ffff { return }
         s.life.rides.line = traffic.main_line(net, stop)
         s.life.rides.due = s.traffic.due(net, stop, s.life.rides.line)
-        if s.life.rides.due > WAIT_MOST && s.life.rides.waited > 2.0 && s.life.rides.calm == 0.0 {
+        // One that is held up on its way counts as far off too.
+        let late = s.life.rides.waited > HELD_UP && s.life.rides.due > 14.0
+        if (s.life.rides.due > WAIT_MOST || late) && s.life.rides.waited > 2.0 && s.life.rides.calm == 0.0 {
             let f = s.focus()
+            if late { s.life.rides.waited = 2.0 }
             if s.traffic.bring_tram(net, stop, s.life.rides.line, 90.0, 190.0, false, { p => hidden_from(w, f, p) }) { s.life.rides.due = s.traffic.due(net, stop, s.life.rides.line) }
             s.life.rides.calm = 6.0
         }
@@ -489,7 +494,7 @@ fn Sim.taxi_ride(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickI
     }
     s.life.rides.swing = asks
     if !s.life.rides.under_way { s.traffic.hold_taxi(20.0) }
-    s.life.walker.pos = q.pos.add(q.rot.mul_vec3(math.Vec3.new(0.10, 0.06, 0.84)))
+    s.life.walker.pos = q.pos.add(q.rot.mul_vec3(math.Vec3.new(0.14, 0.04, 0.86)))
     s.life.walker.shown = s.life.walker.pos.y
     s.life.walker.seat = 0.42
     s.life.walker.heading = ahead

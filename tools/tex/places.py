@@ -81,7 +81,7 @@ if __name__ == "__main__":
         if not want or n in want:
             scan(n); print(n, flush=True)
     # The printed sheet has a paper margin.
-    for n, box in (("paintings", None), ("labels", (66, 66, 1996, 2030)), ("books", None), ("damask", None)):
+    for n, box in (("paintings", None), ("labels", (66, 66, 1996, 2030)), ("books", None), ("damask", None), ("altars_a", None), ("altars_b", None), ("cafe_art", None), ("photos", None), ("ceilings", None)):
         if not want or n in want:
             picture(n, box, 1024 if n == "damask" else 2048); print(n, flush=True)
     if not want or "signs" in want:

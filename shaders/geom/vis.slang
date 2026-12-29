@@ -70,7 +70,7 @@ void mesh_cut(uint3 g: SV_GroupID, uint i: SV_GroupIndex, OutputVertices<VCut, 6
     SetMeshOutputCounts(k.verts, k.tris);
     GpuVertex raw;
     if (i < k.verts) { v[i].pos = clip(k, 0, i, raw); v[i].uv = vertex_uv(raw); }
-    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count ? POST_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); }
+    if (i < k.tris) { t[i] = corners(k, i); p[i].id = k.entry << 6 | i; p[i].material = k.m.counts >> 16; p[i].thin = (k.thin & ~MESHLET_MASK) | (is_wire(k.f, k.instance) ? WIRE_BIT : k.instance < k.f.static_count && (kind_of(k) & MODULE_BIT) == 0 ? POST_BIT : 0) | kind_of(k); p[i].fade = fade_of(k.f, k.instance); }
 }
 // This pipeline draws both faces, for leaves and grilles. Whole things pass through it while they change their level: their backs stay hidden.
 bool one_sided(uint material) { uint m = pc.f.materials[material].model; return (m & (512 | 1024)) == 0 && (m & 255) != 3; }

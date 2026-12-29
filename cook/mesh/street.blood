@@ -43,8 +43,33 @@ pub struct Front {
     pub house: u32 = 0
     /// Kit of the ground floor of a wall without an arcade, or `NO_ARCADE` for the wall's own.
     pub shops: u64 = 0xffff
+    /// A wall towards a garden or a court: no shops.
+    pub quiet: bool = false
     /// The pavement at the left and at the right end, against `at`.
     pub fall: [f32; 2] = [0.0, 0.0]
+    /// The same at even steps between them, where the ground was measured.
+    pub pave: Vec<f32> = []
+}
+
+/// The ground `t` (0..1) of the way along a front, between measured points or, without them, on a line between its ends.
+pub fn ground_at(pave: [f32], fall: [f32; 2], t: f32) -> f32 {
+    if pave.len() < 2 { return fall[0] + (fall[1] - fall[0]) * t }
+    let q = t.clamp(0.0, 1.0) * (pave.len() - 1).to_f32()
+    let i = std.num.min(q.to_u64(), pave.len() - 2)
+    pave[i] + (pave[i + 1] - pave[i]) * (q - i.to_f32())
+}
+
+/// Where a bay of a ground floor `base` high begins when the ground before it lies at `low`: a door goes down or up to the
+/// pavement and its bay grows or shrinks with it. Ground that lies too deep for a door is None: there the bay keeps a window.
+pub fn doorstep(low: f32, base: f32) -> Option<f32> { if low < -0.3 * base { .None } else if low.abs() < 0.04 { .Some(0.0) } else { .Some(low.min(0.25 * base)) } }
+
+test "a door stands on the pavement of a sloping street" {
+    assert ground_at([], [0.0, -2.0], 0.25) == -0.5
+    assert ground_at([0.0, -1.0, -4.0], [0.0, 0.0], 0.75) == -2.5
+    assert ground_at([0.0, -1.0], [0.0, 0.0], 1.0) == -1.0
+    assert doorstep(-0.6, 4.0) == .Some(-0.6)
+    assert doorstep(0.02, 4.0) == .Some(0.0)
+    assert doorstep(-1.5, 4.0) == .None
 }
 
 pub const NO_ARCADE: u64 = 0xffff
@@ -206,7 +231,7 @@ priv fn Placer.sheet(mut p: Placer, l: Library, f: Front, x0: f32, x1: f32, low:
 /// of an arcade it needs a pier below it; without one the water runs down inside the house.
 priv fn Placer.pipe(mut p: Placer, l: Library, f: Front, x: f32, top: f32, base: f32, wall: u32) {
     // It goes into the pavement, which may lie lower here.
-    let low: f32 = if f.hang > 0.0 { base } else { f.fall[0].min(f.fall[1]) - 0.1 }
+    let low: f32 = if f.hang > 0.0 { base } else { ground_at(f.pave, f.fall, x / f.length) - 0.1 }
     if f.arcade != NO_ARCADE {
         let k = l.kits[f.arcade]
         if k.arcade != ARCADE_PIER && k.arcade != ARCADE_POST { return }
@@ -354,7 +379,7 @@ pub fn Placer.front(mut p: Placer, l: Library, f: Front) {
             if name == "Z" && chance(r >> 12, 16) { p.put(l.mesh(if chance(r >> 21, 50) { "laundry/a" } else { "laundry/b" }), f.at.mul(move_to(x, y + 0.72, 1.06)), LINEN[(r >> 24).to_u64() % 5], r, INST_MODULE) }
             if name == "Z" && chance(r >> 5, 22) { p.put(l.mesh("prop/geranium"), f.at.mul(turn_to(x + 0.8, y + 0.1, 0.9, std.f32.PI)), 0xffff_ffff, r, INST_MODULE) }
             // On the ground beside the wall, and only where it runs straight from corner to corner.
-            let low = f.fall[0] + (f.fall[1] - f.fall[0]) * x / f.length
+            let low = ground_at(f.pave, f.fall, x / f.length)
             if name == "Z" && s == 0 && !f.dips() && chance(r >> 7, 24) { p.put(l.mesh(if chance(r >> 17, 60) { "bikes" } else { "prop/scooter" }), f.at.mul(turn_to(x, low, 0.75, if chance(r >> 17, 60) { std.f32.HALF_PI } else { 0.3 })), 0xffff_ffff, r, INST_MODULE) }
             // Post-war blocks stack their balconies in columns.
             if name == "N" && chance(dice(f.seed, i.to_u32(), 5), 42) { p.put(l.mesh("balcony/modern"), f.at.mul(scaled(x, y + 0.12, 0.0, sx.min(1.05), 1.0)), 0xffff_ffff, r, INST_MODULE) }

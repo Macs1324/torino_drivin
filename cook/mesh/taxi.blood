@@ -1,0 +1,299 @@
+/// The inside of the taxi as its guest sees it, with the parts of the outside that show through its windows. It stands on the
+/// origin of the sedan of `actors.geo` and takes the place of it while somebody rides; it looks towards -z, metres.
+namespace cook.mesh
+
+/// Hips of the driver in game/cast.blood, and the bar that his hands hold there.
+const HIP_X: f32 = -0.36
+const HIP_Y: f32 = 0.598
+const HIP_Z: f32 = 0.08
+
+/// `x` to a power with its sign kept: squares off a circle.
+priv fn square(x: f32, p: f32) -> f32 { std.f32.copysign(x.abs().pow(p), x) }
+
+/// A closed cushion: at height `t` of its axis an oval of half width `wide(t)` and half depth `deep(t)` round `mid(t)`. `s` runs once round it.
+priv fn cushion(s: f32, mid: math.Vec3, wide: f32, deep: f32) -> math.Vec3 {
+    let (sin, cos) = (s * std.f32.TAU).sin_cos()
+    v3(mid.x - wide * square(cos, 0.55), mid.y, mid.z + deep * square(sin, 0.55))
+}
+
+/// The outline of a cushion of height `h` whose edges are rounded by `r`: how high `t` is, how far in from the full width,
+/// and the share of it, which closes the two ends.
+priv fn plump(t: f32, h: f32, r: f32) -> (f32, f32, f32) {
+    let e = t.min(1.0 - t)
+    let (y, inset, share) = if e < 0.06 { (0.0f32, r, e / 0.06) } else if e < 0.24 { let (sin, cos) = ((e - 0.06) / 0.18 * std.f32.HALF_PI).sin_cos(); (r * (1.0 - cos), r * (1.0 - sin), 1.0f32) } else { (r + (h * 0.5 - r) * (e - 0.24) / 0.26, 0.0f32, 1.0f32) }
+    (if t < 0.5 { y } else { h - y }, inset, share)
+}
+
+/// The back of a front seat in its own frame, hips at the origin, before it leans. `out` stands off the leather.
+priv fn seat_back(s: f32, t: f32, out: f32) -> math.Vec3 {
+    let (y, inset, share) = plump(t, 0.70, 0.045)
+    let u = y / 0.70
+    let narrow = 0.045 * ((u - 0.55).max(0.0) / 0.45).pow(2.0)
+    let p = cushion(s, v3(0.0, y - 0.12, 0.205), (0.235 - narrow - inset) * share + out, (0.062 - 0.012 * u - inset) * share + out)
+    // The bolsters come forward at the sides.
+    let side = (p.x.abs() / 0.235).clamp(0.0, 1.1)
+    v3(p.x, p.y, p.z - (if p.z < 0.205 { 0.045 } else { 0.012 }) * side * side * side * (1.0 - 0.5 * u))
+}
+
+priv fn head_rest(s: f32, t: f32, out: f32) -> math.Vec3 {
+    let (y, inset, share) = plump(t, 0.175, 0.036)
+    cushion(s, v3(0.0, 0.635 + y, 0.195), (0.125 - inset) * share + out, (0.045 - inset) * share + out)
+}
+
+/// The cushion of a front seat, hips at the origin.
+priv fn seat_low(s: f32, t: f32) -> math.Vec3 {
+    let (y, inset, share) = plump(t, 0.15, 0.05)
+    let p = cushion(s, v3(0.0, y - 0.235, -0.10), (0.245 - inset) * share, (0.275 - inset) * share)
+    v3(p.x, p.y + 0.03 * ((-p.z) / 0.37).max(0.0), p.z)
+}
+
+/// A front seat: leather, a middle of cloth, seams, head rest on two chromed bars, a net for papers behind. Origin at the hips.
+priv fn Build.front_seat(mut b: Build, d: u64) {
+    let keep = b.xf
+    let (nu, nv): (u64, u64) = if d == 0 { (48, 40) } else { (24, 20) }
+    // Cushion.
+    b.sheet(M_SEAT, nu, 20) { s, t => seat_low(s, t) }
+    b.sheet(M_SEAT, 12, 12) { s, t => let q = v3((s - 0.5) * 0.46, 0.0, 0.16 - t * 0.50); v3(q.x, -0.093 + 0.03 * ((-q.z) / 0.37).max(0.0) + 0.018 * square((s * 2.0 - 1.0).abs(), 4.0) - 0.02 * ((t * 2.0 - 1.0).abs()).pow(6.0), q.z) }
+    b.cuboid(M_SHOP_BLACK, v3(-0.20, -0.36, -0.28), v3(0.20, -0.23, 0.14), F_BOTTOM)
+    b.xf = keep.mul(math.Transform.from_rotation_x(0.20))
+    b.sheet(M_SEAT, nu, nv) { s, t => seat_back(s, t, 0.0) }
+    b.sheet(M_SEAT, nu, 24) { s, t => head_rest(s, t, 0.0) }
+    for x in [-0.055f32, 0.055] { b.tube(M_CHROME, [v3(x, 0.54, 0.20), v3(x, 0.66, 0.196)], [0.006], if d == 0 { 8 } else { 5 }) }
+    // The middle of the back in cloth, before and behind; the seams in light thread.
+    for (from, to) in [(0.10f32, 0.40f32), (0.61, 0.89)] {
+        b.sheet(M_SEAT_CLOTH, 16, nv) { s, t => seat_back(from + (to - from) * s, 0.22 + 0.56 * t, 0.0015) }
+        for s in [from, to] { b.tube(M_THREAD, [seat_back(s, 0.22 + 0.56 * i.to_f32() / 20.0, 0.0022) for i in 0..=20u32], [0.0009], 4) }
+        for t in [0.22f32, 0.60, 0.78] { b.tube(M_THREAD, [seat_back(from + (to - from) * i.to_f32() / 16.0, t, 0.0024) for i in 0..=16u32], [0.0009], 4) }
+    }
+    b.tube(M_THREAD, [head_rest(i.to_f32() / 32.0, 0.5, 0.0008) for i in 0..=32u32], [0.0009], 4)
+    // The pocket behind, with a folded paper in it.
+    b.sheet(M_SHOP_BLACK, 14, 8) { s, t => seat_back(0.12 + 0.26 * s, 0.27 + 0.20 * t, 0.006 + 0.014 * t) }
+    b.tube(M_DASH, [seat_back(0.12 + 0.26 * i.to_f32() / 14.0, 0.47, 0.021) for i in 0..=14u32], [0.0045], 6)
+    b.slab(M_WHITE, v3(-0.085, 0.16, 0.271), v3(0.045, 0.255, 0.279), 0.001)
+    b.xf = keep
+}
+
+/// Ring, hub and spokes of the steering wheel round the bar that the driver's hands hold.
+priv fn Build.wheel_of_driver(mut b: Build, d: u64) {
+    let keep = b.xf
+    // Hands of a sitter lie at (0.17, 0.31, -0.50) from the hips, and the sitter leans by 0.20.
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.42), v3(HIP_X - 0.018, HIP_Y + 0.403, HIP_Z - 0.428)))
+    let r: f32 = 0.200
+    let n: u32 = if d == 0 { 56 } else { 24 }
+    b.tube(M_SEAT, [v3(r * (i.to_f32() / n.to_f32() * std.f32.TAU).cos(), r * (i.to_f32() / n.to_f32() * std.f32.TAU).sin(), 0.0) for i in 0..=n], [0.0155], if d == 0 { 12 } else { 6 })
+    b.tube(M_THREAD, [v3((r - 0.0152) * (i.to_f32() / n.to_f32() * std.f32.TAU).cos(), (r - 0.0152) * (i.to_f32() / n.to_f32() * std.f32.TAU).sin(), 0.004) for i in 0..=n], [0.0011], 4)
+    for a in [0.0f32, 3.1415927, 4.712389] {
+        let (sin, cos) = a.sin_cos()
+        b.tube(M_DASH, [v3(cos * 0.05, sin * 0.05, -0.020), v3(cos * 0.12, sin * 0.12, -0.012), v3(cos * (r - 0.006), sin * (r - 0.006), 0.0)], [0.021, 0.015, 0.012], 8)
+        b.tube(M_CHROME, [v3(cos * 0.075, sin * 0.075, 0.0), v3(cos * 0.15, sin * 0.15, 0.003)], [0.003], 5)
+    }
+    b.xf = b.xf.mul(move_to(0.0, 0.0, -0.045))
+    b.lathe_z(M_DASH, [v2(0.075, 0.0), v2(0.072, 0.045), v2(0.055, 0.060), v2(0.0, 0.064)], if d == 0 { 32 } else { 16 })
+    b.tube(M_DASH, [v3(0.0, 0.0, 0.0), v3(0.0, -0.03, -0.30)], [0.045], 12)
+    // Stalks for the wipers and the indicators.
+    for s in [-1.0f32, 1.0] { b.tube(M_SHOP_BLACK, [v3(s * 0.04, 0.0, -0.05), v3(s * 0.12, 0.012, -0.045), v3(s * 0.155, 0.02, -0.03)], [0.007, 0.008, 0.010], 7) }
+    b.xf = keep
+}
+
+/// A body turned round z.
+priv fn Build.lathe_z(mut b: Build, mat: u16, q: [math.Vec2], seg: u64) {
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_rotation_x(std.f32.HALF_PI))
+    b.lathe(mat, q, seg, false)
+    b.xf = keep
+}
+
+/// Where the dashboard's skin is: `s` from left to right, `t` from the windscreen over the edge down to the knees.
+priv fn dash(s: f32, t: f32) -> math.Vec3 {
+    let line: [(f32, f32); 9] = [(-1.03, 0.945), (-0.80, 0.975), (-0.60, 0.985), (-0.515, 0.970), (-0.485, 0.925), (-0.490, 0.84), (-0.52, 0.74), (-0.60, 0.60), (-0.74, 0.46)]
+    let k = (t * 8.0).clamp(0.0, 7.999)
+    let i = k.to_u64()
+    let f = k - i.to_f32()
+    let f = f * f * (3.0 - 2.0 * f) * 0.5 + f * 0.5
+    let x = (s - 0.5) * 1.50
+    let ends = (x / 0.75).abs().pow(4.0)
+    // It bows away from the people in the middle of each side and falls a little towards the doors.
+    v3(x, line[i].1 + (line[i + 1].1 - line[i].1) * f - 0.02 * ends, line[i].0 + (line[i + 1].0 - line[i].0) * f - 0.05 * ends)
+}
+
+/// An air vent in a chromed frame, looking to +z.
+priv fn Build.vent(mut b: Build, x: f32, y: f32, z: f32, w: f32, h: f32) {
+    b.slab(M_CHROME, v3(x - w - 0.004, y - h - 0.004, z - 0.02), v3(x + w + 0.004, y + h + 0.004, z), 0.003)
+    b.slab(M_SHOP_BLACK, v3(x - w, y - h, z - 0.02), v3(x + w, y + h, z + 0.002), 0.002)
+    for i in 0..4u32 { let q = y - h * 0.72 + h * 0.48 * i.to_f32(); b.slab(M_DASH, v3(x - w * 0.95, q - 0.0022, z - 0.004), v3(x + w * 0.95, q + 0.0022, z + 0.008), 0.001) }
+}
+
+/// A round instrument with ticks and a needle.
+priv fn Build.dial(mut b: Build, x: f32, y: f32, z: f32, r: f32, needle: f32) {
+    b.tube(M_CHROME, [v3(x + r * (i.to_f32() * 0.19635).cos(), y + r * (i.to_f32() * 0.19635).sin(), z) for i in 0..=32u32], [0.0022], 5)
+    for i in 0..11u32 {
+        let a = 3.9270 - 0.4712389 * i.to_f32()
+        let (sin, cos) = a.sin_cos()
+        let deep = if i % 2 == 0 { 0.78f32 } else { 0.85 }
+        b.tube(M_MILK_LIGHT, [v3(x + r * deep * cos, y + r * deep * sin, z + 0.001), v3(x + r * 0.93 * cos, y + r * 0.93 * sin, z + 0.001)], [0.0009], 4)
+    }
+    let (sin, cos) = needle.sin_cos()
+    b.tube(M_RED, [v3(x, y, z + 0.003), v3(x + r * 0.8 * cos, y + r * 0.8 * sin, z + 0.003)], [0.0014, 0.0007], 5)
+}
+
+/// The inner skin of the right doors: `s` from the front to the back, `t` from the sill to the glass.
+priv fn door_skin(s: f32, t: f32) -> math.Vec3 {
+    let z = -1.02 + 2.70 * s
+    v3(0.735 + 0.035 * (t * std.f32.PI).sin() - 0.02 * t * t, 0.20 + 0.735 * t + 0.035 * ((z - 0.9) / 0.8).max(0.0), z)
+}
+
+/// A sheet seen from inside the car, given for the right side; for `k` -1 its mirror image on the left.
+priv fn Build.side_sheet(mut b: Build, k: f32, mat: u16, nu: u64, nv: u64, f: (f32, f32) -> math.Vec3) {
+    if k > 0.0 { b.sheet(mat, nu, nv) { s, t => f(s, t) } } else { b.sheet(mat, nu, nv) { s, t => let p = f(1.0 - s, t); v3(-p.x, p.y, p.z) } }
+}
+
+priv fn Build.pillar(mut b: Build, k: f32, pts: [math.Vec3], w: [f32], d: u64) { b.tube(M_LINING, [v3(k * p.x, p.y, p.z) for p in pts], w, if d == 0 { 14 } else { 8 }) }
+
+/// The band of a belt along `p`, flat against `n`.
+priv fn Build.web(mut b: Build, p: [math.Vec3], n: math.Vec3) {
+    for i in 0..p.len() - 1 {
+        let e = p[i + 1].sub(p[i]).normalize_or_zero().cross(n).normalize_or_zero().scale(0.023)
+        b.both(M_SHOP_BLACK, p[i].sub(e), p[i + 1].sub(e), p[i + 1].add(e), p[i].add(e))
+    }
+}
+
+/// One side of the car from the sill to the roof: panel, arm rest, handles, pillars and the belt. `k` is -1 on the left.
+priv fn Build.car_side(mut b: Build, k: f32, d: u64) {
+    b.side_sheet(k, M_DASH, 40, 16) { s, t => door_skin(s, t) }
+    // The upper edge under the glass, soft and dark, and the middle in cloth.
+    b.side_sheet(k, M_DASH, 40, 4) { s, t => let p = door_skin(s, 1.0); v3(p.x + 0.085 * t - 0.01, p.y + 0.018 * (t * std.f32.PI).sin(), p.z) }
+    for (a, c) in [(-0.62f32, 0.30f32), (0.52, 1.02)] {
+        b.side_sheet(k, M_SEAT_CLOTH, 14, 6) { s, t => let p = door_skin((a + (c - a) * s + 1.02) / 2.70, 0.55 + 0.27 * t); v3(p.x - 0.006, p.y, p.z) }
+        // Arm rest with the switches of the windows, the handle in its bowl, the pocket below.
+        let mid = (a + c) * 0.5
+        let len = (c - a) * 0.36
+        b.slab(M_SEAT, v3((k * 0.735).min(k * 0.655), 0.575, mid - len), v3((k * 0.735).max(k * 0.655), 0.632, mid + len), 0.018)
+        for i in 0..2u32 { let z = mid - len + 0.06 + 0.05 * i.to_f32(); b.slab(M_SHOP_BLACK, v3((k * 0.71).min(k * 0.675), 0.63, z), v3((k * 0.71).max(k * 0.675), 0.638, z + 0.035), 0.003) }
+        b.slab(M_SHOP_BLACK, v3((k * 0.757).min(k * 0.738), 0.745, a + 0.10), v3((k * 0.757).max(k * 0.738), 0.79, a + 0.23), 0.008)
+        b.slab(M_CHROME, v3((k * 0.746).min(k * 0.731), 0.758, a + 0.115), v3((k * 0.746).max(k * 0.731), 0.777, a + 0.215), 0.005)
+        b.side_sheet(k, M_SEAT, 12, 4) { s, t => let p = door_skin((a + 0.08 + (c - a - 0.16) * s + 1.02) / 2.70, 0.10 + 0.22 * t); v3(p.x - 0.012 - 0.03 * t, p.y, p.z) }
+        // The seam round the cloth.
+        for t in [0.55f32, 0.82] { b.tube(M_THREAD, [ { let p = door_skin((a + (c - a) * i.to_f32() / 12.0 + 1.02) / 2.70, t); v3(k * (p.x - 0.0075), p.y, p.z) } for i in 0..=12u32], [0.0009], 4) }
+    }
+    // Pillars and the rail along the roof.
+    b.pillar(k, [v3(0.745, 0.93, -1.02), v3(0.70, 1.10, -0.74), v3(0.645, 1.27, -0.45), v3(0.575, 1.405, -0.20)], [0.042, 0.036, 0.034, 0.040], d)
+    b.pillar(k, [v3(0.60, 1.375, -0.30), v3(0.585, 1.425, 0.05), v3(0.585, 1.435, 0.50), v3(0.575, 1.415, 1.0), v3(0.555, 1.34, 1.42)], [0.036, 0.034, 0.034, 0.036, 0.05], d)
+    // B pillar: a flat board with the belt's slot and ring.
+    b.side_sheet(k, M_LINING, 6, 12) { s, t => v3(0.752 - 0.165 * t * t - 0.004 - 0.016 * (s * std.f32.PI).sin(), 0.90 + 0.53 * t, 0.355 + 0.13 * s) }
+    b.side_sheet(k, M_LINING, 10, 12) { s, t => v3(0.765 - 0.20 * t * t, 0.95 + 0.44 * t, 1.12 + 0.20 * t + (0.55 - 0.15 * t) * s) }
+    // The belt from its ring down to the sill, and on the driver's side over his shoulder.
+    let ring = v3(k * 0.655, 1.245, 0.40)
+    b.slab(M_SHOP_BLACK, v3(ring.x - 0.02, ring.y - 0.03, ring.z - 0.032), v3(ring.x + 0.02, ring.y + 0.035, ring.z + 0.032), 0.008)
+    b.slab(M_CHROME, v3(ring.x - 0.024, ring.y - 0.006, ring.z - 0.027), v3(ring.x + 0.024, ring.y + 0.004, ring.z + 0.027), 0.003)
+    if k < 0.0 { b.web([ring, v3(-0.60, 1.225, 0.33), v3(-0.525, 1.185, 0.235), v3(-0.50, 1.13, 0.13)], v3(-0.35, 0.9, 0.2)) } else {
+        b.web([ring, v3(0.690, 1.05, 0.405), v3(0.715, 0.80, 0.41), v3(0.715, 0.40, 0.41)], v3(1.0, 0.2, 0.0))
+        b.slab(M_CHROME, v3(0.69, 0.80, 0.385), v3(0.712, 0.86, 0.435), 0.004)
+    }
+    // The handle under the roof.
+    for z in [-0.12f32, 0.72] { b.tube(M_LINING, [v3(k * 0.575, 1.395, z), v3(k * 0.545, 1.365, z + 0.025), v3(k * 0.54, 1.36, z + 0.09), v3(k * 0.545, 1.365, z + 0.155), v3(k * 0.575, 1.395, z + 0.18)], [0.010, 0.0085, 0.0085, 0.0085, 0.010], 8) }
+    // Outside: the mirror.
+    let keep = b.xf
+    b.xf = keep.mul(move_to(k * 0.955, 1.0, -0.66))
+    b.sheet(M_TAXI_WHITE, 32, 20) { s, t => let (y, inset, share) = plump(t, 0.15, 0.045); cushion(s, v3(0.0, y - 0.075, 0.0), (0.115 - inset) * share, (0.055 - inset) * share) }
+    b.quad(M_MIRROR, v3(-0.092, -0.052, 0.0565), v3(0.092, -0.052, 0.0565), v3(0.092, 0.052, 0.0565), v3(-0.092, 0.052, 0.0565))
+    b.xf = keep
+    b.tube(M_SHOP_BLACK, [v3(k * 0.78, 0.95, -0.70), v3(k * 0.88, 0.965, -0.67)], [0.026, 0.018], 8)
+}
+
+/// The whole cabin.
+fn taxi_cabin(d: u64) -> Build {
+    let b = Build {}
+    // Carpet, the tunnel, and the sills.
+    b.quad(M_CARPET, v3(-0.76, 0.205, 1.7), v3(0.76, 0.205, 1.7), v3(0.76, 0.205, -1.1), v3(-0.76, 0.205, -1.1))
+    b.sheet(M_CARPET, 10, 4) { s, t => v3(-(s * std.f32.PI).cos() * 0.13, 0.205 + 0.15 * (s * std.f32.PI).sin().max(0.0).pow(0.6), 1.5 - 2.3 * t) }
+    b.slab(M_RUBBER, v3(0.20, 0.206, 0.45), v3(0.62, 0.216, 0.82), 0.004)
+    b.sheet(M_CARPET, 8, 4) { s, t => v3((s - 0.5) * 1.5, 0.205 + 0.5 * t, -0.72 - 0.35 * t * t) }
+    // Dashboard.
+    b.sheet(M_DASH, if d == 0 { 48 } else { 16 }, if d == 0 { 32 } else { 12 }) { s, t => dash(s, 1.0 - t) }
+    b.tube(M_THREAD, [dash(0.02 + 0.96 * i.to_f32() / 40.0, 0.345).add(v3(0.0, 0.0018, 0.0008)) for i in 0..=40u32], [0.0014], 4)
+    // A strip of dull metal across it.
+    b.sheet(M_CHROME, 40, 2) { s, t => let p = dash(0.015 + 0.97 * s, 0.60 - 0.02 * t); v3(p.x, p.y, p.z + 0.003) }
+    // The hood over the instruments.
+    b.sheet(M_DASH, 24, 10) { s, t => let a = s * std.f32.PI; v3(HIP_X - a.cos() * (0.205 - 0.02 * t), 0.955 + 0.115 * a.sin().max(0.0).pow(0.55) - 0.025 * t, -0.50 - 0.26 * t) }
+    b.sheet(M_SHOP_BLACK, 24, 10) { s, t => let a = (1.0 - s) * std.f32.PI; v3(HIP_X - a.cos() * (0.198 - 0.02 * t), 0.953 + 0.108 * a.sin().max(0.0).pow(0.55) - 0.025 * t, -0.50 - 0.26 * t) }
+    b.sheet(M_DASH, 24, 1) { s, t => let a = s * std.f32.PI; let r = 0.198 + 0.007 * t; v3(HIP_X - a.cos() * r, 0.953 + (0.108 + 0.007 * t) * a.sin().max(0.0).pow(0.55), -0.498) }
+    b.quad(M_SHOP_BLACK, v3(HIP_X - 0.19, 0.92, -0.60), v3(HIP_X + 0.19, 0.92, -0.60), v3(HIP_X + 0.19, 1.06, -0.62), v3(HIP_X - 0.19, 1.06, -0.62))
+    b.dial(HIP_X - 0.105, 0.992, -0.602, 0.052, 2.6)
+    b.dial(HIP_X + 0.105, 0.992, -0.602, 0.052, 3.4)
+    b.quad(M_MAP_SCREEN, v3(HIP_X - 0.038, 0.96, -0.598), v3(HIP_X + 0.038, 0.96, -0.598), v3(HIP_X + 0.038, 1.025, -0.60), v3(HIP_X - 0.038, 1.025, -0.60))
+    // Vents, the screen with a map, knobs, the drawer.
+    for x in [-0.66f32, 0.66] { b.vent(x, 0.905, -0.512, 0.055, 0.032) }
+    for x in [-0.07f32, 0.07] { b.vent(x, 0.905, -0.479, 0.058, 0.028) }
+    b.tube(M_SHOP_BLACK, [dash(0.70, 0.76), dash(0.72, 0.80), dash(0.88, 0.80), dash(0.90, 0.76), dash(0.90, 0.64), dash(0.70, 0.64), dash(0.70, 0.76)], [0.0022], 4)
+    b.slab(M_CHROME, v3(0.42, 0.795, -0.502), v3(0.49, 0.812, -0.490), 0.003)
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.18), v3(0.0, 1.035, -0.535)))
+    b.slab(M_SHOP_BLACK, v3(-0.125, -0.075, -0.012), v3(0.125, 0.075, 0.0), 0.006)
+    b.quad(M_MAP_SCREEN, v3(-0.115, -0.065, 0.0008), v3(0.115, -0.065, 0.0008), v3(0.115, 0.065, 0.0008), v3(-0.115, 0.065, 0.0008))
+    for line in [[v3(-0.11, -0.03, 0.0014), v3(-0.02, -0.012, 0.0014), v3(0.03, 0.03, 0.0014), v3(0.11, 0.042, 0.0014)], [v3(-0.07, 0.06, 0.0014), v3(-0.05, 0.0, 0.0014), v3(0.02, -0.03, 0.0014), v3(0.04, -0.06, 0.0014)], [v3(0.06, 0.06, 0.0014), v3(0.055, 0.02, 0.0014), v3(0.09, -0.02, 0.0014), v3(0.085, -0.06, 0.0014)]] { b.tube(M_PANEL_IN, line, [0.0016], 4) }
+    b.tube(M_DIODE, [v3(0.0, -0.06, 0.0018), v3(-0.02, -0.012, 0.0018), v3(0.03, 0.03, 0.0018), v3(0.055, 0.034, 0.0018)], [0.0026], 4)
+    // The taximeter stands on the dashboard to the right of the screen; the game sets its figures.
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.16), v3(0.245, 1.018, -0.56)))
+    b.slab(M_SHOP_BLACK, v3(-0.092, -0.034, -0.045), v3(0.092, 0.034, 0.0), 0.006)
+    b.text(M_WHITE, "EURO", -0.066, 0.023, 0.0008, 0.0085, 0.0014)
+    b.text(M_WHITE, "KM", 0.052, 0.023, 0.0008, 0.0085, 0.0014)
+    for i in 0..4u32 { b.slab(M_PANEL_IN, v3(-0.075 + 0.04 * i.to_f32(), -0.030, 0.0), v3(-0.051 + 0.04 * i.to_f32(), -0.022, 0.003), 0.001) }
+    // The card with the number of the licence.
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.5), v3(0.50, 1.022, -0.60)))
+    b.slab(M_WHITE, v3(-0.075, -0.04, -0.004), v3(0.075, 0.04, 0.0), 0.002)
+    b.text(M_BLUE, "TAXI", -0.02, 0.018, 0.0008, 0.022, 0.0035)
+    b.text(M_SHOP_BLACK, "1370", 0.0, -0.015, 0.0008, 0.026, 0.004)
+    b.xf = keep
+    // Between the seats: console, lever, cups, arm rest, brake.
+    b.slab(M_DASH, v3(-0.115, 0.30, -0.66), v3(0.115, 0.60, 0.30), 0.03)
+    b.slab(M_SHOP_BLACK, v3(-0.085, 0.60, -0.50), v3(0.085, 0.606, -0.02), 0.004)
+    for x in [-0.045f32, 0.045] { b.tube(M_CHROME, [v3(x + 0.036 * (i.to_f32() * 0.3927).cos(), 0.608, -0.09 + 0.036 * (i.to_f32() * 0.3927).sin()) for i in 0..=16u32], [0.003], 5) }
+    b.lathe_at(M_SEAT, v3(0.0, 0.60, -0.30), [v2(0.05, 0.0), v2(0.032, 0.03), v2(0.012, 0.055), v2(0.010, 0.10), v2(0.024, 0.115), v2(0.026, 0.14), v2(0.0, 0.158)], 18)
+    b.lathe_at(M_CHROME, v3(0.0, 0.60, -0.30), [v2(0.053, 0.0), v2(0.053, 0.006), v2(0.046, 0.008)], 24)
+    b.slab(M_SEAT, v3(-0.085, 0.63, 0.02), v3(0.085, 0.70, 0.32), 0.022)
+    b.slab(M_DASH, v3(-0.075, 0.55, 0.06), v3(0.075, 0.64, 0.30), 0.01)
+    b.vent(0.0, 0.50, 0.303, 0.055, 0.030)
+    for i in 0..3u32 { b.lathe_z_at(M_CHROME, v3(-0.06 + 0.06 * i.to_f32(), 0.795, -0.500), 0.017) }
+    // Seats, and the bench of the guests.
+    b.xf = keep.mul(move_to(HIP_X, HIP_Y - 0.02, HIP_Z)); b.front_seat(d)
+    b.xf = keep.mul(move_to(-HIP_X, HIP_Y - 0.02, HIP_Z)); b.front_seat(d)
+    b.xf = keep
+    b.sheet(M_SEAT, 24, 10) { s, t => let q = s * 2.0 - 1.0; v3(q * 0.70, 0.30 + 0.20 * (1.0 - (1.0 - t).pow(3.0)) - 0.03 * t * t + 0.012 * (q * 3.0 * std.f32.PI).cos(), 0.78 + 0.52 * t * t) }
+    b.sheet(M_SEAT, 24, 10) { s, t => let q = s * 2.0 - 1.0; v3(q * 0.68, 0.47 + 0.60 * t, 1.29 + 0.19 * t + 0.012 * (q * 3.0 * std.f32.PI).cos()) }
+    b.wheel_of_driver(d)
+    b.car_side(-1.0, d)
+    b.car_side(1.0, d)
+    // Roof: lining, visors, lamp, and the frame over the windscreen.
+    b.sheet(M_LINING, 16, 16) { s, t => let q = s * 2.0 - 1.0; v3(-q * 0.60, 1.462 - 0.050 * q * q - 0.055 * (t * 2.0 - 1.0).abs().pow(3.0), -0.33 + 1.85 * (1.0 - t)) }
+    b.tube(M_LINING, [v3(-0.60, 1.375, -0.30), v3(-0.3, 1.40, -0.335), v3(0.0, 1.405, -0.345), v3(0.3, 1.40, -0.335), v3(0.60, 1.375, -0.30)], [0.030], 10)
+    for x in [-0.31f32, 0.31] {
+        b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.10), v3(x, 1.405, -0.20)))
+        b.slab(M_LINING, v3(-0.20, -0.010, -0.075), v3(0.20, 0.008, 0.085), 0.008)
+        b.tube(M_CHROME, [v3(-0.19, 0.0, -0.078), v3(0.19, 0.0, -0.078)], [0.004], 6)
+    }
+    b.xf = keep
+    b.slab(M_LINING, v3(-0.09, 1.415, -0.16), v3(0.09, 1.45, 0.02), 0.012)
+    b.slab(M_MILK_LIGHT, v3(-0.065, 1.409, -0.13), v3(0.065, 1.420, -0.04), 0.004)
+    // The mirror on its stalk, with a small tree that smells of pine.
+    b.tube(M_SHOP_BLACK, [v3(0.0, 1.39, -0.37), v3(0.0, 1.335, -0.385)], [0.010, 0.014], 8)
+    b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-0.24).mul(math.Quat.from_rotation_x(0.10)), v3(0.0, 1.315, -0.375)))
+    b.slab(M_SHOP_BLACK, v3(-0.122, -0.034, -0.022), v3(0.122, 0.034, 0.0), 0.012)
+    b.quad(M_MIRROR, v3(-0.112, -0.025, 0.0012), v3(0.112, -0.025, 0.0012), v3(0.112, 0.025, 0.0012), v3(-0.112, 0.025, 0.0012))
+    b.xf = keep
+    b.tube(M_THREAD, [v3(0.02, 1.29, -0.372), v3(0.022, 1.225, -0.370)], [0.0008], 4)
+    b.xf = keep.mul(move_to(0.022, 1.165, -0.371))
+    b.extrude(M_GREEN, [v2(-0.005, 0.0), v2(0.005, 0.0), v2(0.005, 0.010), v2(0.024, 0.010), v2(0.012, 0.030), v2(0.018, 0.030), v2(0.0, 0.060), v2(-0.018, 0.030), v2(-0.012, 0.030), v2(-0.024, 0.010), v2(-0.005, 0.010)], -0.0008, 0.0008)
+    b.xf = keep
+    // Outside: the bonnet with its two folds, the wipers, the black edge below the glass.
+    b.sheet(M_TAXI_WHITE, 32, 16) { s, t => let q = s * 2.0 - 1.0; v3(q * (0.80 - 0.05 * t), 0.945 - 0.05 * q.abs().pow(3.0) - 0.15 * t * t + 0.012 * (-((q.abs() - 0.62) / 0.09).pow(2.0)).exp(), -1.09 - 0.95 * t) }
+    b.sheet(M_SHOP_BLACK, 24, 2) { s, t => let q = s * 2.0 - 1.0; v3(q * 0.78, 0.952 - 0.045 * q.abs().pow(3.0), -1.01 - 0.09 * t - 0.02 * q * q) }
+    for x in [-0.55f32, 0.10] { b.tube(M_SHOP_BLACK, [v3(x, 0.968, -1.05), v3(x + 0.30, 0.985, -1.005), v3(x + 0.58, 0.972, -1.01)], [0.007, 0.006, 0.005], 6) }
+    b
+}
+
+priv fn Build.lathe_z_at(mut b: Build, mat: u16, at: math.Vec3, r: f32) {
+    let keep = b.xf
+    b.xf = keep.mul(math.Transform.from_translation(at))
+    b.lathe_z(mat, [v2(r, 0.0), v2(r * 0.94, 0.016), v2(r * 0.8, 0.019), v2(0.0, 0.019)], 20)
+    b.xf = keep
+}

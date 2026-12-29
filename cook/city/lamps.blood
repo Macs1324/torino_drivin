@@ -1,0 +1,124 @@
+/// Lamps where no road leads: along the paths of the parks and the way up the Monte, on the quays, in courts with an open
+/// passage and on the terrace of the Cappuccini.
+namespace cook.city
+
+const PATH_STEP: f32 = 23.0
+const QUAY_STEP: f32 = 27.0
+const COURT_STEP: f32 = 17.0
+
+/// Lamps so far, by cells of 32 m.
+struct Lit { cells: Map<u64, Vec<math.Vec2>> = Map.new() }
+
+priv fn cell32(x: f32, z: f32) -> u64 { std.f32.max((x + 4096.0) / 32.0, 0.0).to_u64() << 32 | std.f32.max((z + 4096.0) / 32.0, 0.0).to_u64() }
+
+pub fn Lit.add(mut t: Lit, p: math.Vec2) {
+    let k = cell32(p.x, p.y)
+    let list = t.cells.lookup(k) ?? []
+    list.push(p)
+    t.cells.insert(k, list)
+}
+
+/// Whether no lamp stands within `r` metres, 32 at most.
+pub fn Lit.dark(t: Lit, p: math.Vec2, r: f32) -> bool {
+    for i in 0..3 { for j in 0..3 {
+        for q in t.cells.lookup(cell32(p.x + (i.to_f32() - 1.0) * 32.0, p.y + (j.to_f32() - 1.0) * 32.0)) ?? [] { if q.distance(p) < r { return false } }
+    } }
+    true
+}
+
+test "a lamp makes its neighbourhood light, over cell borders too" {
+    let t = Lit {}
+    t.add(math.Vec2 { x: 31.0, y: 0.0 })
+    assert !t.dark(math.Vec2 { x: 40.0, y: 3.0 }, 20.0)
+    assert t.dark(math.Vec2 { x: 60.0, y: 3.0 }, 20.0)
+}
+
+priv fn stand(w: world.World, p: math.Vec2, face: math.Vec2, mut t: Lit, mut m: world.Map) {
+    let y = world.ground(w, p.x, p.y, HIGH).y
+    let id = m.props.len().to_u32()
+    m.props.push(world.Prop { x: p.x, y, z: p.y, yaw: yaw_of(face), kind: world.PROP_LAMP_TERESA, variant: 1 })
+    m.add_post(p.x, y, p.y, 0.1, 4.0, world.POST_PROP | id)
+    t.add(p)
+}
+
+/// Nothing of the trees and walls around reaches into a circle of 0.5 m, and no lane.
+priv fn clear(w: world.World, rails: Taken, p: math.Vec2) -> bool {
+    let y = world.ground(w, p.x, p.y, HIGH).y + 0.9
+    for k in 0..4u32 {
+        let a = k.to_f32() * std.f32.PI * 0.5
+        let d = math.Vec2 { x: 0.5 * std.f32.cos(a), y: 0.5 * std.f32.sin(a) }
+        if world.ray(w, at3(p.sub(d), y), at3(p.add(d), y)).is_some() { return false }
+    }
+    rails.free(p, 0.0) && !on_a_lane(w, p, 0.3)
+}
+
+pub fn light_paths(raw: Raw, w: world.World, rails: Taken, mut m: world.Map) {
+    let t = Lit {}
+    for p in m.props { if p.kind == world.PROP_LAMP_TERESA || p.kind == world.PROP_LAMP_AVENUE || p.kind == world.PROP_LAMP_IMPERO { t.add(math.Vec2 { x: p.x, y: p.z }) } }
+    // On the terrace, clear of the view, and by the church door.
+    for q in [[922.6f32, 1290.4, 948.0, 1284.0], [958.6, 1280.4, 940.0, 1284.0], [934.4, 1303.0, 944.0, 1290.0]] { if t.dark(math.Vec2 { x: q[0], y: q[1] }, 9.0) { stand(w, math.Vec2 { x: q[0], y: q[1] }, math.Vec2 { x: q[2] - q[0], y: q[3] - q[1] }.normalize_or_zero(), mut t, mut m) } }
+    let edges = edges_for(raw.tris.len() * 3)
+    for i in 0..raw.tris.len() { let q = raw.tris[i]; for k in 0..3u64 { edges.put(q[k], q[(k + 1) % 3], i.to_u32()) } }
+    for q in raw.tris {
+        let p = raw.polys[q[3].to_u64()]
+        if p.bridge != world.NONE || p.level == LV_WATER || p.level == LV_STAIRS || p.solid != world.NONE { continue }
+        let path = p.kind == K_PARK && p.zone == Z_CITY && p.mat != world.MAT_GRASS && p.mat != world.MAT_SAND && p.mat != world.MAT_SPORT
+        let quay = p.zone == Z_LOW && p.mat != world.MAT_GRASS
+        if !path && !quay { continue }
+        for k in 0..3u64 {
+            let (a, b) = (raw.verts[q[k].to_u64()], raw.verts[q[(k + 1) % 3].to_u64()])
+            let l = a.distance(b)
+            if l < 0.4 { continue }
+            let other = edges.find(q[(k + 1) % 3], q[k])
+            let beside = if other == world.NONE { p } else { raw.polys[raw.tris[other.to_u64()][3].to_u64()] }
+            // Inside is on the left of the edge.
+            let in_ = math.Vec2 { x: (b.y - a.y) / l, y: (a.x - b.x) / l }
+            let mid = a.lerp(b, 0.5)
+            if path {
+                if other == world.NONE || beside.mat != world.MAT_GRASS { continue }
+                let at = mid.sub(in_.scale(0.7))
+                let g = world.ground(w, at.x, at.y, HIGH)
+                if !world.in_city(at.x, at.y, 6.0) || !t.dark(at, PATH_STEP) || g.mat != world.MAT_GRASS || g.normal.y < 0.86 || !clear(w, rails, at) { continue }
+                stand(w, at, in_, mut t, mut m)
+            } else if (other == world.NONE || beside.zone == Z_CITY) && mid.y > 200.0 {
+                let at = mid.add(in_.scale(0.8))
+                if !world.in_city(at.x, at.y, 6.0) || !t.dark(at, QUAY_STEP) || world.ground(w, at.x, at.y, HIGH).flags & (world.TRI_WATER | world.TRI_DECK) != 0 || !clear(w, rails, at) { continue }
+                stand(w, at, in_, mut t, mut m)
+            }
+        }
+    }
+    court_lamps(w, mut t, mut m)
+}
+
+/// One or two arms on the walls of every court a walker can enter, and of the court by Via Assarotti.
+priv fn court_lamps(w: world.World, mut t: Lit, mut m: world.Map) {
+    let spots: Vec<math.Vec3> = [at3(math.Vec2 { x: -432.0, y: 404.0 }, world.ground(w, -432.0, 404.0, HIGH).y + 3.6)]
+    for f in m.facades {
+        let (a, b) = (math.Vec2 { x: f.ax, y: f.az }, math.Vec2 { x: f.bx, y: f.bz })
+        let len = a.distance(b)
+        if f.kind != world.FACE_GATE || len < 2.0 { continue }
+        let out = math.Vec2 { x: (b.y - a.y) / len, y: (a.x - b.x) / len }
+        let y = std.f32.max(f.ya, f.yb) + 3.6
+        let mid = a.lerp(b, 0.5)
+        for far in [6.0f32, 14.0] {
+            let p = mid.add(out.scale(far))
+            if world.ground(w, p.x, p.y, y).flags & world.TRI_PRIVATE == 0 || world.ray(w, at3(mid.add(out.scale(0.3)), y), at3(p, y)).is_some() { break }
+            spots.push(at3(p, y))
+        }
+    }
+    for s in spots {
+        // The nearest wall around.
+        let best: f32 = 13.0
+        let dir = math.Vec2 {}
+        for k in 0..16u32 {
+            let a = k.to_f32() * std.f32.PI / 8.0
+            let d = math.Vec2 { x: std.f32.cos(a), y: std.f32.sin(a) }
+            if world.ray(w, s, s.add(math.Vec3 { x: d.x * 13.0, y: 0.0, z: d.y * 13.0 })) is .Some(u) { if u * 13.0 < best && u * 13.0 > 1.0 { best = u * 13.0; dir = d } }
+        }
+        if best >= 13.0 { continue }
+        let p = math.Vec2 { x: s.x + dir.x * best, y: s.z + dir.y * best }
+        if !t.dark(p, COURT_STEP) { continue }
+        m.props.push(world.Prop { x: p.x, y: s.y + 0.7, z: p.y, yaw: yaw_of(dir.scale(-1.0)), kind: world.PROP_LAMP_TERESA, variant: 0 })
+        t.add(p)
+    }
+}

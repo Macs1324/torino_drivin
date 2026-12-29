@@ -90,7 +90,13 @@ pub struct RulesInput {
     pub time: contract.SkyTime = contract.SkyTime {}
     pub tram: math.Vec3 = math.Vec3 {}
     pub has_tram: bool = false
+    /// Where the player is on foot, away from his car, and how fast he goes: the police want him and not the car.
+    pub afoot: Option<math.Vec3> = .None
+    pub pace: math.Vec3 = math.Vec3 {}
 }
+
+/// Whom the police look for. On foot nobody gets away by running alone.
+priv fn prey(seen: RulesInput) -> (math.Vec3, math.Vec3) { if seen.afoot is .Some(at) { (at, seen.pace.scale(0.35)) } else { (seen.player.pose.pos, seen.player.vel) } }
 
 pub struct Rules {
     pub save: Save = Save {}
@@ -199,7 +205,8 @@ pub fn step(mut r: Rules, w: world.World, seen: RulesInput, ev: [contract.SimEve
     let wanted = r.pursuit.wanted()
     let count: u8 = if wanted { r.pursuit.units } else { 2 }
     r.police.gather(r.rivals, seen.player)
-    r.police.drive(w, r.pursuit, count, p, speed, r.tick)
+    let (at, pace) = prey(seen)
+    r.police.drive(w, r.pursuit, count, at, pace.length(), r.tick)
     if r.tick % 12 == 6 { r.reward(seen, mut out) }
     r.missions_tick(w, seen, p, speed, mut out)
     r.save.metres += (speed * TICK).to_f64()
@@ -262,7 +269,8 @@ priv fn Rules.feel(mut r: Rules, seen: RulesInput, v: math.Vec3) {
 /// Ten times a second: who sees the player, what he did wrong, and what the police make of it.
 priv fn Rules.watch(mut r: Rules, w: world.World, seen: RulesInput, p: math.Vec3, v: math.Vec3, mut out: Vec<RulesCmd>) {
     let speed = v.length()
-    let look = r.police.look(w, p, v, r.pursuit.wanted())
+    let (at, pace) = prey(seen)
+    let look = r.police.look(w, at, pace, r.pursuit.wanted())
     // Whoever is rammed has seen it.
     if r.hit_police && look.nearest < 15.0 { look.seen = true }
     r.seen = look.seen
@@ -762,6 +770,9 @@ pub fn Rules.view(r: Rules) -> contract.RulesView {
     v.timer_ms = (ticks.to_u64() * 1000 / 120).to_i32()
     v
 }
+
+/// Officers who have got out of their cars.
+pub fn Rules.people(r: Rules, mut out: Vec<contract.ActorView>) { r.police.people(mut out) }
 
 /// Police cars, rivals and the follower, for drawing, contacts and as obstacles for traffic.
 pub fn Rules.cars(r: Rules, mut out: Vec<contract.VehicleView>) {

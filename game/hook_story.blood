@@ -420,9 +420,13 @@ fn Sim.story_command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.T
             if s.life.using.id >> 12 == SPOT_PERSON >> 12 { s.finish() }
         }
         STORY_BUY => { if s.life.story.tale.shop is .Some(k) {
-            if s.life.story.tale.buy(s.life.story.book, s.life.story.book.shops[k.to_u64()].items.at + std.num.max(i.b, 0).to_u32(), n, mut money, dice) {
+            let item = s.life.story.book.shops[k.to_u64()].items.at + std.num.max(i.b, 0).to_u32()
+            if s.life.story.tale.buy(s.life.story.book, item, n, mut money, dice) && !s.places_bought(s.life.story.book.facts[s.life.story.book.items[item.to_u64()].key.to_u64()][4..].clone()) {
+                // Full power is a cup from the machine, for whoever listens.
+                let name = s.life.story.book.text(s.life.story.book.items[item.to_u64()].name, false)
+                let cup: f32 = if name.contains("affè") || name.contains("icerin") || name.contains("arocchino") { 1.0 } else { 0.5 }
                 s.life.story.bought = true
-                s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, tick: s.tick, pos: s.life.walker.pos.add(walk.ahead(s.life.walker.heading)).add(math.Vec3.new(0.0, 1.0, 0.0)), power: 1.0 })
+                s.events.push(contract.SimEvent { kind: contract.EVT_PLACES, tick: s.tick, pos: s.life.walker.pos.add(walk.ahead(s.life.walker.heading)).add(math.Vec3.new(0.0, 1.0, 0.0)), power: cup })
             }
         } }
         STORY_SHUT => {

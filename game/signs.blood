@@ -97,6 +97,7 @@ fn Sim.make_signs(mut s: Sim, w_street: [str], net: traffic.Net) {
             row += 1
         }
     }
+    s.meter(net)
     // The next stop, under the ceiling of the modern trams that are near enough to look into.
     for q in s.trams {
         if traffic.is_old(q.model) || flat_gap(q.pose.pos, eye) > 26.0 { continue }
@@ -110,6 +111,20 @@ fn Sim.make_signs(mut s: Sim, w_street: [str], net: traffic.Net) {
             sign.carrier = q.id
             s.life.rides.signs.push(sign)
         }
+    }
+}
+
+/// The figures of the taximeter: euros so far, and kilometres still to go.
+fn Sim.meter(mut s: Sim, net: traffic.Net) {
+    if s.life.rides.kind != RIDE_TAXI { return }
+    let left = if s.life.rides.under_way { s.traffic.fare_left(net) } else { 0.0 }
+    let gone = if s.life.rides.under_way { std.f32.max(s.life.rides.far - left, 0.0) } else { 0.0 }
+    let tilt = math.Quat.from_rotation_x(-0.16)
+    for (x, words) in [(-0.082f32, std.text.fmt_f32_fixed(4.0 + gone / 700.0, 1)), (0.034, std.text.fmt_f32_fixed(left / 1000.0, 1))] {
+        let sign = contract.Sign.of(words, contract.Pose { pos: math.Vec3.new(0.245, 1.018, -0.56).add(tilt.mul_vec3(math.Vec3.new(x, -0.004, 0.0015))), rot: tilt }, 0.030)
+        sign.side = 1
+        sign.carrier = s.life.rides.id
+        s.life.rides.signs.push(sign)
     }
 }
 

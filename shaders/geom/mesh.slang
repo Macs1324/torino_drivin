@@ -122,6 +122,7 @@ void deform(FrameData* f, uint instance, uint index, bool old, inout float3 p, i
 static const float WIRE = 0.008;
 static const uint WIRE_BIT = 1u << 29;
 // What stands still and is slender gives way close before the lens, as people and cars do: the camera passes through posts.
+// Parts of a wall never do: no camera goes through them, and plates and bells are there to be read.
 static const uint POST_BIT = 1u << 30;
 static const float POST_FAR = 1.6;
 float wire_width(FrameData* f, float away) { return max(WIRE, 1.2 * away / (f.focal_y * f.size.y)); }

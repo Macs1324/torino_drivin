@@ -59,12 +59,20 @@ float shop_power(FrameData* f, uint h) { return lerp(520, 36, night_of(f)) * (0.
 
 // The trade of a far shop as cook/mesh/trade.blood rolls it: 16 rolled down, 17 a barred window or a door.
 static const uint NAMES[33] = { 0, 1, 5, 2, 6, 13, 8, 1, 7, 3, 4, 4, 10, 3, 4, 2, 5, 0, 12, 6, 11, 14, 9, 5, 10, 14, 9, 13, 10, 15, 5, 9, 7 };
-uint far_trade(uint key, uint bay, bool homely) {
-    uint h = dice(key, bay, 1), r = h >> 11 & 15;
+uint trade_of(uint h, bool homely) {
+    uint r = h >> 11 & 15;
     if ((h >> 3) % 100 < (homely ? 9 : 26)) return (h >> 5) % 4;
     if (homely && (h >> 3) % 100 < 82) return 17;
     uint kind = r < 4 ? 0 : r < 6 ? 1 : r < 7 ? 2 : r < 9 ? 3 : r < 11 ? 4 : r < 14 ? 5 : 7;
     return kind == 2 ? 16 : kind == 3 ? 17 : kind == 5 ? (h >> 5) % 12 : NAMES[(kind * 5 + (h >> 9 & 3) * 13) % 33];
+}
+// No two neighbours keep the same trade: `settled` in trade.blood.
+uint far_trade(uint key, uint bay, bool homely) {
+    uint first = trade_of(dice(key, bay, 1), homely);
+    if ((bay & 1) == 0 || first > 15) return first;
+    uint a = trade_of(dice(key, bay - 1, 1), homely), c = trade_of(dice(key, bay + 1, 1), homely);
+    for (uint k = 0; k < 6; k++) { uint t = trade_of(dice(key, bay + 64 * k, 1), homely); if (t > 15 || (t != a && t != c)) return t; }
+    return first;
 }
 
 // ---- The box ----

@@ -126,8 +126,7 @@ pub fn nave(d: u64) -> Build {
         b.around_arch(R_IVORY, Rect { x0: -half, x1: half, y0: 8.7, y1: 16.4 }, 0.0, 10.1, g, 1.1)
         if d < 3 { b.follow(R_GILT, 10.1, g, 0.0, gilt) }
         b.quad(if i % 2 == 0 { R_DAMASK } else { R_SAGE }, v3(-1.95, 10.0, -1.1), v3(1.95, 10.0, -1.1), v3(1.95, 15.2, -1.1), v3(-1.95, 15.2, -1.1))
-        let (u, v) = ((i % 2).to_f32() * 0.5, (i / 2 % 2).to_f32() * 0.5)
-        b.picture(0.0, 11.3, -1.04, 0.95, [u, v])
+        b.altar_piece((i + 5) % 8, 11.25, -1.04, 0.92, d)
         if d < 3 {
             b.cuboid(R_GOLD_MARBLE, v3(-1.9, 10.95, -0.30), v3(1.9, 11.09, -0.06), 0)
             for k in 0..9 { b.turn_at(R_WHITE, -1.68 + 0.42 * k.to_f32(), 10.12, -0.18, [v2(0.09, 0.0), v2(0.09, 0.08), v2(0.04, 0.16), v2(0.10, 0.34), v2(0.04, 0.6), v2(0.07, 0.72), v2(0.07, 0.83)], std.num.max(10u64 >> d.to_u32(), 5u64)) }
@@ -202,11 +201,8 @@ priv fn floor_at(r: f32, j: u64) -> math.Vec3 {
 /// Distance of the eye's sides from the middle: where the ribs of the star pass.
 const EYE: f32 = 3.35
 
-/// A picture in a gilt frame, `w` half its width; `uv` its corner among the four of the sheet.
-priv fn Build.picture(mut b: Build, x: f32, y: f32, z: f32, w: f32, uv: [f32; 2]) {
-    b.painted(R_PAINTINGS, [v3(x - w, y, z + 0.03), v3(x + w, y, z + 0.03), v3(x + w, y + w * 2.0, z + 0.03), v3(x - w, y + w * 2.0, z + 0.03)], [uv[0] + 0.004, uv[1] + 0.004, uv[0] + 0.496, uv[1] + 0.496])
-    b.sweep(R_GILT, [v3(x + w, y, z), v3(x + w, y + w * 2.0, z), v3(x - w, y + w * 2.0, z), v3(x - w, y, z)], true, math.Vec3.Z, [v2(0.16, 0.0), v2(0.15, 0.08), v2(0.09, 0.12), v2(0.04, 0.07), v2(0.0, 0.08), v2(-0.01, 0.03)])
-}
+/// One of the eight altar pieces, `w` half its width.
+priv fn Build.altar_piece(mut b: Build, i: u64, y: f32, z: f32, w: f32, d: u64) { b.hung(if i < 4 { R_ALTAR_A } else { R_ALTAR_B }, R_GILT, i % 4, 2, 2, 0.0, y, z, w, w * 1.3333, d) }
 
 /// What stands in the chapel of side `i`: the inner door at 0, the high altar at 4, small altars elsewhere.
 priv fn Build.altar(mut b: Build, i: u64, d: u64) {
@@ -232,7 +228,8 @@ priv fn Build.altar(mut b: Build, i: u64, d: u64) {
     for s in [-1.0f32, 1.0] { b.column_of(R_BLACK, R_GILT, s * (w + 0.02), z - 0.42, 1.55, 4.6, 0.12, false, d + 1) }
     b.cuboid(R_CREAM, v3(-w - 0.2, 4.6, z - 0.62), v3(w + 0.2, 4.95, z - 0.22), F_BACK)
     b.sweep(R_GILT, [p.extend(z - 0.42) for p in arch(0.0, w + 0.1, 4.95, 0.55, 10)], false, math.Vec3.Z, [v2(0.2, 0.0), v2(0.2, 0.2), v2(0.05, 0.26), v2(0.0, 0.1), v2(0.0, 0.0)])
-    b.picture(0.0, 2.05, z - 0.52, w * 0.82, [(i % 2).to_f32() * 0.5, ((i + 1) / 2 % 2).to_f32() * 0.5])
+    // San Lorenzo himself over the high altar.
+    b.altar_piece([0u64, 1, 2, 3, 0, 4, 5, 7][i], 1.95, z - 0.52, if great { 0.96 } else { 0.84 }, d)
     if d < 2 { for k in 0..6 {
         let x = (k.to_f32() - 2.5) * w * 0.36
         let tall: f32 = if great { 0.55 } else { 0.38 }
@@ -342,8 +339,8 @@ pub fn flat(s: Stage, d: u64) -> Build {
     b.cuboid(R_WALNUT, v3(x - 0.55, 0.0, 0.0), v3(x + 0.55, 2.16, 0.05), F_BACK | F_BOTTOM)
     for (y0, y1) in [(0.14f32, 0.92f32), (1.06, 1.94)] { b.framed(R_WALNUT, R_SAGE, Rect { x0: x - 0.38, x1: x + 0.38, y0, y1 }, 0.052, 0.07, d) }
     b.turn_at(R_BRASS, x - 0.42, 1.0, 0.085, [v2(0.0, -0.03), v2(0.026, -0.015), v2(0.026, 0.015), v2(0.0, 0.03)], 9)
-    b.picture(-0.3, 1.25, 0.012, 0.36, [0.5, 0.0])
-    b.picture(0.9, 1.35, 0.012, 0.27, [0.0, 0.5])
+    b.hung(R_PHOTO, R_BLACK, 0, 3, 3, -0.52, 1.42, 0.012, 0.28, 0.21, d)
+    b.hung(R_PHOTO, R_WALNUT, 1, 3, 3, 0.18, 1.46, 0.012, 0.22, 0.165, d)
     b.xf = math.Transform.IDENTITY
     for q in [-1.0f32, 1.0] {
         let (a, c) = if q > 0.0 { (zb, zf) } else { (zf, zb) }
@@ -408,22 +405,33 @@ pub fn flat_things(s: Stage) -> Layout {
     l.blocks.push(Block { x0: 1.35, z0: -1.45, x1: 2.15, z1: -0.65, high: 0.9 })
     l.put("easel", 3.2, 0.0, -0.95, -2.3)
     l.put("stove", hw - 0.42, 0.0, -1.62, -std.f32.HALF_PI)
-    l.put("jars", hw - 0.3, 0.90, zb + 1.8, -std.f32.HALF_PI)
-    l.put("coffee", hw - 0.32, 0.90, zb + 2.55, 1.0)
+    l.put("jars", hw - 0.13, 0.90, zb + 1.72, -std.f32.HALF_PI)
+    l.put("kitchen", hw, 0.0, zb + 2.2, -std.f32.HALF_PI)
     l.table(0.6, -3.0, [0.4, 0.4 + std.f32.PI], 0x5a17)
-    l.put("coat_stand", 1.9, 0.0, zb + 0.4, 0.0)
-    l.put("clock", -hw + 2.45, 1.75, zb + 0.03, 0.0)
+    l.put("coat_stand", hw - 0.36, 0.0, zb + 0.4, 0.0)
+    l.put("wardrobe", 1.25, 0.0, zb + 0.012, 0.0)
+    l.blocks.push(Block { x0: 0.65, z0: zb, x1: 1.85, z1: zb + 0.56, high: 2.0 })
+    l.put("sideboard", -0.15, 0.0, zb + 0.022, 0.0)
+    l.blocks.push(Block { x0: -0.83, z0: zb, x1: 0.53, z1: zb + 0.46, high: 0.8 })
+    l.put("nightstand", -hw + 2.32, 0.0, zb + 0.24, 0.0)
+    l.put("rug", -0.35, 0.0, -2.1, 0.06)
+    l.put("mat", -0.60, 0.0, -0.75, 0.0)
+    l.put("notebook", -2.72, 0.757, -0.80, std.f32.PI + 0.08)
+    for x in [-3.52f32, -1.78, 1.78, 3.52] { l.put("curtain", x, 2.26, -0.302, std.f32.PI) }
+    l.put("vase", 2.30, 0.852, -0.16, 0.4)
+    l.clock(move_to(-hw + 2.45, 1.75, zb + 0.03), 0.9)
     // On the terrace: a table for two and lemons in pots.
     l.table(-2.4, 1.7, [std.f32.PI, 1.57], 0x5a21)
     for (x, z) in [(3.9f32, 0.5f32), (3.9, 2.4), (-4.0, 2.5)] { l.put("lemon", x, 0.0, z, x + z); l.blocks.push(Block { x0: x - 0.35, z0: z - 0.35, x1: x + 0.35, z1: z + 0.35, high: 1.4 }) }
     let c = (zb - 0.3) * 0.5
-    for x in [-1.7f32, 1.7] { l.put("pendant", x, s.high - 0.34, c, 0.0); l.lamps.push(Glim { at: v3(x, 2.0, c), lumens: 700.0, kelvin: 4300.0 }) }
-    l.lamps.push(Glim { at: v3(-3.12, 1.15, -0.62), lumens: 260.0, kelvin: 3800.0 })
+    for x in [-1.7f32, 1.7] { l.put("shade", x, s.high - 0.34, c, 0.0); l.lamps.push(Glim { at: v3(x, 1.88, c), lumens: 620.0, kelvin: 3600.0, night: true }) }
+    l.lamps.push(Glim { at: v3(-3.12, 1.15, -0.62), lumens: 260.0, kelvin: 3800.0, night: true })
+    l.lamps.push(Glim { at: v3(-hw + 2.46, 1.0, zb + 0.28), lumens: 180.0, kelvin: 3400.0, night: true })
     l
 }
 
 /// Rows of one stage for the game: as `room_table`, but with its own walls, floors, and a door that leads elsewhere.
-pub fn stage_table(s: Stage, l: Layout) -> str {
+pub fn stage_table(s: Stage, l: Layout, street: [f32; 4]) -> str {
     let out = ""
     let at = s.at
     let p = at.translation
@@ -432,7 +440,7 @@ pub fn stage_table(s: Stage, l: Layout) -> str {
     line_of(mut out, s.id, "room", [s.number.to_f32(), p.x, p.y, p.z, turn, s.w + 2.0 * SIDE, s.deep + SKIN, s.high, s.trade.to_f32(), s.hours.0.to_f32()])
     line_of(mut out, s.id, "shut", [s.hours.1.to_f32()])
     let i = at.transform_point3(v3(s.inside[0], s.inside[1], s.inside[2]))
-    line_of(mut out, s.id, "away", [s.street[0], s.street[1], s.street[2], s.street[3], i.x, i.y, i.z, turn + s.inside[3]])
+    line_of(mut out, s.id, "away", [street[0], street[1], street[2], street[3], i.x, i.y, i.z, turn + s.inside[3]])
     let lines: Vec<(math.Vec2, math.Vec2, f32)> = []
     let ring_: Vec<math.Vec2> = []
     if s.trade == TRADE_CHURCH {
@@ -452,7 +460,8 @@ pub fn stage_table(s: Stage, l: Layout) -> str {
         let (a, c) = (at.transform_point3(v3(q.0.x, 0.0, q.0.y)), at.transform_point3(v3(q.1.x, 0.0, q.1.y)))
         line_of(mut out, s.id, "wall", [a.x, a.z, c.x, c.z, p.y, p.y + (if q.2 > 5.0 { 3.0 } else { q.2 })])
     }
-    for q in l.spots { let w = at.transform_point3(v3(q.x, q.y, q.z)); line_of(mut out, s.id, q.kind, [w.x, w.y, w.z, turn + q.yaw]) }
+    for q in l.spots { let w = at.transform_point3(v3(q.x, q.y, q.z)); line_of(mut out, s.id, q.kind, q.numbers(at, w, turn)) }
+    if s.trade == TRADE_HOME { for k in keepsakes(s) { let w = at.transform_point3(k.at); line_of(mut out, s.id, "thing\t${k.fact}:${k.set}", [w.x, w.y, w.z, turn + k.yaw]) } }
     out
 }
 

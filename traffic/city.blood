@@ -530,8 +530,34 @@ priv fn trams(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: Vec<u32
         let n = b.net.lines.len() - 1
         b.net.lines[n].open = true
         b.net.lines[n].share = line.share
+        more_stops(mut b, lanes)
     }
     spread(mut b)
+}
+
+/// Metres between two stops of a tram, at most, where the map knows none between them.
+const STOP_GAP: f32 = 480.0
+
+/// The map leaves out some stops. A tram halts where a street ends, once it has gone far enough without one.
+priv fn more_stops(mut b: NetBuilder, lanes: [u32]) {
+    // Metres to the next stop from the start of each lane, from the last one back.
+    let ahead: Vec<f32> = Vec.filled(lanes.len() + 1, 1.0e9)
+    for k in 0..lanes.len() {
+        let i = lanes.len() - 1 - k
+        ahead[i] = ahead[i + 1] + b.net.lanes[lanes[i].to_u64()].len
+        for q in b.stops { if q.lane == lanes[i] { ahead[i] = std.f32.min(ahead[i], q.s) } }
+    }
+    let gone: f32 = 0.0
+    for i in 0..lanes.len() {
+        let l = b.net.lanes[lanes[i].to_u64()]
+        let last: f32 = -1.0
+        for q in b.stops { if q.lane == lanes[i] { last = std.f32.max(last, q.s) } }
+        if last >= 0.0 { gone = l.len - last; continue }
+        gone += l.len
+        if gone < STOP_GAP * 0.6 || l.is_link() || l.len < 70.0 || gone + ahead[i + 1] < STOP_GAP || ahead[i + 1] < 150.0 { continue }
+        b.stop(lanes[i], l.len - 6.0)
+        gone = 6.0
+    }
 }
 
 /// Least distance between the middles of two tracks for trams to pass.

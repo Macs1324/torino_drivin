@@ -1,0 +1,51 @@
+/// Washing that hangs from two lines under a window or on the rail of a gallery.
+namespace cook.mesh
+
+/// One piece of cloth pegged along its top edge from `x0` to `x1`: it sags between the pegs and falls in folds that open towards the hem.
+priv fn Build.cloth(mut b: Build, mat: u16, x0: f32, x1: f32, long: f32, z: f32, phase: f32, d: u64) {
+    let wide = x1 - x0
+    let pegs = (wide / 0.42).ceil().max(1.0)
+    let (nu, nv): (u64, u64) = if d == 0 { ((wide * 18.0).to_u64() + 4, 6) } else if d == 1 { ((wide * 9.0).to_u64() + 3, 3) } else { (3, 1) }
+    // The far side is the same sheet, a little behind and run the other way.
+    for back in [false, true] {
+        b.sheet(mat, nu, nv) { s, t =>
+            let q = if back { 1.0 - s } else { s }
+            let down = 1.0 - t
+            let sag = 0.022 * (std.f32.PI * pegs * q).sin().abs() * t
+            let fold = (q * wide * 21.0 + phase).sin() + 0.5 * (q * wide * 37.0 + phase * 2.3).sin()
+            let sway = 0.035 * down * (phase * 1.7).sin()
+            let x = x0 + wide * (0.5 + (q - 0.5) * (1.0 - 0.07 * down)) + sway
+            v3(x, -0.01 - sag - long * down + 0.012 * down * (q * wide * 9.0 + phase).sin(), z + fold * (0.004 + 0.021 * down) + 0.05 * down * (phase * 0.9).cos() - (if back { 0.004 } else { 0.0 }))
+        }
+    }
+    if d == 0 { for i in 0..=pegs.to_u64() { let x = x0 + 0.012 + (wide - 0.024) * i.to_f32() / pegs; b.cuboid(M_FRAME_DARK, v3(x - 0.006, -0.045, z - 0.012), v3(x + 0.006, 0.022, z + 0.012), 0) } }
+}
+
+/// A shirt pegged by its hem, sleeves hanging free.
+priv fn Build.shirt(mut b: Build, mat: u16, x: f32, z: f32, phase: f32, d: u64) {
+    b.cloth(mat, x - 0.24, x + 0.24, 0.62, z, phase, d)
+    if d > 2 { return }
+    for s in [-1.0f32, 1.0] { b.tube(mat, [v3(x + s * 0.2, -0.56, z), v3(x + s * 0.27, -0.66, z + 0.02), v3(x + s * 0.265, -0.86, z + 0.03), v3(x + s * 0.25, -1.04, z + 0.015)], [0.075, 0.07, 0.058, 0.045], if d == 0 { 8 } else { 4 }) }
+    b.tube(mat, [v3(x - 0.08, -0.62, z), v3(x, -0.665, z), v3(x + 0.08, -0.62, z)], [0.028], if d == 0 { 6 } else { 3 })
+}
+
+/// 1.9 m long. The arms stand 0.6 m out of the wall at y = 0.
+pub fn laundry(sheets: bool, d: u64) -> Build {
+    let b = Build {}
+    for x in [-0.95f32, 0.95] { b.cuboid(M_IRON, v3(x - 0.012, -0.012, 0.0), v3(x + 0.012, 0.012, 0.62), F_BACK) }
+    for z in [0.3f32, 0.58] { b.tube(M_WHITE, [v3(-0.95, 0.0, z), v3(0.0, -0.012, z), v3(0.95, 0.0, z)], [0.004], 3) }
+    if sheets {
+        b.cloth(M_LINEN, -0.88, 0.4, 0.92, 0.58, 0.7, d)
+        b.cloth(M_CLOTH_BLUE, 0.5, 0.88, 0.5, 0.58, 2.1, d)
+        b.cloth(M_LINEN, -0.6, 0.1, 0.66, 0.3, 4.4, d)
+        b.cloth(M_WHITE_CLOTH, 0.24, 0.72, 0.74, 0.3, 5.2, d)
+    } else {
+        b.shirt(M_WHITE_CLOTH, -0.58, 0.58, 1.3, d)
+        b.shirt(M_LINEN, 0.08, 0.58, 3.6, d)
+        for s in [0.0f32, 0.17] { b.cloth(M_CLOTH_BLUE, 0.47 + s, 0.63 + s, 0.94, 0.58, 2.2 + s * 9.0, d) }
+        b.cloth(M_CLOTH_RED, -0.82, -0.4, 0.52, 0.3, 0.4, d)
+        b.cloth(M_WHITE_CLOTH, -0.28, 0.24, 0.7, 0.3, 5.9, d)
+        for i in 0..4 { let x = 0.42 + 0.11 * i.to_f32(); b.tube(if i < 2 { M_CLOTH_BLUE } else { M_LINEN }, [v3(x, 0.0, 0.3), v3(x + 0.01, -0.17, 0.31), v3(x + 0.05, -0.23, 0.32)], [0.03, 0.034, 0.02], if d == 0 { 6 } else { 3 }) }
+    }
+    b
+}

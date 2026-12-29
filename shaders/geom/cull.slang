@@ -198,7 +198,7 @@ uint region_of(FrameData* f, uint view, uint phase, uint instance, uint meshlet)
     if (module && length(c) - r > WALLS_LAST) return NOWHERE;
     bool both_sides = (model & 512) != 0 || (model & 255) == 3;
     uint bucket = (model & 255) == 4 ? 3 : (model & 1024) != 0 ? 2 : both_sides ? 1 : 0;
-    if (bucket < 2 && view == 0 && instance < f.static_count && r < 1.5 && length(c) < POST_FAR + r) bucket = 2;
+    if (bucket < 2 && view == 0 && instance < f.static_count && !module && r < 1.5 && length(c) < POST_FAR + r) bucket = 2;
     if (bucket < 2 && view == 0 && (module || wall) && length(c) + r > WALLS_FIRST && length(c) - r < WALLS_LAST) bucket = 2;
     if (bucket < 2 && ((meshlet & ~MESHLET_MASK) != 0 || fade_of(f, instance) < 1 || view == 0 && is_wire(f, instance))) bucket = 2;
     if (view != 0) { if (bucket == 3 || (model & 32768) != 0) return NOWHERE; if (bucket == 1) bucket = 0; if (instance >= f.static_count) bucket++; }

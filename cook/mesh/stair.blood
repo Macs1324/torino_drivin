@@ -1,0 +1,185 @@
+/// The way home: a stone doorway under the arcade of Via Po, and behind it the entrance hall with letter boxes and the stair. A room of its
+/// own among `rooms()`; the door of the flat (`stages()`) is at the foot of its stair.
+namespace cook.mesh
+
+pub const TRADE_HALL: u8 = 9
+
+const STEP: [f32; 2] = [0.172, 0.285]
+const FLIGHT: f32 = 1.25
+const RISERS: u64 = 12
+
+pub fn way_home() -> Room {
+    Room { id: "portone", name: "Casa, Via Po", trade: TRADE_HALL, at: v2(418.27, 348.2), wide: 3.0, deep: 6.2, high: 4.6, sign: 0, hours: (0, 24)
+        look: Look { wood: R_WALNUT, dado: R_SAGE, fields: [R_PLASTER], trim: R_BRASS, ceiling: R_PLASTER, floor: (R_GREY_MARBLE, R_WHITE), coffers: false, tile: 0.42 } }
+}
+
+/// Where one stands to go up, in the room's frame.
+pub fn stair_foot(s: Site) -> math.Vec3 { v3(-s.w * 0.5 + SIDE + FLIGHT * 0.5, 0.0, -SKIN - 1.75) }
+
+/// The doorway: jambs and lintel of stone, a fan of iron over oak leaves that stand open, bells with names.
+pub fn doorway(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let (hw, top) = (s.w * 0.5, 2.95f32.min(s.h - 0.7))
+    let hole = Rect { x0: -0.80, x1: 0.80, y0: 0.0, y1: top }
+    b.wall(s.wall, Rect { x0: -hw, x1: hw, y0: 0.0, y1: s.h }, 0.0, [hole])
+    b.recess(M_STONE, M_STONE, hole, 0.0, SKIN, F_BACK)
+    // Blocks of the jambs, long and short in turn.
+    for q in [-1.0f32, 1.0] { for i in 0..7 {
+        let (y, h) = (0.42 + (top - 0.42) * i.to_f32() / 7.0, (top - 0.42) / 7.0)
+        let w: f32 = if i % 2 == 0 { 0.36 } else { 0.25 }
+        let (x0, x1) = if q > 0.0 { (0.80f32, 0.80 + w) } else { (-0.80 - w, -0.80f32) }
+        b.slab(M_STONE, v3(x0, y + 0.004, -0.02), v3(x1, y + h - 0.004, 0.055), 0.012)
+    } }
+    for q in [-1.0f32, 1.0] { let (x0, x1) = if q > 0.0 { (0.80f32, 1.20f32) } else { (-1.20f32, -0.80f32) }; b.slab(M_STONE, v3(x0, 0.0, -0.02), v3(x1, 0.42, 0.075), 0.012) }
+    b.slab(M_STONE, v3(-1.18, top, -0.02), v3(1.18, top + 0.30, 0.06), 0.012)
+    b.slab(M_STONE, v3(-0.13, top - 0.03, -0.02), v3(0.13, top + 0.34, 0.12), 0.02)
+    b.hood(M_STONE, -1.24, 1.24, top + 0.30, 0.0, [v2(0.0, 0.0), v2(0.06, 0.0), v2(0.08, 0.03), v2(0.13, 0.06), v2(0.15, 0.09), v2(0.0, 0.12)])
+    // The transom and its fan of iron.
+    let low: f32 = 2.32
+    b.cuboid(R_WALNUT, v3(-0.80, low, -0.24), v3(0.80, low + 0.10, -0.12), F_LEFT | F_RIGHT)
+    if d < 3 {
+        for i in 0..9 { let (sn, cs) = (std.f32.PI * (i.to_f32() + 0.5) / 9.0).sin_cos(); let l = (0.76 / cs.abs().max(0.001)).min((top - low - 0.12) / sn.max(0.001)); b.tube(R_IRON, [v3(cs * 0.14, low + 0.10 + sn * 0.14, -0.17), v3(cs * l, low + 0.10 + sn * l, -0.17)], [0.009], 5) }
+        for rr in [0.14f32, 0.33] { let arc: Vec<math.Vec3> = []; for i in 0..=12 { let (sn, cs) = (std.f32.PI * i.to_f32() / 12.0).sin_cos(); arc.push(v3(cs * rr, low + 0.10 + sn * rr, -0.17)) }; b.tube(R_IRON, arc, [0.010], 5) }
+    }
+    // Oak leaves folded back into the hall, with panels, a knocker and a brass foot.
+    let keep = b.xf
+    for q in [-1.0f32, 1.0] {
+        b.xf = keep.mul(turn_to(q * 0.80, 0.0, -SKIN - 0.02, -q * 1.72))
+        let (x0, x1): (f32, f32) = if q < 0.0 { (0.0, 0.79) } else { (-0.79, 0.0) }
+        b.cuboid(R_WALNUT, v3(x0, 0.012, -0.03), v3(x1, low, 0.03), F_BOTTOM)
+        for side in [0.0f32, std.f32.PI] {
+            let at = b.xf
+            b.xf = at.mul(turn_to(0.0, 0.0, 0.0, side))
+            let (a, c) = if side > 1.0 { (-x1, -x0) } else { (x0, x1) }
+            for (y0, y1) in [(0.28f32, 0.92f32), (1.02, 1.62), (1.72, 2.22)] { b.framed(R_WALNUT, R_CHERRY, Rect { x0: a + 0.09, x1: c - 0.09, y0, y1 }, 0.031, 0.05, d) }
+            b.cuboid(R_BRASS, v3(a + 0.03, 0.03, 0.03), v3(c - 0.03, 0.20, 0.034), F_BACK)
+            b.xf = at
+        }
+        b.xf = keep
+    }
+    // The bells: a brass plate, two rows of buttons and the slips with the names.
+    b.slab(R_BRASS, v3(1.24, 1.22, 0.0), v3(1.48, 1.56, 0.012), 0.004)
+    for i in 0..5 { for j in 0..2 {
+        let (x, y) = (1.30 + 0.115 * j.to_f32(), 1.26 + 0.058 * i.to_f32())
+        b.cuboid(R_PAPER, v3(x - 0.032, y, 0.012), v3(x + 0.032, y + 0.02, 0.0145), F_BACK)
+        b.button(R_PORCELAIN, x, y + 0.036, 0.012, 0.009)
+    } }
+    // The number on enamel.
+    b.slab(R_PORCELAIN, v3(-1.46, 2.06, 0.0), v3(-1.24, 2.22, 0.01), 0.004)
+    b.b_number(-1.35, 2.14, 0.0125)
+    b.cuboid(M_STONE, v3(-0.80, -0.4, -SKIN), v3(0.80, 0.008, 0.12), F_BACK | F_BOTTOM)
+    // Inside of the same wall.
+    let (at, len) = inner(s, r.deep, 3)
+    b.xf = at
+    b.painted_wall(len, s.ceiling(r), [hole])
+    b.xf = keep
+    b
+}
+
+/// 35, in blue strokes.
+priv fn Build.b_number(mut b: Build, x: f32, y: f32, z: f32) {
+    let q = [(-0.058f32, 0.045f32, 0.05f32, 0.0f32), (-0.058, 0.0, 0.05, 0.0), (-0.058, -0.045, 0.05, 0.0), (-0.012, 0.022, 0.0, 0.05), (-0.012, -0.022, 0.0, 0.05), (0.012, 0.045, 0.05, 0.0), (0.012, 0.0, 0.05, 0.0), (0.012, -0.045, 0.05, 0.0), (0.012, 0.022, 0.0, 0.05), (0.058, -0.022, 0.0, 0.05)]
+    for (a, c, w, h) in q { let (px, py) = (if w > 0.0 { 0.0f32 } else { 0.006 }, if h > 0.0 { h * 0.5 } else { 0.006 }); b.cuboid(R_BLUE_SILK, v3(x + a - px, y + c - py, z - 0.004), v3(x + a + w + px, y + c + py, z), F_BACK) }
+}
+
+/// Plaster with a painted dado and a line over it, as stairs have it.
+priv fn Build.painted_wall(mut b: Build, len: f32, h: f32, holes: [Rect]) {
+    let (x0, x1, m) = (-len * 0.5, len * 0.5, 1.35f32)
+    let below: Vec<Rect> = [Rect { x0: q.x0, x1: q.x1, y0: q.y0, y1: q.y1.min(m) } for q in holes]
+    let above: Vec<Rect> = [Rect { x0: q.x0, x1: q.x1, y0: q.y0.max(m), y1: q.y1 } for q in holes]
+    b.wall(R_DADO, Rect { x0, x1, y0: 0.0, y1: m }, 0.0, below)
+    b.wall(R_PLASTER, Rect { x0, x1, y0: m, y1: h }, 0.0, above)
+    for (a, c) in runs(x0, x1, holes, 1.3) { b.cuboid(R_WALNUT, v3(a, m - 0.02, 0.0), v3(c, m + 0.015, 0.012), F_BACK); b.cuboid(R_GREY_MARBLE, v3(a, 0.0, 0.0), v3(c, 0.14, 0.018), F_BACK | F_BOTTOM) }
+}
+
+/// The hall behind: walls, floor, two flights round an open well, their rail.
+pub fn stair_hall(r: Room, s: Site, d: u64) -> Build {
+    let b = Build {}
+    let h = s.ceiling(r)
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    for i in 0..3u64 { let (at, len) = inner(s, r.deep, i); b.xf = at; b.painted_wall(len, h + 1.2, []) }
+    b.xf = math.Transform.IDENTITY
+    b.floor_of(r.look, s, r.deep, d)
+    let (rise, tread) = (STEP[0], STEP[1])
+    let z0 = -SKIN - 2.15
+    let z1 = z0 - tread * (RISERS - 1).to_f32()
+    let mid = rise * RISERS.to_f32()
+    // The ceiling leaves the well over the second flight open; light falls down it.
+    let xr = hw - FLIGHT
+    b.quad(R_PLASTER, v3(-hw, h, zb), v3(xr, h, zb), v3(xr, h, -SKIN), v3(-hw, h, -SKIN))
+    b.quad(R_PLASTER, v3(xr, h + 1.2, zb), v3(hw, h + 1.2, zb), v3(hw, h + 1.2, -SKIN), v3(xr, h + 1.2, -SKIN))
+    b.quad(R_PLASTER, v3(xr, h, -SKIN), v3(xr, h, zb), v3(xr, h + 1.2, zb), v3(xr, h + 1.2, -SKIN))
+    b.quad(R_PLASTER, v3(hw, h, -SKIN), v3(xr, h, -SKIN), v3(xr, h + 1.2, -SKIN), v3(hw, h + 1.2, -SKIN))
+    // First flight, up along the left wall to the landing behind.
+    let xl = -hw + FLIGHT
+    for i in 0..RISERS - 1 {
+        let (y, z) = (rise * (i + 1).to_f32(), z0 - tread * i.to_f32())
+        b.cuboid(R_WHITE, v3(-hw, y - 0.03, z - tread), v3(xl + 0.03, y, z + 0.025), F_BACK | F_LEFT)
+        b.quad(R_GREY_MARBLE, v3(-hw, y - rise, z), v3(xl, y - rise, z), v3(xl, y - 0.03, z), v3(-hw, y - 0.03, z))
+        b.quad(R_PLASTER, v3(xl, 0.0, z), v3(xl, 0.0, z - tread), v3(xl, y - 0.03, z - tread), v3(xl, y - 0.03, z))
+    }
+    b.quad(R_GREY_MARBLE, v3(-hw, mid - rise, z1), v3(xl, mid - rise, z1), v3(xl, mid - 0.03, z1), v3(-hw, mid - 0.03, z1))
+    // The landing, on a vault.
+    b.cuboid(R_WHITE, v3(-hw, mid - 0.03, zb), v3(hw, mid, z1 + 0.025), F_BACK | F_LEFT | F_RIGHT)
+    b.cuboid(R_PLASTER, v3(-hw, mid - 0.16, zb), v3(hw, mid - 0.03, z1), F_BACK | F_LEFT | F_RIGHT | F_TOP)
+    b.quad(R_PLASTER, v3(xl, 0.0, z1), v3(xl, 0.0, zb), v3(xl, mid - 0.16, zb), v3(xl, mid - 0.16, z1))
+    // Second flight, over the letter boxes and back towards the street.
+    let n = ((-SKIN - z1) / tread).floor().to_u64()
+    for i in 0..n {
+        let (y, z) = (mid + rise * (i + 1).to_f32(), z1 + tread * i.to_f32())
+        if y > h + 1.1 { break }
+        b.cuboid(R_WHITE, v3(xr - 0.03, y - 0.03, z - 0.025), v3(hw, y, z + tread), F_RIGHT)
+        b.quad(R_GREY_MARBLE, v3(hw, y - rise, z), v3(xr, y - rise, z), v3(xr, y - 0.03, z), v3(hw, y - 0.03, z))
+        // Its underside runs smooth.
+        b.quad(R_PLASTER, v3(xr, y - rise - 0.13, z), v3(hw, y - rise - 0.13, z), v3(hw, y - 0.13, z + tread), v3(xr, y - 0.13, z + tread))
+        b.quad(R_PLASTER, v3(xr, y - rise - 0.13, z), v3(xr, y - 0.13, z + tread), v3(xr, y - 0.03, z + tread), v3(xr, y - 0.03, z))
+    }
+    // The rails: a walnut hand rail on iron bars.
+    let up = rise / tread
+    let a: Vec<math.Vec3> = [v3(xl - 0.04, 0.92 + rise * 0.5, z0 + 0.05), v3(xl - 0.04, 0.92 + rise * 0.5 + up * (z0 - z1), z1), v3(xl - 0.04, mid + 0.95, z1 - 0.12), v3(xr + 0.04, mid + 0.95, z1 - 0.12), v3(xr + 0.04, mid + 0.92 + rise * 0.5, z1), v3(xr + 0.04, mid + 0.92 + rise * 0.5 + up * 1.7, z1 + 1.7)]
+    b.tube(R_WALNUT, a, [0.028], std.num.max(9u64 >> d.to_u32(), 5u64))
+    b.turn_at(R_IRON, xl - 0.04, 0.0, z0 + 0.08, [v2(0.05, 0.0), v2(0.05, 0.05), v2(0.025, 0.09), v2(0.022, 0.95), v2(0.045, 1.0), v2(0.05, 1.05), v2(0.0, 1.11)], std.num.max(12u64 >> d.to_u32(), 5u64))
+    if d < 3 {
+        for i in 0..(RISERS - 1) * 2 { let z = z0 - tread * 0.5 * (i.to_f32() + 0.5); let foot = rise * ((i / 2) + 1).to_f32(); b.tube(R_IRON, [v3(xl - 0.04, foot, z), v3(xl - 0.04, 0.92 + rise * 0.5 + up * (z0 - z), z)], [0.008], 5) }
+        for i in 0..12 { let x = xl + (xr - xl) * (i.to_f32() + 0.5) / 12.0; b.tube(R_IRON, [v3(x, mid, z1 - 0.12), v3(x, mid + 0.95, z1 - 0.12)], [0.008], 5) }
+        for i in 0..11 { let z = z1 + tread * 0.5 * (i.to_f32() + 0.5); b.tube(R_IRON, [v3(xr + 0.04, mid + rise * ((i / 2) + 1).to_f32(), z), v3(xr + 0.04, mid + 0.92 + rise * 0.5 + up * (z - z1), z)], [0.008], 5) }
+    }
+    // Letter boxes of oak and brass on the right wall, and a board for notices.
+    b.xf = turn_to(hw, 0.0, -SKIN - 2.3, -std.f32.HALF_PI)
+    b.cuboid(R_OAK, v3(-0.72, 0.92, 0.0), v3(0.72, 1.78, 0.16), F_BACK)
+    for i in 0..6 { for j in 0..3 {
+        let (x, y) = (-0.60 + 0.24 * i.to_f32(), 0.97 + 0.265 * j.to_f32())
+        b.framed(R_BRASS, R_WALNUT, Rect { x0: x - 0.108, x1: x + 0.108, y0: y, y1: y + 0.245 }, 0.161, 0.012, d)
+        b.cuboid(R_BLACK, v3(x - 0.07, y + 0.18, 0.162), v3(x + 0.07, y + 0.198, 0.166), F_BACK)
+        b.cuboid(R_PAPER, v3(x - 0.05, y + 0.10, 0.162), v3(x + 0.05, y + 0.13, 0.166), F_BACK)
+        b.button(R_BRASS, x, y + 0.05, 0.162, 0.010)
+    } }
+    b.framed(R_OAK, R_SAGE, Rect { x0: 0.95, x1: 1.75, y0: 1.05, y1: 1.65 }, 0.02, 0.04, d)
+    for (x, y, w, t) in [(1.03f32, 1.32f32, 0.21f32, 0.27f32), (1.28, 1.16, 0.17, 0.24), (1.49, 1.33, 0.18, 0.25)] { b.cuboid(R_PAPER, v3(x, y, 0.022), v3(x + w, y + t, 0.026), F_BACK); for i in 0..5 { b.cuboid(R_BLACK, v3(x + 0.02, y + 0.03 + 0.035 * i.to_f32(), 0.026), v3(x + w - 0.03 - 0.02 * (i % 3).to_f32(), y + 0.036 + 0.035 * i.to_f32(), 0.0275), F_BACK) } }
+    b.xf = math.Transform.IDENTITY
+    b
+}
+
+pub fn furnish_hall(mut l: Layout, r: Room, s: Site) {
+    let (hw, zb) = (s.w * 0.5 - SIDE, -SKIN - r.deep)
+    let z0 = -SKIN - 2.15
+    l.blocks.push(Block { x0: -hw, z0: zb, x1: -hw + FLIGHT, z1: z0 + 0.1, high: 2.0 })
+    l.blocks.push(Block { x0: hw - 0.18, z0: -SKIN - 3.05, x1: hw, z1: -SKIN - 1.55, high: 1.8 })
+    l.put("lantern", 0.0, s.ceiling(r) - 0.01, -SKIN - 1.9, 0.0)
+    l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 1.25, -SKIN - 1.9), lumens: 1500.0, kelvin: 3300.0 })
+    l.lamps.push(Glim { at: v3(0.0, 1.75, zb + 0.9), lumens: 420.0, kelvin: 3300.0 })
+    l.lamps.push(Glim { at: v3(hw - 0.6, s.ceiling(r) + 0.7, zb + 2.6), lumens: 900.0, kelvin: 5200.0 })
+    l.put("coat_stand", hw - 0.35, 0.0, zb + 0.5, 0.0)
+    l.put("lemon", 0.2, 0.0, zb + 0.55, 0.0)
+    l.block(0.2, zb + 0.55, 0.32, 0.32, 1.2)
+}
+
+test "the way home leaves room before the stair" {
+    let r = way_home()
+    let s = Site { room: 0, at: math.Transform.IDENTITY, w: 4.0, h: 4.6, low: 0.0, tint: 0xffff_ffff, wall: M_PLASTER }
+    let l = Layout {}
+    furnish_hall(mut l, r, s)
+    let p = stair_foot(s)
+    for b in l.blocks { assert p.x < b.x0 - 0.25 || p.x > b.x1 + 0.25 || p.z < b.z0 - 0.25 || p.z > b.z1 + 0.25 }
+    for d in 0..3u64 { assert !doorway(r, s, d).parts.is_empty() && !stair_hall(r, s, d).parts.is_empty() }
+}

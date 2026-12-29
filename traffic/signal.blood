@@ -48,10 +48,12 @@ pub struct Signal {
     pub ped_ok: bool = true
 }
 
-/// What the detectors say during one step. `roads` has a bit for every road stage with a queue.
+/// What the detectors say during one step. `roads` has a bit for every road stage with a queue, `rails` for those that let a tram
+/// through which comes near: the junctions where rails share the green of a street.
 @derive(Eq, Copy, Hash)
 pub struct SignalAct {
     pub roads: u8 = 0
+    pub rails: u8 = 0
     pub tram: bool = false
     pub ped: bool = false
     pub night: bool = false
@@ -69,6 +71,7 @@ priv fn next_road(s: Signal, p: Timing, roads: u8) -> u8 {
 
 priv fn next_stage(s: Signal, p: Timing, a: SignalAct) -> u8 {
     if a.tram && s.tram_ok { return STAGE_TRAM }
+    for r in 0..p.roads { if bit(a.rails, r) && r != s.stage { return r } }
     if a.ped && s.ped_ok { return STAGE_PED }
     next_road(s, p, a.roads)
 }
@@ -81,6 +84,8 @@ priv fn green_ends(s: Signal, p: Timing, a: SignalAct) -> bool {
     let tram = a.tram && s.tram_ok
     if tram || a.night { return true }
     let own: u8 = 1 << s.stage
+    // A tram in a street that has its red: the others keep their shortest green, no more.
+    if a.rails & ~own != 0 && a.rails & own == 0 { return true }
     let wanted = (a.ped && s.ped_ok) || (a.roads & ~own) != 0
     let most = if p.side_green > 0 && s.stage != p.major { p.side_green } else { p.max_green }
     wanted && (s.t >= most || !bit(a.roads, s.stage))
@@ -88,7 +93,7 @@ priv fn green_ends(s: Signal, p: Timing, a: SignalAct) -> bool {
 
 /// Advance one step. `None` when the input names a stage this junction does not have.
 pub fn signal_step(s: Signal, p: Timing, a: SignalAct) -> Option<Signal> {
-    if (a.tram && !p.tram) || (a.ped && !p.ped) || (a.roads >> p.roads) != 0 { return .None }
+    if (a.tram && !p.tram) || (a.ped && !p.ped) || ((a.roads | a.rails) >> p.roads) != 0 { return .None }
     let t = if s.t < p.max_green + p.tram_max { s.t + 1 } else { s.t }
     let n = Signal { t, ..s }
     match s.phase {

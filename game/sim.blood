@@ -325,6 +325,10 @@ fn assist_of(i: contract.TickInput) -> vehicle.Assist {
 fn Sim.seen(mut s: Sim, net: traffic.Net) -> rules.RulesInput {
     let p = s.cars[0].position()
     let k = rules.RulesInput { player: s.player(), damage: s.hurt(), wrecked: s.cars[0].damage.wrecked(), slip: if s.cars[0].speed().abs() > 4.0 { s.cars[0].drift() } else { 0.0 }, time: sky_time(s.day, s.minute.to_f32()) }
+    if !s.drives() {
+        k.afoot = .Some(s.life.walker.pos)
+        k.pace = s.life.walker.vel
+    }
     if s.rules.play.tram_line != 0 {
         let best: f32 = 1.0e9
         for t in s.trams { if t.clip == 0 && t.tint == s.rules.play.tram_line.to_u32() && flat_gap(t.pose.pos, p) < best {
@@ -410,7 +414,7 @@ fn Sim.command(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInp
         CMD_HEAT => {
             let heat = std.num.clamp(i.a, 0, 5).to_u8()
             s.rules.pursuit = if heat == 0 { rules.Pursuit {} } else { rules.Pursuit { phase: .Pursuit, points: [0u16, 20, 50, 90, 140, 200][heat.to_u64()], heat } }
-            s.rules.police.tip(s.cars[0].position())
+            s.rules.police.tip(s.person_pos())
         }
         _ => ()
     }
@@ -928,9 +932,12 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     for t in s.trams { v.trams.push(t) }
     s.traffic.people_views(net, mut v.people)
     s.traffic.rider_views(net, s.focus().eye, mut v.people)
+    s.rules.people(mut v.people)
     s.life.story.views(s.person_pos(), s.tick, s.dark, mut v.people)
-    s.life.places.views(s.person_pos(), s.tick, s.minute, mut v.people)
+    s.life.places.views(s.focus().eye, s.tick, s.minute, mut v.people)
     s.life.story.relieve(mut v.people)
+    v.served = s.life.places.served
+    v.kept = s.life.places.kept
     s.traffic.head_colours(net, mut v.signals)
     s.publish_rides(net, mut v)
     v.events.clear()

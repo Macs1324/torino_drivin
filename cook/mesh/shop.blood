@@ -1,7 +1,7 @@
 /// Ground floor fronts: the wall behind an arcade, or the street wall of a building without one.
 namespace cook.mesh
 
-pub const SHOPS: u64 = 9
+pub const SHOPS: u64 = 10
 
 /// Invented names, one for every variant and series.
 priv fn shop_name(kind: u64, series: u64) -> str {
@@ -31,7 +31,7 @@ priv fn Build.glazing(mut b: Build, mat: u16, x0: f32, x1: f32, y0: f32, y1: f32
 
 /// `kind` 0 dark wood, 1 black glass with brass letters, 2 rolled down, 3 carriage gate, 4 cafe with marble base,
 /// 5 plain modern, 6 small arched door with an oval window, 7 white marble front,
-/// 8 no shop, a barred window over a cellar light.
+/// 8 no shop, a barred window over a cellar light, 9 the door of a house of flats.
 /// `h` is the height of the wall. `mezzanine` adds a window high up, as in the arcades.
 pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, rustic: bool, d: u64) -> Build {
     let b = Build {}
@@ -43,14 +43,15 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
     let little = kind == 6
     let front = Rect { x0: -open, x1: open, y0: 0.0, y1: top }
     let home = kind == 8
+    let entry = kind == 9
     let window = Rect { x0: -0.55, x1: 0.55, y0: 1.35, y1: 3.15 }
     let cellar = Rect { x0: -0.45, x1: 0.45, y0: 0.18, y1: 0.55 }
     if home { holes.push(window); holes.push(cellar) }
-    if !gate && !little && !home { holes.push(front) }
+    if !gate && !little && !home && !entry { holes.push(front) }
     let mez = Rect { x0: -0.55, x1: 0.55, y0: h - 2.35, y1: h - 1.45 }
     let has_mez = mezzanine && h > 6.0 && !gate
     if has_mez { holes.push(mez) }
-    if gate || little {
+    if entry { b.entry(w, h, series, wall, if has_mez { .Some(mez) } else { .None }, d) } else if gate || little {
         let (r, spring): (f32, f32) = if gate { ((w - 0.9).min(2.9) * 0.5, 2.55) } else { (0.62, 2.1) }
         let arch = Hole { x0: -r, x1: r, y0: 0.0, spring, rise: if gate { r * 0.62 } else { r } }
         let lid = arch.top() + 0.5
@@ -73,9 +74,8 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
                 b.cuboid(M_RED, v3(0.15, 1.71, -0.19), v3(0.31, 1.87, -0.186), F_BACK)
                 b.cuboid(M_WHITE, v3(0.17, 1.77, -0.186), v3(0.29, 1.81, -0.183), F_BACK)
                 if half - r > 0.62 {
-                    b.cuboid(M_BRASS, v3(r + 0.36, 1.25, 0.0), v3(r + 0.52, 1.55, 0.035), F_BACK)
-                    b.cuboid(M_WHITE, v3(-r - 0.56, 2.05, 0.0), v3(-r - 0.36, 2.2, 0.03), F_BACK)
-                    if d < 2 { b.text(M_BLUE, "${7 + series * 9}", -r - 0.46, 2.125, 0.032, 0.09, 0.016) }
+                    b.bells(r + 0.46, 1.4, 5 + series, series, d)
+                    b.house_number(-r - 0.46, 2.125, series, d)
                 }
             }
         } else {
@@ -168,13 +168,13 @@ pub fn shop(w: f32, h: f32, kind: u64, series: u64, wall: u16, mezzanine: bool, 
     }
     if rustic {
         // What each front covers of the wall: half its width, from where to where.
-        let (e, y0, y1): (f32, f32, f32) = if gate { ((w - 0.9).min(2.9) * 0.5 + 0.33, 0.0, 2.55 + (w - 0.9).min(2.9) * 0.31 + 0.32) } else if little { (half, 0.0, 9.0) } else if home { (0.83, 1.19, 3.32) } else { ((open + 0.36).max(w * 0.5 - 0.37), 0.0, top + 0.98) }
+        let (e, y0, y1): (f32, f32, f32) = if gate { ((w - 0.9).min(2.9) * 0.5 + 0.33, 0.0, 2.55 + (w - 0.9).min(2.9) * 0.31 + 0.32) } else if little { (half, 0.0, 9.0) } else if entry { (1.0, 0.0, 3.5) } else if home { (0.83, 1.19, 3.32) } else { ((open + 0.36).max(w * 0.5 - 0.37), 0.0, top + 0.98) }
         b.bands(wall, half, h, e, y0, y1, d)
     }
     // Grey stone skirting left and right of the opening.
     // Closes the gap where the pavement falls along the wall.
-    if !home { b.cuboid(M_STONE, v3(-half + 0.05, -1.5, -0.45), v3(half - 0.05, if gate || little { 0.03 } else { 0.015 }, -0.005), F_BOTTOM | F_LEFT | F_RIGHT) }
-    let e = if gate { (w - 0.9).min(2.9) * 0.5 + 0.32 } else if little { 0.95 } else if home { 0.0 } else { open + 0.36 }
+    if !home { b.cuboid(M_STONE, v3(-half + 0.05, -1.5, -0.45), v3(half - 0.05, if gate || little || entry { 0.02 } else { 0.015 }, -0.005), F_BOTTOM | F_LEFT | F_RIGHT) }
+    let e = if gate { (w - 0.9).min(2.9) * 0.5 + 0.32 } else if little { 0.95 } else if entry { 0.96 } else if home { 0.0 } else { open + 0.36 }
     if home && d < 3 { b.wall(M_STONE, Rect { x0: -half, x1: half, y0: -1.5, y1: 0.75 }, 0.04, [cellar]); b.quad(M_STONE, v3(-half, 0.75, 0.04), v3(half, 0.75, 0.04), v3(half, 0.75, 0.0), v3(-half, 0.75, 0.0)) }
     else if half - e > 0.05 && d < 3 {
         b.cuboid(M_STONE, v3(-half, -1.5, 0.0), v3(-e, 0.55, 0.04), F_BACK | F_BOTTOM | F_LEFT)

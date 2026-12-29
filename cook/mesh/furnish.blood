@@ -2,13 +2,14 @@
 /// looks along +z and comes at the detail `d`, 0 near and 2 far.
 namespace cook.mesh
 
-pub const SETS: [str; 26] = ["pew", "candles", "table", "chair", "bench", "chandelier", "sconce", "coffee", "bicerin", "bottles", "books", "stool", "pendant", "barber_chair", "bed", "desk", "armchair", "jars", "lamp", "stove", "easel", "crates", "cabinet", "clock", "coat_stand", "chandelier_great"]
+pub const SETS: [str; 27] = ["sofa", "pew", "candles", "table", "chair", "bench", "chandelier", "sconce", "coffee", "bicerin", "bottles", "books", "stool", "pendant", "barber_chair", "bed", "desk", "armchair", "jars", "lamp", "stove", "easel", "crates", "cabinet", "clock", "coat_stand", "chandelier_great"]
 
 pub fn set_part(name: str, d: u64) -> Build {
     match name {
         "table" => cafe_table(d)
         "chair" => bent_chair(d)
-        "bench" => tufted_bench(d)
+        "bench" => tufted_bench(R_HIDE, d)
+        "sofa" => tufted_bench(R_PLUSH, d)
         "chandelier" => chandelier(0.55, 8, d)
         "chandelier_great" => chandelier(1.15, 14, d)
         "sconce" => sconce(d)
@@ -101,21 +102,21 @@ priv fn bent_chair(d: u64) -> Build {
 }
 
 /// A metre of buttoned leather bench against a wall behind it (-z), seat at 0.47 m, back to 1.04 m. Joins its like at both ends.
-priv fn tufted_bench(d: u64) -> Build {
+priv fn tufted_bench(m: u16, d: u64) -> Build {
     let b = Build {}
     b.cuboid(R_WALNUT, v3(-0.5, 0.0, 0.0), v3(0.5, 0.30, 0.49), F_BACK | F_BOTTOM)
     b.cuboid(R_BLACK, v3(-0.5, 0.0, 0.0), v3(0.5, 0.08, 0.50), F_BACK | F_BOTTOM)
     b.cuboid(R_WALNUT, v3(-0.5, 1.04, 0.0), v3(0.5, 1.10, 0.13), F_BACK)
     let (nu, nv): (u64, u64) = if d == 0 { (32, 14) } else if d == 1 { (12, 5) } else { (1, 3) }
     // Seat: a roll at the front edge.
-    b.sheet(R_LEATHER, nu, nv) { s, t =>
+    b.sheet(m, nu, nv) { s, t =>
         let a = t * 1.25
         let puff = if d < 2 { 0.012 * (1.0 - ((s * 2.0).fract() * 2.0 - 1.0).abs().pow(6.0)) } else { 0.008 }
         if a < 0.32 { let g = a / 0.32 * std.f32.HALF_PI; v3(s - 0.5, 0.36 + 0.095 * g.sin() + puff * g.sin(), 0.455 + 0.05 * g.cos()) } else { v3(s - 0.5, 0.455 + puff - 0.012 * ((a - 0.32) / 0.93), 0.455 - 0.36 * (a - 0.32) / 0.93) }
     }
-    b.quad(R_LEATHER, v3(-0.5, 0.29, 0.505), v3(0.5, 0.29, 0.505), v3(0.5, 0.36, 0.505), v3(-0.5, 0.36, 0.505))
+    b.quad(m, v3(-0.5, 0.29, 0.505), v3(0.5, 0.29, 0.505), v3(0.5, 0.36, 0.505), v3(-0.5, 0.36, 0.505))
     // Back: buttons pull the leather into lozenges.
-    b.sheet(R_LEATHER, nu, if d == 0 { 20 } else { nv }) { s, t =>
+    b.sheet(m, nu, if d == 0 { 20 } else { nv }) { s, t =>
         let (u, v) = (s * 5.0, t * 3.0)
         let e = ((u + v).fract() - 0.5).abs().min(0.5) * ((u - v + 8.0).fract() - 0.5).abs() * 4.0
         let edge = (t * 8.0).min(1.0).min((1.0 - t) * 10.0).max(0.0).sqrt()

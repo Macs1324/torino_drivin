@@ -1,0 +1,106 @@
+/// Which walls a walker can see from open ground. A wall that looks into a court but shows over a garden, a car park or a
+/// low roof needs a real front; one that nobody sees may stay drawn.
+namespace cook.mesh
+
+const LOOK_H: f32 = 1.65
+/// How far a walker may stand from a wall for it to need its parts. Beyond this drawn windows are enough.
+const LOOKS: [f32; 6] = [5.0, 10.0, 18.0, 30.0, 48.0, 75.0]
+
+/// One flag for each wall. Walls of kinds other than street and court are left out, and so are those outside the streets a player can reach.
+pub fn seen_walls(w: world.World, walls: [Wall]) -> Vec<bool> needs { std.tasks.Tasks } {
+    let all: Vec<u64> = [i for i in 0..walls.len()]
+    std.tasks.par_map_dynamic(all, 256) { i => seen_wall(w, walls[i]) }
+}
+
+priv fn seen_wall(w: world.World, s: Wall) -> bool {
+    if s.kind != FACE_COURT && s.kind != FACE_STREET { return false }
+    let mid = s.a.lerp(s.b, 0.5)
+    if !world.in_city(mid.x, mid.y, 20.0) { return false }
+    let len = s.a.distance(s.b)
+    if len < 0.3 { return false }
+    let d = s.b.sub(s.a).scale(1.0 / len)
+    let out = v2(d.y, -d.x)
+    let foot = s.ya.max(s.yb)
+    for t in if len > 6.0 { [0.12f32, 0.5, 0.88] } else { [0.5f32, 0.3, 0.7] } {
+        let p = s.a.lerp(s.b, t).add(out.scale(0.12))
+        for y in [foot + LOOK_H, (s.high - 0.7).max(foot + 1.0)] {
+            for turn in [0.0f32, -0.5, 0.5, -1.05, 1.05] {
+                let (sn, cs) = turn.sin_cos()
+                let dir = v2(out.x * cs - out.y * sn, out.x * sn + out.y * cs)
+                for far in LOOKS {
+                    let q = p.add(dir.scale(far))
+                    let g = world.ground(w, q.x, q.y, foot + 8.0)
+                    if !g.found || g.flags & (world.TRI_PRIVATE | world.TRI_WATER) != 0 { continue }
+                    if world.ray(w, v3(p.x, y, p.y), v3(q.x, g.y + LOOK_H, q.y)).is_none() { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Places inside the courts a walker comes to through each open passage: a few steps in on both sides of its mouth.
+pub fn court_eyes(w: world.World, walls: [Wall]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for q in walls {
+        let len = q.a.distance(q.b)
+        if q.kind != FACE_GATE || len < 2.0 { continue }
+        let mid = q.a.lerp(q.b, 0.5)
+        let n = v2(q.b.y - q.a.y, q.a.x - q.b.x).scale(1.0 / len)
+        let from = v3(mid.x + n.x * 0.3, q.ya.max(q.yb) + LOOK_H, mid.y + n.y * 0.3)
+        for far in [2.0f32, 8.0, 16.0] {
+            let p = v3(mid.x + n.x * far, from.y, mid.y + n.y * far)
+            if world.ground(w, p.x, p.z, from.y).flags & world.TRI_PRIVATE == 0 || world.ray(w, from, p).is_some() { break }
+            out.push(p)
+        }
+    }
+    out
+}
+
+/// Whether a wall shows from one of the places in `eyes`.
+pub fn shows(w: world.World, s: Wall, eyes: [math.Vec3]) -> bool {
+    let mid = s.a.lerp(s.b, 0.5)
+    let len = s.a.distance(s.b).max(0.01)
+    let out = v2(s.b.y - s.a.y, s.a.x - s.b.x).scale(1.0 / len)
+    for e in eyes {
+        let to = v2(e.x, e.z).sub(mid)
+        if to.length_sq() > 2000.0 || to.dot(out) < 0.3 { continue }
+        for t in [0.15f32, 0.5, 0.85] {
+            let p = s.a.lerp(s.b, t).add(out.scale(0.1))
+            if world.ray(w, e, v3(p.x, s.ya.max(s.yb) + LOOK_H, p.y)).is_none() { return true }
+        }
+    }
+    false
+}
+
+/// Heights of the ground half a metre before a wall, about every metre from `b` to `a`.
+priv fn pave_line(w: world.World, s: Wall) -> Vec<f32> {
+    let len = s.a.distance(s.b)
+    let n = len.ceil().max(1.0).to_u64()
+    let out = v2(s.b.y - s.a.y, s.a.x - s.b.x).scale(0.45 / len.max(0.01))
+    let line: Vec<f32> = []
+    for i in 0..=n {
+        let t = (i.to_f32() / n.to_f32()).clamp((0.25 / len).min(0.5), 1.0 - (0.25 / len).min(0.5))
+        let (p, y) = (s.b.lerp(s.a, t).add(out), s.yb + (s.ya - s.yb) * t)
+        let g = world.ground(w, p.x, p.y, y + 0.4)
+        line.push(if g.found && (g.y - y).abs() < 4.0 { g.y } else { y })
+    }
+    line
+}
+
+/// What walkers see of each wall: from open ground, and from inside a court with an open passage. `pave` is the ground before it.
+pub struct Sight { pub street: Vec<bool>, pub court: Vec<bool>, pub pave: Vec<Vec<f32>> = [] }
+
+/// The ground at `t` (0..1) along a wall, against `foot`. 0 where nobody measured it.
+pub fn Sight.paving(s: Sight, i: u64, foot: f32) -> Vec<f32> { if i < s.pave.len() { [y - foot for y in s.pave[i]] } else { [] } }
+
+pub fn look(w: world.World, walls: [Wall]) -> Sight needs { std.tasks.Tasks } {
+    let eyes = court_eyes(w, walls)
+    let all: Vec<u64> = [i for i in 0..walls.len()]
+    Sight { street: seen_walls(w, walls), court: std.tasks.par_map_dynamic(all, 256) { i => walls[i].kind == FACE_COURT && shows(w, walls[i], eyes) }, pave: std.tasks.par_map_dynamic(all, 256) { i => pave_line(w, walls[i]) } }
+}
+
+/// Low walls in sight of a street that got no parts and would stand there as bare plaster.
+pub fn bare_walls(w: Town, sight: Sight, plan: Plan) -> Vec<u64> {
+    [i for i in 0..w.walls.len() if sight.street[i] && !plan.covered[i] && !plan.gone[i] && w.walls[i].high - w.walls[i].ya.max(w.walls[i].yb) > 1.9 && w.walls[i].high - w.walls[i].ya.max(w.walls[i].yb) < 4.8 && w.walls[i].a.distance(w.walls[i].b) > 1.0 && w.bodies[w.walls[i].volume.to_u64()].flags & 65 == 0]
+}

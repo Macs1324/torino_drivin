@@ -343,6 +343,35 @@ priv fn signal(pole: bool, d: u64) -> Build {
     b
 }
 
+/// The framed timetable of a stop: lines, where they go, and a column of hours with their minutes.
+priv fn Build.timetable(mut b: Build, one: str, two: str, d: u64) {
+    b.slab(M_GREEN, v3(-0.21, 1.1, 0.04), v3(0.21, 1.98, 0.056), 0.006)
+    b.quad(M_WHITE, v3(-0.19, 1.12, 0.0565), v3(0.19, 1.12, 0.0565), v3(0.19, 1.96, 0.0565), v3(-0.19, 1.96, 0.0565))
+    if d > 1 { return }
+    let z = 0.0572
+    b.cuboid(M_BLUE, v3(-0.19, 1.885, 0.0565), v3(0.19, 1.96, z), F_BACK)
+    b.text(M_WHITE, "FERMATA", 0.0, 1.922, z + 0.0004, 0.042, 0.007)
+    let lines: Vec<str> = if two.is_empty() { [one.clone()] } else { [one.clone(), two.clone()] }
+    for i in 0..lines.len() {
+        let y = 1.835 - 0.055 * i.to_f32()
+        b.cuboid(M_YELLOW, v3(-0.175, y - 0.022, 0.0565), v3(-0.105, y + 0.022, z), F_BACK)
+        b.text(M_SHOP_BLACK, lines[i], -0.14, y, z + 0.0004, 0.028, 0.005)
+        let to: str = if lines[i] == "13" { "GRAN MADRE" } else if lines[i] == "15" { "SASSI" } else { "CENTRO" }
+        b.text(M_SHOP_BLACK, to, 0.045, y, z, 0.024, 0.0035)
+    }
+    b.cuboid(M_SHOP_BLACK, v3(-0.175, 1.738, 0.0565), v3(0.175, 1.741, z), F_BACK)
+    let step: u64 = if d == 0 { 1 } else { 3 }
+    for i in 0..19u64 {
+        if i % step != 0 { continue }
+        let y = 1.715 - 0.0305 * i.to_f32()
+        if i % 2 == 0 { b.cuboid(M_ZINC, v3(-0.175, y - 0.014, 0.0565), v3(-0.12, y + 0.014, 0.0568), F_BACK) }
+        b.text(M_SHOP_BLACK, "${5 + i}", -0.148, y, z, 0.017, 0.003)
+        // Every eight minutes in the day, seldom early and late.
+        let n: u64 = if i < 2 || i > 15 { 3 } else { 6 }
+        for m in 0..n { b.text(M_SHOP_BLACK, "${10 + m * (50 / n) + i * 7 % (50 / n)}", -0.085 + 0.048 * m.to_f32(), y, z, 0.0135, 0.0022) }
+    }
+}
+
 fn stop_pole(d: u64, one: str, two: str) -> Build {
     let b = Build {}
     b.lathe(M_GREEN, [v2(0.1, 0.0), v2(0.1, 0.1), v2(0.05, 0.2), v2(0.04, 3.1), v2(0.0, 3.14)], segments(12, d), false)
@@ -351,7 +380,7 @@ fn stop_pole(d: u64, one: str, two: str) -> Build {
         b.slab(M_YELLOW, v3(0.05, 2.45, 0.0), v3(0.6, 3.05, 0.02), 0.005)
         b.quad(M_BLUE, v3(0.07, 2.62, 0.022), v3(0.58, 2.62, 0.022), v3(0.58, 2.88, 0.022), v3(0.07, 2.88, 0.022))
         if d < 2 { b.text(M_WHITE, "TRAM", 0.325, 2.75, 0.024, 0.13, 0.022); b.text(M_SHOP_BLACK, one, if two.is_empty() { 0.325 } else { 0.2 }, 2.53, 0.024, 0.1, 0.018); b.text(M_SHOP_BLACK, two, 0.44, 2.53, 0.024, 0.1, 0.018) }
-        b.slab(M_WHITE, v3(-0.17, 1.2, 0.045), v3(0.17, 1.95, 0.06), 0.005)
+        b.timetable(one, two, d)
     }
     b
 }

@@ -1,0 +1,141 @@
+/// The front of the Teatro Carignano on its square: eleven bays under one cornice, a low porch before the middle three,
+/// and its name in the frieze. The survey gives the plan and the heights. It stands 0.3 m before the wall of the house.
+namespace cook.mesh
+
+const THEATRE_W: f32 = 40.5
+const THEATRE_BAYS: u64 = 11
+const THEATRE_TOP: f32 = 22.45
+
+/// Whether a wall lies behind this front, which then takes the place of its shops and windows.
+pub fn behind_theatre(from: math.Vec2, to: math.Vec2) -> bool {
+    let (a, d) = (v2(-32.17, 192.05), v2(-0.47056, 0.88237))
+    for p in [from, to] {
+        let q = p.sub(a)
+        let along = q.dot(d)
+        let out = q.dot(v2(d.y, -d.x))
+        if along < -0.3 || along > THEATRE_W + 0.3 || out < -0.1 || out > (if (along - 20.4).abs() < 3.7 { 2.9 } else { 0.6 }) { return false }
+    }
+    true
+}
+
+test "the theatre covers its own front and no more" {
+    assert behind_theatre(v2(-32.17, 192.05), v2(-39.47, 205.75))
+    assert behind_theatre(v2(-38.63, 207.83), v2(-38.41, 209.23))
+    assert !behind_theatre(v2(-31.77, 192.26), v2(-28.94, 193.99))
+    assert !behind_theatre(v2(-50.82, 227.79), v2(-47.88, 229.36))
+}
+
+/// One bay about `x`: a door or a window on the ground, two windows above in one frame, a small one in the attic.
+priv fn Build.theatre_bay(mut b: Build, x: f32, p: f32, i: u64, d: u64) {
+    let (m, trim) = (M_PLASTER, M_JUVARRA)
+    let seg = segments(20, d)
+    let inner = i >= 4 && i <= 6
+    let (l, r) = (x - p * 0.5, x + p * 0.5)
+    // Below: courses of plaster and arched openings, glazed doors where people go in.
+    let door = Hole { x0: x - 0.86, x1: x + 0.86, y0: 0.0, spring: 3.1, rise: 0.86 }
+    b.pierced(m, l, r, -1.2, 5.5, 0.0, Hole { x0: door.x0, x1: door.x1, y0: -0.1, spring: door.spring, rise: door.rise }, 0.42, seg)
+    b.card(M_SHOP_GLASS, v3(door.x0, 0.0, -0.36), v3(door.x1, 0.0, -0.36), v3(door.x1, door.top(), -0.36), v3(door.x0, door.top(), -0.36), math.Vec3.Z)
+    for s in [-1.0f32, 1.0] { b.cuboid(M_GRANITE, v3(if s < 0.0 { l } else { door.x1 }, -1.2, 0.0), v3(if s < 0.0 { door.x0 } else { r }, 0.85, 0.1), F_BACK | F_BOTTOM) }
+    b.cuboid(M_GRANITE, v3(door.x0, -1.2, -0.42), v3(door.x1, 0.03, 0.1), F_BACK | F_BOTTOM)
+    if d < 3 {
+        b.surround(trim, Hole { x0: door.x0, x1: door.x1, y0: 0.85, spring: door.spring, rise: door.rise }, 0.0, seg, band(0.26, 0.09))
+        for q in [[door.x0, door.x0 + 0.1], [x - 0.05, x + 0.05], [door.x1 - 0.1, door.x1]] { b.cuboid(M_SHOP_WOOD, v3(q[0], 0.03, -0.36), v3(q[1], 3.1, -0.26), F_BACK) }
+        for y in [[0.03f32, 0.6], [2.95, 3.12]] { b.cuboid(M_SHOP_WOOD, v3(door.x0, y[0], -0.36), v3(door.x1, y[1], -0.27), F_BACK) }
+        if d < 2 {
+            for k in 1..6 { let (sn, cs) = (std.f32.PI * k.to_f32() / 6.0).sin_cos(); b.tube(M_IRON, [v3(x + 0.2 * cs, 3.12 + 0.2 * sn, -0.32), v3(x + 0.84 * cs, 3.12 + 0.84 * sn, -0.32)], [0.014], 4) }
+            for s in [-1.0f32, 1.0] { b.tube(M_BRASS, [v3(x + s * 0.12, 0.95, -0.22), v3(x + s * 0.12, 1.45, -0.22)], [0.016], 6) }
+            if !inner { b.mask(trim, x, door.top() + 0.24, 0.08, 0.34, d) }
+            // Courses: shallow ribs that leave the arch free.
+            for k in 0..11 {
+                let y = 0.95 + 0.41 * k.to_f32()
+                let free = if y + 0.3 < door.spring { 0.86 + 0.28 } else if y > door.top() + 0.5 { 0.0 } else { 1.2 }
+                for s in [-1.0f32, 1.0] { let (e, g) = (x + s * free, x + s * p * 0.5); if (g - e) * s > 0.1 { b.cuboid(m, v3(e.min(g), y, 0.0), v3(e.max(g), y + 0.36, 0.045), F_BACK) } }
+            }
+        }
+    }
+    // Above: a tall window with a gable, a low one over it.
+    let (tall, low) = (Rect { x0: x - 0.68, x1: x + 0.68, y0: 7.15, y1: 10.55 }, Rect { x0: x - 0.62, x1: x + 0.62, y0: 13.1, y1: 15.1 })
+    let attic = Rect { x0: x - 0.55, x1: x + 0.55, y0: 20.0, y1: 21.35 }
+    b.wall(m, Rect { x0: l, x1: r, y0: 5.5, y1: 17.2 }, 0.0, [tall, low])
+    b.wall(m, Rect { x0: l, x1: r, y0: 19.2, y1: THEATRE_TOP - 0.3 }, 0.0, [attic])
+    for q in [tall, low, attic] {
+        b.recess(m, m, q, 0.0, 0.26, F_BACK)
+        b.casement(M_FRAME, q, -0.22, if q.y1 - q.y0 > 3.0 { 5 } else { 3 }, d)
+        if d < 3 { b.surround(trim, Hole { x0: q.x0, x1: q.x1, y0: q.y0, spring: q.y1 }, 0.0, 1, band(0.2, 0.08)) }
+    }
+    if d < 3 {
+        b.hood(trim, x - 1.0, x + 1.0, 10.95, 0.0, [v2(0.0, -0.1), v2(0.1, -0.06), v2(0.16, 0.06), v2(0.3, 0.14), v2(0.3, 0.24), v2(0.0, 0.26)])
+        let rise: f32 = if i % 2 == 0 { 0.62 } else { 0.5 }
+        let bow: Vec<math.Vec3> = if i % 2 == 0 { [v3(x + 1.05, 11.2, 0.0), v3(x, 11.2 + rise, 0.0), v3(x - 1.05, 11.2, 0.0)] } else { [v3(x + 1.05 * (std.f32.PI * (k.to_f32() / 10.0 - 0.5)).sin() * -1.0, 11.2 + rise * (std.f32.PI * k.to_f32() / 10.0).sin(), 0.0) for k in 0..=10] }
+        b.sweep(trim, bow, false, math.Vec3.Z, [v2(0.0, 0.0), v2(0.0, 0.3), v2(0.1, 0.32), v2(0.16, 0.24), v2(0.16, 0.0)])
+        b.hood(trim, x - 0.85, x + 0.85, 12.95, 0.0, [v2(0.0, -0.1), v2(0.1, -0.04), v2(0.16, 0.0), v2(0.16, 0.08), v2(0.0, 0.1)])
+        // A balcony of balusters stands before each tall window.
+        if d < 2 { b.parapet(trim, [v3(x - 0.95, 6.1, 0.32), v3(x + 0.95, 6.1, 0.32)], 0.95, std.num.max(d, 1)) }
+    }
+}
+
+/// Along the front at height `y`, `z` before it, with both ends going back to the wall.
+priv fn theatre_run(y: f32, z: f32) -> Vec<math.Vec3> {
+    let e = THEATRE_W * 0.5
+    [v3(-e, y, -0.3), v3(-e, y, z), v3(e, y, z), v3(e, y, -0.3)]
+}
+
+pub fn theatre(d: u64) -> Build {
+    let b = Build {}
+    let trim = M_JUVARRA
+    let p = THEATRE_W / THEATRE_BAYS.to_f32()
+    let half = THEATRE_W * 0.5
+    for i in 0..THEATRE_BAYS { b.theatre_bay(-half + p * (i.to_f32() + 0.5), p, i, d) }
+    // Pilasters through both storeys, in pairs at the ends of the middle.
+    for i in 0..=THEATRE_BAYS {
+        let x = -half + p * i.to_f32()
+        let e = if i == 0 { 0.5 } else if i == THEATRE_BAYS { -0.5 } else { 0.0 }
+        b.great_pilaster(trim, x + e, 0.0, 6.1, 17.2, 0.72, 0.2, false, std.num.min(d + 1, 3))
+        b.cuboid(trim, v3(x + e - 0.36, 19.2, 0.0), v3(x + e + 0.36, THEATRE_TOP - 0.3, 0.12), F_BACK)
+    }
+    b.sweep(trim, theatre_run(6.1, 0.02), false, math.Vec3.Y, [v2(0.0, -0.6), v2(0.1, -0.56), v2(0.12, -0.3), v2(0.34, -0.12), v2(0.36, 0.0), v2(-0.2, 0.02)])
+    b.rich_cornice(trim, theatre_run(19.2, 0.2), false, 2.0, 0.75, false, d)
+    b.quad(M_ZINC, v3(-half, 19.21, 0.95), v3(half, 19.21, 0.95), v3(half, 19.26, -0.05), v3(-half, 19.26, -0.05))
+    b.sweep(trim, theatre_run(THEATRE_TOP, 0.02), false, math.Vec3.Y, [v2(0.0, -0.3), v2(0.08, -0.26), v2(0.1, -0.16), v2(0.4, -0.08), v2(0.42, 0.0), v2(-0.5, 0.06)])
+    if d < 3 {
+        // The name on a plate that covers the frieze, then vases over the middle.
+        b.cuboid(trim, v3(-8.2, 17.45, 0.1), v3(8.2, 18.45, 0.42), F_BACK)
+        b.text(M_SHOP_BLACK, "TEATRO CARIGNANO", 0.0, 17.95, 0.435, 0.62, 0.1)
+    }
+    b.theatre_porch(d)
+    b
+}
+
+/// The porch swells out between two walls: arched doors, a cornice and a terrace with balusters. The survey gives its outline.
+priv fn Build.theatre_porch(mut b: Build, d: u64) {
+    let trim = M_JUVARRA
+    let plan: Vec<math.Vec3> = [v3(-3.95, 0.0, 0.0), v3(-3.95, 0.0, 1.75), v3(-2.75, 0.0, 2.75), v3(2.45, 0.0, 2.75), v3(3.55, 0.0, 1.75), v3(3.55, 0.0, 0.0)]
+    for i in 0..plan.len() - 1 {
+        let (a, c) = (plan[i], plan[i + 1])
+        let along = c.sub(a)
+        let w = along.length()
+        let keep = b.xf
+        b.xf = keep.mul(turn_to(a.x, 0.0, a.z, -along.z.atan2(along.x)))
+        let n: u64 = if w > 4.0 { 3 } else { 1 }
+        for k in 0..n {
+            let (x0, x1) = (w * k.to_f32() / n.to_f32(), w * (k + 1).to_f32() / n.to_f32())
+            let m = (x0 + x1) * 0.5
+            let r = ((x1 - x0) * 0.5 - 0.3).min(0.68)
+            let h = Hole { x0: m - r, x1: m + r, y0: 0.03, spring: 2.45, rise: r }
+            b.pierced(trim, x0, x1, 0.0, 3.9, 0.0, h, 0.2, segments(16, d))
+            b.card(M_SHOP_GLASS, v3(h.x0, 0.0, -0.16), v3(h.x1, 0.0, -0.16), v3(h.x1, h.top(), -0.16), v3(h.x0, h.top(), -0.16), math.Vec3.Z)
+            if d < 3 {
+                b.surround(trim, h, 0.0, segments(16, d), band(0.16, 0.05))
+                for q in [[h.x0, h.x0 + 0.08], [m - 0.04, m + 0.04], [h.x1 - 0.08, h.x1]] { b.cuboid(M_SHOP_WOOD, v3(q[0], 0.03, -0.16), v3(q[1], 2.45, -0.09), F_BACK) }
+                for y in [[0.03f32, 0.4], [2.36, 2.5]] { b.cuboid(M_SHOP_WOOD, v3(h.x0, y[0], -0.16), v3(h.x1, y[1], -0.1), F_BACK) }
+                if d < 2 { for s in [-1.0f32, 1.0] { b.tube(M_BRASS, [v3(m + s * 0.09, 0.95, -0.06), v3(m + s * 0.09, 1.4, -0.06)], [0.014], 6) } }
+            }
+            if n == 3 && k == 1 && d < 2 { b.text(M_SHOP_BLACK, "INGRESSO", m, 3.55, 0.012, 0.2, 0.035) }
+        }
+        b.cuboid(M_GRANITE, v3(-0.02, -1.2, -0.2), v3(w + 0.02, 0.03, 0.12), F_BACK | F_BOTTOM)
+        b.xf = keep
+    }
+    b.sweep(trim, [v3(q.x, 4.2, q.z) for q in plan], false, math.Vec3.Y, [v2(0.0, -0.45), v2(0.06, -0.4), v2(0.06, -0.24), v2(0.2, -0.1), v2(0.3, -0.06), v2(0.3, 0.0), v2(-0.2, 0.02)])
+    b.face(M_ZINC, [v3(plan[i].x, 4.2, plan[i].z) for i in 0..plan.len()])
+    b.parapet(trim, [v3(q.x * 0.97, 4.2, (q.z - 0.1).max(0.1)) for q in plan], 0.85, std.num.max(d, 1))
+}

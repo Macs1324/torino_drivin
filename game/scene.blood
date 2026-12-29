@@ -37,6 +37,7 @@ pub struct Scenery {
     priv gaits: Vec<Gait>
     priv coaches: Coaches = Coaches {}
     stands: Stands = Stands {}
+    tables: Tables = Tables {}
     pub wild: Beasts
     /// Vehicles and trams as they were drawn last.
     priv drawn: Vec<contract.VehicleView>
@@ -64,6 +65,7 @@ pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo
     c.cast = Cast.read(actors_file, g)?
     c.coaches = Coaches.of(g)
     c.stands = Stands.of(g)
+    c.tables = Tables.of(g)
     if anim.is_empty() { return }
     c.persons = actors.read_people(actors_file)?
     for p in c.persons { c.person_mesh.push(g.mesh("person_${p.name}") ?? NONE) }
@@ -170,6 +172,11 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
         // The guest of a taxi sees it all round.
         let inside = now.walker.stance == contract.IN_RIDE && now.walker.vehicle == q.id && !c.from_seat
         let fade = if inside { 1.0 } else { actors.fade_at(far, 340.0, 400.0) * c.cast.veiled(eye, aim, q, far) }
+        if inside && c.stands.cabin != NONE {
+            c.guest_room(q, p, mut r)
+            c.drawing.push(q)
+            continue
+        }
         c.cast.put(q, p, Dress { fade, flags: actors.vehicle_flags(q, v.id < 0xc000_0000 || blink), detail: if far < 35.0 { 2 } else if far < 90.0 { 1 } else { 0 }, lamps: far < 130.0, crew: far < 90.0 }, c.dents, mut r)
         c.drawing.push(q)
     }
@@ -180,11 +187,27 @@ pub fn Scenery.compose(mut c: Scenery, was: contract.SimView, now: contract.SimV
     std.mem.swap(mut c.drawn, mut c.drawing)
     c.trams(was, now, alpha, aim, mut r)
     c.signs(now, mut r)
+    c.tables(now, mut r)
     c.cycles(was, now, alpha, mut r)
     c.turn += 1
     c.people(was, now, alpha, mut r)
     c.trails.put(mut r)
     c.fresh = false
+}
+
+/// The taxi as whoever rides in it sees it: a cabin of its own in place of the car, and the driver.
+fn Scenery.guest_room(c: Scenery, q: contract.VehicleView, p: contract.VehicleView, mut r: contract.RenderScene) {
+    let base = contract.DynInstance { mesh: c.stands.cabin, seed: q.id, now: place(q.pose), prev: place(p.pose) }
+    r.instances.push(base)
+    if q.model.to_u64() < c.cast.cars.len() { c.cast.crew(c.cast.cars[q.model.to_u64()], true, base, mut r) }
+    // A little light on the instruments after dark.
+    if q.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
+        for (at, lumens) in [(math.Vec3.new(-0.36, 1.04, -0.53), 10.0f32), (math.Vec3.new(0.0, 1.10, -0.42), 14.0), (math.Vec3.new(0.0, 1.38, 0.0), 9.0)] {
+            r.lights.push(contract.Light { pos: q.pose.pos.add(q.pose.rot.mul_vec3(at)), lumens, kelvin: 3400.0, range: 1.6 })
+        }
+        let ahead = q.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.03, -1.0)).normalize_or_zero()
+        for x in [-0.6f32, 0.6] { r.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: q.pose.pos.add(q.pose.rot.mul_vec3(math.Vec3.new(x, 0.66, -2.35))), dir: ahead, lumens: 1200.0, kelvin: 4300.0, range: 60.0, cone: 0.7 }) }
+    }
 }
 
 /// Smoke, spray and exhaust of the player's car.
@@ -317,8 +340,8 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let far = to.length()
         // Whoever walks into the lens fades out before it cuts him open, within a tenth of a second: nobody stands there as a ghost.
         let near = math.Vec3.new(to.x, std.f32.max(std.f32.max(to.y, -1.8 - to.y), 0.0), to.z).length()
-        // In a tram people are close, and stay.
-        let least: f32 = if (q.id & 0xffff) >= traffic.RIDERS_FROM { 0.42 } else { 1.5 }
+        // In a tram and in a cafe people are close, and stay.
+        let least: f32 = if (q.id & 0xffff) >= traffic.RIDERS_FROM { 0.42 } else if q.id >> 12 == GUEST_ID >> 12 { 0.7 } else { 1.5 }
         let fade = c.reach.fade(far) * ((near - least) * 8.0).clamp(0.0, 1.0)
         // Nothing of somebody well behind the camera is seen, not even a shadow.
         if fade <= 0.0 || (far > 25.0 && to.dot(ahead) < -0.15 * far) { continue }

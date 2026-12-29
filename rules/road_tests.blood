@@ -145,9 +145,12 @@ test "whoever stops in sight is caught even when the police car is held up" {
     let caught = false
     for step in 0..120u32 {
         let x = k.look(w, spot(140.0, 0.0), math.Vec3 {}, true)
+        k.known = spot(140.0, 0.0)
+        for _ in 0..12u32 { k.officers(w, spot(140.0, 0.0), true, false, 45.0) }
         assert x.seen
         // An officer needs some seconds for forty metres on foot.
         if x.boxed { assert step > 60 }
+        assert !k.units[0].walker.on || k.units[0].walker.v <= 5.3
         caught = caught || x.boxed
     }
     assert caught
@@ -174,4 +177,12 @@ test "a patrol that comes back into the known traffic inside a parked car goes a
     assert k.wedged(0)
     k.around[0].pos = spot(306.0, 0.0)
     assert !k.wedged(0)
+}
+
+test "an officer who runs into the nose of a car goes round it" {
+    let w = road_world()
+    let o = Officer { on: true, pos: spot(100.0, 0.0), dir: EAST }
+    let cars = [Body { pos: spot(112.0, 0.1), dir: EAST }, Body { pos: spot(120.0, 0.0), dir: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }]
+    for _ in 0..1200u32 { o.step(w, cars, spot(130.0, 0.0), spot(130.0, 0.0), true); for b in cars { assert depth(Body { pos: o.pos, half_len: 0.2, half_width: 0.2 }, b) < 0.05 } }
+    assert o.beside(spot(130.0, 0.0))
 }

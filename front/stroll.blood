@@ -194,8 +194,8 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         } else if r.hand < 0.0 && r.hand_s > 4.0 && behind(mut w, pivot, right, dir, 0.5, r.back) > 0.97 { r.hand = 1.0; r.hand_s = 0.0 }
     }
     // No room behind: close beside the ear, never through the back of the head.
-    r.tight += (1.0 - smooth(0.75, 1.5, std.f32.min(r.arm, r.pier) * r.back) - r.tight) * (if cut { 0.0 } else { decay(dt, 0.2) })
-    r.side += ((if speed > 2.6 { 0.24f32 } else { 0.40f32 + 0.16 * r.tight }) * r.hand - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
+    r.tight += ((if placed { 0.0f32 } else { 1.0 - smooth(0.75, 1.5, std.f32.min(r.arm, r.pier) * r.back) }) - r.tight) * (if cut { 0.0 } else { decay(dt, 0.2) })
+    r.side += ((if placed { shot.side } else { (if speed > 2.6 { 0.24f32 } else { 0.40f32 + 0.16 * r.tight }) * r.hand }) - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
     // First out to the shoulder, then back: both only as far as nothing is in the way.
     let shoulder = pivot.add(right.scale(r.side))
     let reach = w.sweep_piers(pivot, shoulder, 0.16)
@@ -225,7 +225,9 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
 priv fn behind<P: Probe>(mut w: P, pivot: math.Vec3, right: math.Vec3, dir: math.Vec3, side: f32, back: f32) -> f32 {
     let out = pivot.add(right.scale(side))
     let start = pivot.lerp(out, w.sweep_piers(pivot, out, 0.16))
-    w.sweep_piers(start, start.sub(dir.scale(back)).add(math.Vec3.new(0.0, 0.16, 0.0)), 0.17)
+    // A wall just beyond the shoulder leaves the way back free and still fills half of the picture.
+    let beside = w.sweep_piers(pivot, pivot.add(right.scale(std.f32.copysign(1.2, side))), 0.1)
+    std.f32.min(0.4 + 0.6 * beside, w.sweep_piers(start, start.sub(dir.scale(back)).add(math.Vec3.new(0.0, 0.16, 0.0)), 0.17))
 }
 
 /// Where the player wants to walk, by the stick or the keys, seen from the camera: a heading in the world and how hard.

@@ -101,11 +101,6 @@ fn Game.keepers(mut g: Game, room: u16, trade: u8, dt: f32) {
             g.speak.wait = 0.15
         }
     }
-    for e in g.ears.events { if e.kind == contract.EVT_PLACES && g.speak.served && room != contract.OUTSIDE {
-        let drinks = trade == SHOP_CAFE || trade == SHOP_BAR
-        g.speak.says = if drinks { 2 } else { 4 }
-        g.speak.wait = if drinks { 9.5 } else { 0.9 }
-    } }
     if g.speak.says == 0 { return }
     g.speak.wait -= dt
     if g.speak.wait > 0.0 || g.town.sim.life.story.tale.talk.on { return }
@@ -211,6 +206,12 @@ fn Game.hear_life(mut g: Game, dt: f32, probe: bool) {
         h.umbrella = now.weather.rain > 0.12 && now.walker.stance == contract.ON_FOOT && now.walker.doing == contract.DOING_NOTHING && !g.ears.space.covered
         if g.ears.space.covered { h.canvas = 0.25 * g.ears.space.open }
     }
+    // Paid in a menu, where nothing else goes on.
+    for e in g.ears.events { if e.kind == contract.EVT_PLACES && g.speak.served && room == g.speak.room && room != contract.OUTSIDE {
+        let drinks = (trade == SHOP_CAFE || trade == SHOP_BAR) && e.power > 0.9
+        g.speak.says = if drinks { 2 } else { 4 }
+        g.speak.wait = if drinks { 9.5 } else { 0.9 }
+    } }
     if flow.ticks() {
         g.keepers(room, trade, dt)
         let ground = if g.ears.space.covered || g.speak.green < 0.5 { contract.SURF_SLAB.to_u32() } else { contract.SURF_GRAVEL.to_u32() }

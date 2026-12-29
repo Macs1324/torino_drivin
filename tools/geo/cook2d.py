@@ -29,7 +29,7 @@ MAT = dict(asphalt=0, slab=1, sett=2, pave=3, pave_asphalt=4, marble=5, grass=6,
            wall_top=11, stairs=12, kerb=13, sand=14, sport=15, deck=16)
 ROAD, RAISED, RAMP, FLUSH, GREEN, WATER, STAIRS, NONE = range(8)  # level: which height step a polygon takes
 VEHICLE, FOOT, ISLAND, RAIL, ARCADE, PASSAGE, COURT, PARK, RIVER, OTHER, CYCLE, SQUARE = range(12)  # kind
-CITY, WET, LOW, SLOPE = range(4)  # terrain zone
+CITY, WET, LOW, SLOPE, TERRACE = range(5)  # terrain zone
 
 SLAB_STREETS = ("VIA PO", "PIAZZA VITTORIO", "VIA PIETRO MICCA", "VIA CERNAIA", "VIA GIUSEPPE GARIBALDI", "VIA ROMA", "PIAZZA CASTELLO",
                 "PIAZZA SAN CARLO", "PIAZZA S. CARLO", "PIAZZA CARLO FELICE", "VIA LAGRANGE", "VIA CARLO ALBERTO", "VIA ACCADEMIA", "PIAZZA GRAN MADRE")
@@ -37,6 +37,9 @@ SLAB_STREETS = ("VIA PO", "PIAZZA VITTORIO", "VIA PIETRO MICCA", "VIA CERNAIA", 
 LOW_AT = [(659, 1109), (696, 1071), (569, 1255), (511, 1341), (1365, 493), (675, 1074), (705, 1035), (86.7, 13.3), (66.7, 66.7)]
 # Ramps from the river road to the quays: a point inside, the top end, the bottom end.
 SLOPES = [((838, 886), (874.5, 848), (804.5, 924)), ((961, 757), (924.5, 797), (997.5, 721)), ((501, 1332), (455, 1395), (547, 1267))]
+# Level squares on a hill, which the survey smears into its slope: outline, the gate where the way comes up, a point with the level.
+TERRACES = [([(919.8, 1289.3), (945.2, 1259.9), (951.5, 1262.2), (957.5, 1266.6), (962.2, 1271.6), (957.2, 1276.8), (966.5, 1286.2), (962, 1300), (939, 1312)],
+             (959.7, 1274.2), (938, 1284))]
 # Volumes replaced by hand-made meshes: name, point, radius that must contain the volume centroid.
 LANDMARKS = [("mole", (631, 254), 30), ("palazzo_madama", (53, 26), 42), ("palazzo_reale", (105, -175), 34), ("gran_madre", (1093, 1005), 42),
              ("san_carlo", (-268, 456), 22), ("santa_cristina", (-241, 469), 20), ("porta_nuova", (-548, 1032), 110), ("san_lorenzo", (-26, -103), 14),
@@ -180,6 +183,9 @@ for nm in ("040101_AREA_BAGNATA_DI_CORSO_ACQUA", "040102_SPECCHIO_D'ACQUA", "020
     big = shapely.buffer(shapely.union_all([q for q in g if q.area > 3000]), 30)
     add(g, [(MAT["water"], WATER, RIVER if nm[:6] == "020503" or (nm[:6] == "040101" and q.intersects(big)) or q.area > 3000 else OTHER, 9) for q in g])
 
+add([shapely.Polygon(p) for p, _, _ in TERRACES], [(MAT["court"], FLUSH, SQUARE, -1)] * len(TERRACES))
+terrace = {len(src_g) - len(TERRACES) + n: len(SLOPES) + n for n in range(len(TERRACES))}
+
 src_g, src = np.array(src_g), np.array(src)
 
 # ---- buildings ----
@@ -190,8 +196,8 @@ bridge_g, bridge_a = bridge_g[keep], [r for r, k in zip(bridge_a, keep) if k]
 log("read", len(src_g), "ground polygons,", len(vol_g), "volumes")
 
 # ---- planar partition ----
-inside = shapely.intersects(src_g, BOX)
-src_g, src = src_g[inside], src[inside]
+inside_src = shapely.intersects(src_g, BOX)
+src_g, src = src_g[inside_src], src[inside_src]
 inside = shapely.intersects(vol_g, BOX) & shapely.covers(BOX, shapely.centroid(vol_g))
 vol_g, vol_a = vol_g[inside], [r for r, k in zip(vol_a, inside) if k]
 # Cafe terraces and low boxes without a known height stand against the porticoes. As buildings they would take the place
@@ -207,6 +213,16 @@ gone[low[np.unique(shapely.STRtree(porch).query(vol_g[low], predicate="dwithin",
 # So does a newsstand that leans on the arches: it would cut one of them in two.
 stand = i[kinds == "chiosco"]
 gone[stand[np.unique(shapely.STRtree(porch).query(vol_g[stand], predicate="dwithin", distance=0.3)[0])]] = True
+# Sheds and meter boxes that stand alone on a lawn have no height, no use and no picture: bare boxes in a garden.
+lawn = shapely.make_valid(src_g[src[:, 0] == MAT["grass"]])
+house = shapely.STRtree(vol_g[np.setdiff1d(np.arange(len(vol_g)), i)])
+box = np.unique(i[np.isin(kinds, ("basso fabbricato generico", "baracca", "garage, box auto")) & (shapely.area(vol_g[i]) < 80)])
+box = np.setdiff1d(box, box[np.unique(house.query(vol_g[box], predicate="dwithin", distance=1.0)[0])])
+ring = shapely.difference(shapely.buffer(vol_g[box], 1.5), vol_g[box])
+a, b = shapely.STRtree(lawn).query(ring, predicate="intersects")
+box = box[np.bincount(a, shapely.area(shapely.intersection(ring[a], lawn[b])), len(ring)) > 0.45 * shapely.area(ring)]
+gone[box] = True
+log("left out", len(box), "boxes on lawns")
 log("left out", int(gone.sum()), "terraces and low boxes at porticoes,", round(float(shapely.area(vol_g[gone]).sum())), "m2")
 vol_g, vol_a = vol_g[~gone], [r for r, k in zip(vol_a, gone) if not k]
 lines = np.concatenate([shapely.boundary(src_g), shapely.boundary(vol_g), shapely.boundary(bridge_g), [BOX.boundary]])
@@ -255,6 +271,8 @@ for n, (p, _, _) in enumerate(SLOPES):
     for b in shapely.STRtree(src_g).query(shapely.Point(p), predicate="intersects"):
         slope[int(b)] = n
 low -= set(slope)
+kept = np.cumsum(inside_src) - 1
+terrace = {int(kept[s]): n for s, n in terrace.items()}
 
 
 def face_key(f):
@@ -268,13 +286,13 @@ def face_key(f):
     m, lv, k = tuple(src[s][:3]) if s >= 0 else VOID
     if b >= 0 and s < 0:
         m, lv, k = MAT["earth"], GREEN, PARK
-    zone = WET if lv == WATER and k == RIVER else LOW if int(s) in low else SLOPE if int(s) in slope else CITY
+    zone = WET if lv == WATER and k == RIVER else TERRACE if int(s) in terrace else LOW if int(s) in low else SLOPE if int(s) in slope else CITY
     dm, dl = -1, 0
     if b >= 0:
         t = top[f]
         dm, dl = (int(src[t][0]), int(src[t][1])) if t >= 0 else (MAT["pave"], RAISED)
         dl = RAISED if dl == RAISED else ROAD
-    return (-1, int(cover), int(m), int(lv), int(k), zone, slope.get(int(s), -1), int(b), dm, dl)
+    return (-1, int(cover), int(m), int(lv), int(k), zone, slope.get(int(s), terrace.get(int(s), -1)), int(b), dm, dl)
 
 
 keys = [face_key(f) for f in range(len(faces))]
@@ -388,6 +406,17 @@ a, b = a[k], b[k]
 shared = shapely.length(shapely.intersection(shapely.boundary(vol_g[a]), shapely.boundary(vol_g[b])))
 k = shared > 0.5
 a, b = a[k], b[k]
+small = np.isin(kind, ("garage, box auto", "baracca", "chiosco", "capannone", "servizi igienici", "dehor stabile", "serra", "portico non sovracostruito", "galleria non sovracostruita"))
+# A shed as high as a tower is a slip of the survey: a wrong height, or both levels a hundred metres too high.
+i, j = vt.query(vol_g, predicate="dwithin", distance=40)
+k = soil[j] > 0
+order = np.lexsort((soil[j[k]], i[k]))
+own, level = i[k][order], soil[j[k]][order]
+at_ = np.searchsorted(own, np.arange(len(vol_g)), "left"), np.searchsorted(own, np.arange(len(vol_g)), "right")
+around = np.where(at_[1] > at_[0], level[np.minimum((at_[0] + at_[1]) // 2, len(level) - 1)], soil)
+off = np.where((soil > 0) & (np.abs(soil - around) > 25), soil - around, 0)
+log("levels far from their neighbours:", [round(float(v), 1) for v in off[off != 0]])
+soil, eaves = soil - off, eaves - np.where(eaves > 0, off, 0)
 missing = eaves <= 0
 guess = np.zeros(len(h))
 near = [[] for _ in h]
@@ -399,8 +428,11 @@ for v in np.flatnonzero(missing):
     guess[v] = fl[v] * 3.4 + 1 if fl[v] else float(np.median(seen)) if seen and area[v] < 50 and v_bld[v] < nb else 3.0
 h = np.where(missing, guess, h)
 eaves = np.where(missing, soil + guess, eaves)
+tall = np.maximum(h, np.where((eaves > 0) & (soil > 0), eaves - soil, 0))
+slip = ((v_bld >= nb) | small) & ~porch & (tall > 8) & (tall > 1.6 * np.sqrt(area)) & (area < 60)
+log("sheds with a wrong height:", [(round(float(tall[v]), 1), round(float(area[v]))) for v in np.flatnonzero(slip)])
+h, eaves = np.where(slip, 3.0, h), np.where(slip, soil + 3.0, eaves)
 log("heights estimated:", int(missing.sum()), "of which 50 m2 or more:", int((missing & (area >= 50)).sum()))
-small = np.isin(kind, ("garage, box auto", "baracca", "chiosco", "capannone", "servizi igienici", "dehor stabile", "serra", "portico non sovracostruito", "galleria non sovracostruita"))
 flat = small | (h < 6) | (area < 25) | ((ep == 3) & (v_bld < nb))
 shore = np.array([-1] * len(h))
 for n, (nm, p, r) in enumerate(LANDMARKS):
@@ -595,7 +627,7 @@ for n, (q, r) in enumerate(zip(bridge_g, bridge_a)):
     if np.linalg.norm(c[1] - c[0]) < np.linalg.norm(c[2] - c[1]):
         c = np.roll(c, -1, 0)
     bridges[n] = ((c[0] + c[3]) / 2, (c[1] + c[2]) / 2, np.linalg.norm(c[3] - c[0]), name_of(r[1]), int(shapely.intersects(pier_g, q).sum()))
-slopes = np.array([[*t, *b] for _, t, b in SLOPES], "<f4")
+slopes = np.array([[*t, *b] for _, t, b in SLOPES + TERRACES], "<f4")
 g, a = layer("010101_AREA_DI_CIRCOLAZIONE_VEICOLARE", "ZONA")
 junction = g[[r[0] in ("incrocio", "rotatoria") for r in a]]
 junction = shapely.make_valid(junction[shapely.intersects(junction, BOX)])

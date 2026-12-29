@@ -21,6 +21,8 @@ pub const NO_LINE: u16 = 0xffff
 
 /// Lanes planned ahead and remembered behind. Wide crossings are chains of ten short links.
 pub const AHEAD: u32 = 16
+/// Metres before a junction at which a tram asks for its green: as long as the shortest green of the others and their yellow take.
+const TRAM_CALLS: f32 = 95.0
 const BEHIND: u32 = 16
 /// `Entry.who` at or above this is an obstacle, not a vehicle.
 const OBSTACLE: u32 = 0x4000_0000
@@ -337,7 +339,8 @@ priv fn put_obstacle(mut t: Traffic, net: Net, o: Obstacle, who: u32) {
         let d = net.at(h.lane, h.s).dir
         let along = (o.dir.x * d.x + o.dir.z * d.z).abs()
         let aside = (o.dir.x * d.z - o.dir.z * d.x).abs()
-        let reach_side = o.half_width * along + o.half_len * aside + (if l.kind == LANE_TRAM { 1.3 } else { 1.05 })
+        // A tram passes close by people on a platform; drivers leave them more room.
+        let reach_side = if l.kind == LANE_TRAM && o.walks { 1.65 } else { o.half_width * along + o.half_len * aside + (if l.kind == LANE_TRAM { 1.3 } else { 1.05 }) }
         if h.dist > reach_side { continue }
         let reach = o.half_len * along + o.half_width * aside
         put(mut t, h.lane, who, h.s + reach, h.s - reach, o.vel.x * d.x + o.vel.z * d.z)
@@ -860,6 +863,14 @@ priv fn call_signal(mut t: Traffic, net: Net, group: u32) {
     t.calls[k] = c
 }
 
+/// A tram far off asks for the green of its street, so that it need not halt.
+priv fn call_rails(mut t: Traffic, net: Net, group: u32) {
+    if group == NONE { return }
+    let k = net.group_signal[group.to_u64()].to_u64()
+    let s = net.signals[k]
+    for r in 0..s.plan.time.roads { if (s.plan.green[r.to_u64()] >> (group - s.first)) & 1 == 1 { t.calls[k].rails = t.calls[k].rails | (1u8 << r) } }
+}
+
 /// Whether a car is on a link of junction `j`. A wide crossing takes longer to clear than any plan allows.
 priv fn someone_inside(t: Traffic, net: Net, j: u32) -> bool {
     if j == NONE { return false }
@@ -999,6 +1010,7 @@ priv fn decide(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], mut ev: 
             // A tram that has all its lights keeps them until it is through. Behind a standing car it asks for none.
             let calls = if t.cars.kind[i] == LANE_TRAM { lead.gap > line || lead.v > STILL } else { !held }
             if line < 60.0 && calls { call_signal(mut t, net, nl.group) }
+            if t.cars.kind[i] == LANE_TRAM && line < TRAM_CALLS && calls { call_rails(mut t, net, nl.group) }
             if held && k == 0 && off > 0.0 && !l.is_link() {
                 // Give the grant back when the light turns and stopping is easy, or when stuck before the line.
                 let colour = colour_of(t, nl.group)
@@ -1186,7 +1198,9 @@ priv fn touches(t: Traffic, net: Net, i: u64, b: Body, obstacles: [Obstacle]) ->
 priv fn scrapes(t: Traffic, net: Net, i: u64, b: Body, v: f32, obstacles: [Obstacle]) -> bool {
     let here = net.at(t.cars.lane[i], t.cars.s[i]).pos
     let ahead = 0.4 + v * 0.12 + v * v / (2.0 * b.hard)
-    for o in obstacles {
+    for x in obstacles {
+        // People are as wide as they are here, not as the berth that walkers give them.
+        let o = if x.walks { Obstacle { half_len: std.f32.min(x.half_len, 0.35), half_width: std.f32.min(x.half_width, 0.35), ..x } } else { x }
         if flat(o.pos, here) > ahead + o.half_len + b.len { continue }
         let q = t.box_of(net, i, 0)
         let len = if b.len > 20.0 { section(t.cars.model[i], 0).half * 2.0 } else { b.len }

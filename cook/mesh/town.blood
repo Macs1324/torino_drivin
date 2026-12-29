@@ -201,7 +201,7 @@ pub fn Placer.drop_twins(mut p: Placer, l: Library) {
 }
 
 /// Facades, trees, props, lamps and wires of the whole city.
-pub fn Placer.city(mut p: Placer, l: Library, w: Town) -> Plan {
+pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
     let n = w.walls.len()
     let plan = Plan { kit: Vec.filled(n, 0), covered: Vec.filled(n, false), colour: Vec.filled(n, 0), plain: Vec.filled(n, false), gone: Vec.filled(n, false), grid: Vec.filled(n, Grid {}) }
     let backs: Vec<u64> = []
@@ -233,19 +233,19 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town) -> Plan {
         if s.kind == FACE_PARTY { joined[s.volume.to_u64()] = true; if s.other.to_u64() < w.bodies.len() { joined[s.other.to_u64()] = true } }
     }
     // A court is worth its galleries where an open passage shows it from the street.
-    let mouths: Vec<math.Vec2> = [q.a.add(q.b).scale(0.5) for q in w.walls if q.kind == FACE_GATE && q.a.distance(q.b) > 2.0]
     for i in 0..n {
         let s = w.walls[i]
-        if s.kind != FACE_COURT || s.high - s.ya < 8.0 || s.a.distance(s.b) < 3.0 || plan.gone[i] { continue }
+        if s.kind != FACE_COURT || s.high - s.ya < 8.0 || s.a.distance(s.b) < 3.0 || plan.gone[i] || !sight.court[i] { continue }
         let k = plan.kit[i]
         if k > 8 && k != 15 && k != 16 && k != 20 { continue }
-        let (mid, face) = (s.a.add(s.b).scale(0.5), v2(s.a.y - s.b.y, s.b.x - s.a.x).normalize_or_zero())
-        for m in mouths { let to = m.sub(mid); if to.length_sq() < 1700.0 && to.dot(face) > 1.0 { plan.kit[i] = 21; plan.colour[i] = (dice(w.bodies[s.volume.to_u64()].building, 3, 1) % 6).to_u8(); break } }
+        plan.kit[i] = 21
+        plan.colour[i] = (dice(w.bodies[s.volume.to_u64()].building, 3, 1) % 6).to_u8()
     }
     for i in 0..n {
         let s = w.walls[i]
         let alone = w.bodies[s.volume.to_u64()]
         let tall = s.high - s.ya.max(s.yb)
+        if behind_theatre(s.a, s.b) { plan.plain[i] = true; plan.covered[i] = true; continue }
         if (s.kind == FACE_STREET || s.kind == FACE_COURT) && seen[s.volume.to_u64()] && !joined[s.volume.to_u64()] && !plan.gone[i] && alone.flags & 1 == 0 && tall > 1.9 && tall < 4.8 && s.a.distance(s.b) > 0.3 {
             let ground = s.ya.max(s.yb)
             let c = side_colour(plan.colour[i].to_u64() % 3 * 2)
@@ -254,14 +254,22 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town) -> Plan {
             p.low_body(l, Front { at: wall_frame(s, ground), length: s.a.distance(s.b), kit: 6, eaves: tall, seed: wall_key(i.to_u32()), house: alone.building, tint: tint(c[0], c[1], c[2]) }, alone.area < 45.0)
             continue
         }
-        if s.kind != FACE_STREET && s.kind != FACE_ARCADE && s.kind != FACE_PARTY && s.kind != FACE_GATE && (s.kind != FACE_COURT || s.high - s.ya < 6.0 || !at_corner(s, fronts) && !whole(alone) && plan.kit[i] != 21) || plan.gone[i] { continue }
+        let ground = s.ya.max(s.yb)
+        let len = s.a.distance(s.b)
         let v = alone
+        let in_sight = sight.street[i] || sight.court[i]
+        if in_sight && !plan.gone[i] && v.flags & 65 == 0 && tall > 1.9 && tall < 4.8 && len > 0.3 {
+            let c = side_colour(plan.colour[i].to_u64() % 6)
+            plan.covered[i] = true
+            plan.plain[i] = true
+            p.yard_wall(l, Front { at: wall_frame(s, ground), length: len, kit: 6, eaves: tall, seed: wall_key(i.to_u32()), house: v.building, tint: tint(c[0], c[1], c[2]), fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low } else { 0.0 }, pave: sight.paving(i, ground) })
+            continue
+        }
+        if s.kind != FACE_STREET && s.kind != FACE_ARCADE && s.kind != FACE_PARTY && s.kind != FACE_GATE && (s.kind != FACE_COURT || s.high - s.ya < 6.0 || !at_corner(s, fronts) && !whole(alone) && plan.kit[i] != 21 && !sight.street[i]) || plan.gone[i] { continue }
         // Sheds have no storeys to show, church towers no windows.
         if v.flags & 128 != 0 && v.area < 60.0 && s.kind != FACE_ARCADE && s.kind != FACE_GATE || v.flags & 64 != 0 && v.area < 30.0 { plan.plain[i] = true; continue }
         let kit = plan.kit[i].to_u64()
         let k = l.kits[kit]
-        let ground = s.ya.max(s.yb)
-        let len = s.a.distance(s.b)
         let arcaded = s.kind == FACE_ARCADE
         let shops = ground_kit(k, kit, v.building)
         let base = l.kits[shops].base
@@ -269,7 +277,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town) -> Plan {
         let hung = s.kind == FACE_GATE || s.kind == FACE_PARTY && s.other.to_u64() < w.bodies.len() && (w.bodies[s.other.to_u64()].flags & 1 != 0 || w.bodies[s.other.to_u64()].building == v.building || v.landmark != 0xffff || at_corner(s, fronts)) || s.kind == FACE_PARTY && own_kit(v, 0) == 12
         if s.kind == FACE_PARTY && !hung { p.gable(l, s); continue }
         let c = house_colour(kit, plan.colour[i].to_u64())
-        let fr = Front { at: wall_frame(s, ground), length: len, kit, eaves: s.high - ground, seed: wall_key(i.to_u32()), house: v.building, tint: if c[0] > 0 { tint(c[0], c[1], c[2]) } else { 0 }, roof: v.flags & 8 == 0 && v.area > 90.0 && !under_french(v.mid, v.eaves), shops, fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low - 0.3 } else { 0.0 } }
+        let fr = Front { at: wall_frame(s, ground), length: len, kit, eaves: s.high - ground, seed: wall_key(i.to_u32()), house: v.building, tint: if c[0] > 0 { tint(c[0], c[1], c[2]) } else { 0 }, roof: v.flags & 8 == 0 && v.area > 90.0 && !under_french(v.mid, v.eaves), shops, fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low - 0.3 } else { 0.0 }, quiet: s.kind == FACE_COURT, pave: sight.paving(i, ground) }
         if s.kind == FACE_GATE { p.mouth(l, fr.at, len, s.soffit - ground, kit == 4 || kit == 3, wall_tint(k, fr)) }
         let y0 = if arcaded || s.kind == FACE_GATE { s.soffit } else if hung { s.low.max(ground + 0.1).max(if v.flags & 1 != 0 { s.soffit } else { -1.0e9 }) } else { ground + base }
         let terrace = (arcaded || s.kind == FACE_GATE) && v.flags & 3 != 0 && len > (if s.kind == FACE_GATE { 0.4 } else { 2.0 }) && s.high - y0 < k.cornice_h + 1.9
@@ -318,7 +326,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town) -> Plan {
         // The sides of a passage have shops like an arcade. High ones would be squeezed under a low ceiling.
         let kit = if shop_kit[q] == NO_ARCADE { arcade_index(kit_index(s.kit)) } else { shop_kit[q] }
         if room < l.kits[kit].ground_height() * 0.8 { kit = 10 }
-        p.shop_row(l, wall_frame(s, ground), len, kit, room, [s.yb - ground, s.ya - ground], wall_key(q.to_u32()), w.bodies[s.volume.to_u64()].building)
+        p.shop_row(l, wall_frame(s, ground), len, kit, room, [s.yb - ground, s.ya - ground], wall_key(q.to_u32()), w.bodies[s.volume.to_u64()].building, whole(w.bodies[s.volume.to_u64()]), sight.paving(q, ground))
     }
     p.furniture(l, w)
     plan

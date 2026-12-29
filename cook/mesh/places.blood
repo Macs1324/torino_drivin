@@ -4,6 +4,8 @@ namespace cook.mesh
 
 /// Lamps with this direction burn by day and by night (render/light/lamps.blood).
 const INDOORS: [f32; 3] = [0.0, -0.1, 0.0]
+/// A lamp without a direction burns like those of the street: from dusk on.
+const AT_NIGHT: [f32; 3] = [0.0, 0.0, 0.0]
 /// Small things are left out beyond this many metres anyway; they cast no sun shadow.
 const LOOSE: u32 = 3
 
@@ -11,15 +13,18 @@ const LOOSE: u32 = 3
 pub struct Item { pub set: str, pub at: math.Transform, pub tint: u32 = 0xffff_ffff }
 
 @derive(Copy)
-pub struct Glim { pub at: math.Vec3, pub lumens: f32, pub kelvin: f32 = 4100.0 }
+pub struct Glim { pub at: math.Vec3, pub lumens: f32, pub kelvin: f32 = 4100.0, pub night: bool = false }
 
 /// Kinds of places for people: numbers of `docs/PLACES.md`.
 pub const SPOT_SEAT: str = "seat"
 pub const SPOT_COUNTER: str = "counter"
 pub const SPOT_KEEPER: str = "keeper"
 pub const SPOT_STAND: str = "stand"
+/// A dial that wants hands: `cup` holds its size.
+pub const SPOT_CLOCK: str = "clock"
 
-pub struct Spot { pub kind: str, pub x: f32, pub y: f32, pub z: f32, pub yaw: f32 }
+/// `cup`: where a cup stands for whoever is here, all 0 for nowhere. `guest`: somebody of the house's guests has the place.
+pub struct Spot { pub kind: str, pub x: f32, pub y: f32, pub z: f32, pub yaw: f32, pub cup: [f32; 3] = [0.0; 3], pub guest: bool = false }
 
 /// x0, z0, x1, z1 and height of what one cannot walk through.
 @derive(Copy)
@@ -36,9 +41,18 @@ pub fn Layout.put(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32) { l
 
 priv fn Layout.tinted(mut l: Layout, set: str, x: f32, y: f32, z: f32, yaw: f32, tint: u32) { l.items.push(Item { set: set.clone(), at: turn_to(x, y, z, yaw), tint }) }
 
+/// A dial on a wall, and a row for the game, which turns its hands.
+pub fn Layout.clock(mut l: Layout, at: math.Transform, size: f32) {
+    l.items.push(Item { set: "clock", at: at.mul(math.Transform.from_scale(v3(size, size, size))) })
+    let p = at.translation
+    l.spots.push(Spot { kind: SPOT_CLOCK.clone(), x: p.x, y: p.y, z: p.z, yaw: yaw_of(at.z_axis), cup: [size, 0.0, 0.0] })
+}
+
 /// A table for two or more: chairs at the given angles. What stands on it follows `h`.
-pub fn Layout.table(mut l: Layout, x: f32, z: f32, chairs: [f32], h: u32) {
-    l.put("table", x, 0.0, z, h.to_f32() * 0.01)
+pub fn Layout.table(mut l: Layout, x: f32, z: f32, chairs: [f32], h: u32) { l.table_of("table", "chair", x, z, chairs, h) }
+
+pub fn Layout.table_of(mut l: Layout, table: str, chair: str, x: f32, z: f32, chairs: [f32], h: u32) {
+    l.put(table, x, 0.0, z, if table == "table_wood" { chairs[0] } else { h.to_f32() * 0.01 })
     l.blocks.push(Block { x0: x - 0.27, z0: z - 0.27, x1: x + 0.27, z1: z + 0.27, high: 0.75 })
     for i in 0..chairs.len() {
         let a = chairs[i]
@@ -47,13 +61,23 @@ pub fn Layout.table(mut l: Layout, x: f32, z: f32, chairs: [f32], h: u32) {
         let q = dice(h, i.to_u32(), 6)
         let far = 0.56 + 0.06 * (q % 3).to_f32()
         let turn = a + std.f32.PI + ((q >> 4 & 7).to_f32() - 3.5) * 0.05
-        l.put("chair", x + s * far, 0.0, z + c * far, turn)
-        l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: x + s * far, y: 0.475, z: z + c * far, yaw: turn })
-        if chance(q >> 8, 60) { l.put(if chance(q >> 16, 40) { "bicerin" } else { "coffee" }, x + s * 0.17 + c * 0.04, 0.742, z + c * 0.17 - s * 0.04, a + 0.4) }
+        l.put(chair, x + s * far, 0.0, z + c * far, turn)
+        l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: x + s * far, y: 0.475, z: z + c * far, yaw: turn, cup: [x + s * 0.17 + c * 0.14, 0.743, z + c * 0.17 - s * 0.14] })
     }
 }
 
-fn has_bar(r: Room) -> bool { r.trade == TRADE_CAFE || r.trade == TRADE_BAR || r.trade == TRADE_SWEETS }
+/// Which seats belong to guests, the same every day, and what stands before them. The game reads it from the table.
+priv fn Layout.seat_guests(mut l: Layout, room: u32, trade: u8) {
+    let share: u32 = if trade == TRADE_BARBER { 34 } else if trade == TRADE_CHURCH { 25 } else if trade == TRADE_CAFE || trade == TRADE_BAR || trade == TRADE_SWEETS { 52 } else { 0 }
+    let drinks = ["coffee", "d_cappuccino", "coffee", "d_vermouth", "d_chocolate", "d_petits"]
+    for i in 0..l.spots.len() {
+        if l.spots[i].kind != SPOT_SEAT { continue }
+        let h = dice(room, i.to_u32(), 41)
+        l.spots[i].guest = h % 100 < share
+        let c = l.spots[i].cup
+        if l.spots[i].guest && c[1] > 0.0 { l.put(if room == 6 { "bicerin" } else { drinks[(h >> 8) % 6] }, c[0], c[1], c[2], l.spots[i].yaw + 0.4) }
+    }
+}
 
 /// Opal globes on rods in rows, or what `set` hangs, each with its light.
 priv fn Layout.hang(mut l: Layout, r: Room, s: Site, across: u64, along: u64, lumens: f32) {
@@ -66,7 +90,7 @@ priv fn Layout.hang(mut l: Layout, r: Room, s: Site, across: u64, along: u64, lu
     } }
 }
 
-priv fn Layout.block(mut l: Layout, x: f32, z: f32, hx: f32, hz: f32, high: f32) { l.blocks.push(Block { x0: x - hx, z0: z - hz, x1: x + hx, z1: z + hz, high }) }
+pub fn Layout.block(mut l: Layout, x: f32, z: f32, hx: f32, hz: f32, high: f32) { l.blocks.push(Block { x0: x - hx, z0: z - hz, x1: x + hx, z1: z + hz, high }) }
 
 /// A desk with a lamp, its keeper behind it.
 priv fn Layout.till(mut l: Layout, x: f32, z: f32) {
@@ -112,7 +136,7 @@ priv fn furnish_antiques(mut l: Layout, r: Room, s: Site) {
     l.block(0.95, zb + 3.9, 0.27, 0.27, 0.75)
     l.put("lamp", 0.95, 0.742, zb + 3.9, 0.0)
     l.put("coat_stand", -0.5, 0.0, zb + 0.6, 0.0)
-    l.put("clock", hw - 0.02, 2.5, zb + 2.4, -std.f32.HALF_PI)
+    l.clock(turn_to(hw - 0.02, 2.5, zb + 2.4, -std.f32.HALF_PI), 1.0)
     l.till(hw * 0.5, -SKIN - 2.0)
     l.items.push(Item { set: "chandelier", at: move_to(0.0, s.ceiling(r) - 0.01, zb + r.deep * 0.5) })
     l.lamps.push(Glim { at: v3(0.0, s.ceiling(r) - 1.2, zb + r.deep * 0.5), lumens: 2400.0 })
@@ -133,10 +157,10 @@ priv fn furnish_barber(mut l: Layout, r: Room, s: Site) {
     }
     l.block(-hw + 0.22, zb + r.deep * 0.45, 0.24, 2.6, 0.95)
     l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: -hw + 2.15, y: 0.0, z: zb + 1.5, yaw: -std.f32.HALF_PI })
-    for i in 0..4 { let z = zb + 1.2 + i.to_f32(); l.put("bench", hw - 0.012, 0.0, z, -std.f32.HALF_PI); if i % 2 == 0 { l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: hw - 0.30, y: 0.475, z, yaw: -std.f32.HALF_PI }) } }
+    for i in 0..4 { let z = zb + 1.2 + i.to_f32(); l.tinted("bench", hw - 0.012, 0.0, z, -std.f32.HALF_PI, tint(112, 34, 28)); if i % 2 == 0 { l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: hw - 0.30, y: 0.475, z, yaw: -std.f32.HALF_PI }) } }
     l.block(hw - 0.27, zb + 2.7, 0.27, 2.0, 1.05)
     l.put("coat_stand", hw - 0.4, 0.0, zb + 5.6, 0.0)
-    l.put("clock", 0.4, 2.6, zb + 0.03, 0.0)
+    l.clock(move_to(0.4, 2.6, zb + 0.03), 1.0)
     l.hang(r, s, 1, 3, 1100.0)
 }
 
@@ -161,90 +185,35 @@ priv fn furnish_market(mut l: Layout, r: Room, s: Site) {
 /// The furniture of a room.
 pub fn furnish(r: Room, s: Site) -> Layout {
     let l = Layout {}
-    let (hw, zb, h) = (s.w * 0.5, -SKIN - r.deep, s.ceiling(r))
     if r.trade == TRADE_BOOKS { furnish_books(mut l, r, s) }
     if r.trade == TRADE_ANTIQUES { furnish_antiques(mut l, r, s) }
     if r.trade == TRADE_BARBER { furnish_barber(mut l, r, s) }
+    if r.trade == TRADE_HALL { furnish_hall(mut l, r, s) }
     if r.trade == TRADE_MARKET { furnish_market(mut l, r, s) }
-    if has_bar(r) {
-        let c = counter_of(r, s)
-        let mid = (c.z0 + c.z1) * 0.5
-        let len = c.z1 - c.z0
-        l.blocks.push(Block { x0: c.x0, z0: c.z0, x1: c.x1 + 0.04, z1: c.z1, high: 1.1 })
-        l.blocks.push(Block { x0: -hw + SIDE, z0: c.z0, x1: -hw + SIDE + 0.45, z1: c.z1, high: 3.0 })
-        // On the counter: the machine faces the barista's side, trays under the glass.
-        l.put("espresso", (c.x0 + c.x1) * 0.5 - 0.02, 1.10, c.z0 + len * 0.36, -std.f32.HALF_PI)
-        for i in 0..3 { let z = c.z1 - 0.38 - 0.58 * i.to_f32(); l.put("pastry", c.x1 - 0.30, 1.133, z, std.f32.HALF_PI); { l.items.push(Item { set: "pastry", at: turn_to(c.x1 - 0.31, 1.304, z, std.f32.HALF_PI).mul(math.Transform.from_scale(v3(0.9, 0.9, 0.62))) }) } }
-        for i in 0..2 { l.put("coffee", c.x1 - 0.13, 1.10, c.z0 + 0.45 + 0.34 * i.to_f32(), 1.2 + i.to_f32()) }
-        l.put("lamp", c.x1 - 0.2, 1.10, c.z0 + 0.16, 0.0)
-        // Bottles before the mirror, cups on the ledge.
-        let n = (len / 1.05).floor()
-        for i in 0..n.to_u64() { for j in 0..3u64 {
-            let y = [0.935f32, 1.42, 1.90][j]
-            if j == 0 && i % 2 == 0 { continue }
-            l.put("bottles", -hw + SIDE + 0.155, y, c.z0 + len * (i.to_f32() + 0.5) / n, std.f32.HALF_PI)
-        } }
-        for i in 0..n.to_u64() { if i % 2 == 0 { l.put("jars", -hw + SIDE + 0.18, 0.935, c.z0 + len * (i.to_f32() + 0.5) / n, std.f32.HALF_PI) } }
-        l.spots.push(Spot { kind: SPOT_KEEPER.clone(), x: c.x0 - 0.42, y: 0.0, z: c.z0 + len * 0.40, yaw: std.f32.HALF_PI })
-        for i in 0..3 { l.spots.push(Spot { kind: SPOT_COUNTER.clone(), x: c.x1 + 0.36, y: 0.0, z: c.z0 + 0.5 + (len - 2.4) * i.to_f32() / 2.0, yaw: -std.f32.HALF_PI }) }
-        // A bench along the right wall with tables before it.
-        let (b0, b1) = (zb + 0.25, -SKIN - 0.95)
-        let m = (b1 - b0).floor()
-        let bw = (b1 - b0) / m
-        for i in 0..m.to_u64() { l.items.push(Item { set: "bench", at: turn_to(hw - SIDE - 0.012, 0.0, b0 + bw * (i.to_f32() + 0.5), -std.f32.HALF_PI).mul(math.Transform.from_scale(v3(bw, 1.0, 1.0))), tint: if r.look.fields[0] == R_MIRROR && r.look.dado == R_GREEN { tint(190, 255, 190) } else { 0xffff_ffff } }) }
-        l.blocks.push(Block { x0: hw - SIDE - 0.42, z0: b0, x1: hw - SIDE, z1: b1, high: 1.05 })
-        let t = ((b1 - b0) / 1.42).floor().max(1.0)
-        for i in 0..t.to_u64() {
-            let z = b0 + (b1 - b0) * (i.to_f32() + 0.5) / t
-            l.table(hw - SIDE - 0.86, z, [-std.f32.HALF_PI], dice(s.w.to_bits(), i.to_u32(), 7))
-            for q in [-0.22f32] { l.spots.push(Spot { kind: SPOT_SEAT.clone(), x: hw - SIDE - 0.30, y: 0.475, z: z + q, yaw: -std.f32.HALF_PI }) }
-        }
-        // Free tables where the room is wide.
-        let free = hw - SIDE - 1.75 - (c.x1 + 1.0)
-        if free > 1.2 {
-            let k = ((r.deep - 2.8) / 1.95).floor().max(1.0)
-            let rows = (free / 1.75).floor().max(1.0)
-            for j in 0..rows.to_u64() { for i in 0..k.to_u64() { l.table(c.x1 + 1.0 + free * (j.to_f32() + 0.5) / rows, zb + 1.35 + 1.95 * i.to_f32(), [0.7, 0.7 + std.f32.PI], dice(s.w.to_bits(), i.to_u32(), 8 + j.to_u32())) } }
-        }
-        l.put("coat_stand", hw - 0.5, 0.0, -SKIN - 0.45, 0.0)
-        // Light: chandeliers down the middle, sconces between the fields, and lamps over the bar.
-        let grand = r.high > 5.5
-        let drop: f32 = if grand { 1.15 * 2.2 } else { 0.55 * 2.2 }
-        let set: str = if grand { "chandelier_great" } else { "chandelier" }
-        let rows = if r.trade != TRADE_CAFE { 0.0 } else { (r.deep / (if grand { 7.0f32 } else { 4.4f32 })).round().max(1.0) }
-        if r.trade != TRADE_CAFE { l.hang(r, s, 2, 3, 950.0) }
-        let short = ((h - 2.35) / (drop + (if grand { 0.6f32 } else { 0.3f32 }))).min(1.0)
-        for i in 0..rows.to_u64() {
-            let (x, z) = (0.35f32, -SKIN - r.deep * (i.to_f32() + 0.5) / rows)
-            l.items.push(Item { set: set.clone(), at: move_to(x, h - 0.01, z).mul(math.Transform.from_scale(v3(short, short, short))) })
-            l.lamps.push(Glim { at: v3(x, h - drop * short, z), lumens: if grand { 5200.0 } else { 2300.0 } })
-        }
-        let k = (r.deep / 1.45).round().max(1.0)
-        for i in 1..k.to_u64() { if i % 2 == 1 && r.trade != TRADE_BAR {
-            let z = -SKIN - r.deep * i.to_f32() / k
-            l.put("sconce", hw - SIDE - 0.05, 2.05, z, -std.f32.HALF_PI)
-            l.lamps.push(Glim { at: v3(hw - SIDE - 0.24, 2.2, z), lumens: 420.0 })
-        } }
-        for i in 0..2 { let z = c.z0 + len * (0.25 + 0.5 * i.to_f32()); l.lamps.push(Glim { at: v3(c.x0 - 0.5, 2.75, z), lumens: 700.0 }) }
-        l.lamps.push(Glim { at: v3(c.x1 - 0.30, 1.45, c.z1 - 0.95), lumens: 160.0, kelvin: 3600.0 })
-        for q in [-1.0f32, 1.0] { l.put("sconce", q * hw * 0.42, 2.05, zb + 0.05, 0.0); l.lamps.push(Glim { at: v3(q * hw * 0.42, 2.2, zb + 0.26), lumens: 420.0 }) }
-        l.put("clock", 0.0, (h - 1.0).min(3.2), zb + 0.03, 0.0)
-        // The windows show what the house makes.
-        for q in openings(s, s.ceiling(r)) { if q.y0 > 0.3 && q.y0 < 1.0 && q.x1 < 0.0 { let x = (q.x0 + q.x1) * 0.5; l.put("jars", x - 0.5, 0.70, -SKIN - 0.14, 0.0); l.put("pastry", x + 0.35, 0.70, -SKIN - 0.18, 0.0) } }
-    }
+    if plan_of(r.id) is .Some(p) { furnish_cafe(mut l, r, s, p); l.show_goods(r, s, p.window, p.kelvin) }
+    if r.trade == TRADE_BOOKS { l.show_goods(r, s, ["bookshow"], 4500.0) }
+    if r.trade == TRADE_ANTIQUES { l.show_goods(r, s, ["vase", "bookshow", "lamp", "candle"], 4300.0) }
     l
 }
 
 /// Shelves behind the panes and pictures on the walls, which each room has once.
 priv fn extras_of(r: Room, s: Site, d: u64) -> Build {
     let b = Build {}
-    for q in openings(s, s.ceiling(r)) { if q.y0 > 0.3 && q.y0 < 1.0 && q.x1 < 0.0 {
-        b.cuboid(R_WHITE, v3(q.x0, 0.665, -SKIN - 0.44), v3(q.x1, 0.70, -SKIN + 0.02), 0)
-        for x in [q.x0 + 0.1, q.x1 - 0.1] { b.tube(R_BRASS, [v3(x, 0.0, -SKIN - 0.40), v3(x, 0.67, -SKIN - 0.40)], [0.015], std.num.max(8u64 >> d.to_u32(), 5u64)) }
+    if r.trade == TRADE_HALL { return b }
+    let plan = plan_of(r.id)
+    for q in openings(s, s.ceiling(r)) { if q.y0 > 0.3 && q.y0 < 1.0 && r.trade != TRADE_BARBER && r.trade != TRADE_MARKET {
+        // Two steps of marble on brass.
+        b.cuboid(R_WHITE, v3(q.x0, 0.665, -SKIN - 0.26), v3(q.x1, 0.70, -SKIN + 0.02), 0)
+        b.cuboid(R_WHITE, v3(q.x0, 0.865, -SKIN - 0.54), v3(q.x1, 0.90, -SKIN - 0.27), 0)
+        for x in [q.x0 + 0.1, q.x1 - 0.1] { for (y, z) in [(0.667f32, 0.22f32), (0.867, 0.50)] { b.tube(R_BRASS, [v3(x, 0.0, -SKIN - z), v3(x, y, -SKIN - z)], [0.015], std.num.max(8u64 >> d.to_u32(), 5u64)) } }
     } }
     let zb = -SKIN - r.deep
     if r.trade == TRADE_BARBER { barber_wall(mut b, r, s, d); return b }
-    if r.trade == TRADE_BAR { calendar(mut b, s.w * 0.22, 1.55, zb + 0.05); screen(mut b, -s.w * 0.12, 2.35, zb + 0.05); return b }
+    if plan is .Some(p) {
+        b.hang_art(r, s, p, d)
+        if r.trade == TRADE_BAR { calendar(mut b, s.w * 0.36, 1.55, zb + 0.05); b.xf = turn_to(s.w * 0.5 - SIDE - 0.02, 0.0, zb + r.deep * 0.45, -std.f32.HALF_PI); screen(mut b, 0.0, 2.35, 0.05); b.xf = math.Transform.IDENTITY }
+        return b
+    }
     if r.trade == TRADE_MARKET {
         // Boards with what each side sells.
         let hw = s.w * 0.5 - SIDE
@@ -326,6 +295,16 @@ fn all_index(r: Room) -> u64 {
     0
 }
 
+/// A place's row: point and angle, then the cup before it and whether a guest has it, or the size of a dial.
+pub fn Spot.numbers(q: Spot, at: math.Transform, w: math.Vec3, turn: f32) -> Vec<f32> {
+    let out: Vec<f32> = [w.x, w.y, w.z, turn + q.yaw]
+    if q.kind == SPOT_CLOCK { out.push(q.cup[0]); return out }
+    let c = if q.cup[1] > 0.0 { at.transform_point3(v3(q.cup[0], q.cup[1], q.cup[2])) } else { v3(0.0, 0.0, 0.0) }
+    if q.kind == SPOT_SEAT || q.kind == SPOT_COUNTER { for x in [c.x, c.y, c.z] { out.push(x) } }
+    if q.kind == SPOT_SEAT { out.push(if q.guest { 1.0 } else { 0.0 }) }
+    out
+}
+
 /// Rows of one room for the game, in the city's frame.
 pub fn room_table(r: Room, s: Site, l: Layout) -> str {
     let out = ""
@@ -362,7 +341,7 @@ pub fn room_table(r: Room, s: Site, l: Layout) -> str {
     line_of(mut out, r.id, "floor", [e[0].x, e[0].z, e[1].x, e[1].z, e[2].x, e[2].z, e[3].x, e[3].z, p.y, p.y + 2.4])
     for q in l.spots {
         let w = at.transform_point3(v3(q.x, q.y, q.z))
-        line_of(mut out, r.id, q.kind, [w.x, w.y, w.z, turn + q.yaw])
+        line_of(mut out, r.id, q.kind, q.numbers(at, w, turn))
     }
     out
 }
@@ -380,31 +359,37 @@ priv fn packed(f: (u64) -> Build) -> Packed needs { Meshopt } {
 pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Meshopt, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
     let t0 = std.sys.Clock.now()
     let extras = Geo.read(std.sys.Fs.read("$dir/extras.geo")?)?
-    let w = Town.read(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let (map, osm) = (std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)
+    let w = Town.read(map, osm)?
     let town = Library.build(catalogue(kits()))
     town.borrow_all(extras)
     let q = Placer {}
-    let _ = q.city(town, w)
+    let _ = q.city(town, w, look(world.World.load(map, osm)?, w.walls))
     let all = rooms()
     let l = Library.build_from([], place_materials())
     for (own, from) in BORROWED { let .Some(i) = l.borrow(extras, from) else { dbg(from.clone()); assert false; return }; l.index.insert(own.clone(), i) }
+    for n in GOODS { let i = l.geo.add("set/$n", packed({ d => goods_part(n, d) }), 0); l.index.insert(n.clone(), i) }
+    for n in HOME { let i = l.geo.add("set/$n", packed({ d => home_part(n, d) }), 0); l.index.insert(n.clone(), i) }
     for n in SETS { let i = l.geo.add("set/$n", packed({ d => set_part(n, d) }), 0); l.index.insert(n.clone(), i) }
     let p = Placer {}
     let table = table_head()
     let seen: u64 = 0
+    // The door of the flat, at the foot of the stair behind the doorway in Via Po.
+    let foot: Option<[f32; 4]> = .None
     for s in q.sites {
+        if all[s.room].trade == TRADE_HALL { let f = s.at.transform_point3(stair_foot(s)); foot = .Some([f.x, f.y, f.z, yaw_of(s.at.z_axis)]) }
         let r = all[s.room]
         seen += 1
         let front = l.geo.add("room/${r.id}/front", packed({ d => front_of(r, s, d) }), 0)
         let shell = l.geo.add("room/${r.id}/shell", packed({ d => shell_of(r, s, d) }), 0)
-        let more = l.geo.add("set/${r.id}/more", packed({ d => extras_of(r, s, d) }), 0)
         let glass = l.geo.add("set/${r.id}/glass", packed({ d => panes_of(r, s) }), 0)
         p.put(glass, s.at, 0xffff_ffff, 0, INST_MODULE | 1)
         p.put(front, s.at, s.tint, 0, INST_MODULE)
         p.put(shell, s.at, 0xffff_ffff, 0, INST_MODULE)
-        p.put(more, s.at, 0xffff_ffff, 0, LOOSE)
-        if has_bar(r) { let bar = l.geo.add("room/${r.id}/bar", packed({ d => bar_of(r, s, d) }), 0); p.put(bar, s.at, 0xffff_ffff, 0, INST_MODULE) }
+        if !extras_of(r, s, 0).parts.is_empty() { let more = l.geo.add("set/${r.id}/more", packed({ d => extras_of(r, s, d) }), 0); p.put(more, s.at, 0xffff_ffff, 0, LOOSE) }
+        if plan_of(r.id) is .Some(plan) { let bar = l.geo.add("room/${r.id}/bar", packed({ d => bar_of(r, s, plan, d) }), 0); p.put(bar, s.at, 0xffff_ffff, 0, INST_MODULE) }
         let y = furnish(r, s)
+        y.seat_guests(s.room.to_u32() + 1, r.trade)
         for i in y.items { p.put(l.mesh(i.set), s.at.mul(i.at), i.tint, 0, LOOSE) }
         for g in y.lamps { let c = s.at.transform_point3(g.at); p.lights.push(GeoLight { pos: [c.x, c.y, c.z], lumens: g.lumens, dir: INDOORS, kelvin: g.kelvin }) }
         table.push(room_table(r, s, y))
@@ -413,15 +398,16 @@ pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.St
     for s in stages() {
         let church = s.trade == TRADE_CHURCH
         let y = if church { nave_things(s) } else { flat_things(s) }
+        y.seat_guests(s.number, s.trade)
         let walls = l.geo.add("room/${s.id}/shell", packed({ d => if church { nave(d) } else { flat(s, d) } }), 0)
         let glass = l.geo.add("set/${s.id}/glass", packed({ d => if church { nave_glass(d, false) } else { flat_glass(s, false) } }), 0)
         let frames = l.geo.add("set/${s.id}/frames", packed({ d => if church { nave_glass(d, true) } else { flat_glass(s, true) } }), 0)
-        p.put(walls, s.at, tint(226, 206, 170), 0, INST_MODULE)
+        p.put(walls, s.at, if church { tint(226, 206, 170) } else { tint(240, 234, 222) }, 0, INST_MODULE)
         p.put(glass, s.at, 0xffff_ffff, 0, INST_MODULE | 1)
         p.put(frames, s.at, 0xffff_ffff, 0, 0)
         for i in y.items { p.put(l.mesh(i.set), s.at.mul(i.at), i.tint, 0, LOOSE) }
-        for g in y.lamps { let c = s.at.transform_point3(g.at); p.lights.push(GeoLight { pos: [c.x, c.y, c.z], lumens: g.lumens, dir: INDOORS, kelvin: g.kelvin }) }
-        table.push(stage_table(s, y))
+        for g in y.lamps { let c = s.at.transform_point3(g.at); p.lights.push(GeoLight { pos: [c.x, c.y, c.z], lumens: g.lumens, dir: if g.night { AT_NIGHT } else { INDOORS }, kelvin: g.kelvin }) }
+        table.push(stage_table(s, y, if s.trade == TRADE_HOME { foot ?? s.street } else { s.street }))
         std.sys.Stdio.write_out("${s.id}: ${y.items.len()} things, ${y.lamps.len()} lamps, ${y.spots.len()} spots\n")?
     }
     let shell = ShellFile.read(std.sys.Fs.read("$dir/shell.bin")?)?
@@ -441,6 +427,8 @@ pub fn places(dir: str, code: str) needs { std.sys.Fs, std.sys.Clock, std.sys.St
         for c in lamps { p.put(l.mesh("pendant"), at.mul(move_to(c.x, h.low - 0.1, c.z)), 0xffff_ffff, 0, LOOSE); p.lights.push(GeoLight { pos: [c.x + h.mid.x, h.low - 1.3, c.z + h.mid.y], lumens: 1500.0, dir: INDOORS, kelvin: 3300.0 }) }
         std.sys.Stdio.write_out("hall ${h.name}: ${h.ring.len()} corners, ${two(h.low)} to ${two(h.high)} m, vault ${h.vaulted()}, floor ${two(h.ground(v2(0.0, 0.0)))}, ${lamps.len()} lamps\n")?
     }
+    // Each room once: two on one wall would cut one of them in two.
+    assert seen <= all.len()
     if seen != all.len() { std.sys.Stdio.write_out("ONLY $seen of ${all.len()} rooms found a wall\n")? }
     let Library { geo, .. } = move l
     geo.lights = p.lights.clone()

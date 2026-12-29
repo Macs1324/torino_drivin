@@ -157,9 +157,12 @@ float4 frag_glass(V v, P p): SV_Target {
     float passing;
     // One ray for what the pane mirrors.
     float3 ray = reflect(-eye, n), at = f.eye + v.at, seen;
-    Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
+    Hit h = shoot(f, at + n * (e.instance >= f.static_count ? 0.1 : 0.02), ray, 300, e.instance < f.static_count ? MASK_SHELL | MASK_MOVING : MASK_ALL, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
     if (h.found) seen = leaving_still(f, h, max(h.t * 0.004, 0.01)); else seen = sky_from(f, ray);
     float3 c = seen * k;
+    // Rays know small things only roughly, so a shop window leaves them out. It shows what is on sale: what it mirrors stays a hint, and dims the more the
+    // brighter it is.
+    if (e.instance < f.static_count) c = lerp(luma(c), c, 0.6) * 0.55 / (1 + 5 * luma(c) * f.exposure.now);
     if (dot(n, key) > 0) c += direct(s, eye, key, 0.04, 0, sun_shadow(f, v.at, n, v.pos.xy, cascade, passing)) * f.sky.sun;
     float3 tint = float3(m.tint[0], m.tint[1], m.tint[2]);
     if (m.albedo != 0) tint *= tex2d[NonUniformResourceIndex(m.albedo)].Sample(samplers[WRAP_ANISO], v.uv).rgb;

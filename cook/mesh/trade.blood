@@ -69,6 +69,48 @@ pub fn pick_shop(h: u32, arcaded: bool) -> u64 {
     if r < 4 { 0 } else if r < 6 { 1 } else if r < 7 { 2 } else if r < 9 { 3 } else if r < 11 { 4 } else if r < 14 { 5 } else if arcaded { 6 } else { 7 }
 }
 
+/// The trade that roll `h` gives an ordinary bay; 16 is rolled down, 17 a barred window or a door. `far_trade` in window.slang rolls the same.
+priv fn trade_of(h: u32, arcaded: bool, homely: bool) -> u32 {
+    if chance(h >> 3, if arcaded { 42 } else if homely { 9 } else { 26 }) { return (h >> 5) % 4 }
+    if homely && chance(h >> 3, 82) { return 17 }
+    match pick_shop(h, arcaded) { 2 => 16, 3 => 17, 5 => (h >> 5) % TRADES.to_u32(), kind => named_trade(kind, (h >> 9 & 3).to_u64()) }
+}
+
+/// The roll for a bay, so that no two neighbours keep the same trade: even bays take the first, odd ones look at both sides. `shun` are trades
+/// that stand beside it for another reason, a room or a wide front; 99 for none.
+priv fn settled(seed: u32, bay: u32, salt: u32, arcaded: bool, homely: bool, shun: [u32; 2]) -> u32 {
+    let first = dice(seed, bay, salt)
+    let odd = bay % 2 == 1
+    let (a, c) = if odd { (trade_of(dice(seed, bay - 1, salt), arcaded, homely), trade_of(dice(seed, bay + 1, salt), arcaded, homely)) } else { (99u32, 99u32) }
+    for k in 0..6u32 {
+        let h = dice(seed, bay + 64 * k, salt)
+        let t = trade_of(h, arcaded, homely)
+        if t > 15 || (t != a && t != c && t != shun[0] && t != shun[1]) { return h }
+    }
+    first
+}
+
+/// The trade of our own rooms among those of the shops.
+priv fn room_trade(k: u64) -> u32 {
+    if k == 0xffff { return 99 }
+    match rooms()[k].trade { TRADE_CAFE => 0, TRADE_BAR => 0, TRADE_BOOKS => 1, TRADE_ANTIQUES => 9, TRADE_SWEETS => 2, _ => 99 }
+}
+
+priv fn next_door(held: Vec<u64>, i: u64, last: u32) -> [u32; 2] {
+    let before = if i > 0 && held[i - 1] != 0xffff { room_trade(held[i - 1]) } else { last }
+    [before, if i + 1 < held.len() { room_trade(held[i + 1]) } else { 99 }]
+}
+
+test "neighbours keep different shops" {
+    let same: u32 = 0
+    for seed in 0..400u32 { for i in 0..12u32 {
+        let (a, c) = (trade_of(settled(seed, i, 1, false, false, [99, 99]), false, false), trade_of(settled(seed, i + 1, 1, false, false, [99, 99]), false, false))
+        if a == c && a < 16 { same += 1 }
+    } }
+    assert same < 10
+    for seed in 0..100u32 { assert trade_of(settled(seed, 4, 3, true, false, [0, 1]), true, false) != 0 }
+}
+
 /// What a trade puts outside: a sign that stands out from the wall, a chalkboard on the pavement, a pot by the door. `at` is the
 /// middle of the shop's foot, `half` its half width, `low` the pavement there; `street` is false in an arcade.
 /// Signs, boards and pots of a shop. `low` is the pavement before it, None where nobody knows it: then nothing stands there.
@@ -101,7 +143,7 @@ priv fn Placer.plain_shop(mut p: Placer, l: Library, k: Kit, at: math.Transform,
     let board = (h >> 5).to_u64() % TRADES
     let trade = if kind == 5 { board } else { named_trade(kind, series).to_u64() }
     p.put(l.mesh("${k.name}/shop$kind.$series"), at, wall, shop_seed(key, bay, trade.to_u32(), h), INST_MODULE)
-    if kind != 3 && kind != 8 && kind != 2 { p.outside(l, at, trade, k.pitch * 0.5, k.ground_height(), low, street, h) }
+    if kind != 3 && kind != 8 && kind != 9 && kind != 2 { p.outside(l, at, trade, k.pitch * 0.5, k.ground_height(), low, street, h) }
     if kind != 5 || k.ground_height() < 4.1 { return }
     let top: f32 = if k.ground_height() < 4.6 { 2.95 } else { 3.05 }
     let s = ((k.pitch - 0.8).min(3.6) / 3.6).max(0.6)
@@ -119,6 +161,7 @@ pub fn Placer.ground_floor(mut p: Placer, l: Library, f: Front, k: Kit, x0: f32,
     let grand = name == "M" || name == "R" || name == "L" || name == "K"
     let i: u64 = 0
     let held = taken(f.at.mul(move_to(x0, 0.0, 0.0)), room, n)
+    let last: u32 = 99
     while i < n {
         if held[i] != 0xffff {
             let m = i
@@ -128,29 +171,41 @@ pub fn Placer.ground_floor(mut p: Placer, l: Library, f: Front, k: Kit, x0: f32,
             i = m
             continue
         }
-        let h = dice(f.seed, i.to_u32(), 1)
+        let h = settled(f.seed, i.to_u32(), 1, false, few, next_door(held, i, last))
+        last = 99
         joints.push(x0 + step * i.to_f32())
         let x = x0 + step * (i.to_f32() + 0.5)
-        let low = f.fall[0] + (f.fall[1] - f.fall[0]) * x / f.length
+        let low = ground_at(f.pave, f.fall, x / f.length)
+        let known = f.pave.len() > 0 || !f.dips()
+        let step_ = doorstep(low, base)
+        let y = step_ ?? 0.0
+        let tall = (base - y) / k.ground_height()
         let gate = n > 3 && i == n / 2 && name != "Z"
-        let wide = open_bays(k)
-        if wide > 0 && !gate && !grand && name != "Z" && !(wide == 2 && (i + 1 >= n || held[i + 1] != 0xffff || n > 3 && i + 1 == n / 2)) && step * wide.to_f32() > 4.35 && chance(h >> 3, if few { 9 } else { 26 }) {
-            p.whole_front(l, k, f.at.mul(scaled(x + step * 0.5 * (wide - 1).to_f32(), 0.0, 0.0, sx, sy)), wall, if f.dips() { .None } else { .Some(low) }, true, h, f.seed, i.to_u32())
+        let wide = if step_.is_none() { 0 } else { open_bays(k) }
+        if wide > 0 && !gate && !grand && name != "Z" && !f.quiet && !(wide == 2 && (i + 1 >= n || held[i + 1] != 0xffff || n > 3 && i + 1 == n / 2)) && step * wide.to_f32() > 4.35 && chance(h >> 3, if few { 9 } else { 26 }) {
+            p.whole_front(l, k, f.at.mul(scaled(x + step * 0.5 * (wide - 1).to_f32(), y, 0.0, sx, tall)), wall, if known { .Some(low - y) } else { .None }, true, h, f.seed, i.to_u32())
+            last = (h >> 5) % 4
             i += wide
             continue
         }
         if gate && (name == "M" || name == "R") {
             // A carved portal in a plain wall.
             p.put(l.mesh("${k.name}/blank${k.storeys.len()}"), f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), wall, h, INST_MODULE)
-            p.put(l.mesh("wall/portal"), f.at.mul(move_to(x, 0.0, 0.0)), 0xffff_ffff, h, INST_MODULE)
-            if base > 6.2 || chance(h, 50) { p.put(l.mesh("wall/cartouche"), f.at.mul(move_to(x, 5.25, 0.02)), 0xffff_ffff, h, INST_MODULE) }
+            p.put(l.mesh("wall/portal"), f.at.mul(move_to(x, y, 0.0)), 0xffff_ffff, h, INST_MODULE)
+            if base > 6.2 || chance(h, 50) { p.put(l.mesh("wall/cartouche"), f.at.mul(move_to(x, y + 5.25, 0.02)), 0xffff_ffff, h, INST_MODULE) }
             i += 1
             continue
         }
-        let kind = if gate { 3 } else if grand { 8 } else if name == "Z" { if chance(h >> 3, 26) { 5 } else { 8 } } else if name == "N" { if chance(h >> 3, 45) { 5 } else { pick_shop(h, false) } } else if few && chance(h >> 3, 82) { 8 } else { pick_shop(h, false) }
-        p.plain_shop(l, k, f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), kind, wall, if f.dips() { .None } else { .Some(low) }, true, h, f.seed, i.to_u32())
+        let kind = if gate { 3 } else if grand || f.quiet { 8 } else if name == "Z" { if chance(h >> 3, 26) { 5 } else { 8 } } else if name == "N" { if chance(h >> 3, 45) { 5 } else { pick_shop(h, false) } } else if few && chance(h >> 3, 82) { 8 } else { pick_shop(h, false) }
+        // A house too narrow for a carriage gate has a door; beside a gate a second one would lead nowhere.
+        if !gate && kind == 3 { kind = if n > 3 { 0 } else { 9 } }
+        if n <= 3 && !f.quiet && !grand && name != "Z" && i == f.house.to_u64() % n { kind = 9 }
+        if step_.is_none() { kind = 8 }
+        // A barred window stays in line with its neighbours.
+        if kind == 8 { y = 0.0; tall = sy }
+        p.plain_shop(l, k, f.at.mul(scaled(x, y, 0.0, sx, tall)), kind, wall, if known { .Some(low - y) } else { .None }, true, h, f.seed, i.to_u32())
         // A stone face on the keystone of some carriage gates.
-        if kind == 3 && chance(h >> 7, 40) { p.put(l.mesh("wall/mask"), f.at.mul(move_to(x, 2.62 + (k.pitch - 0.9).min(2.9) * 0.31, 0.09)), 0xffff_ffff, h, INST_MODULE) }
+        if kind == 3 && chance(h >> 7, 40) { p.put(l.mesh("wall/mask"), f.at.mul(move_to(x, y + (2.62 + (k.pitch - 0.9).min(2.9) * 0.31) * tall, 0.09)), 0xffff_ffff, h, INST_MODULE) }
         i += 1
     }
     joints
@@ -159,12 +214,12 @@ pub fn Placer.ground_floor(mut p: Placer, l: Library, f: Front, k: Kit, x0: f32,
 /// Walls around a corner from a room, which a shop front would reach into: the passage beside Caffè Baratti.
 priv fn bare(p: math.Vec3) -> bool { v2(p.x, p.z).distance(v2(110.8, 168.2)) < 3.2 }
 
-/// The back wall of an arcade, `room` high.
-pub fn Placer.shop_row(mut p: Placer, l: Library, at: math.Transform, length: f32, kit: u64, room: f32, fall: [f32; 2], seed: u32, house: u32) {
+/// The back wall of an arcade, `room` high. A `quiet` one belongs to a palace: windows and doors, nobody sells.
+pub fn Placer.shop_row(mut p: Placer, l: Library, at: math.Transform, length: f32, kit: u64, room: f32, fall: [f32; 2], seed: u32, house: u32, quiet: bool, pave: [f32]) {
     let k = l.kits[kit]
     let n = (length / k.pitch).round().max(1.0)
     let w = length / n
-    let (sx, sy) = (w / k.pitch, room / k.ground_height())
+    let sx = w / k.pitch
     let shades: [u32; 5] = [0xffff_ffff, tint(255, 246, 226), tint(240, 240, 236), tint(250, 232, 214), tint(236, 230, 206)]
     let wall = shades[(dice(house, 3, 3) % 5).to_u64()]
     let e = (length * 0.3).min(0.6)
@@ -185,10 +240,13 @@ pub fn Placer.shop_row(mut p: Placer, l: Library, at: math.Transform, length: f3
     }
     for i in 0..n.to_u64() {
         if held[i] != 0xffff { continue }
-        let h = dice(seed, i.to_u32(), 3)
-        let low = fall[0] + (fall[1] - fall[0]) * (i.to_f32() + 0.5) / n
-        let q = at.mul(scaled(w * (i.to_f32() + 0.5), 0.0, 0.0, sx, sy))
+        let h = settled(seed, i.to_u32(), 3, true, false, next_door(held, i, 99))
+        let low = ground_at(pave, fall, (i.to_f32() + 0.5) / n)
+        let step_ = doorstep(low, room)
+        let y = step_ ?? 0.0
+        let sy = (room - y) / k.ground_height()
+        let q = at.mul(scaled(w * (i.to_f32() + 0.5), y, 0.0, sx, sy))
         if length < k.pitch * 0.62 || bare(q.translation) { p.put(l.mesh("${k.name}/blank${k.storeys.len()}"), q, wall, h, INST_MODULE); continue }
-        if open_bays(k) == 1 && w > 4.3 && sy > 0.8 && chance(h >> 3, 42) { p.whole_front(l, k, q, wall, .Some(low), false, h, seed, i.to_u32()) } else { p.plain_shop(l, k, q, pick_shop(h, true), wall, .Some(low), false, h, seed, i.to_u32()) }
+        if open_bays(k) == 1 && w > 4.3 && sy > 0.8 && !quiet && chance(h >> 3, 42) { p.whole_front(l, k, q, wall, .Some(low - y), false, h, seed, i.to_u32()) } else { p.plain_shop(l, k, q, if step_.is_none() || quiet && i % 4 != 2 { 8 } else if quiet { 9 } else if pick_shop(h, true) == 3 { 9 } else { pick_shop(h, true) }, wall, .Some(low - y), false, h, seed, i.to_u32()) }
     }
 }

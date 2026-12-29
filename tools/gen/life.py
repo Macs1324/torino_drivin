@@ -111,12 +111,14 @@ def lines():
         if not word or person.startswith("keeper"):
             table.append((key(who + text if person.startswith("keeper") else text), id_, ms))
     table = sorted({k: (k, i, ms) for k, i, ms in table}.values())
-    with open(os.path.join(ROOT, "sound/spoken.blood"), "w") as o:
-        o.write("/// Written by tools/gen/life.py: the spoken lines by the key of their Italian words (`voice_key`), with clip and milliseconds. Sorted by key.\nnamespace sound\n\n")
-        o.write(f"priv const LINES: [[u32; 3]; {len(table)}] = [\n")
-        for i in range(0, len(table), 6):
-            o.write("    " + ", ".join(f"[0x{k:08x}, {c}, {ms}]" for k, c, ms in table[i:i + 6]) + ",\n")
-        o.write("]\n")
+    text = "/// Written by tools/gen/life.py: the spoken lines by the key of their Italian words (`voice_key`), with clip and milliseconds. Sorted by key.\nnamespace sound\n\n"
+    text += f"priv const LINES: [[u32; 3]; {len(table)}] = [\n"
+    for i in range(0, len(table), 6):
+        text += "    " + ", ".join(f"[0x{k:08x}, {c}, {ms}]" for k, c, ms in table[i:i + 6]) + ",\n"
+    text += "]\n"
+    path = os.path.join(ROOT, "sound/spoken.blood")
+    if not os.path.exists(path) or open(path).read() != text:
+        open(path, "w").write(text)
 
 
 if __name__ == "__main__":

@@ -62,8 +62,9 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Sol
         here.y = g2.y
         let ok = walk.find_way(w, q.pos, here, cars, mut l.way)
         l.at = 0
-        if far <= 36.0 && ok { let _ = l.goals.try_remove(0) } else if l.way.is_empty() {
-            // It cannot be reached from here, such as a point inside a house.
+        if far <= 36.0 && ok { let _ = l.goals.try_remove(0) } else if l.way.is_empty() || (far < 4.0 && flat_gap(l.way[l.way.len() - 1], q.pos) < 0.6) {
+            // It cannot be reached from here, such as a point inside a house or under a parked car.
+            l.way.clear()
             let _ = l.goals.try_remove(0)
             l.missed += 1
             return none
@@ -84,7 +85,7 @@ pub fn Legs.step(mut l: Legs, w: world.World, q: walk.Walker, cars: Vec<walk.Sol
         return none
     }
     // Somebody or something new stands there: look for another way.
-    if l.stuck > 1.6 && l.stuck % 1.6 < walk.DT { let _ = l.goals.insert(0, math.Vec2.new(l.way[l.way.len() - 1].x, l.way[l.way.len() - 1].z)) catch { _ => () }; l.way.clear(); l.at = 0; return contract.with_stride(none, contract.Stride { heading: walk.heading_of(to) + 1.9, push: 0.7 }) }
+    if l.stuck > 1.0 && l.stuck % 1.0 < walk.DT { if far > 0.6 || !last { let _ = l.goals.insert(0, math.Vec2.new(l.way[l.way.len() - 1].x, l.way[l.way.len() - 1].z)) catch { _ => () } }; l.way.clear(); l.at = 0; return contract.with_stride(none, contract.Stride { heading: walk.heading_of(to) + 1.9, push: 0.7 }) }
     let push = if last { std.f32.min(0.35 + far, 1.0) } else { 1.0 }
     contract.with_stride(contract.TickInput { buttons: press | (if l.run && far > 2.0 { contract.BTN_RUN } else { 0 }) }, contract.Stride { heading: walk.heading_of(to), push })
 }
