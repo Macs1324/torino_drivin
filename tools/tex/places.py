@@ -17,7 +17,7 @@ SCANS = {
     "room_walnut": ("ph:rosewood_veneer1", "5a3420", 0.9, 0.9, 0.3, 0.30),
     "room_cherry": ("ph:rosewood_veneer1", "8a5230", 0.9, 0.8, 0.3, 0.34),
     "room_parquet": ("ph:herringbone_parquet", "7a5232", 0.9, 0.9, 0.3, 0.34),
-    "room_marble_green": ("acg:Marble016", "2c4438", 1.0, 1.3, 0.2, 0.14),
+    "room_marble_green": ("acg:Marble016", "2c4438", 0.55, 0.7, 0.2, 0.14),
     "room_marble_red": ("acg:Marble012", "7c3a2c", 0.6, 1.9, 0.2, 0.15),
     "room_marble_gold": ("acg:Marble012", "bf9250", 0.7, 1.5, 0.2, 0.16),
     "room_marble_white": ("acg:Marble012", "dcd8d0", 0.5, 1.1, 0.2, 0.16),
