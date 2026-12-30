@@ -430,12 +430,20 @@ Tried on this card in December 2026, measured in pairs, and left out:
 | colours of the upscaler in 16 bits | taa +0.82 ms |
 | nine depths of the upscaler by four gathers | taa +0.18 ms |
 | no ray over the river for a high moon | none |
+| every compute shader 16 threads wide, or every one 32 | +0.8 to +1.3 ms, +0.9 to +1.4 ms: the large ones spill at 32. Single passes gain, see below |
+| `taa` 32 wide, also re-ordered so that nothing spills | taa +0.02 to +0.09 ms: it waits for its textures |
+| `rays`, `cover`, `expose`, `bounce`, walls of `resolve`, `shade` 32 wide | 0 to +0.02 ms |
+| lamps of a pixel cell by cell for a whole group (`WaveReadLaneFirst`) | shade +0.02 to +0.09 ms |
+| places and ranges of the lamps within the grid of cells | shade +0.05 to +0.07 ms |
+| lamps passed over four by four before the loop, also one loop for all lamps of a group | shade -0.2 ms in one street of 16 to 32 lamps, +0.1 to +0.2 ms at dusk on the square |
+
+What helped in the same wave: a headlamp counts only in the cells it can light (`lamp_grid`; `shade` -0.1 to -0.3 ms, and the one lamp whose shadow a pixel asks for is chosen from fewer that give nothing, which had the square in the rain one level of 255 too bright); what nine neighbours tell is worked out once a pixel of the small picture and not of the large one (`taa_near`, read by `taa` and `final`); the widest blur once a tile (`blur_wide`); no shadow asked for a moon or sun that stays under one step of the screen (-0.15 to -0.2 ms at dusk and under rain clouds). `//# pipe NAME compute=X subgroup=32` in a shader sets its width; measure each one, with `--no-async`, where a pass repeats to 0.01 ms.
 
 Group memory with its barriers is dear on this card. Look at the picture and at `tests/run/speed/run.sh OUT --cost` before believing in a gain.
 
 Notes:
 - `--no-async` puts all batches on one queue. The image must match within the noise tolerance.
-- Dynamic scale: target 11.2 ms, drop at once. The floor is the setting, but a large screen may go down to 2.15 million pixels (`least_share`), 0.66 at 3440 x 1440. Below that it goes only when other programs hold the card (`yielding_share`). A new size starts near the floor and grows.
+- Dynamic scale: target 10.9 ms, drop at once. The floor is the setting, but a large screen may go down to 2.15 million pixels (`least_share`), 0.66 at 3440 x 1440. Below that it goes only when other programs hold the card (`yielding_share`). A new size starts near the floor and grows.
 - `taa_turned` answers once for 3 x 3 pixels whether the light turned; it borrows the raw AO image, which nobody reads after the lighting.
 - Gather, mirror and AO share no images they write, so they run side by side without barriers and are timed together as `gi`.
 - The list `late things` has room for all that stands (`MAX_LATE`): from within a tram or behind a wall everything in view may be hidden at once.

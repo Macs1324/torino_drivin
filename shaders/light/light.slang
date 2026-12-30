@@ -360,7 +360,12 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     // The first metre of a crown lets the sun through.
     // Waves tear the shade of a roof on a river apart: each look asks a place some metres off.
     if (s.model == 5) { float2 o = spread_at(uint2(pixel), f.frame, 71) - 0.5; off += float3(o.x, 0, o.y) * min(length(p) * 0.12, 9); }
-    if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : off, side, pixel, r.cascade, r.passing) * cloud_shade(f, p);
+    // Under rain clouds and by a thin moon even the brightest glint would stay below one step of the screen: then nobody asks for its shadow.
+    if (faces) {
+        float veil = cloud_shade(f, p), a = max(s.rough * s.rough, 0.0025);
+        if (luma(f.sky.sun) * veil * f.exposure.now * (0.32 + 0.003 / (a * a) + 300 * s.coat) > 0.0003)
+            r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : off, side, pixel, r.cascade, r.passing) * veil;
+    }
     if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, off, side, key, pixel);
 #ifdef HAVE_RAYS
     // The far bank hides a low sun from the river, and the shadow maps end before it: the glitter would lie in bands with hard ends.

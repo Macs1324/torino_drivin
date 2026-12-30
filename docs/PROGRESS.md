@@ -42,7 +42,7 @@ Reviews, of 100:
 - **Long tests:** give the game suite `--timeout=700` when the machine is busy; the walk from the square to the river takes minutes.
 - **After the reviews of wave 11 (30 December 2026):** the piers and vaults of all arcades were black by night because the renderer took them for window recesses inside a house (`INST_OPEN` in `cook/mesh/street.blood`); the Po is dark at night; standing up from a bench no longer puts the camera into a potted tree (`lens.bin` knows benches now); walkers make a bow round whoever talks or drinks; faces hold at ten metres; the called taxi comes though somebody stares. The whole story, 12 legs, played by script without a failed step. The scores above are from before these repairs.
 - **Speed after wave 11:** p99 at 3440 x 1440 Ultra is 13.6 ms on a long walk and 11.7 ms on the drive; the goal of 11.5 is not met. At 2560 x 1440 High it is 9.6 and 9.7 ms.
-- **Open, wave 12 works on them, still without new features:** a hole of 4 m in the paving beside Palazzo Madama; paving wavy at low sun; polygonal arches near by; the same people seen twice; people before the lens in market and cafe; milky low beam; hitches at New Game; stamps of `tools/data.sh`.
+- **Open, wave 12 works on them, still without new features:** a hole of 4 m in the paving beside Palazzo Madama; paving wavy at low sun; polygonal arches near by; the same people seen twice; people before the lens in market and cafe; milky low beam; hitches at New Game.
 - **Paid files:** 332, all in git with prompts.
 
 ## Seen in motion, wave 9 (29 December 2026)
@@ -75,6 +75,19 @@ Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh c
 - `tests/run/speed/others.py` takes the lock screen's time out of the gate. The kernel's counter gives a wild number now and then, which is skipped. One gate of six was lost to a stretch in which it saw too little of the other programs; it now counts other copies of the game too.
 
 `burst` in scripts keeps its pictures without waiting for the GPU. Test switches: 64 no cones, 128 no occlusion, 256 fixed picture size, 512 a size that jumps.
+
+## Speed, wave 12 (30 December 2026)
+
+- **Fixed cost at 0.66 of 3440 x 1440, Ultra, p50:** bridge 12.76 to 11.95 ms, street with traffic (u09) 12.4 to 12.05, Piazza Vittorio at dusk 12.3 to 11.6, Piazza Castello in the rain 12.0 to 11.6, Via Po at night 11.5 to 10.5. On a quiet card `run.sh --cost` passes in all sixteen scenes; before it failed in five. With 0.4 ms of desktop a picture the same build is over in some again, by the gaps between the passes and not by any pass. The limits that were won are lower now (`cost.txt`).
+- **The goal of 11.5 ms (p99) is not met.** One run each with card and processor free, target 10.9 ms (was 11.2): the long walk has avg 10.9, p99 12.9 (was 13.6), scale 0.68; the hero drive avg 10.6, p99 12.7, scale 0.66. The drive had 10.0 and 11.7 at the start of the wave. Whether the city's new content or the new target costs that was not found out: the old state was not measured again under the same conditions.
+- **What is over lies at dusk about Piazza Vittorio.** Before it the walk has p50 10.3 and p99 11.2 to 11.7. There size and detail are at their floors and a picture takes 12 ms: `shade` 2.3 (was 1.2 before the square) and `vis1` 1.9 (0.6) are what to cut next.
+- **Taking out the share of other programs flatters.** The same walk seemed to have p99 11.9 with the lock screen on the card. Only runs at 0.0 count.
+- **Read `cpu` beside `gpu_ms`:** when other programs take the processor the span of a picture on the card grows with the waits between its parts (up to 18 ms), though `others.py` rightly says that nobody else held the card. `sim` above some 3 ms gives it away.
+- **Memory does not leak.** A mute run keeps its sound for `mix.wav`, 192 KB a second up to 115 MB: that is the growth of six minutes. All but 83 KB is given back at the end (heaptrack). `ram_mb` stands in every sample now.
+- **Hitches:** the press of New Game takes 25 ms in one picture, a camera that jumps across the city 12 to 18 ms. Both are the streets being filled anew. On Piazza Castello a picture takes twice as long on the processor when it lands on a slow core (3.1 against 6 ms for the scene).
+- **`robot` holds the walker's search for his way too**, not only the driver's.
+- **Data:** stamps go by content, not by time (`tools/stamps.py`), so a checkout or a copy does not make data look old. `data.sh --check` lists what is older than its sources, `--only STEP` cooks one step, `--stamp STEP` notes a cook done by hand; `just run` says when the city is old, and plays. Cooked anew from source, byte for byte the same as published: all geometry, places, people, sounds, map, horizon, front end, extras, material and land textures. `textures.pak` was not compared; the whole recipe ran through in the main tree the same afternoon.
+- **A failed unpacking of the accordion left a score without one** for good, and an empty folder of pictures gave an empty pack without a word. Both stop now.
 
 ## Speed, wave 10 (30 December 2026)
 
