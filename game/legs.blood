@@ -295,18 +295,20 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
 }
 
 /// Whether `q` is somebody of the stories who has just said all he had to say: no word asks to talk again until one has gone away from him, or
-/// the story wants him.
-fn Game.told_off(mut g: Game, q: contract.Spot) -> bool {
+/// the story wants him, for a second: right after the last word it still does.
+fn Game.told_off(mut g: Game, q: contract.Spot, dt: f32) -> bool {
     let t = g.town.sim.life.story.tale.talk
     if t.on { g.tell.past = SPOT_PERSON + t.person }
     if g.tell.past == 0 { return false }
     let who = g.tell.past
-    if g.town.sim.life.spots.wish == who && !t.on { g.tell.past = 0; return false }
-    if q.id != who {
+    let free = g.town.sim.life.spots.wish == who
+    if !free && q.id != who {
         let near = false
         for k in g.town.sim.life.spots.moving { if k.id == who && flat_gap(k.at, g.town.sim.life.walker.pos) < 3.2 { near = true } }
-        if !near && !t.on { g.tell.past = 0 }
+        free = !near
     }
+    g.tell.past_s = if free && !t.on { g.tell.past_s + dt } else { 0.0 }
+    if g.tell.past_s > 1.0 { g.tell.past = 0; return false }
     q.id == who && q.verb == 0
 }
 
@@ -320,7 +322,8 @@ fn Game.within_reach(mut g: Game, dt: f32) {
     let w = g.town.now.walker
     let q = w.reach
     let r = g.v.reach
-    let on = !g.dressing && g.rest < 0.0 && g.f.ui.flow.screen is .Drive && !g.town.sim.drives() && g.town.sim.life.door.stage is .None && g.town.sim.life.play.kind == contract.PLAY_NONE && (q.id != 0 || w.stance == contract.IN_SEAT && !w.leaving && w.since > walk.SIT_DOWN) && !g.told_off(q)
+    let told = g.told_off(q, dt)
+    let on = !g.dressing && g.rest < 0.0 && g.f.ui.flow.screen is .Drive && !g.town.sim.drives() && g.town.sim.life.door.stage is .None && g.town.sim.life.play.kind == contract.PLAY_NONE && (q.id != 0 || w.stance == contract.IN_SEAT && !w.leaving && w.since > walk.SIT_DOWN) && !told
     if on {
         let english = g.f.ui.set.get(front.SET_LANG) == 1
         let (verb, name) = if q.id != 0 { g.town.sim.word_of(q, english) } else { let u = word(1); (if english { u.1 } else { u.0 }, "") }

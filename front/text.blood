@@ -69,6 +69,24 @@ pub fn Pack.width(p: Pack, f: Face, s: [u8]) -> f32 {
     w.x * f.size
 }
 
+/// The least width that needs no more lines than `max`: no last word stands alone below a full line.
+pub fn Pack.even(p: Pack, f: Face, s: [u8], max: f32, mut lines: Vec<Line>) -> f32 {
+    p.wrap(f, s, max, mut lines)
+    let n = lines.len()
+    if n < 2 { return max }
+    // Never narrower than the widest word, which would be cut in two.
+    let (low, high) = (0.0f32, max)
+    let from: u64 = 0
+    for i in 0..s.len() + 1 { if i == s.len() || s[i] == ' ' || s[i] == '\n' { low = std.f32.max(low, p.width(f, s[from..i])); from = i + 1 } }
+    if low >= max { return max }
+    for _ in 0..7u32 {
+        let mid = (low + high) * 0.5
+        p.wrap(f, s, mid, mut lines)
+        if lines.len() > n { low = mid } else { high = mid }
+    }
+    high
+}
+
 /// Greedy line breaking at spaces and '\n'. A word wider than `max` is cut between characters.
 pub fn Pack.wrap(p: Pack, f: Face, s: [u8], max: f32, mut out: Vec<Line>) {
     out.clear()

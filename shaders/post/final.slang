@@ -4,6 +4,7 @@
 #include "local_grid.slang"
 //# pipe tone_table compute=tone_table
 //# pipe final compute=final
+//# pipe final_room compute=final_room
 //# pipe debug compute=debug
 //# pipe ui vert=ui_vert frag=ui_frag color=RGBA8 blend=PREMULTIPLIED
 
@@ -206,8 +207,8 @@ float sky_about(FrameData* f, float2 uv) {
 }
 
 // a.x: the filtered picture, a.y: the falling rain, or 0.
-[shader("compute")] [numthreads(8, 8, 1)]
-void final(uint3 id: SV_DispatchThreadID) {
+// `ROOM`: seen from a room. Built twice, for out of doors the look along the edges costs a quarter of a millisecond even where it is not taken.
+void picture<let ROOM : bool>(uint3 id) {
     FrameData* f = pc.f;
     if (any(id.xy >= f.out_size)) return;
     float2 uv = (id.xy + 0.5) / f.out_size;
@@ -234,8 +235,8 @@ void final(uint3 id: SV_DispatchThreadID) {
     // than both, a line along every shadow. So the darkest and the brightest about it are looked up, and it lies between them as before.
     float d = tex2d[IMG_DEPTH][at].r, y = max(luma(c), 1e-4);
     ends = float2(min(max(ends.x, 1e-4), y), max(ends.y, y));
-    // Only from a room: out of doors the stops differ too little for a line to show, and the second look costs a quarter of a millisecond.
-    bool edge = f.exposure.white.w > 0 && ends.y > 1.25 * ends.x;
+    // Only from a room: out of doors the stops differ too little for a line to show.
+    bool edge = ROOM && ends.y > 1.25 * ends.x;
     if (edge) for (uint i = 0; i < 4; i++) {
         static const int2 ABOUT[4] = { int2(2, 1), int2(-1, 2), int2(-2, -1), int2(1, -2) };
         float n = max(luma(tex2d[pc.a.x][uint2(clamp(int2(id.xy) + ABOUT[i], 0, int2(f.out_size) - 1))].rgb) * f.exposure.ratio, 1e-4);
@@ -266,7 +267,8 @@ void final(uint3 id: SV_DispatchThreadID) {
         skin = s.model == 7;
 // Paint of cars wholly, by day the plaster, marble and cloth of a room in part.
         float dull = 1 - min(made.r, min(made.g, made.b)) / max(max(made.r, max(made.g, made.b)), 1e-4);
-        if (s.model == 1) paint = smoothstep(0.3, 0.55, luma(made)) * smoothstep(0.5, 0.3, dull);
+        // By night the street around it is as warm: a car with no colour of the lamps shone olive in it.
+        if (s.model == 1) paint = lerp(0.35, 1, saturate(f.sun_dir.y * 8 + 0.5)) * smoothstep(0.3, 0.55, luma(made)) * smoothstep(0.5, 0.3, dull);
         else if (!skin && s.model != 5) paint = 0.75 * saturate(f.exposure.white.w) * saturate(f.sun_dir.y * 8) * smoothstep(0.25, 0.5, luma(made)) * smoothstep(0.32, 0.16, dull);
         level = smoothstep(0.5, 0.9, s.normal.y);
     }
@@ -284,6 +286,11 @@ void final(uint3 id: SV_DispatchThreadID) {
     o += (g * f.grain * 0.028 * (1 - luma(o)) * smoothstep(0, 0.08, luma(o)) + n / 255);
     rw2d[IMG_FINAL][id.xy] = float4(saturate(o), 1);
 }
+
+[shader("compute")] [numthreads(8, 8, 1)]
+void final(uint3 id: SV_DispatchThreadID) { picture<false>(id); }
+[shader("compute")] [numthreads(8, 8, 1)]
+void final_room(uint3 id: SV_DispatchThreadID) { picture<true>(id); }
 
 float3 heat(float x) { return saturate(float3(1.5 - abs(4 * x - 3), 1.5 - abs(4 * x - 2), 1.5 - abs(4 * x - 1))); }
 

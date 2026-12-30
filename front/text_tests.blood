@@ -84,6 +84,23 @@ test "wrapping loses nothing and keeps to the width" {
     verify.property(seed: 7, trials: 300) { mut t => wraps_well(p, mut t) }
 }
 
+test "a goal of two lines has no single word on the second" {
+    let p = load(fake_pack_bytes())?
+    let lines: Vec<Line> = []
+    let s = b"aa bb aa bb aa bb a"
+    let whole = p.width(PLAIN, s)
+    p.wrap(PLAIN, s, whole * 0.95, mut lines)
+    assert lines.len() == 2 && lines[1].width < whole * 0.2
+    let w = p.even(PLAIN, s, whole * 0.95, mut lines)
+    p.wrap(PLAIN, s, w, mut lines)
+    assert w < whole * 0.7 && lines.len() == 2 && lines[1].width > whole * 0.35
+    assert p.even(PLAIN, s, whole * 2.0, mut lines) == whole * 2.0
+    // A long word stays whole.
+    let long = b"aaaaaaaaaaaa b"
+    p.wrap(PLAIN, long, p.even(PLAIN, long, p.width(PLAIN, long) * 0.95, mut lines), mut lines)
+    assert lines.len() == 2 && lines[0].to == 12
+}
+
 priv fn wraps_well(p: Pack, mut t: std.Tape) -> bool {
     let s: Vec<u8> = []
     for _ in 0..t.pick(60) { s.push(b" ab-\nVA"[t.pick(7)]) }

@@ -417,7 +417,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let q = now.people[j]
         let to = q.pose.pos.sub(eye)
         let far = to.length()
-        // Whoever walks into the lens fades out before it cuts him open, within a tenth of a second: nobody stands there as a ghost.
+        // Whoever walks into the lens fades out before it cuts him open, within three pictures: nobody stands there as a ghost.
         let near = math.Vec3.new(to.x, std.f32.max(std.f32.max(to.y, -1.8 - to.y), 0.0), to.z).length()
         // In a tram and in a cafe people are close, and stay.
         let least: f32 = if (q.id & 0xffff) >= traffic.RIDERS_FROM { 0.42 } else if q.id >> 24 == GUEST_ID >> 24 { 0.7 } else { std.f32.max(c.clear_to, 1.5) }
@@ -429,7 +429,8 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let hides = (q.id & 0xffff) < traffic.RIDERS_FROM && q.id >> 24 != GUEST_ID >> 24 && q.id >> 24 != FOLK_ID >> 24 && c.hides(eye, q.pose.pos, if known && c.gaits[seat].between > CROSSES { 0.12 } else { 0.0 })
         c.gaits[seat].between = if !hides { 0.0 } else if known { std.f32.min(c.gaits[seat].between + r.dt, 9.0) } else { 9.0 }
         // Right before the lens at once, farther off softly.
-        let step = if !known { 1.0 } else if clear { r.dt / 0.28 } else { r.dt / 0.12 }
+        // Half there he is a pattern of dots: three pictures to go, seven to come.
+        let step = if !known { 1.0 } else if clear { r.dt / 0.12 } else { r.dt / 0.05 }
         clear = clear && c.gaits[seat].between <= CROSSES
         c.gaits[seat].near = (c.gaits[seat].near + (if clear { step } else { -step })).clamp(0.0, 1.0)
         let fade = c.reach.fade(far) * c.gaits[seat].near
