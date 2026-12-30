@@ -379,3 +379,43 @@ test "somebody set down on a crossing leaves it, and one who is gone holds no ca
     step(mut t, net, f, [], Clock { tick: 3601, crowd: 1.0 }, mut ev)
     assert t.people.on[c] == 0
 }
+
+test "who turns back does it like a body: into the turn, slowly on while his back leads, and off again within two seconds" {
+    let net = footpath(3.0)
+    let t = Traffic.new(net, 5, 0, 0, 1)
+    put_walker(mut t, 0, 30.0, 1.0, 0.2)
+    let f = Focus { pos: at(30.0, 90.0), eye: at(30.0, 90.0), look: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+    let ev: Vec<contract.SimEvent> = []
+    let (fast, jerk, slow, was) = (0.0f32, 0.0f32, 9.0f32, 0.0f32)
+    for tick in 0..720u32 {
+        if tick == 360 { t.people.dir[0] = -1.0 }
+        let face = t.people.face[0]
+        step(mut t, net, f, [], Clock { tick, crowd: 1.0 }, mut ev)
+        let spin = (t.people.face[0] - face) / DT
+        if tick >= 360 {
+            fast = fast.max(spin.abs())
+            jerk = jerk.max((spin - was).abs())
+            slow = slow.min(t.people.v[0])
+        }
+        was = spin
+    }
+    dbg("fastest $fast slowest $slow then ${t.people.v[0]}")
+    assert fast > 2.0 && fast < TURNS + 0.05 && jerk < 0.4
+    assert slow < 0.6 && t.people.v[0] > 0.95 && t.off_course(0).abs() < 0.1
+}
+
+test "who stands in the way of somebody held against him steps back, whether he waits or has a place" {
+    let net = footpath(3.0)
+    net.nooks.push(Nook { pos: at(20.0, 0.0), dir: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, why: NOOK_ALONE })
+    let t = Traffic.new(net, 5, 0, 0, 1)
+    put_walker(mut t, 0, 20.0, 1.0, 0.0)
+    t.people.nook[0] = 0
+    t.people.state[0] = WALK_STAY
+    let me = Obstacle { pos: at(20.4, 0.0), half_len: 0.3, half_width: 0.3, walks: true }
+    let f = Focus { pos: at(30.0, 90.0), eye: at(30.0, 90.0), look: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+    let ev: Vec<contract.SimEvent> = []
+    for tick in 0..240u32 { step(mut t, net, f, [me], Clock { tick, crowd: 1.0 }, mut ev) }
+    let gap = flat(t.person_at(net, 0).pos, me.pos)
+    dbg("gap $gap")
+    assert gap > 0.6 && gap < 1.2
+}

@@ -377,6 +377,9 @@ fn Repertoire.walks(r: Repertoire, sex: u64, clip: u32) -> bool {
     false
 }
 
+/// The heading of a pose.
+fn heading_in(p: contract.Pose) -> f32 { walk.heading_of(p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))) }
+
 /// Whether a body walks at `speed` with this clip played at most `most` times faster or slower.
 fn Scenery.suits(c: Scenery, clip: u32, p: actors.Person, speed: f32, most: f32) -> bool {
     let k = c.clips.clips[clip.to_u64()]
@@ -488,6 +491,10 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let up = if before.id != q.id || c.fresh { if rained { 1.0f32 } else { 0.0f32 } } else if c.frozen { before.wet } else if rained { std.f32.min(before.wet + r.dt / 0.5, 1.0) } else { std.f32.max(before.wet - r.dt / 0.4, 0.0) }
         let wet = up > 0.0
         let doing = (q.clip & 0xff).to_u64()
+        // Who turns on the spot sets his feet round.
+        let spin: f32 = 0.0
+        if s.was != NONE && far < RINGS[3] && now.tick > was.tick { spin = walk.turn_to(heading_in(was.people[s.was.to_u64()].pose), heading_in(q.pose)) * 120.0 / (now.tick - was.tick).to_f32() }
+        if doing == DO_WALK || doing == DO_IDLE { speed = std.f32.max(speed, std.f32.min((spin.abs() - 0.4) * 0.35, 0.6)) }
         if doing == DO_WALK || doing == DO_RUN || doing == DO_IDLE { doing = if speed < 0.2 { DO_IDLE } else if speed > 2.4 { DO_RUN } else { DO_WALK } }
         if doing == DO_PHONE && dice % 3 != 0 { doing = DO_TEXT }
         let lamp = q.clip & traffic.CLIP_LAMP != 0
@@ -540,7 +547,8 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         // On a chair of a room the back stays before its back rest.
         if indoors && (doing == DO_SIT || doing == DO_TABLE) { v.pose.pos = v.pose.pos.add(v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -0.075))) }
         // Whoever comes near is looked at, by most.
-        let look: f32 = 0.0
+        // The head goes into a turn before the body, and to the sides now and then.
+        let look = if far < 40.0 && doing != DO_SIT && doing != DO_TABLE { (spin * 0.20 + (if doing == DO_WALK || doing == DO_IDLE { actors.wanders(c.clock, dice) } else { 0.0 })).clamp(-0.8, 0.8) } else { 0.0f32 }
         let heeds = false
         let rise: f32 = 0.0
         if far < 14.0 && now.walker.stance == contract.ON_FOOT && dice % 5 != 0 {

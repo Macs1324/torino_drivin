@@ -88,6 +88,8 @@ pub struct People {
     pub clip: Vec<u16> = []
     /// Where the body faces, radians about y, 0 is -Z. Turns smoothly.
     pub face: Vec<f32> = []
+    /// How fast it turns, radians a second.
+    spin: Vec<f32> = []
     /// Changes whenever somebody new takes the row.
     pub turn: Vec<u16> = []
     /// Whom this person walks beside, or `NONE`; and where a stayer stays.
@@ -134,7 +136,7 @@ priv fn people_rows(n: u64, net: Net) -> People {
     People {
         state: Vec.filled(n, WALK_GONE), lane: Vec.filled(n, NONE), s: Vec.filled(n, 0.0), dir: Vec.filled(n, 1.0), side: Vec.filled(n, 0.0)
         pace: Vec.filled(n, 1.3), v: Vec.filled(n, 0.0), phase: Vec.filled(n, 0.0), next: Vec.filled(n, NONE), goes: Vec.filled(n, false), ox: Vec.filled(n, 0.0), oz: Vec.filled(n, 0.0)
-        vx: Vec.filled(n, 0.0), vz: Vec.filled(n, 0.0), scare: Vec.filled(n, 0.0), alarm: Vec.filled(n, 0.0), fear: Vec.filled(n, 0), alarm_x: Vec.filled(n, 0.0), alarm_z: Vec.filled(n, 0.0), look: Vec.filled(n, 0), clip: Vec.filled(n, CLIP_IDLE), face: Vec.filled(n, 0.0)
+        vx: Vec.filled(n, 0.0), vz: Vec.filled(n, 0.0), scare: Vec.filled(n, 0.0), alarm: Vec.filled(n, 0.0), fear: Vec.filled(n, 0), alarm_x: Vec.filled(n, 0.0), alarm_z: Vec.filled(n, 0.0), look: Vec.filled(n, 0), clip: Vec.filled(n, CLIP_IDLE), face: Vec.filled(n, 0.0), spin: Vec.filled(n, 0.0)
         turn: Vec.filled(n, 0), mate: Vec.filled(n, NONE), nook: Vec.filled(n, NONE), timer: Vec.filled(n, 0.0), lean: Vec.filled(n, 0.0)
         px: Vec.filled(n, 0.0), pz: Vec.filled(n, 0.0), taken: Vec.filled(net.nooks.len(), NONE)
         square: Vec.filled((SQUARES * SQUARES).to_u64(), NONE), beside: Vec.filled(n, NONE), close: Vec.filled(n, 0), aim_x: Vec.filled(n, 0.0), aim_z: Vec.filled(n, 0.0), aim: Vec.filled(n, 0.0)
@@ -452,15 +454,25 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
             t.people.aim_z[i] = to.z
             t.people.aim[i] = std.f32.atan2(-to.x, -to.z)
         }
-        let off = (t.people.aim[i] - t.people.face[i]) % 6.2831855
-        if off > 3.1415927 { off -= 6.2831855 }
-        if off < -3.1415927 { off += 6.2831855 }
-        t.people.face[i] += std.f32.clamp(off * 8.0, -7.0, 7.0) * DT
+        // A body gets into its turn and out of it again; only fright whirls it round.
+        let most: f32 = if scared || t.people.fear[i] >= 2 { 7.0 } else { TURNS }
+        t.people.spin[i] += std.f32.clamp(std.f32.clamp(t.off_course(i) * (if most > TURNS { 8.0f32 } else { 4.5 }), -most, most) - t.people.spin[i], -SPINS_UP * DT, SPINS_UP * DT)
+        t.people.face[i] += t.people.spin[i] * DT
         if scared {
             t.people.clip[i] = if moved > 0.8 { CLIP_DODGE } else { CLIP_IDLE }
             t.people.phase[i] = (t.people.phase[i] + moved.sqrt() * DT / 2.45).fract()
         }
     }
+}
+
+/// Radians a second that somebody turns at most, and how fast he gets there.
+const TURNS: f32 = 3.4
+const SPINS_UP: f32 = 22.0
+
+/// How far a body still has to turn.
+fn Traffic.off_course(t: Traffic, i: u64) -> f32 {
+    let off = (t.people.aim[i] - t.people.face[i]) % 6.2831855
+    if off > 3.1415927 { off - 6.2831855 } else if off < -3.1415927 { off + 6.2831855 } else { off }
 }
 
 /// Where somebody goes who gets out of the way: the step aside, and the way on along the pavement `dir` meanwhile.
@@ -572,8 +584,11 @@ priv fn walk(mut t: Traffic, net: Net, f: Focus, i: u64, think: bool) {
         haste = 7.0
         if t.people.state[i] != WALK_WAIT { want = if t.people.fear[i] == 3 { 3.3 + (t.people.look[i] >> 5 & 7).to_f32() * 0.12 } else if t.stares(i) && here == NONE { 0.0 } else { std.f32.max(t.people.pace[i] * 1.5, 2.0) } }
     }
+    // Round a corner with shorter steps, and hardly on while the back is still where he goes; in the road he keeps on.
+    if haste < 7.0 && here == NONE { want *= std.f32.clamp(1.22 - t.off_course(i).abs() * 0.44, 0.2, 1.0) }
     t.people.side[i] += std.f32.clamp(t.people.lean[i] - t.people.side[i], -0.45 * DT, 0.45 * DT)
-    t.people.v[i] += std.f32.clamp(want - t.people.v[i], -haste * DT, haste * DT)
+    // Off within a second, and to a stand sooner.
+    t.people.v[i] += std.f32.clamp(want - t.people.v[i], -haste * DT, (if haste < 7.0 { 1.7f32 } else { haste }) * DT)
     t.people.s[i] += t.people.dir[i] * t.people.v[i] * DT
     step_legs(mut t, i)
     if t.people.met == i.to_u32() && t.people.met_s > 0.0 { t.people.clip[i] = if t.people.met_s > 1.6 { CLIP_GREET } else { CLIP_LISTEN } }
@@ -607,7 +622,8 @@ priv fn step_legs(mut t: Traffic, i: u64) {
 
 /// Step aside for whoever stands or comes close ahead; slow down behind somebody when there is no room.
 priv fn pass_by(mut t: Traffic, i: u64, width: f32, want: f32) -> f32 {
-    let f = t.people.face[i]
+    // Where he goes: the body turns later.
+    let f = t.people.aim[i]
     let dx = -f.sin()
     let dz = -f.cos()
     let near: f32 = 2.2
@@ -892,7 +908,7 @@ priv fn make_way(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) {
             let by = std.f32.copysign(std.f32.min(need, (1.3 + 1.1) * DT), side)
             t.people.ox[i] -= z * by
             t.people.oz[i] += x * by
-        } else if t.people.state[i] == WALK_WAIT && v <= 0.4 && far < 0.45 && far > 1.0e-4 && gone < 1.7 {
+        } else if !t.meets(i) && v <= 0.4 && far < 0.45 && far > 1.0e-4 && gone < 1.7 {
             // Held shoulder to shoulder, the player has no pace to tell his way by: a step straight away from him.
             let k = (0.7 + 1.1) * DT / far.sqrt()
             t.people.ox[i] += rx * k
@@ -922,7 +938,7 @@ priv fn clear_sight(mut t: Traffic, net: Net, i: u64, o: Obstacle) -> bool {
     // While he does something the picture stays: near the lens a body fills more of it, so there they keep farther off.
     let wide = SIGHT + (if o.bow > 0.1 { 0.45f32 * ((on / len - 0.35) / 0.65).clamp(0.0, 1.0) } else { 0.0 })
     if on < 0.35 || on > len + 0.3 || side.abs() >= wide + 0.12 { return false }
-    let f = t.people.face[i]
+    let f = t.people.aim[i]
     if t.people.v[i] > 0.3 && (f.sin() * x + f.cos() * z).abs() < 0.7 { return false }
     let gone = t.people.ox[i] * t.people.ox[i] + t.people.oz[i] * t.people.oz[i]
     if gone > 1.7 { return false }
@@ -1293,6 +1309,7 @@ fn Traffic.note_place(mut t: Traffic, net: Net, i: u64) {
 fn new_person(mut t: Traffic, i: u64) {
     t.people.pace[i] = 1.0 + 0.3 * t.rng.unit_f32() + 0.35 * t.rng.unit_f32()
     t.people.v[i] = 0.0
+    t.people.spin[i] = 0.0
     t.people.phase[i] = t.rng.unit_f32()
     t.people.next[i] = NONE
     t.people.ox[i] = 0.0

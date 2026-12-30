@@ -141,6 +141,13 @@ pub fn alive(t: f32, dice: u32, say: f32, gaze: f32, lift: f32, held: f32) -> Fa
     f
 }
 
+/// Where a head turns that has nothing to look at, radians to the right: ahead most of the time, then for a while to a side.
+pub fn wanders(clock: f32, look: u32) -> f32 {
+    let own = (look & 1023).to_f32() / 1023.0
+    let x = noise((clock / (2.6 + 2.4 * own) + own * 7.0).floor(), own + 0.77) * 2.0 - 1.0
+    x * x * x * 0.8
+}
+
 fn glance(i: f32, own: f32) -> (f32, f32) { (noise(i, own + 0.31) * 2.0 - 1.0, noise(i, own + 0.67) * 1.4 - 0.8) }
 
 fn vowel(i: f32, own: f32) -> f32 { 0.25 + 0.75 * noise(i, own + 0.23) }
@@ -200,7 +207,27 @@ fn Clips.key(c: Clips, id: u32, phase: f32, pelvis: f32) -> Key {
     Key { at: (k.first + f).to_u64(), t: at - f.to_f32(), size: pelvis / k.pelvis }
 }
 
-fn Clips.turn(c: Clips, k: Key, j: u64) -> math.Quat { unquant(c.rot[k.at * JOINTS + j]).nlerp(unquant(c.rot[(k.at + 1) * JOINTS + j]), k.t) }
+/// The turn of joint `j`, of unit length. A crowd asks for tens of thousands in a picture, so it is made straight from what the file holds.
+fn Clips.turn(c: Clips, k: Key, j: u64) -> math.Quat {
+    let (p, q) = (c.rot[k.at * JOINTS + j], c.rot[(k.at + 1) * JOINTS + j])
+    let (px, py, pz, pw) = (p[0].to_f32(), p[1].to_f32(), p[2].to_f32(), p[3].to_f32())
+    let (qx, qy, qz, qw) = (q[0].to_f32(), q[1].to_f32(), q[2].to_f32(), q[3].to_f32())
+    let t = if px * qx + py * qy + pz * qz + pw * qw < 0.0 { -k.t } else { k.t }
+    let u = 1.0 - k.t
+    let (x, y, z, w) = (px * u + qx * t, py * u + qy * t, pz * u + qz * t, pw * u + qw * t)
+    let n = x * x + y * y + z * z + w * w
+    if !(n > 1.0) { return math.Quat.IDENTITY }
+    let by = 1.0 / n.sqrt()
+    math.Quat.from_xyzw(x * by, y * by, z * by, w * by)
+}
+
+/// Turned by `q` of unit length, then moved to `at`.
+fn placed(q: math.Quat, at: math.Vec3) -> math.Transform {
+    let (x2, y2, z2) = (q.x + q.x, q.y + q.y, q.z + q.z)
+    let (xx, yy, zz, xy, xz, yz) = (q.x * x2, q.y * y2, q.z * z2, q.x * y2, q.x * z2, q.y * z2)
+    let (wx, wy, wz) = (q.w * x2, q.w * y2, q.w * z2)
+    math.Transform { x_axis: math.Vec3.new(1.0 - yy - zz, xy + wz, xz - wy), y_axis: math.Vec3.new(xy - wz, 1.0 - xx - zz, yz + wx), z_axis: math.Vec3.new(xz + wy, yz - wx, 1.0 - xx - yy), translation: at }
+}
 
 fn Clips.hips(c: Clips, k: Key) -> math.Vec3 { c.root[k.at].pelvis.lerp(c.root[k.at + 1].pelvis, k.t).scale(k.size) }
 
@@ -237,7 +264,7 @@ pub fn Clips.pose(c: Clips, a: Act, s: Skeleton, fingers: bool, mut out: [math.T
             let p = c.hips(now)
             let root = math.Transform.from_rotation_translation(r, (if a.mix < 1.0 { c.hips(was).lerp(p, a.mix) } else { p }).scale(a.size))
             if a.size == 1.0 { root } else { root.mul(math.Transform.from_scale(math.Vec3.splat(a.size))) }
-        } else { world[q.parent.to_u64()].mul(math.Transform.from_rotation_translation(r, q.offset)) }
+        } else { world[q.parent.to_u64()].mul(placed(r, q.offset)) }
         if (j == 4 || j == 5) && (a.look != 0.0 || a.nod != 0.0) { world[j] = turned(world[j], math.Quat.from_rotation_y(-a.look * 0.5).mul(math.Quat.from_rotation_x(a.nod * 0.5)), world[j].translation) }
         if j == 5 && a.level > 0.0 {
             let on = world[j].mul(q.inverse_bind).z_axis.scale(-1.0).normalize_or_zero()

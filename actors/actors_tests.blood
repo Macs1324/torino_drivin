@@ -235,3 +235,18 @@ test "only a skeleton with a face has one, and it goes with the head" {
     assert near(m[FACE_EYES].transform_point3(eye), m[5].transform_point3(eye), 1.0e-5)
     let _ = plain
 }
+
+test "the quick turn of a joint is the careful one" {
+    let c = Clips {}
+    let a = math.Quat.from_axis_angle(math.Vec3.new(0.3, 0.9, -0.2).normalize_or_zero(), 1.1)
+    let b = math.Quat.from_axis_angle(math.Vec3.new(-0.5, 0.4, 0.7).normalize_or_zero(), 2.3)
+    for q in [a, math.Quat.from_xyzw(-b.x, -b.y, -b.z, -b.w)] { for j in 0..JOINTS { c.rot.push(quant(q)) } }
+    for k in 0..5u32 {
+        let t = k.to_f32() / 4.0
+        let q = c.turn(Key { at: 0, t, size: 1.0 }, 7)
+        let slow = unquant(quant(a)).nlerp(unquant(quant(b)), t)
+        assert (q.dot(slow).abs() - 1.0).abs() < 1.0e-5
+        let (m, n) = (placed(q, math.Vec3.X), math.Transform.from_rotation_translation(slow, math.Vec3.X))
+        for v in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] { assert near(m.transform_point3(v), n.transform_point3(v), 1.0e-3) }
+    }
+}
