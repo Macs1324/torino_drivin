@@ -133,11 +133,12 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         o.colour = float4(float3(1, 0.42 - 0.25 * t, 0.10 * (1 - t)) * 60000 * (1 - t) * (1 - t), 0);
     } else if (p.kind == WATER) {
         // Long enough to run into the next one, or a jet is a row of dashes; never thinner than a pixel, and then the paler.
-        float3 v = p.vel - f.eye_step / max(f.dt, 1e-3), along = normalize(v + 1e-6), side = normalize(cross(along, at) + 1e-6);
+        // The eye's own way counts for a shutter's time only: a lens that swings round a tap would open its jet to a fan.
+        float3 v = p.vel * 0.042 - f.eye_step / max(f.dt, 1e-3) * 0.006, along = normalize(v + 1e-6), side = normalize(cross(along, at) + 1e-6);
         float wide = max(size, z / (f.focal_y * f.size.y) * 1.2);
         float3 l = mist_light(f, at, 1) * 2.4 + sky_light(normalize(float3(at.x, abs(at.y) + 2, at.z)), f.sun_dir) * 0.8;
         o.colour = float4(l, lerp(0.08, 0.34, dice(p.seed, 5) * dice(p.seed, 6)) * size / wide * saturate((1 - t) * 20) * saturate((z - 0.3) / 0.7));
-        at += along * c.y * (length(v) * 0.042 + size) + side * c.x * wide;
+        at += along * c.y * (length(v) + size) + side * c.x * wide;
         size = wide;
     } else if (p.kind == LEAF) {
         float a = p.spin + p.age * 4, b = p.spin * 1.7 + p.age * 5.3;

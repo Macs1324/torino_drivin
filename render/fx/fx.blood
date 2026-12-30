@@ -12,6 +12,7 @@ const FX_TILES: u32 = 109
 const FX_LENS: u32 = 110
 const FX_LOCAL: u32 = 111
 const FX_SPECKS: u32 = 113
+const FX_RAIN: u32 = 114
 /// As in shaders/post/local_grid.slang.
 const LOCAL_BINS: u32 = 24
 const BUF_HILLS: u32 = 100
@@ -134,7 +135,8 @@ fn Effects.load(mut e: Effects, horizon: str, mut l: core.Loader, mut g: core.Gr
 fn effects_resize(width: u32, height: u32, size: (u32, u32)) needs { native.Native } fails { core.Failed } {
     let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
     core.make_image(FX_BLUR, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width, height, usage: both }, "motion blur")?
-    core.make_image(FX_LENS, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: both | native.IMAGE_COLOR }, "depth of field or rain")?
+    core.make_image(FX_LENS, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: both }, "depth of field")?
+    core.make_image(FX_RAIN, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: native.IMAGE_SAMPLED | native.IMAGE_COLOR }, "rain and jets")?
     for i in 0..2u32 { core.make_image(FX_LOCAL + i, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: tiles(width, 32), height: tiles(height, 32), depth: LOCAL_BINS, usage: both, flags: native.IMAGE_VOLUME }, "local exposure")? }
     core.make_image(FX_TILES, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: (width + 39) / 40, height: (height + 39) / 40, usage: both }, "motion tiles")?
 }
@@ -440,11 +442,11 @@ fn Renderer.particles(mut r: Renderer) {
     r.g.raster_begin(gpuabi.PassTargets { color: [IMG_LIT, gpuabi.LOAD_LOAD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
     // Falling drops and jets get a picture of their own for `final`: the temporal filter knows no motion of theirs and would average them
     // away or cut them to blocks.
-    let apart = r.fx.has_drops() && r.fx.coc <= 0.0
+    let apart = r.fx.has_drops()
     r.g.draw(r.fx.p.cards, 0, [if apart { 1 } else { 0 }, 0, 0, 0], PARTICLES * 6, 1, 0)
     if apart {
         r.g.raster_end()
-        r.g.raster_begin(gpuabi.PassTargets { color: [FX_LENS, gpuabi.LOAD_CLEAR, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
+        r.g.raster_begin(gpuabi.PassTargets { color: [FX_RAIN, gpuabi.LOAD_CLEAR, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], width: r.size.0, height: r.size.1 })
         if r.fx.jets > 0.0 { r.g.draw(r.fx.p.cards, 0, [2, 0, 0, 0], PARTICLES * 6, 1, 0) }
     }
     if r.fx.drops != 0 {
