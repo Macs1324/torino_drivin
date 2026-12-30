@@ -605,8 +605,9 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
                 if a.g.tape.broke.is_some() { a.g.quit = true; break }
             } else if flow.world {
                 let from = native.Native.now_ns()
+                let robot = a.pilot.on || a.g.legs.on || a.g.legs.key
                 let i = a.hands()
-                if a.pilot.on { a.g.spent[11] += native.Native.now_ns() - from }
+                if robot { a.g.spent[11] += native.Native.now_ns() - from }
                 a.g.tick(i)
             } else { a.g.tick(contract.TickInput { buttons: contract.BTN_HANDBRAKE }) }
         }
@@ -658,6 +659,8 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         a.g.spent[4] = end - heard
         let parts: [f32; 12] = [0.0; 12]
         for i in 0..12u64 { parts[i] = a.g.spent[i].to_f32() * 1.0e-6 }
+        // Read about once a second: the kernel writes it as text.
+        if a.p.running && a.frame & 63 == 0 { a.p.ram_mb = resident_mb() }
         a.p.add(a.g.town.sim.tick, (end - now + before - a.g.spent[10] - a.g.spent[11]).to_f32() * 1.0e-6, interval, latency, a.g.r.scale * a.g.r.share, parts, a.g.r.stats)
         a.frame += 1
         if !a.g.r.hazards.is_empty() {

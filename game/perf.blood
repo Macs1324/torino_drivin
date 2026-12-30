@@ -2,14 +2,16 @@
 namespace game
 
 @derive(Copy)
-struct Sample { tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 12], s: render.Stats }
+struct Sample { tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 12], ram_mb: u64, s: render.Stats }
 
 /// The parts of a picture's CPU time, then what the ticks among them were spent on. The last two are what only a test run does, the sound
-/// mixed on this thread and the driver who looks for his way: they stand beside `cpu_ms`, not in it.
+/// mixed on this thread and the driver or walker who looks for his way: they stand beside `cpu_ms`, not in it.
 pub const PARTS: [str; 12] = ["sim", "scene", "front", "sound", "record", "sim_traffic", "sim_cars", "sim_contacts", "sim_rules", "sim_views", "mix", "robot"]
 
 pub struct Perf {
     pub running: bool = false
+    /// Memory of the process as last read; goes into every sample.
+    pub ram_mb: u64 = 0
     priv samples: Vec<Sample> = []
     priv last: u64 = 0
 }
@@ -24,7 +26,7 @@ pub fn Perf.start(mut p: Perf, frames: u64) {
 /// Once a frame. GPU numbers are those of the newest finished frame, so each frame is counted once.
 pub fn Perf.add(mut p: Perf, tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 12], s: render.Stats) {
     if !p.running || s.frame == p.last || p.samples.len() == p.samples.cap() { return }
-    if p.last != 0 { p.samples.push(Sample { tick, cpu, interval, latency, scale, parts, s }) }
+    if p.last != 0 { p.samples.push(Sample { tick, cpu, interval, latency, scale, parts, ram_mb: p.ram_mb, s }) }
     p.last = s.frame
 }
 
@@ -103,7 +105,7 @@ pub fn Perf.stop(mut p: Perf, g: Gates, t: Setting) -> Report {
         for i in 1..render.SCOPES.len() { if q.s.gpu[i] > 0.0 { item(mut parts, "\"${render.SCOPES[i].name}\":${ms(q.s.gpu[i])}"); item(mut from, "\"${render.SCOPES[i].name}\":${ms(q.s.from[i])}") } }
         for i in 0..PARTS.len() { item(mut cpu, "\"${PARTS[i]}\":${ms(q.parts[i])}") }
         let v = q.s.by_view
-        lines.push_str("{\"frame\":${q.s.frame},\"tick\":${q.tick},\"begin_ns\":${q.s.begin_ns},\"gpu_ms\":${ms(q.s.total)},\"cpu_ms\":${ms(q.cpu)},\"interval_ms\":${ms(q.interval)},\"latency_ms\":${if q.latency > 0.0 { ms(q.latency) } else { "null" }},\"scale\":${ms(q.scale)},\"ease\":${ms(q.s.ease)},\"gpu\":{$parts},\"from\":{$from},\"cpu\":{$cpu},\"meshlets\":[${v[0]},${v[1]},${v[2]},${v[3]},${v[4]},${v[5]},${v[6]},${v[7]}],\"overflow\":${q.s.overflow},\"tris\":${q.s.triangles},\"vram_mb\":${t.vram_mb},\"missed\":$late}\n")
+        lines.push_str("{\"frame\":${q.s.frame},\"tick\":${q.tick},\"begin_ns\":${q.s.begin_ns},\"gpu_ms\":${ms(q.s.total)},\"cpu_ms\":${ms(q.cpu)},\"interval_ms\":${ms(q.interval)},\"latency_ms\":${if q.latency > 0.0 { ms(q.latency) } else { "null" }},\"scale\":${ms(q.scale)},\"ease\":${ms(q.s.ease)},\"gpu\":{$parts},\"from\":{$from},\"cpu\":{$cpu},\"meshlets\":[${v[0]},${v[1]},${v[2]},${v[3]},${v[4]},${v[5]},${v[6]},${v[7]}],\"overflow\":${q.s.overflow},\"tris\":${q.s.triangles},\"vram_mb\":${t.vram_mb},\"ram_mb\":${q.ram_mb},\"missed\":$late}\n")
     }
     for i in 2..render.SCOPES.len() {
         let xs = [q.s.gpu[i] for q in p.samples]

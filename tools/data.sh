@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # data.sh [STEP...]: everything in data/cooked from the open sources, steps that do not depend on each other side by side. Run inside the dev shell.
-# A finished step is skipped until its inputs change; name steps to force them. Logs: build/data/STEP.log.
+# A finished step is skipped until the content of its inputs changes; name steps to force them. Logs: build/data/STEP.log.
+#   data.sh --check           cooks nothing, prints the steps whose inputs are not those of the last cook
+#   data.sh --stamp STEP...   cooks nothing, notes that what lies in data/cooked was made from the present inputs (after cooking a step by hand)
 # What was paid for (data/raw/gen) comes with the repository; tools/gen/check.sh says if it is whole.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 log=build/data; db=${XDG_CACHE_HOME:-$HOME/.cache}/torinosimulator/db
 mkdir -p $log data/cooked/work build/land/tex build/mat/tex "$db"
+mode=cook; case ${1:-} in --check|--stamp) mode=${1#--}; shift;; esac
 force=" $* "
-# step NAME "INPUTS" COMMAND: runs once per state of its inputs (names, sizes, times).
+[[ $mode != check ]] || { list=$(mktemp); trap 'rm -f "$list"' EXIT; }
+# step NAME "INPUTS" COMMAND: runs once per state of its inputs (names and content, tools/stamps.py).
 step() {
   local n=$1 in=$2 key; shift 2
-  key=$( { echo "$*"; find $in -type f -printf '%p %s %T@\n' 2>/dev/null | LC_ALL=C sort; } | sha256sum)
+  if [[ $mode == check ]]; then printf '%s\t%s\t%s\n' "$n" "$in" "$*" >> "$list"; return 0; fi
+  if [[ $mode == stamp && $force != *" $n "* ]]; then return 0; fi
+  key=$(python3 -I tools/stamps.py key "$*" $in) || return 1
+  if [[ $mode == stamp ]]; then echo "$key" > "$log/$n.done"; echo "stamped $n"; return 0; fi
   if [[ $force != *" $n "* && -e $log/$n.done && $(<"$log/$n.done") == "$key" ]]; then echo "= $n"; return 0; fi
   local t=$SECONDS
   if bash -euo pipefail -c "$*" > "$log/$n.log" 2>&1; then echo "$key" > "$log/$n.done"; echo "+ $n $((SECONDS - t)) s"
@@ -20,9 +27,11 @@ step() {
 all() { local bad=0 p; for p in $(jobs -p); do wait "$p" || bad=1; done; ((bad == 0)) || exit 1; }
 tool() { step "build_$1" "$2 contract world native gpuabi package.lock" "BLOOD_DB=$db/tool-$1 blood build $3 --release -o build/$1"; }
 
-bash tools/gen/check.sh || exit 1
-[[ -e data/raw/geo/core_big.gpkg ]] || bash tools/fetch-geo.sh > $log/fetch_geo.log 2>&1 & 
-bash tools/fetch-assets.sh > $log/fetch_assets.log 2>&1 & 
+if [[ $mode == cook ]]; then
+  bash tools/gen/check.sh || exit 1
+  [[ -e data/raw/geo/core_big.gpkg ]] || bash tools/fetch-geo.sh > $log/fetch_geo.log 2>&1 &
+  bash tools/fetch-assets.sh > $log/fetch_assets.log 2>&1 &
+fi
 tool cook-city cook/city cook.city.main &
 tool cook-mesh cook/mesh cook.mesh.main &
 tool cook-asset "cook actors" cook.asset.main &
@@ -67,4 +76,7 @@ all
 step lens "build/cook-mesh data/cooked/torino.world data/cooked/torino_osm.world data/cooked/places.tsv data/cooked/places.geo data/cooked/land.geo data/cooked/city.geo" "build/cook-mesh lens data/cooked" || exit 1
 # No look at the ground from where one can stand may pass through it.
 step holes "build/cook-mesh data/cooked/torino.world data/cooked/torino_osm.world data/cooked/places.tsv data/cooked/places.geo data/cooked/land.geo data/cooked/city.geo" "build/cook-mesh holes data/cooked" || exit 1
-echo "data/cooked is complete"
+case $mode in
+  check) python3 -I tools/stamps.py check "$list" $log;;
+  cook) echo "data/cooked is complete";;
+esac
