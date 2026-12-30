@@ -110,8 +110,9 @@ void shade_as<let K: uint>(uint2 at) {
         float3 p = rel_at(f, uv, d);
         Surface s = unpack(id.xy);
         float share = 1;
+        bool wire = (K & K_RARE) != 0 && s.model == 6;
         // A wire is too thin to show its roundness: one mean light along it, or its strands glitter as dots.
-        if ((K & K_RARE) != 0 && s.model == 6) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
+        if (wire) { share = s.occlusion; s.occlusion = 1; s.model = 0; s.metal = 0; s.coat = 0; s.rough = 0.9; s.normal = normalize(float3(-p.x, abs(p.y) * 0.3 + length(p) * 0.4, -p.z)); }
         float ao = (f.flags & FLAG_NO_AO) != 0 ? 1 : tex2d[IMG_AO][id.xy].r;
         Around around = around_at(f, id.xy, p, s.normal);
         // The mirror rays know no people: past his own forehead somebody's brows and the side of his nose would mirror the open sky, in white grain.
@@ -145,6 +146,8 @@ void shade_as<let K: uint>(uint2 at) {
         passing = lit.passing;
         if ((K & K_WATER) != 0 && s.model == 5 && s.normal.y > 0.7 && f.light.river_count > 0) c += river_lamps(f, s, p);
         if ((f.flags & FLAG_FURNACE) == 0) c = through_air(f, c, uv, length(p));
+        // By night a lamp would light the few metres beside it, and the wire would hang over the street in pieces: it stays dark from end to end.
+        if (wire) c *= lerp(1, 0.1, dusk(f));
         if ((K & K_RARE) != 0 && share < 1) c = lerp(beside(f, id.xy, uv) / f.exposure.now, c, share);
     }
     rw2d[IMG_LIT][id.xy] = float4(min(c * f.exposure.now, 60000), 1 - passing);

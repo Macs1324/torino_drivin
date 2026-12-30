@@ -162,6 +162,31 @@ test "every arcade stands on piers and carries arches" {
     }
 }
 
+test "no slot is left between the arches and the first floor" {
+    provide { Meshopt, std.tasks.PoolTasks } {
+        let l = stand_in()
+        for kit in 0..18u64 {
+            let k = l.kits[kit]
+            if k.arcade == ARCADE_NONE { continue }
+            for more in [0.0f32, 0.3, 0.9, 2.6] {
+                let p = Placer {}
+                let length = k.pitch * 3.1
+                p.front(l, Front { at: math.Transform.IDENTITY, length, kit: if k.storeys.is_empty() { 7 } else { kit }, arcade: kit, bays: 3, eaves: 22.0, soffit: k.base + more, seed: 3, roof: false })
+                l.geo.instances = p.instances.clone()
+                let t = Tracer.new(l.geo, 0)
+                let low = (k.base * TALLER).min(k.base + more) - 0.1
+                // From below, as one stands in the street, at the wall between the top of the arches and the first floor.
+                for i in 0..9u64 { for j in 0..12u64 {
+                    let to = v3(length * (i.to_f32() + 0.31) / 9.0, low + (k.base + more + 0.1 - low) * j.to_f32() / 11.0, 0.0)
+                    let from = v3(to.x + 1.0, 1.6, 12.0)
+                    let far = to.distance(from)
+                    assert wrong(t.reach(l.geo, from, to.sub(from).scale(1.0 / far), far + 0.25) < far + 0.2, "${k.name}: a slot at ${to.y} under ${k.base + more}") == ""
+                } }
+            }
+        }
+    }
+}
+
 test "a facade fills its wall exactly" {
     provide { Meshopt, std.tasks.PoolTasks } {
         let l = stand_in()

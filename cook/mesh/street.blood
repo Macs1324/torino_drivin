@@ -144,18 +144,27 @@ priv fn beside(list: [Room], q: math.Vec3, w: f32) -> bool {
 }
 
 /// Piers, arches and vaults.
+/// The most an arch is stretched upwards.
+const TALLER: f32 = 1.12
+
 priv fn Placer.arcade_row(mut p: Placer, l: Library, f: Front, tint: u32) {
     let k = l.kits[f.arcade]
     let n = if f.bays > 0 { f.bays } else { (f.length / k.pitch).round().max(1.0).to_u64() }
     let w = f.length / n.to_f32()
     let room = if f.soffit > 0.0 { f.soffit } else { k.base }
-    let sy = (room / k.base).min(1.0)
+    // A higher ground floor stretches the arches a little; what is left up to the first floor is plain wall.
+    let sy = (room / k.base).min(TALLER)
+    let gap = room - k.base * sy
     let (arch, vault, hung) = (l.mesh("${k.name}/arcade"), l.mesh("${k.name}/vault"), l.mesh("${k.name}/hung"))
     let entered = rooms()
     for i in 0..n {
         let x = w * (i.to_f32() + 0.5)
         let h = dice(f.seed, i.to_u32(), 1)
         p.put(arch, f.at.mul(scaled(x, 0.0, 0.0, w / k.pitch, sy)), tint, h, INST_MODULE | INST_OPEN)
+        if gap > 0.004 {
+            let m = (w / gap.max(0.6)).round().max(1.0)
+            for j in 0..m.to_u64() { p.put(l.mesh("seam"), f.at.mul(stretched(w * (i.to_f32() + j.to_f32() / m), room - gap - 0.02, 0.0, w / m, gap + 0.02, 1.0)), tint, h, INST_MODULE) }
+        }
         let deep = if f.depth.is_empty() { k.pier + k.depth } else { f.depth[i] }
         if deep > k.pier + 0.5 { p.put(if beside(entered, f.at.transform_point3(v3(x, 0.0, -deep)), w) { hung } else { vault }, f.at.mul(stretched(x, 0.0, -k.pier, w / k.pitch, sy, (deep - k.pier) / k.depth)), 0xffff_ffff, h, INST_MODULE | INST_OPEN) }
         // A print now and then on the inner side of a pier.

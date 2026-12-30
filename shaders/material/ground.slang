@@ -24,13 +24,14 @@ struct Stone { float2 q, half; uint id; float2 lean; };
 struct Laying { float2 size; float joint, corner, deep, rim; bool arcs; };
 Laying laying_of(uint kind) {
     Laying l = { float2(0.82, 0.43), 0.011, 0.012, 0.012, 0.012, false };
-    if (kind == SETT) { l.size = 0.0903; l.joint = 0.005; l.corner = 0.013; l.deep = 0.008; l.rim = 0.024; l.arcs = true; }
+    if (kind == SETT) { l.size = float2(0.0880, 0.0903); l.joint = 0.005; l.corner = 0.013; l.deep = 0.007; l.rim = 0.015; l.arcs = true; }
     if (kind == PAVE) { l.size = float2(1.12, 0.70); l.joint = 0.007; l.corner = 0.008; l.deep = 0.007; l.rim = 0.008; }
     if (kind == MARBLE) { l.size = float2(0.95, 0.64); l.joint = 0.004; l.corner = 0.004; l.deep = 0.003; l.rim = 0.005; }
     if (kind == TRACKBED) { l.size = float2(0.92, 0.46); l.joint = 0.013; l.corner = 0.014; l.deep = 0.013; }
     return l;
 }
-static const float ARC_WIDE = 1.30, ARC_R = 1.30;   // a sixth of a ring; a quarter of one, seen from a man's height, looks like rows of humps
+// A tenth of a ring, fifteen stones from flank to flank. More of it, seen from a man's height, looks like rows of humps or like cloth.
+static const float ARC_WIDE = 1.30, ARC_R = 2.20, ARC_TURN = 0.5999;   // 2 asin(ARC_WIDE / 2 / ARC_R)
 
 // `p` in metres, y along the street. Courses lie across it, each stone with its own length.
 Stone stone_at(Laying l, float2 p) {
@@ -39,7 +40,7 @@ Stone stone_at(Laying l, float2 p) {
     if (l.arcs) {
         float col = floor(p.x / ARC_WIDE + 0.5), x = p.x - col * ARC_WIDE, rise = sqrt(ARC_R * ARC_R - x * x);
         // Every strip of arcs was begun by another man, at another place.
-        float a = asin(clamp(x / ARC_R, -1, 1)) / (PI / 3) * 15 + 7.5 + col * 15, y = (p.y - rise) / l.size.y + 7 * unit(cell_of(int(col), 5, 17));
+        float a = asin(clamp(x / ARC_R, -1, 1)) / ARC_TURN * 15 + 7.5 + col * 15, y = (p.y - rise) / l.size.y + 7 * unit(cell_of(int(col), 5, 17));
         s.lean = float2(ARC_R / rise, x / rise);
         float row = floor(y);
         a += 0.5 * (int(row) & 1);
@@ -75,7 +76,7 @@ float rim_at(Laying l, Stone s) {
 float height_of(Laying l, Stone s) {
     float d = rim_at(l, s), up = saturate(d / l.rim);
     float top = up * (2 - up);
-    if (l.arcs) { float2 k = s.q / s.half; top *= 1 - 0.22 * dot(k, k); }
+    if (l.arcs) { float2 k = s.q / s.half; top *= 1 - 0.07 * dot(k, k); }
     return top * (1 - 0.16 * unit(s.id >> 7));
 }
 // Follows the eye's ray down into the joints: at most ten steps of the layout. Returns the shift in metres.
@@ -128,9 +129,9 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         float2 q = p;
         float relaid = 0;
         if (kind == SETT) {
-            // Laid by eye along a string: the arcs swim, over a stone and over a whole square.
-            q += (float2(blobs(p * 0.9), blobs(p * 0.9 + 31)) - 0.5) * 0.09 + (float2(blobs(p * 5), blobs(p * 5 + 17)) - 0.5) * 0.018;
-            q += (float2(blobs(p * 0.17 + 9), blobs(p * 0.15 + 53)) - 0.5) * 0.24;
+            // Laid by eye along a string: the arcs swim a little, over a stone and over a whole square. More, and the square looks like cloth.
+            q += (float2(blobs(p * 0.9), blobs(p * 0.9 + 31)) - 0.5) * 0.036 + (float2(blobs(p * 5), blobs(p * 5 + 17)) - 0.5) * 0.012;
+            q += (float2(blobs(p * 0.17 + 9), blobs(p * 0.15 + 53)) - 0.5) * 0.09;
         }
         if (near > 0 && e.z > 0.05) q += sink(l, q, e, ign(float2(pixel), f.frame), near);
         Stone s = stone_at(l, q);
@@ -166,6 +167,10 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         float stone = lerp(box.x * box.y, saturate(rim / max(texel, 1e-4) + 0.5), saturate(2 - most / l.joint));
         // Rims and tilt.
         float step = clamp(texel * 0.7, 0.0008, 0.01), show = saturate(1.6 - most / l.rim) * min(clear.x, clear.y);
+        // By the pixel on the ground and not in the stone: rows of an arc lie at every slant, and relief that comes and goes with it makes waves.
+        if (kind == SETT) { float w = max(wide.x, wide.y); show = saturate(1.6 - w / l.rim) * (1 - smoothstep(0.14, 0.38, w / l.size.y)); }
+        // Relief goes before colour does: rims that no pixel holds any more would glitter in rows under a low sun or a lamp.
+        show *= show;
         float h = height_of(l, s);
         if (show > 0) {
             // The same stone a step further: in the joint beside it the height is 0 whosever it is.
@@ -173,10 +178,12 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
             x.q += step * s.lean;
             y.q.y += step;
             float2 slope = (float2(height_of(l, x), height_of(l, y)) - h) * l.deep / step;
-            up_n.xy -= clamp(slope, -1.2, 1.2) * show * 0.8;
+            up_n.xy -= clamp(slope, -1, 1) * show * 0.7;
         }
         float solo = 1 - smoothstep(0.3, 1.1, max(over.x, over.y));
-        up_n.xy += (float2(unit(s.id >> 3), unit(s.id >> 9)) - 0.5) * (kind == SETT ? 0.07 + 0.07 * relaid : kind == MARBLE ? 0.004 : 0.022) * solo;
+        // Feet and wheels have worn the tops flat: most stones lie level, a few have sunk at one side.
+        float2 lie = float2(unit(s.id >> 3), unit(s.id >> 9)) * 2 - 1;
+        up_n.xy += lie * abs(lie) * (kind == SETT ? 0.030 + 0.040 * relaid : kind == MARBLE ? 0.002 : 0.010) * solo;
         // The grain, cut from another place and turned for each stone.
         uint g = hash(s.id);
         float turn = kind == SETT ? unit(g) * 6.283 : (unit(g) - 0.5) * 0.10 + ((g >> 20 & 1) != 0 ? PI : 0);

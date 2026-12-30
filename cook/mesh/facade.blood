@@ -388,7 +388,8 @@ pub fn arcade(k: Kit, d: u64) -> Build {
     let b = Build {}
     let half = k.pitch * 0.5
     let o = k.open * 0.5
-    let seg: u64 = segments(22, d)
+    // The arch stands before the sky and beside whoever walks under it.
+    let seg: u64 = if d == 0 { 48 } else if d == 1 { 24 } else { segments(22, d) }
     let pt = k.pier
     if k.arcade == ARCADE_LINTEL { return lintel(k, d) }
     if k.arcade == ARCADE_POST { return posts(k, d) }
@@ -506,17 +507,14 @@ priv fn Build.ceiling(mut b: Build, k: Kit, d: u64, foot: f32) {
             let inner = side * (half - 0.26)
             let edge = side * half
             let drop: f32 = 0.14
-            let m = n * 2
+            // Rounder than the webs: its edge stands against the light.
+            let m: u64 = if d == 0 { 40 } else if d == 1 { 22 } else { n * 2 }
+            let bow: Vec<math.Vec3> = []
+            for i in 0..=m { let (sn, c) = (std.f32.PI * i.to_f32() / m.to_f32()).sin_cos(); bow.push(v3(0.0, s - drop + rise * sn, zm + (hd - 0.05) * c)) }
+            b.sweep(M_VAULT, bow, false, math.Vec3.X, [v2(0.0, edge.min(inner)), v2(0.0, edge.max(inner))])
             for i in 0..m {
-                let (s0, c0) = (std.f32.PI * i.to_f32() / m.to_f32()).sin_cos()
-                let (s1, c1) = (std.f32.PI * (i + 1).to_f32() / m.to_f32()).sin_cos()
-                let p0 = v3(0.0, s - drop + rise * s0, zm + (hd - 0.05) * c0)
-                let p1 = v3(0.0, s - drop + rise * s1, zm + (hd - 0.05) * c1)
-                let (l, r) = if side < 0.0 { (edge, inner) } else { (inner, edge) }
-                b.quad(M_VAULT, v3(l, p1.y, p1.z), v3(r, p1.y, p1.z), v3(r, p0.y, p0.z), v3(l, p0.y, p0.z))
-                let up: f32 = 0.5
-                if side < 0.0 { b.quad(M_VAULT, v3(inner, p0.y, p0.z), v3(inner, p1.y, p1.z), v3(inner, p1.y + up, p1.z), v3(inner, p0.y + up, p0.z)) }
-                else { b.quad(M_VAULT, v3(inner, p1.y, p1.z), v3(inner, p0.y, p0.z), v3(inner, p0.y + up, p0.z), v3(inner, p1.y + up, p1.z)) }
+                let (p, q) = if side < 0.0 { (bow[i], bow[i + 1]) } else { (bow[i + 1], bow[i]) }
+                b.quad(M_VAULT, v3(inner, p.y, p.z), v3(inner, q.y, q.z), v3(inner, q.y + 0.5, q.z), v3(inner, p.y + 0.5, p.z))
             }
             b.cuboid(M_VAULT, v3(edge.min(inner), foot, z1), v3(edge.max(inner), s - drop + 0.02, z1 + 0.12), F_BACK | (if foot < 0.0 { F_BOTTOM } else { 0 }) | (if side < 0.0 { F_LEFT } else { F_RIGHT }))
         }
