@@ -286,8 +286,10 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
         for k in g.town.sim.life.story.near { let f = g.town.sim.life.story.folk[k.to_u64()]; let far = flat_gap(f.pos, now.pose.pos); if f.on && !f.thing && f.room == now.room && far < least { least = far; g.stroll.meet = .Some(f.pos) } }
     }
     let head = if g.scenery.figure.shown { g.scenery.figure.head } else { now.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)) }
-    // At a table and between the stalls of a market the lens minds what the map does not know.
-    g.town.probe.strict = now.stance == contract.IN_SEAT && !now.aboard || g.town.probe.lid < 1.0e8
+    // At a table and between the stalls of a market the lens minds what the map does not know. So it does until it has left the seat behind:
+    // round a bench stand potted trees.
+    g.seat_s = if now.stance == contract.IN_SEAT { 0.0 } else { g.seat_s + dt }
+    g.town.probe.strict = g.seat_s < 2.5 && !now.aboard || g.town.probe.lid < 1.0e8
     g.stroll.aspect = g.aspect()
     let c = front.stroll_step(mut g.stroll, mut g.town.probe, was, now, head, alpha, look, g.f.ui.set, g.f.input.device == front.DEV_KEYS, dt)
     g.town.probe.strict = false
