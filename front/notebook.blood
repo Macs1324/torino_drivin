@@ -79,27 +79,6 @@ priv fn draw_talk(mut p: Pen, mut m: Motion, s: UiState, v: View, dev: u8) {
 
 // ---- the notebook -----------------------------------------------------------------------------------
 
-/// Drawing `k` in a square of `size` at `x, y`; the first `t` of its points.
-priv fn sketch(mut p: Pen, k: u8, x: f32, y: f32, size: f32, t: f32, c: u32) {
-    if k.to_u64() + 1 >= SKETCH_AT.len() { return }
-    let from = SKETCH_AT[k.to_u64()].to_u64()
-    let to = SKETCH_AT[k.to_u64() + 1].to_u64()
-    let end = from + ((to - from).to_f32() * t.clamp(0.0, 1.0)).to_u64()
-    let q = size / 1000.0
-    let open = false
-    for i in from..end {
-        let (a, b) = (SKETCH[i * 2], SKETCH[i * 2 + 1])
-        if a < 0 {
-            if open { p.stroke(c, 2.6, false) }
-            open = false
-        } else {
-            if !open { p.start(); open = true }
-            p.point(x + a.to_f32() * q, y + b.to_f32() * q)
-        }
-    }
-    if open { p.stroke(c, 2.6, false) }
-}
-
 priv fn push_over(p: Pen, mut b: std.bytes.Bytes, l: Leaf) {
     if l.over == 0 { return }
     if l.n == 0 { p.say(mut b, l.over); return }
@@ -119,11 +98,13 @@ priv fn draw_leaf(mut p: Pen, m: Motion, s: UiState, l: Leaf, r: Rect) {
     let w = r.w - pad - 48.0
     let x = r.x + pad
     let old = p.clip_to(r)
-    // Beside the title when the page is low, above it otherwise.
-    let size = (r.h * 0.36).clamp(130.0, 330.0)
+    // The drawing takes what the words leave of the page.
+    let words = p.lead(T_LABEL) * 2.0 + p.lead(T_CARD) * 2.2 + p.block_height(std.bytes.of_str(l.body), w, T_BODY)
+    let size = std.f32.min((r.h - words - 60.0).clamp(r.h * 0.34, r.h * 0.6), w)
     let t = if m.still || m.leaving { 1.0 } else { s.shown / 0.9 }
-    sketch(mut p, l.sketch, x + (w - size) * 0.5, r.y + 26.0, size, t, INK)
-    let y = r.y + size + 44.0 + p.lead(T_LABEL)
+    let image = p.slots.art[ART_JOURNAL]
+    if image != 0 && l.sketch > 0 { p.cell(image, l.sketch.to_u64() - 1, 6, Rect { x: x + (w - size) * 0.5, y: r.y + 22.0, w: size, h: size }, t, INK) }
+    let y = r.y + size + 34.0 + p.lead(T_LABEL)
     let b = p.take_buf()
     push_over(p, mut b, l)
     if b.len() > 0 {

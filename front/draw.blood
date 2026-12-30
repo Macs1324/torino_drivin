@@ -6,7 +6,7 @@ namespace front
 pub struct Slots {
     pub atlas: [u32; 4] = [1, 2, 3, 4]
     /// Drawings of the city, by `ART_*`; 0 for none.
-    pub art: [u32; 7] = [0; 7]
+    pub art: [u32; 8] = [0; 8]
 }
 
 pub const ART_SAN_CARLO: u64 = 0
@@ -16,6 +16,8 @@ pub const ART_VALENTINO: u64 = 3
 pub const ART_TRAM: u64 = 4
 pub const ART_RESULTS: u64 = 5
 pub const ART_ARCADE: u64 = 6
+/// The drawings of the notebook, six by six.
+pub const ART_JOURNAL: u64 = 7
 
 /// The drawing for each place, in the order of the strings PLACE_*.
 const PLACE_ART: [u64; 10] = [ART_SAN_CARLO, ART_ARCADE, ART_MURAZZI, ART_SAN_CARLO, ART_MURAZZI, ART_MURAZZI, ART_TRAM, ART_VALENTINO, ART_SAN_CARLO, ART_QUADRILATERO]
@@ -179,6 +181,25 @@ pub fn Pen.picture_in(mut p: Pen, image: u32, r: Rect, aspect: f32, part: f32, r
     put(mut p, x0, y0, 0.5 - cu, 0.5 - cv, c, image)
     put(mut p, x1, y1, 0.5 + cu, 0.5 + cv, c, image)
     put(mut p, x0, y1, 0.5 - cu, 0.5 + cv, c, image)
+    close_run(mut p)
+}
+
+/// Cell `k` of a picture of `across` by `across` cells, drawn from the left as far as `t`; the last eighth of that fades in.
+pub fn Pen.cell(mut p: Pen, image: u32, k: u64, across: u64, r: Rect, t: f32, rgba: u32) {
+    let step = 1.0 / across.to_f32()
+    let (u, v) = ((k % across).to_f32() * step, (k / across).to_f32() * step)
+    let c = fade(rgba, p.alpha)
+    let end = t.clamp(0.0, 1.0) * 1.125
+    let cuts = [0.0f32, (end - 0.125).max(0.0), end.min(1.0)]
+    let (y0, y1) = (py(p, r.y), py(p, r.bottom()))
+    run(mut p, contract.UI_IMAGE)
+    for i in 0..2u64 {
+        let (a, b) = (cuts[i], cuts[i + 1])
+        if b <= a { continue }
+        let (x0, x1) = (px(p, r.x + r.w * a), px(p, r.x + r.w * b))
+        let last = if i == 0 { c } else { fade(c, 1.0 - ((b - end + 0.125) / 0.125).clamp(0.0, 1.0)) }
+        for (x, y, s, q, ink) in [(x0, y0, a, 0.0f32, c), (x1, y0, b, 0.0, last), (x1, y1, b, 1.0, last), (x0, y0, a, 0.0, c), (x1, y1, b, 1.0, last), (x0, y1, a, 1.0, c)] { put(mut p, x, y, u + s * step, v + q * step, ink, image) }
+    }
     close_run(mut p)
 }
 

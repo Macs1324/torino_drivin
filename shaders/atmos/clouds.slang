@@ -79,6 +79,8 @@ Column column_at(Fx* q, float3 at) {
     c.tall = lerp(0.3 + 0.55 * patches, 0.2 + 1.1 * saturate(folds * 2 - 0.55), c.deck);
     return c;
 }
+// How far the sun has left the clouds: 0 while it is up, 1 half an hour after sunset. A deck knows no such hour.
+float sun_gone(Fx* q) { return smoothstep(-0.03, -0.10, pc.f.sun_dir.y) * (1 - deck_of(q)); }
 // Extinction a km at `p` in its column, km from the eye's column with y above the sea.
 float density_in(Fx* q, Column c, float3 p, bool fine) {
     float3 w = p + q.cloud_at / 1000;
@@ -111,7 +113,9 @@ float density_in(Fx* q, Column c, float3 p, bool fine) {
     }
     // Tall water clouds have hard rims.
     float grown = smoothstep(0.1, 0.7, c.heap);
-    return lerp(smoothstep(0, lerp(0.8, 0.42, grown), d) * lerp(14, 40, grown), d * (18 + 26 * q.storm), deck);
+    // Against a dusk sky of nearly their own light hard rims would be cut out of paper.
+    float soft = lerp(1, 0.5, sun_gone(q));
+    return lerp(smoothstep(0, lerp(0.8, 0.42, grown) / soft, d) * lerp(14, 40, grown) * soft, d * (18 + 26 * q.storm), deck);
 }
 float cloud_density(Fx* q, float3 p, bool fine) {
     float2 span = cloud_floor(q);
@@ -139,7 +143,7 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
     float from = to_sphere(rr, d.y, GROUND + CLOUD_LOW), to = to_sphere(rr, d.y, GROUND + CLOUD_HIGH);
     to = min(to, from + 14);
     float3 sum = 0;
-    float through = 1, depth = 0, weight = 0;
+    float through = 1, depth = 0, weight = 0, form = 0, gone = sun_gone(q);
     if (from > 0 && from < 90 && q.cover > 0.01) {
         // Long steps through clear air, shorter ones where single heaps stand that such a step could miss: it would draw them as combs; at the first cloud one step back and then short ones.
         // The first picture of a new place is made in a few frames and stands for four seconds: it takes longer steps.
@@ -157,6 +161,9 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         // The city lights the clouds from below.
         low += float3(1, 0.62, 0.32) * 0.22 * saturate(0.1 - f.sun_dir.y * 4);
         float dark = saturate(-f.sun_dir.y * 6 - 0.25);
+        // After sunset the bright sky over the place where it went down takes over: it still shows which side of a heap is which.
+        float3 way = gone > 0 ? normalize(float3(key.x, max(key.y, 0.12), key.z)) : key;
+        if (gone > 0 && !night) sun += sky_clear(normalize(float3(key.x, 0.10, key.z)), f.sun_dir) * 0.9 * gone;
         int near = 0;
         float leap = 0;
         for (uint i = 0; i < 300 && t < to && through > 0.01; i++) {
@@ -178,7 +185,7 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             near = max(near, 9);
             float tau = 0, s = 0.04;
             // A whole deck does not ask for the way to the sun: its light comes from above.
-            for (uint k = 0; k < 6 && deck < 1; k++) { float3 o = p + key * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
+            for (uint k = 0; k < 6 && deck < 1; k++) { float3 o = p + way * (s * 1.5); tau += cloud_density(q, o, k < 2) * s; s *= 1.9; }
             float2 span = cloud_floor(q);
             float h = saturate((up - span.x) / (span.y - span.x)), above = 0;
             if (deck > 0) { for (uint k = 0; k < 4; k++) above += density_in(q, over, float3(p.x, up + (k + 0.5) * 0.35, p.z), false) * 0.35; }
@@ -192,6 +199,7 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
             l *= 1 - 0.55 * dark;
             float k = exp(-e * short_), w = through * (1 - k);
             sum += l * w;
+            form += (0.62 * exp(-tau * 0.22) + 0.38 * h * h) * w;
             depth += t * w;
             weight += w;
             through *= k;
@@ -223,8 +231,12 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         sum = lerp(sky_clear(d, f.sun_dir) * (1 - through), sum, clear);
     }
     // Once the sun is gone a rag of cloud has no light that the sky about it has not: it stands before it as grey, never as a lamp.
-    float gone = smoothstep(-0.03, -0.10, f.sun_dir.y) * (1 - deck_of(q)), own = luma(sum) / max(1 - through, 1e-3);
-    if (gone > 0 && own > 0) sum *= lerp(1, min(1, luma(sky_clear(d, f.sun_dir)) * lerp(0.95, 1.3, smoothstep(-0.16, -0.26, f.sun_dir.y)) / own), gone);
+    // Its lit side comes close to that light and its inside stays below.
+    float own = luma(sum) / max(1 - through, 1e-3);
+    if (gone > 0 && own > 0) {
+        float side = weight > 0 ? saturate(form / weight * 1.25) : 0.6, most = luma(sky_clear(d, f.sun_dir)) * lerp(1.0, 1.12, smoothstep(-0.16, -0.26, f.sun_dir.y));
+        sum *= lerp(1, most * lerp(0.6, 1, side) / own, gone);
+    }
     // The dome ends in the haze.
     float low_fade = smoothstep(0.0, 0.035, d.y);
     float4 now = float4(min(sum * low_fade / hour_light(), 60000), lerp(1, through, low_fade));

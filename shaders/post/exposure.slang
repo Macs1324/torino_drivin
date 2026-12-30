@@ -55,7 +55,7 @@ void expose() {
         for (uint i = 0; i < 4; i++) { float3 n = normalize(float3(i == 0 ? 1 : i == 1 ? -1 : 0, 0.3, i == 2 ? 1 : i == 3 ? -1 : 0)); here += probe_light(f, f.eye, n, n) * 0.25; }
         // What a grey thing sends back in that light, and no more than ROOM_STOPS above it.
         want = lerp(want, min(want, log2(max(luma(here) * 0.3, 1e-3) / 0.125) + ROOM_STOPS), roof);
-        // And by three fifths it takes the colour of that light for white: of what the walls send back and of the lamps themselves.
+        // And by three fifths, by day by more, for what comes in at the windows is white before the walls have it, it takes the colour of that light for white: of what the walls send back and of the lamps themselves.
         Lamps lamps = lamps_at(f, f.eye);
         for (uint i = 0; i < min(lamps.count, 64); i++) {
             LightRec* q = lamp_of(f, lamps, i);
@@ -64,7 +64,7 @@ void expose() {
             here += lamp_light(q, d / sqrt(d2), d2) * 0.25 / PI;
         }
         float3 hue = clamp(here / max(luma(here), 1e-4), 0.12, 4);
-        white.rgb = pow(hue, -0.6) * float3(1, 0.96, 1);
+        white.rgb = pow(hue, -lerp(0.6, 0.86, saturate(f.sun_dir.y * 8))) * float3(1, 0.96, 1);
         white.rgb = clamp(white.rgb / luma(white.rgb), 0.55, 2.2);
     }
     // Slower than the opening of the pupil.

@@ -7,7 +7,7 @@ const COLLARS: [[f32; 3]; 4] = [[0.040, 0.041, 0.045], [0.070, 0.044, 0.030], [0
 /// Four columns to a rib: two on its back, two in the groove.
 const COLLAR_COLUMNS: u64 = 224
 /// From the shoulders up, over the fold and down inside: millimetres out from the throat, and the share of the height.
-const COLLAR: [[f32; 2]; 10] = [[1.0, 0.0], [6.0, 0.10], [10.0, 0.26], [11.5, 0.45], [11.5, 0.66], [10.0, 0.84], [6.5, 0.96], [2.0, 1.0], [-1.5, 0.95], [-3.0, 0.80]]
+const COLLAR: [[f32; 2]; 10] = [[-3.0, 0.0], [1.0, 0.12], [4.0, 0.28], [6.5, 0.45], [7.6, 0.62], [7.2, 0.80], [4.8, 0.95], [2.0, 1.0], [-0.5, 0.95], [-1.5, 0.80]]
 
 /// The throat of an avatar just below the chin: its middle and half its width and depth.
 @derive(Copy)
@@ -20,18 +20,19 @@ priv fn throat_at(p: cook.mesh.RawMesh, neck: math.Vec3) -> Throat {
     Throat { low, z: (z0 + z1) * 0.5, wide: x, deep: (z1 - z0) * 0.5 }
 }
 
-/// The collar round the throat `t`, up to just below the chin; `skin` is the avatar's own head and throat, and `bound` gets what moves each vertex.
-priv fn collar_of(t: Throat, chin: f32, skin: [(math.Vec3, Weight)], mut bound: Vec<Weight>) -> cook.mesh.RawMesh {
+/// The collar round the throat `t`, up to just below the chin, with `ribs` or plain, for under a wide collar the ribs came through in teeth; `skin` is the avatar's own head and throat, and `bound` gets what moves each vertex.
+priv fn collar_of(t: Throat, chin: f32, ribs: bool, skin: [(math.Vec3, Weight)], mut bound: Vec<Weight>) -> cook.mesh.RawMesh {
     let m = cook.mesh.RawMesh {}
     let rows = COLLAR.len()
     for r in 0..rows { for c in 0..COLLAR_COLUMNS {
         let turn = c.to_f32() / COLLAR_COLUMNS.to_f32() * std.f32.TAU
         // 0 at the throat, 1 at the nape: there it stands higher.
         let back = 0.5 - 0.5 * turn.cos()
-        let top = t.low.min(chin - 0.008) + 0.018 + (t.low + 0.056 - t.low.min(chin - 0.008)) * back
-        let foot = (t.low - 0.030 + 0.012 * back).min(top - 0.034)
+        let front = t.low.min(chin - 0.008) - 0.006
+        let top = front + (t.low + 0.052 - front) * back
+        let foot = (t.low - 0.036 + 0.014 * back).min(top - 0.032)
         let y = foot + (top - foot) * COLLAR[r][1]
-        let rib: f32 = if c % 4 < 2 { 0.0008 } else { -0.0008 }
+        let rib: f32 = if !ribs { 0.0 } else if c % 4 < 2 { 0.0008 } else { -0.0008 }
         let out = COLLAR[r][0] * 0.001 + rib
         let mid = t.z - (y - t.low) * 0.22
         let p = math.Vec3.new(turn.sin() * (t.wide + out), y, mid - turn.cos() * (t.deep + out))

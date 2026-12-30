@@ -30,7 +30,7 @@ Laying laying_of(uint kind) {
     if (kind == TRACKBED) { l.size = float2(0.92, 0.46); l.joint = 0.013; l.corner = 0.014; l.deep = 0.013; }
     return l;
 }
-static const float ARC_WIDE = 1.30, ARC_R = 0.9192;   // 1.3 / (2 sin 45)
+static const float ARC_WIDE = 1.30, ARC_R = 1.30;   // a sixth of a ring; a quarter of one, seen from a man's height, looks like rows of humps
 
 // `p` in metres, y along the street. Courses lie across it, each stone with its own length.
 Stone stone_at(Laying l, float2 p) {
@@ -39,7 +39,7 @@ Stone stone_at(Laying l, float2 p) {
     if (l.arcs) {
         float col = floor(p.x / ARC_WIDE + 0.5), x = p.x - col * ARC_WIDE, rise = sqrt(ARC_R * ARC_R - x * x);
         // Every strip of arcs was begun by another man, at another place.
-        float a = asin(clamp(x / ARC_R, -1, 1)) / (PI / 2) * 16 + 8 + col * 16, y = (p.y - rise) / l.size.y + 7 * unit(cell_of(int(col), 5, 17));
+        float a = asin(clamp(x / ARC_R, -1, 1)) / (PI / 3) * 15 + 7.5 + col * 15, y = (p.y - rise) / l.size.y + 7 * unit(cell_of(int(col), 5, 17));
         s.lean = float2(ARC_R / rise, x / rise);
         float row = floor(y);
         a += 0.5 * (int(row) & 1);
@@ -78,14 +78,20 @@ float height_of(Laying l, Stone s) {
     if (l.arcs) { float2 k = s.q / s.half; top *= 1 - 0.22 * dot(k, k); }
     return top * (1 - 0.16 * unit(s.id >> 7));
 }
-float height_at(Laying l, float2 p) { return height_of(l, stone_at(l, p)); }
 // Follows the eye's ray down into the joints: at most ten steps of the layout. Returns the shift in metres.
 float2 sink(Laying l, float2 p, float3 v, float jitter, float share) {
     float2 way = -v.xy / max(v.z, 0.14) * l.deep * share;
     const uint steps = l.arcs ? 6 : 10;
     float was = 1, h0 = 1;
+    // Most steps stay on one stone. An arc bends its rows, so there each step asks again.
+    Stone s = stone_at(l, p);
+    float2 from = 0;
     for (uint i = 1; i <= steps; i++) {
-        float t = (i - jitter * 0.9) / steps, ray = 1 - t, h = height_at(l, p + way * t);
+        float t = (i - jitter * 0.9) / steps, ray = 1 - t, h;
+        Stone k = s;
+        k.q += way * t - from;
+        if (l.arcs || any(abs(k.q) > k.half)) { from = way * t; s = k = stone_at(l, p + from); }
+        h = height_of(l, k);
         if (h >= ray) {
             float a = h - ray, b = was - h0;
             return way * (t - (a + b > 1e-5 ? a / (a + b) : 0) / steps);
@@ -124,7 +130,7 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         if (kind == SETT) {
             // Laid by eye along a string: the arcs swim, over a stone and over a whole square.
             q += (float2(blobs(p * 0.9), blobs(p * 0.9 + 31)) - 0.5) * 0.09 + (float2(blobs(p * 5), blobs(p * 5 + 17)) - 0.5) * 0.018;
-            q += (float2(blobs(p * 0.17 + 9), blobs(p * 0.15 + 53)) - 0.5) * 0.5;
+            q += (float2(blobs(p * 0.17 + 9), blobs(p * 0.15 + 53)) - 0.5) * 0.24;
         }
         if (near > 0 && e.z > 0.05) q += sink(l, q, e, ign(float2(pixel), f.frame), near);
         Stone s = stone_at(l, q);
@@ -162,7 +168,11 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         float step = clamp(texel * 0.7, 0.0008, 0.01), show = saturate(1.6 - most / l.rim) * min(clear.x, clear.y);
         float h = height_of(l, s);
         if (show > 0) {
-            float2 slope = (float2(height_at(l, q + float2(step, 0)), height_at(l, q + float2(0, step))) - h) * l.deep / step;
+            // The same stone a step further: in the joint beside it the height is 0 whosever it is.
+            Stone x = s, y = s;
+            x.q += step * s.lean;
+            y.q.y += step;
+            float2 slope = (float2(height_of(l, x), height_of(l, y)) - h) * l.deep / step;
             up_n.xy -= clamp(slope, -1.2, 1.2) * show * 0.8;
         }
         float solo = 1 - smoothstep(0.3, 1.1, max(over.x, over.y));

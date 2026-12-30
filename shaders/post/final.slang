@@ -84,10 +84,16 @@ float3 calm_orange(float3 c) {
     return lerp(c, l, 0.28 * orange * smoothstep(0.06, 0.35, l));
 }
 // Warm light on skin, the white of a low sun and the look add up to an orange that no face has. In warm light fair skin shows
-// about three times as much red as blue, dark skin six times: what is above that loses colour and keeps its light.
-float3 flesh(float3 c, float3 base) {
-    float l = luma(c), most = lerp(6.0, 3.3, saturate(luma(base) * 5 - 0.4));
+// about three times as much red as blue, dark skin six times, and a fifth less by day, when nothing around is that warm: what is above that loses colour and keeps its light.
+float3 flesh(float3 c, float3 base, float day) {
+    float l = luma(c), most = lerp(1, 0.78, day) * lerp(6.0, 3.3, saturate(luma(base) * 5 - 0.4));
     return max(lerp(l, c, saturate(l * (most - 1) / max(c.r - l - most * (c.b - l), 1e-4))), 0);
+}
+// White things in warm light: the eye knows them for white and sees the light warm, a camera shows a salmon car and an orange wall. `much`: 1 for
+// white paint. What a thing is made of stays: a cream car is cream.
+float3 white_paint(float3 c, float3 base, float much) {
+    float3 own = base / max(luma(base), 1e-3) * float3(1.06, 1.0, 0.92);
+    return lerp(c, luma(c) * own / luma(own), 0.9 * much * smoothstep(1.06, 1.25, c.r / max(c.b, 1e-5)));
 }
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c, float solid = 1) {
@@ -110,8 +116,8 @@ float3 shown(FrameData* f, float3 c, float solid = 1) {
 
 // Contrast-limited sharpening after AMD's RCAS (MIT): four neighbours, never past their range.
 // `moves` 0 to 1: a picture in motion has few samples at its edges, and they run in steps and dots. There the edge is first smoothed along
-// its own direction, which leaves it as sharp across as it was, and what is young is not sharpened at all.
-float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount, float moves) {
+// its own direction, which leaves it as sharp across as it was, and what is young is not sharpened at all. `line` 0 to 1: so is a wire before the sky.
+float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount, float moves, float line) {
     int2 e = int2(size) - 1, o = int2(p);
     float4 own = t[p];
     float3 m = own.rgb * scale, a = t[int2(o.x, max(o.y - 1, 0))].rgb * scale, b = t[int2(max(o.x - 1, 0), o.y)].rgb * scale;
@@ -119,8 +125,9 @@ float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amou
     // In a display-like range, so that a lamp does not ring.
     m /= 1 + m; a /= 1 + a; b /= 1 + b; c /= 1 + c; d /= 1 + d;
     float3 lo = min(min(a, b), min(c, d)), hi = max(max(a, b), max(c, d));
+    amount *= lerp(1, smoothstep(4, 16, age_of(own.a)), moves);
+    moves = max(moves, line);
     if (moves > 0) {
-        amount *= lerp(1, smoothstep(4, 16, age_of(own.a)), moves);
         if (luma(max(hi, m) - min(lo, m)) > 0.03) {
             float3 k0 = t[clamp(o + int2(-1, -1), 0, e)].rgb * scale, k1 = t[clamp(o + int2(1, -1), 0, e)].rgb * scale;
             float3 k2 = t[clamp(o + int2(-1, 1), 0, e)].rgb * scale, k3 = t[clamp(o + int2(1, 1), 0, e)].rgb * scale;
@@ -166,10 +173,12 @@ float2 lens_drops(float2 uv, float aspect, float t, float rain, out float clear)
 }
 
 // Stops to add for a place whose neighbourhood has the exposed luminance 2^`base`.
-float local_stops(FrameData* f, float base) {
+float local_stops(FrameData* f, float base, float open) {
     // At night the dark beside a lit square is lifted further, or the eye that is set for the lamps sees nothing in it.
     float night = saturate((-0.02 - f.sun_dir.y) * 8);
-    float up = min(max(-1.4 - base, 0) * lerp(0.42, 0.40, night), lerp(1.2, 1.5, night)), down = min(max(base - 0.1, 0) * 0.8, 4);
+    float up = min(max(-1.4 - base, 0) * lerp(0.42, lerp(0.50, 0.40, open), night), lerp(1.2, lerp(1.8, 1.5, open), night));
+    // From a room the street behind the window keeps its drawing.
+    float roof = saturate(f.exposure.white.w), down = min(max(base - lerp(0.1, -0.3, roof), 0) * lerp(0.8, 0.9, roof), 5);
     return up - down;
 }
 // Read at the pixel's own brightness, so that a wall beside the sky takes the mean of the wall and the sky that of the sky.
@@ -204,7 +213,8 @@ void final(uint3 id: SV_DispatchThreadID) {
     Fx* fx = fx_of(f);
     // A moving picture was taken from between the points of the last one, again and again, and is the softer for it.
     float speed = length(tex2d[IMG_MOTION][uint2(uv * f.size)].rg * f.out_size);
-    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)), saturate(speed * 2));
+    float open = sky_about(f, uv);
+    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)), saturate(speed * 2), saturate(open * 3 - 1.5));
     if (fx.wet_lens > 0.02) {
         float drop;
         float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
@@ -217,27 +227,35 @@ void final(uint3 id: SV_DispatchThreadID) {
         c = c * (1 - r.a) + r.rgb * f.exposure.ratio;
     }
     uint2 at = min(uint2(uv * f.size + f.jitter), f.size - 1);
-    float open = sky_about(f, uv), d = tex2d[IMG_DEPTH][at].r, l = log2(max(luma(c), 1e-4)), base = local_base(f, uv, l);
+    float d = tex2d[IMG_DEPTH][at].r, l = log2(max(luma(c), 1e-4)), base = local_base(f, uv, l);
     // A cloud has no edge that its neighbourhood could end at: half of what holds it back is its own brightness, or its rim would shine.
     base = lerp(base, min(base, l), 0.6 * saturate(open * 2 - 1));
-    c *= exp2(local_stops(f, base));
+    c *= exp2(local_stops(f, base, open));
+    // What is far brighter than the room is out in the street, and lies in the light of the street.
+    if (f.exposure.white.w > 0) c *= lerp(1, 1 / max(f.exposure.white.rgb, 0.3), 0.75 * f.exposure.white.w * smoothstep(0.8, 2.5, base) * saturate(f.sun_dir.y * 8));
     // The glow lies over the picture in the lens: it follows no neighbourhood.
     c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, (0.035 + 0.025 * saturate(-0.4 - f.sun_dir.y * 8)) * fx.lens);
     float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
     float solid = saturate(1 - 2 * open), level = 0;
     bool skin = false;
+    float paint = 0;
     float3 made = 1;
     if (d != 0) {
         Surface s = unpack(at);
-        solid *= s.model == 5 ? 0 : saturate(1.5 - f.near / d / 300);
+        solid *= s.model == 5 ? 0.5 * golden(f) : saturate(1.5 - f.near / d / 300);
         made = s.base;
         skin = s.model == 7;
+// Paint of cars wholly, by day the plaster, marble and cloth of a room in part.
+        float dull = 1 - min(made.r, min(made.g, made.b)) / max(max(made.r, max(made.g, made.b)), 1e-4);
+        if (s.model == 1) paint = smoothstep(0.3, 0.55, luma(made)) * smoothstep(0.5, 0.3, dull);
+        else if (!skin && s.model != 5) paint = 0.75 * saturate(f.exposure.white.w) * saturate(f.sun_dir.y * 8) * smoothstep(0.25, 0.5, luma(made)) * smoothstep(0.32, 0.16, dull);
         level = smoothstep(0.5, 0.9, s.normal.y);
     }
     // By night nothing of it applies.
     if (f.sun_dir.y > -0.2) c = grey_shade(f, c, solid, level, made);
-    if (skin) { float3 w = max(white(f, solid), 1e-3); c = flesh(c * w, made) / w; }
+    if (skin) { float3 w = max(white(f, solid), 1e-3); c = flesh(c * w, made, saturate(f.sun_dir.y * 5 - 0.5)) / w; }
+    if (paint > 0) { float3 w = max(white(f, solid), 1e-3); c = white_paint(c * w, made, paint) / w; }
     float3 o = shown(f, c, solid);
     // Between the gold about a low sun and the blue farther off no sky turns green.
     o.g = lerp(o.g, min(o.g, max(o.r, o.b)), open);
@@ -289,6 +307,7 @@ void debug(uint3 id: SV_DispatchThreadID) {
         c = what == DBG_SHADOW ? float3(lit) : heat(k / 5.0) * (0.3 + 0.7 * lit);
     }
     if (what == DBG_SKY) c = tone(sky_light(skyview_dir(uv, f.sun_dir), f.sun_dir) * f.exposure.now);
+    if (what == DBG_CLOUDS) c = hit ? 0 : 1 - clouds(ray_at(f, uv), true).a;
     if (what == DBG_LIT) c = tone(tex2d[IMG_LIT][p].rgb);
     if (what == DBG_PYRAMID) { uint k = 4; c = hit ? pow(rw_r[IMG_PYRAMID + k][p >> (k + 1)] / f.near, 0.3) : 0; }
     if (what == DBG_AERIAL) { float4 a = tex3d[IMG_AERIAL].SampleLevel(samplers[CLAMP], float3(uv, 0.7), 0); c = uv.x < 0.5 ? tone(a.rgb * f.exposure.now) : float3(a.a); }

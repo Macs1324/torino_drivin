@@ -24,10 +24,9 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     float light = luma(r.base), dice = (h >> 8 & 255) / 255.0;
     if (kind == 11) {
         // 0 skin, 1/3 hair, 2/3 other clothes, 1 the coat. Roughness is in the picture.
-        if (cloth > 0.83) {
-            if ((h >> 16) % 5 < 4) r.base = WORN[h >> 20 & 15] * clamp(pow(light / m.params[2], 0.9), 0.2, 2.2);
-            else r.base *= 0.75 + 0.45 * dice;
-        } else if (cloth > 0.5) r.base *= lerp(1, 0.7 + 0.6 * dice, 0.8);
+        // From the scarf to the coat the colour runs over half a texel: a hard step showed the squares of the picture.
+        float over = saturate((cloth - 0.75) * 6);
+        if (cloth > 0.5) r.base = lerp(r.base * lerp(1, 0.7 + 0.6 * dice, 0.8), (h >> 16) % 5 < 4 ? WORN[h >> 20 & 15] * clamp(pow(light / m.params[2], 0.9), 0.2, 2.2) : r.base * (0.75 + 0.45 * dice), over);
         else if (cloth > 0.17 && cut > 0) {
             // The picture calls a little of brow and collar hair as well: what is skin by its colour, or bluish as the lining, keeps it.
             float skin = saturate((light - 0.05) * 25) * saturate((r.base.r / max(r.base.b, 0.004) - 1.7 + 0.5 * saturate((light - 0.10) * 10)) * 2.5), lining = saturate((r.base.b * 1.06 - r.base.r) * 60);
@@ -51,9 +50,8 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     } else {
         float hair = kind == 10 ? 1 : cloth;
         if (m.params[2] > 0) {
-            // Black, brown and chestnut, and some have gone grey.
-            float3 tone = (h >> 16 & 7) == 0 ? (light * 2.6 + 0.05) * float3(1, 0.98, 0.95) : (h >> 16 & 7) < 3 ? r.base * 0.5 : r.base * lerp(1, float3(1.7, 1.25, 0.95), dice);
-            r.base = lerp(r.base, tone, hair);
+            // Darker or a little warmer. Never far from the picture: some locks are no hair to it, and they stayed behind as black blots on grey.
+            r.base *= lerp(1, lerp(float3(0.7), float3(1.22, 1.1, 0.98), dice), hair);
         }
         r.rough = lerp(0.52, 0.70, hair);
         if (hair < 0.5) { r.model = 7; r.base *= tint(m.params[3]); } else r.model = 8;
@@ -61,7 +59,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     // No two skins are alike, but neck and hands are those of the face.
     if (r.model == 7) r.base *= kind == 11 || m.params[3] > 0 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);
     // In a cab the light comes through panes on every side. There the wrap about an ear or a hand has no dark side to end on and glows red.
-    if (r.model == 7 && kind == 11 && m.params[3] > 0) { r.model = 0; r.base = lerp(luma(r.base), r.base, 0.65) * 0.85; }
+    if (r.model == 7 && kind == 11 && m.params[3] == 1) { r.model = 0; r.base = lerp(luma(r.base), r.base, 0.65) * 0.85; }
 }
 
 // A far wall draws its windows: surround, sill, shutters, sashes, string courses and shop fronts, each as soft as a pixel is wide.
@@ -321,7 +319,12 @@ Surface surface<let K: uint>(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s
     if (r.model != 2 && m.albedo != 0) {
         float4 q = tap(m.albedo, s);
         r.base *= q.rgb;
-        if ((K & K_THING) != 0 && r.model >= 8 && r.model <= 11) person(r, m, it.seed, q.a);
+        if ((K & K_THING) != 0 && r.model >= 8 && r.model <= 11) {
+            person(r, m, it.seed, q.a);
+            // Close by a woollen coat shows its hairs, half a millimetre wide: the picture has one texel to the millimetre.
+            float wide = length(max(abs(s.dx), abs(s.dy))) * 2048, close = m.params[3] == 2 && q.a > 0.9 ? saturate(1.4 - wide * 1.6) : 0;
+            if (close > 0) r.base *= 1 + 0.42 * close * (blobs(s.uv * float2(2900, 4700)) * 0.6 + blobs(s.uv * float2(5300, 2300) + 71) * 0.4 - 0.5);
+        }
     }
     if (m.arm != 0 && (m.model & 16384) == 0) {
         float3 a = tap(m.arm, s).rgb;

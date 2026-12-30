@@ -161,7 +161,14 @@ fn Game.moment_look(mut g: Game) -> contract.Camera {
     match v.which {
         contract.MOMENT_CUT => {
             // From the mirror: the face, and the one behind it at work.
-            let from = at.rot.mul_vec3(math.Vec3.new(-0.62 + 1.05 * k, 1.36, -1.42)).add(at.pos)
+            if v.t >= long * 0.5 {
+                // Cut: from the other side and nearer, with the new hair.
+                let from = at.rot.mul_vec3(math.Vec3.new(0.70 - 0.22 * k, 1.40, -0.98)).add(at.pos)
+                let c = lens(from, at.pos.add(math.Vec3.new(0.0, 1.33, 0.0)).add(at.rot.mul_vec3(math.Vec3.new(0.0, 0.0, 0.12))), 36.0, 1.2, 2.8)
+                c.cut = g.cam.pose.pos.distance(c.pose.pos) > 0.5
+                return c
+            }
+            let from = at.rot.mul_vec3(math.Vec3.new(-0.62 + 0.5 * k, 1.36, -1.42)).add(at.pos)
             lens(from, at.pos.add(math.Vec3.new(0.0, 1.31, 0.0)).add(at.rot.mul_vec3(math.Vec3.new(0.03, 0.0, 0.2))), 40.0, 1.55, 2.8)
         }
         contract.MOMENT_MEND => {
@@ -213,10 +220,9 @@ fn Scenery.moment_put(mut c: Scenery, car: contract.VehicleView, mut r: contract
         b.look = 0.16 * a
         let at = v.pose.pos.add(v.pose.rot.mul_vec3(math.Vec3.new(0.16 * a, 0.0, 0.0)))
         // White, over whatever his clothes are.
-        c.labour(APRON_FROM.to_u64() + BARBER - FIRST_COAT.to_u64(), MOMENT_ID, WHITE_COAT, contract.Pose { pos: at, rot: v.pose.rot }, b, 1.0, mut r)
-        let g = f.mul(math.Transform.from_translation(math.Vec3.new(0.16 * a, 0.0, 0.0)))
-        c.tool(1, g.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(0.9).mul(math.Quat.from_rotation_z(0.25 * snip)), right.add(math.Vec3.new(-0.02, 0.0, -0.02)))), mut r)
-        c.tool(0, g.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(-0.8).mul(math.Quat.from_rotation_x(0.5)), left.add(math.Vec3.new(0.03, 0.0, -0.02)))), mut r)
+        let hands = c.labour(APRON_FROM.to_u64() + BARBER - FIRST_COAT.to_u64(), MOMENT_ID, WHITE_COAT, contract.Pose { pos: at, rot: v.pose.rot }, b, 1.0, mut r)
+        c.tool(1, math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_y(0.9)).mul(math.Quat.from_rotation_z(0.25 * snip)), pinch(hands[1])), mut r)
+        c.tool(0, math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_y(-0.8)).mul(math.Quat.from_rotation_x(0.5)), pinch(hands[0])), mut r)
         return
     }
     let work = (t * 1.7 * std.f32.TAU).sin()
@@ -225,8 +231,8 @@ fn Scenery.moment_put(mut c: Scenery, car: contract.VehicleView, mut r: contract
     b.nod = -0.15
     b.look = 0.12 * (t * 0.7).sin()
     // His coat hangs in the workshop: the jumper and an apron over it.
-    c.labour(APRON_FROM.to_u64() + BEPPE.to_u64() - FIRST_COAT.to_u64(), MOMENT_ID, BLUE_COAT, v.pose, b, 1.0, mut r)
-    c.tool(2, f.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(0.5 * work).mul(math.Quat.from_rotation_x(-0.5)), b.grips[1])), mut r)
+    let hands = c.labour(APRON_FROM.to_u64() + BEPPE.to_u64() - FIRST_COAT.to_u64(), MOMENT_ID, BLUE_COAT, v.pose, b, 1.0, mut r)
+    c.tool(2, math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_y(0.5 * work)).mul(math.Quat.from_rotation_x(-0.5)), pinch(hands[1])), mut r)
     c.open_bonnet(car, mut r)
 }
 /// The head of somebody in the barber's chair, over the floor.

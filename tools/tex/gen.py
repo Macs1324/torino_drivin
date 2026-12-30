@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gen.py [models] [prints] [fascias] [boards] [fronts] [art] [NAME ...]: bakes the pictures of data/raw/gen into build/extras/tex.
+"""gen.py [models] [prints] [fascias] [boards] [fronts] [art] [journal] [NAME ...]: bakes the pictures of data/raw/gen into build/extras/tex.
 
 `cook-asset extras` joins them into data/cooked/extras.pak. Everything read here has a row in data/manifest/gen.tsv.
 """
@@ -251,7 +251,25 @@ def art(want):
     print("art", len(ART), flush=True)
 
 
-JOBS = {"models": models, "prints": prints, "fascias": fascias, "boards": boards, "fronts": fronts, "art": art}
+def journal(want):
+    """The 36 drawings of the notebook, six by six in the order of SKETCHES in rules/book.blood. White: alpha says how dark the pencil is."""
+    out = np.zeros((3072, 3072), np.float32)
+    for j, f in enumerate("abcd"):
+        for k in range(9):
+            x, y = k % 3 * 1365, k // 3 * 1365
+            g = rgb(f"journal/{f}.png", (512, 512), (x, y, x + 1365, y + 1365)).astype(np.float32).mean(-1)
+            paper = np.percentile(g, 90)
+            n = j * 9 + k
+            # The grain of the paper goes, and nothing touches the drawing beside it.
+            a = np.clip((paper - 7 - g) / (paper - 40), 0, 1) ** .85
+            e = np.minimum(np.arange(512), np.arange(511, -1, -1)) / 14
+            out[n // 6 * 512:n // 6 * 512 + 512, n % 6 * 512:n % 6 * 512 + 512] = a * np.clip(np.minimum(e[:, None], e[None]), 0, 1)
+    levels = [np.dstack([np.full((*l.shape, 3), 255, np.uint8), to8(l)]) for l in (out, half(out[..., None])[..., 0], half(half(out[..., None]))[..., 0])]
+    save("art_journal.col", "bc7s", levels, [f"gen/journal/{f}.png" for f in "abcd"])
+    print("journal", flush=True)
+
+
+JOBS = {"models": models, "prints": prints, "fascias": fascias, "boards": boards, "fronts": fronts, "art": art, "journal": journal}
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)

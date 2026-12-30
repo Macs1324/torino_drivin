@@ -256,13 +256,18 @@ fn scull_at(q: Stroke, s: f32, z: f32) -> math.Transform {
 }
 
 /// A body that leans and holds something with both hands, on its feet or on a sliding seat.
-fn Scenery.labour(mut c: Scenery, who: u64, id: u32, tint: u32, pose: contract.Pose, b: actors.Bearing, fade: f32, mut r: contract.RenderScene) {
+fn Scenery.labour(mut c: Scenery, who: u64, id: u32, tint: u32, pose: contract.Pose, b: actors.Bearing, fade: f32, mut r: contract.RenderScene) -> [math.Transform; 2] {
     let p = c.persons[who]
     let bones: [math.Transform; 52] = [math.Transform {}; 52]
     let grip: [math.Transform; 2] = [math.Transform {}; 2]
     c.clips.bear(b, p.skeleton, mut bones, mut grip)
     let _ = c.crowd.add_bones(bones, contract.ActorView { id, model: who.to_u16(), pose, tint }, c.person_mesh[who], fade, mut r)
+    let at = math.Transform.from_rotation_translation(pose.rot, pose.pos)
+    [at.mul(grip[0]), at.mul(grip[1])]
 }
+
+/// Between the thumb and the first two fingers of a hand, where small things are held.
+fn pinch(grip: math.Transform) -> math.Vec3 { grip.transform_point3(math.Vec3.new(0.105, 0.028, 0.0)) }
 
 /// Everything of this file for one picture.
 fn Scenery.riverside(mut c: Scenery, now: contract.SimView, mut r: contract.RenderScene) {
@@ -328,7 +333,7 @@ fn Scenery.scullers(mut c: Scenery, clock: f64, eye: math.Vec3, mut r: contract.
                     // The left hand passes over the right one.
                     b.grips[a] = math.Vec3.new(hand.x, hand.y + (if a == 0 { 0.02 } else { -0.01 }), hand.z - z)
                 }
-                c.labour(CREW[row + i], ROW_ID + (row + i).to_u32(), 1201 + (row + i).to_u32() * 77, contract.Pose { pos: boat.transform_point3(math.Vec3.new(0.0, 0.0, z)), rot: turn }, b, fade, mut r)
+                let _ = c.labour(CREW[row + i], ROW_ID + (row + i).to_u32(), 1201 + (row + i).to_u32() * 77, contract.Pose { pos: boat.transform_point3(math.Vec3.new(0.0, 0.0, z)), rot: turn }, b, fade, mut r)
             }
         }
         row += crew
@@ -398,7 +403,7 @@ fn Scenery.at_work(mut c: Scenery, k: u64, q: Worker, far: f32, clock: f64, mut 
         let rod = math.Transform.from_rotation_translation(math.Quat.from_rotation_x(lift), math.Vec3.new(0.09, 1.0, -0.33))
         b.grips = [rod.transform_point3(math.Vec3.new(0.0, 0.10, -0.24)), rod.transform_point3(math.Vec3.new(0.0, -0.01, 0.0))]
         b.nod = -0.12
-        c.labour(who, id, q.dice, contract.Pose { pos: q.at, rot: turn }, b, fade, mut r)
+        let _ = c.labour(who, id, q.dice, contract.Pose { pos: q.at, rot: turn }, b, fade, mut r)
         let things = here.mul(math.Transform.from_translation(math.Vec3.new(-0.62, 0.0, 0.12)))
         let line = here.mul(rod)
         if c.river.rod != NONE { r.instances.push(contract.DynInstance { mesh: c.river.rod, fade, now: line, prev: line }) }
@@ -414,7 +419,7 @@ fn Scenery.at_work(mut c: Scenery, k: u64, q: Worker, far: f32, clock: f64, mut 
     b.look = 0.12 * a.sin()
     let round = turn.mul(math.Quat.from_rotation_y(0.7 * (t * 0.05 + unit_of(q.dice)).sin()))
     let body = math.Transform.from_rotation_translation(round, q.at)
-    c.labour(who, id, q.dice, contract.Pose { pos: q.at, rot: round }, b, fade, mut r)
+    let _ = c.labour(who, id, q.dice, contract.Pose { pos: q.at, rot: round }, b, fade, mut r)
     c.river.put(OLD_BROOM + k % 8, c.river.broom, 0, fade, body.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, up), foot)), mut r)
     let cart = here.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_y(0.5), math.Vec3.new(1.05, 0.0, 0.35)))
     if c.river.cart != NONE { r.instances.push(contract.DynInstance { mesh: c.river.cart, fade, now: cart, prev: cart }) }

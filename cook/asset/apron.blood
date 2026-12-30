@@ -39,6 +39,16 @@ priv fn row_at(skin: [(math.Vec3, Weight)], mid: math.Vec2, y: f32) -> Vec<math.
 
 priv fn four(mut m: cook.mesh.RawMesh, a: u64, b: u64, c: u64, d: u64) { for k in [a, b, c, a, c, d] { m.indices.push(k.to_u32()) } }
 
+/// Turns each triangle to the side its normals look to. The renderer turns the normal of what it sees from behind, and it knows that by the
+/// turn of the triangle: with the two at odds, cloth shone like tin and locks of hair were black.
+priv fn wind(mut m: cook.mesh.RawMesh) {
+    for t in 0..m.indices.len() / 3 {
+        let (a, b, c) = (m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64())
+        let n = m.positions[b].sub(m.positions[a]).cross(m.positions[c].sub(m.positions[a]))
+        if n.dot(m.normals[a].add(m.normals[b]).add(m.normals[c])) < 0.0 { m.indices[t * 3 + 1] = c.to_u32(); m.indices[t * 3 + 2] = b.to_u32() }
+    }
+}
+
 /// What moves the skin about `p`, all of it within a hand's width: a ribbon that took single vertices would go in steps.
 priv fn shared(skin: [(math.Vec3, Weight)], p: math.Vec3) -> Weight {
     let sum = [0.0f32; 64]
@@ -56,11 +66,16 @@ priv fn shared(skin: [(math.Vec3, Weight)], p: math.Vec3) -> Weight {
     out
 }
 
-/// The apron as a part; `bound` gets what moves each vertex. `parts` and `was` are the body.
-pub fn apron_of(sk: actors.Skeleton, parts: [cook.mesh.RawMesh], was: [Weight], mut bound: Vec<Weight>) -> cook.mesh.RawMesh {
+/// The apron as a part; `bound` gets what moves each vertex. `parts` and `was` are the body, and a ribbon lies on those that are `worn`.
+pub fn apron_of(sk: actors.Skeleton, parts: [cook.mesh.RawMesh], worn: [bool], was: [Weight], mut bound: Vec<Weight>) -> cook.mesh.RawMesh {
     let skin: Vec<(math.Vec3, Weight)> = []
+    let under: Vec<math.Vec3> = []
     let from: u64 = 0
-    for p in parts { for k in 0..p.positions.len() { if carries(chief(was[from + k])) { skin.push((p.positions[k], was[from + k])) } }; from += p.positions.len() }
+    for i in 0..parts.len() {
+        let p = parts[i]
+        for k in 0..p.positions.len() { if carries(chief(was[from + k])) { skin.push((p.positions[k], was[from + k])); if worn[i] { under.push(p.positions[k]) } } }
+        from += p.positions.len()
+    }
     let (hip, chest, neck) = (rest_at(sk, 0).y, rest_at(sk, 3).y, rest_at(sk, 4))
     let knee = rest_at(sk, LEG_JOINTS[0] + 1).y
     let top = chest + (neck.y - chest) * 0.42
@@ -104,8 +119,9 @@ pub fn apron_of(sk: actors.Skeleton, parts: [cook.mesh.RawMesh], was: [Weight], 
     let ribbons = m.positions.len()
     for side in [-1.0f32, 1.0] {
         let c = if side < 0.0 { 0u64 } else { APRON_COLUMNS }
-        let start = m.positions[c]
-        let end = math.Vec3.new(neck.x + side * 0.055, neck.y + 0.02, neck.z + 0.085)
+        // It is sewn on behind the edge, and both meet at the nape.
+        let start = m.positions[c].add(math.Vec3.new(side * -0.013, -0.016, 0.003))
+        let end = math.Vec3.new(neck.x, neck.y - 0.012, neck.z + 0.085)
         let first = m.positions.len()
         let way: Vec<math.Vec3> = []
         for k in 0..25u64 {
@@ -114,20 +130,23 @@ pub fn apron_of(sk: actors.Skeleton, parts: [cook.mesh.RawMesh], was: [Weight], 
             p.x = start.x + (neck.x + side * 0.088 - start.x) * (t * 2.0).min(1.0) + (end.x - neck.x - side * 0.088) * (t * 2.0 - 1.0).max(0.0)
             // On the skin: as high as the shoulder is there, or before the chest.
             let high: f32 = 0.0
-            for q in skin { if (q.0.x - p.x).abs() < 0.016 && (q.0.z - p.z).abs() < 0.016 { high = high.max(q.0.y) } }
+            for q in under { if (q.x - p.x).abs() < 0.016 && (q.z - p.z).abs() < 0.016 { high = high.max(q.y) } }
             if high > p.y { p.y = high }
-            p.y += 0.010
+            p.y += 0.008
             // Where the body falls off steeply a lift is no gap: there the ribbon stands before it, or behind it on the back.
             let (front, back) = (p.z, p.z)
-            for q in skin { if (q.0.x - p.x).abs() < 0.026 && (q.0.y - p.y).abs() < 0.024 { front = front.min(q.0.z - 0.010); back = back.max(q.0.z + 0.010) } }
+            for q in under { if (q.x - p.x).abs() < 0.026 && (q.y - p.y).abs() < 0.024 { front = front.min(q.z - 0.008); back = back.max(q.z + 0.008) } }
             if p.z < neck.z - 0.02 { p.z = front } else if p.z > neck.z + 0.05 { p.z = back }
             if k == 0 { p = start }
             way.push(p)
         }
         // Cloth pulled tight has no steps.
-        for _ in 0..3u32 { let was = way.clone(); for k in 1..24u64 { way[k] = was[k - 1].add(was[k + 1]).scale(0.25).add(was[k].scale(0.5)) } }
+        for _ in 0..14u32 { let was = way.clone(); for k in 1..24u64 { way[k] = was[k - 1].add(was[k + 1]).scale(0.25).add(was[k].scale(0.5)) } }
         for k in 0..25u64 {
-            for e in 0..2u64 { m.positions.push(way[k].add(math.Vec3.new((e.to_f32() - 0.5) * 0.024, 0.0, 0.0))); m.normals.push(math.Vec3.ZERO); m.uvs.push(math.Vec2.new(e.to_f32() * 0.024, k.to_f32() * 0.0125)) }
+            // Across its way and flat on the body: over the shoulder it is wide to the side, at the nape upwards.
+            let on = if k < 24 { way[k + 1].sub(way[k]) } else { way[k].sub(way[k - 1]) }
+            let flat = on.cross(way[k].sub(math.Vec3.new(neck.x, neck.y - 0.09, neck.z))).normalize_or_zero()
+            for e in 0..2u64 { m.positions.push(way[k].add(flat.scale((e.to_f32() - 0.5) * 0.024))); m.normals.push(math.Vec3.ZERO); m.uvs.push(math.Vec2.new(e.to_f32() * 0.024, k.to_f32() * 0.0125)) }
             if k > 0 { let a = first + k * 2 - 2; four(mut m, a, a + 2, a + 3, a + 1) }
         }
     }
@@ -144,6 +163,7 @@ pub fn apron_of(sk: actors.Skeleton, parts: [cook.mesh.RawMesh], was: [Weight], 
         if n.y < -0.7 { n = n.scale(-1.0) }
         m.normals[k] = n
     }
+    wind(mut m)
     for i in 0..m.positions.len() {
         let p = m.positions[i]
         if i >= ribbons { bound.push(shared(skin, p)); continue }

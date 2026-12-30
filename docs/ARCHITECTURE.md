@@ -429,6 +429,7 @@ Tried on this card in December 2026, measured in pairs, and left out:
 | froxels behind the depth pyramid renewed one in eight | none: all of `fog` is 0.2 ms |
 | colours of the upscaler in 16 bits | taa +0.82 ms |
 | nine depths of the upscaler by four gathers | taa +0.18 ms |
+| no ray over the river for a high moon | none |
 
 Group memory with its barriers is dear on this card. Look at the picture and at `tests/run/speed/run.sh OUT --cost` before believing in a gain.
 
@@ -463,6 +464,9 @@ the same hash as the modules, so near and far agree on which window is lit and w
 - **GI step 1 (M4):** 16^3 probes x 6 cascades from 2 m spacing, 1,024 probes per frame, 64 rays each. A hit is shaded by `eval_shell` with one shadow ray plus last frame's probes. Half-resolution gather, one short ray per pixel, SH2, temporal cap 32 frames.
 - **GI step 2, only if needed:** hashed radiance cache. Trigger: the closed-room or arcade test leaks more than 2 % of outside radiance, or viewpoint 1 scores under 3/5 for indirect light.
 - **Lights:** world-space cascaded grid, 1,024 lights, 24 per cell. Static lamps bake shadows into a 4096^2 atlas, 4 refreshes per frame. Lanterns 3000 K, lumens from torino-look section 8.
+- **Lamps have shape:** what hangs over a street or square and gives over 4000 lm is `LIGHT_STREET`: most of its light goes down in a pool, a fifth of an even lamp's to the side and up (`street_optic` in shaders/light/light.slang, the same total). Lanterns of arcades shine every way.
+- **Light a film lends by night:** `film_light` in shaders/light/shade.slang gives people near the camera a soft warm light from beside the lens, measured against the exposure, so a face in a talk (`Camera.fill` 1) never falls under its floor; the hero gets less, the crowd a trace, by day nobody any.
+- **Clouds after sunset** follow the sky behind them (never over 1.1 times it, `tests/run/sky/run.sh`), with brighter sides towards the afterglow and softer rims. The debug view `clouds` shows how much a cloud hides.
 - **Reflections:** roughness under 0.35 only; march the depth pyramid, then one ray; the player's car skips the march.
 - **Wetness:** `weather.wet` and `puddle` drive roads, facades and cars. Arcades stay dry through a 1 m top-down cover map, which the rain particles and tyre sound also use.
 

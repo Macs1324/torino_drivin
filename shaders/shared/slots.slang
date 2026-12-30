@@ -70,6 +70,7 @@ static const uint DBG_MIRROR = 22;
 static const uint DBG_LAMPS = 23;
 static const uint DBG_WET = 24;
 static const uint DBG_TRUTH = 25;
+static const uint DBG_CLOUDS = 26;
 
 static const uint FLAG_PYRAMID = 1;
 static const uint FLAG_HISTORY = 2;

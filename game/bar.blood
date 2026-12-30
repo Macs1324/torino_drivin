@@ -272,6 +272,8 @@ fn bar_path(state: u8, t: f32, x: f32, door: math.Vec3) -> (math.Vec3, f32, f32,
     (pos, yaw, d, moves)
 }
 
+fn Scenery.put_thing(c: Scenery, mesh: u32, t: math.Transform, mut r: contract.RenderScene) { if mesh != NONE { r.instances.push(contract.DynInstance { mesh, now: t, prev: t }) } }
+
 fn Scenery.cup_at(c: Scenery, f: math.Transform, at: math.Vec3, meal: u64, mut r: contract.RenderScene) {
     let mesh = c.tables.meals[meal]
     if mesh == NONE { return }
@@ -303,19 +305,31 @@ fn Scenery.bar_room(mut c: Scenery, mut r: contract.RenderScene) {
         let lift: f32 = 0.0
         if g.state == rules.GUEST_DRINKS {
             lift = smooth_to(((g.t - 1.0) / 0.5).clamp(0.0, 1.0)) * (1.0 - smooth_to(((g.t - 2.0) / 0.5).clamp(0.0, 1.0))) + smooth_to(((g.t - 2.7) / 0.4).clamp(0.0, 1.0)) * (1.0 - smooth_to(((g.t - 3.4) / 0.4).clamp(0.0, 1.0)))
-            let here = math.Vec3.new(BAR_X[i], TOP_Y, CUP_Z)
-            // Until it is set down the barman has it in his hand.
-            if g.t > 0.55 { c.cup_at(f, here.lerp(math.Vec3.new(BAR_X[i] - 0.02, p.height * 0.832, -0.19), lift), if g.drink == rules.DRINK_MACCHIATO { 2 } else { 0 }, mut r) }
         }
         let low = TOP_Y + 0.035
-        b.grips = [math.Vec3.new(-0.20, low, -0.46), math.Vec3.new(0.17, low, -0.45).lerp(math.Vec3.new(0.07, p.height * 0.832 + 0.01, -0.20), lift)]
+        // To the handle first, then to the mouth: the thumb is on top and the fingers point across the body.
+        let takes = if g.state == rules.GUEST_DRINKS { smooth_to(((g.t - 0.6) / 0.35).clamp(0.0, 1.0)) * (1.0 - smooth_to(((g.t - 3.8) / 0.4).clamp(0.0, 1.0))) } else { 0.0 }
+        let mouth = p.height * 0.868 + if sex == 0 { -0.012 } else { 0.0 }
+        let handle = math.Vec3.new(0.055, TOP_Y + 0.048, CUP_Z).lerp(math.Vec3.new(0.062, mouth, -0.205), lift)
+        b.grips = [math.Vec3.new(-0.20, low, -0.46), math.Vec3.new(0.17, low, -0.45).lerp(handle, takes)]
+        b.aim[1] = math.Vec3.new(-0.12, -0.22, -1.0).lerp(math.Vec3.new(-0.75, 0.10, -0.65), takes)
+        b.thumb[1] = math.Vec3.new(-1.0, -0.15, 0.0).lerp(math.Vec3.new(-0.15, 1.0, 0.1), takes)
         b.grips_held = smooth_to(hold)
         b.bow = 0.07 * hold
         b.nod = if lift > 0.3 { 0.05 } else { -0.10 * hold }
         // He looks at the one behind the bar while he waits.
         b.look = if g.state == rules.GUEST_WAITS { -0.4 * hold } else { 0.0 }
         let turn = v.pose.rot.mul(math.Quat.from_rotation_y(yaw + std.f32.PI))
-        c.labour(who, BAR_ID + i.to_u32(), g.tint, contract.Pose { pos: f.transform_point3(at), rot: turn }, b, 1.0, mut r)
+        let hands = c.labour(who, BAR_ID + i.to_u32(), g.tint, contract.Pose { pos: f.transform_point3(at), rot: turn }, b, 1.0, mut r)
+        // Until it is set down the barman has it in his hand.
+        if g.state != rules.GUEST_DRINKS || g.t <= 0.55 { continue }
+        let cup = c.goods[if g.drink == rules.DRINK_MACCHIATO { 6 } else { 5 }]
+        let set_down = f.mul(math.Transform.from_translation(math.Vec3.new(BAR_X[i], TOP_Y, CUP_Z)))
+        c.put_thing(c.goods[7], set_down, mut r)
+        // The cup hangs from the fingers by its handle and tips a little at the mouth.
+        let rest = set_down.transform_point3(math.Vec3.new(0.047, 0.038, 0.0))
+        let held = smooth_to(((lift - 0.02) / 0.12).clamp(0.0, 1.0))
+        c.put_thing(cup, math.Transform.from_rotation_translation(turn.mul(math.Quat.from_rotation_x(0.45 * smooth_to(((lift - 0.8) / 0.2).clamp(0.0, 1.0)))), rest.lerp(pinch(hands[1]), held)), mut r)
     }
 }
 

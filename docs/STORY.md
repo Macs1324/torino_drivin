@@ -88,7 +88,7 @@ More for a spot: `gaze X Y Z` (what one looks at there; Y is the height above th
 | `rules/book.blood`, `rules/tale.blood` | reads the text; the machine |
 | `game/hook_story.blood` | the machine inside the simulation: who stands where, talking, money, parts of the car. Orders come as `CMD_STORY` |
 | `game/tell.blood` | words for the screens, notes, the goal, the camera of a talk |
-| `front/notebook.blood` | the screens Talk, Journal and Shop, marks on the map; drawings come from `front/tools/sketches.py` |
+| `front/notebook.blood` | the screens Talk, Journal and Shop, marks on the map; drawings are one picture, `art_journal`, that `tools/tex/gen.py journal` makes |
 
 ## Keys and words on the screen
 

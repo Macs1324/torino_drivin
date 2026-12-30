@@ -11,6 +11,7 @@ pub struct Way {
     /// None until the first use, then one.
     priv router: Vec<world.Router> = []
     priv leg: Vec<u32> = []
+    priv other: Vec<u32> = []
 }
 
 const STRIDE: f32 = 2.0
@@ -31,13 +32,13 @@ pub fn Way.lead(mut q: Way, w: world.World, from: math.Vec3, dir: math.Vec3, sto
         // The other side of the street serves as well, and is often much nearer.
         let goal = to
         world.route_with(w, mut q.router[0], at, to.lane, mut q.leg)
-        let far = q.leg_length(w)
+        let far = leg_length(w, q.leg)
         if world.lane_near(w, to.pos, to.dir.scale(-1.0)) is .Some(o) {
             if flat_gap(o.pos, to.pos) < 16.0 {
-                let keep = q.leg.len()
-                world.route_with(w, mut q.router[0], at, o.lane, mut q.leg)
-                let other = q.leg_length(w)
-                if keep == 0 || other > 0.0 && other < far - 30.0 { goal = o } else { world.route_with(w, mut q.router[0], at, to.lane, mut q.leg) }
+                // A search over the whole city takes 2 ms: none is made twice.
+                world.route_with(w, mut q.router[0], at, o.lane, mut q.other)
+                let other = leg_length(w, q.other)
+                if q.leg.is_empty() || other > 0.0 && other < far - 30.0 { goal = o; std.mem.swap(mut q.leg, mut q.other) }
             }
         }
         if q.leg.is_empty() { return false }
@@ -49,9 +50,9 @@ pub fn Way.lead(mut q: Way, w: world.World, from: math.Vec3, dir: math.Vec3, sto
     q.steps.len() > 1
 }
 
-fn Way.leg_length(q: Way, w: world.World) -> f32 {
+fn leg_length(w: world.World, leg: Vec<u32>) -> f32 {
     let sum: f32 = 0.0
-    for l in q.leg { sum += w.map.lanes[l.to_u64()].len }
+    for l in leg { sum += w.map.lanes[l.to_u64()].len }
     sum
 }
 

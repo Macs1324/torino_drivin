@@ -100,7 +100,7 @@ float4 dome(uint i, float3 d, bool soft) {
 }
 // Finer than a texel of the dome: the rims of water clouds are torn and their flanks have knots, all of which ride with them.
 float4 torn(Fx* q, float3 d, float4 c) {
-    float o = 1 - c.w, much = smoothstep(0.2, 0.55, o) * smoothstep(0.04, 0.12, d.y) * (1 - 0.8 * deck_of(q));
+    float o = 1 - c.w, much = smoothstep(0.2, 0.55, o) * smoothstep(0.04, 0.12, d.y) * (1 - 0.8 * deck_of(q)) * lerp(1, 0.3, smoothstep(-0.03, -0.10, pc.f.sun_dir.y));
     if (much <= 0) return c;
     // Not laid flat like a carpet, or it would lie in streaks far away.
     float3 at = d * (2.1 / (d.y + 0.25)) + (q.cloud_at - q.cloud_step * (2 - q.cloud_mix)) / 1000;

@@ -37,6 +37,9 @@ pub struct Bearing {
     pub grips_held: f32 = 0.0
     /// The share of each hand in that.
     pub each: [f32; 2] = [1.0, 1.0]
+    /// Where the fingers and the thumb of each hand point then; nothing for a bar held from above.
+    pub aim: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    pub thumb: [math.Vec3; 2] = [math.Vec3 {}; 2]
     pub face: Face = Face {}
 }
 
@@ -116,7 +119,7 @@ pub fn Clips.bear(c: Clips, b: Bearing, s: Skeleton, mut out: [math.Transform; 5
         if (j == 4 || j == 5) && (b.look != 0.0 || b.nod != 0.0) { world[j] = turned(world[j], math.Quat.from_rotation_y(-b.look * 0.5).mul(math.Quat.from_rotation_x(b.nod * 0.5)), world[j].translation) }
     }
     if b.plant > 0.0 { for f in 0..2u64 { stand(mut world, THIGH[f], b.feet[f], b.feet[f].rise * b.plant - low, b.plant) } }
-    if b.grips_held > 0.0 { for a in 0..2u64 { if b.each[a] > 0.0 { grasp(mut world, s, a, b.grips[a], b.grips_held * b.each[a]) } } }
+    if b.grips_held > 0.0 { for a in 0..2u64 { if b.each[a] > 0.0 { grasp(mut world, s, a, b, b.grips_held * b.each[a]) } } }
     let big = math.Transform.from_scale(math.Vec3.splat(b.size))
     for j in 0..JOINTS {
         if b.size != 1.0 { world[j] = big.mul(world[j]) }
@@ -208,12 +211,13 @@ priv fn aligned(x: math.Vec3, y: math.Vec3, u: math.Vec3, v: math.Vec3) -> math.
 }
 
 /// Bends an arm so that the hand holds a bar at `bar`: knuckles ahead, thumb inwards, elbow down and out.
-priv fn grasp(mut world: [math.Transform; 52], s: Skeleton, a: u64, bar: math.Vec3, share: f32) {
+priv fn grasp(mut world: [math.Transform; 52], s: Skeleton, a: u64, b: Bearing, share: f32) {
     let h = HAND[a]
     let (shoulder, elbow, wrist) = (world[h - 2].translation, world[h - 1].translation, world[h].translation)
     let in_ = if a == 0 { 1.0f32 } else { -1.0 }
-    let ahead = math.Vec3.new(in_ * 0.12, -0.22, -1.0).normalize_or_zero()
-    let goal = wrist.lerp(bar.sub(ahead.scale(0.085)).add(math.Vec3.new(0.0, 0.022, 0.0)), share)
+    let ahead = (if b.aim[a].length() == 0.0 { math.Vec3.new(in_ * 0.12, -0.22, -1.0) } else { b.aim[a] }).normalize_or_zero()
+    let over = if b.thumb[a].length() == 0.0 { math.Vec3.new(in_, -0.15, 0.0) } else { b.thumb[a] }
+    let goal = wrist.lerp(b.grips[a].sub(ahead.scale(0.085)).add(math.Vec3.new(0.0, 0.022, 0.0)), share)
     let (up, fore) = (elbow.sub(shoulder).length(), wrist.sub(elbow).length())
     let line = goal.sub(shoulder)
     let far = std.num.min(std.num.max(line.length(), 0.12), up + fore - 0.004)
@@ -235,7 +239,7 @@ priv fn grasp(mut world: [math.Transform; 52], s: Skeleton, a: u64, bar: math.Ve
         if l > most { most = l; long = j }
         if l < least { least = l; thumb = j }
     } }
-    let full = aligned(old.transform_vector3(s.joints[long].offset), old.transform_vector3(s.joints[thumb].offset), ahead, math.Vec3.new(in_, -0.15, 0.0))
+    let full = aligned(old.transform_vector3(s.joints[long].offset), old.transform_vector3(s.joints[thumb].offset), ahead, over)
     let turn = math.Quat.IDENTITY.slerp(full, share)
     let new = turned(old, turn, end)
     let back = old.inverse()

@@ -127,21 +127,27 @@ float above(FrameData* f, float3 at, float z) { return at.y * z / max(dot(at, f.
 // What the cascades are too coarse for: where a foot, a tyre or a kerb touches the ground.
 float contact(FrameData* f, float3 p, float3 n, float3 key, float2 pixel) {
     float z = dot(p, f.ahead);
-    if (z > 60) return 1;
+    if (z > 45) return 1;
     float reach = 0.12 + 0.012 * z, lift = ign(pixel + 3.3, f.frame);
     float3 from = p + n * (0.004 + 0.0008 * z);
     const uint STEPS = 8;
+    float shade = 0;
     // On the picture and in height the steps are even.
     float4 at = mul(f.clip_from_rel, float4(from, 1)), way = mul(f.clip_from_rel, float4(key * reach, 0));
     for (uint i = 0; i < STEPS; i++) {
         float4 c = at + way * ((i + lift) / STEPS);
         float2 uv = c.xy / c.w * 0.5 + 0.5;
-        if (c.w < f.near || any(uv < 0) || any(uv >= 1)) return 1;
+        if (c.w < f.near || any(uv < 0) || any(uv >= 1)) break;
         float d = tex2d[IMG_DEPTH][uint2(uv * f.size)].r;
         float over = d == 0 ? -1 : c.w - f.near / d;
-        if (over > 0.004 + 0.0015 * z && over < 0.10 + 0.01 * z && above(f, from + key * (reach * (i + lift) / STEPS), c.w - over) - p.y > 0.035) return 1 - (1 - 0.6 * float(i * i) / (STEPS * STEPS)) * saturate((60 - z) / 20);
+        float low = 0.004 + 0.0015 * z, deep = 0.10 + 0.01 * z;
+        if (over <= low || over >= deep) continue;
+        // Each bound is a slope and no step: where a look just meets or just misses, single pixels would stand out as dots.
+        float hit = saturate((over - low) / (2 * low)) * saturate((deep - over) / (0.4 * deep)) * saturate((above(f, from + key * (reach * (i + lift) / STEPS), c.w - over) - p.y - 0.035) / 0.03);
+        shade = max(shade, hit * (1 - 0.6 * float(i * i) / (STEPS * STEPS)));
+        if (hit > 0.95) break;
     }
-    return 1;
+    return 1 - shade * saturate((45 - z) / 15);
 }
 
 // One layer lit by a small far source.
@@ -221,12 +227,16 @@ float beam(LightRec* q, float3 d) {
     float low = cd * (4 * PI / 1200);
     return q.range > 100 ? low * 0.6 + 260 * exp(-(h * h * 60 + v * v * 160)) : low;
 }
+// A street lamp as a factor on an even ball of light, whose mean it keeps; `down` is 1 straight below it. The paving ten metres off gets as much
+// as the paving at its foot, and what is beside and above it a fifth.
+float street_optic(float down) { float c = max(down, 0.42); return 0.18 + 0.60 * smoothstep(0.0, 0.35, down) / (c * c); }
 // Illuminance on a plane that faces the lamp, lux.
 float3 lamp_light(LightRec* q, float3 to_lamp, float d2) {
     float window = saturate(1 - pow(d2 / (q.range * q.range), 2));
     if (window <= 0) return 0;
     float cone = 1;
-    if (q.kind == 2) cone = beam(q, -to_lamp);
+    if (q.kind == 4) cone = street_optic(to_lamp.y);
+    else if (q.kind == 2) cone = beam(q, -to_lamp);
     else if (q.kind == 3) { float e = cos(q.cone), t = saturate((dot(-to_lamp, q.dir) - e) / max(1 - e, 0.002)); cone = t * t * t * 3.6 / max(1 - e, 0.002); }
     else if (q.kind != 0) { float e = cos(q.cone); cone = smoothstep(e, lerp(e, 1, 0.4), dot(-to_lamp, q.dir)) / max(1 - e, 0.02) * 2; }
     return float3(q.tint & 1023, q.tint >> 10 & 1023, q.tint >> 20) * (4.0 / 1023) * (q.lumens / (4 * PI) * cone * window * window / max(d2, 0.02));
@@ -269,7 +279,7 @@ float3 glow_cell(FrameData* f, int2 c, float y, float3 n) {
     if (a.z <= 0) return 0;
     // Above and below the lamps their light falls off and comes at a slant.
     float up = a.w - y, k = b.x * b.x / (b.x * b.x + up * up);
-    return b.yzw * (max(n.x * a.x + n.z * a.y + n.y * a.z * up / b.x, 0) * k * sqrt(k) + 0.06 * a.z * k);
+    return b.yzw * (max(n.x * a.x + n.z * a.y + n.y * a.z * up / b.x, 0) * k * sqrt(k) + 0.06 * a.z * k) * street_optic(up * sqrt(k) / b.x);
 }
 float3 glow_on(FrameData* f, float3 at, float3 n, float away) {
     float share = f.lamps_far <= 0 ? 0 : saturate((away / f.lamps_far - 0.8) * 5);
@@ -329,11 +339,13 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     r.shadow = r.passing = 0;
     r.cascade = CASCADES;
     // The first metre of a crown lets the sun through.
+    // Waves tear the shade of a roof on a river apart: each look asks a place some metres off.
+    if (s.model == 5) { float2 o = spread_at(uint2(pixel), f.frame, 71) - 0.5; off += float3(o.x, 0, o.y) * min(length(p) * 0.12, 9); }
     if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : off, side, pixel, r.cascade, r.passing) * cloud_shade(f, p);
     if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, off, side, key, pixel);
 #ifdef HAVE_RAYS
     // The far bank hides a low sun from the river, and the shadow maps end before it: the glitter would lie in bands with hard ends.
-    if (s.model == 5 && r.shadow > 0 && dot(p, p) > 900 && dot(normalize(v + key), s.normal) > 0.97) r.shadow *= clear_way(f.eye + p + float3(0, 0.1, 0), key, 900, MASK_FIXED);
+    if (s.model == 5 && r.shadow > 0 && key.y < 0.35 && dot(p, p) > 900 && dot(normalize(v + key), s.normal) > 0.97) r.shadow *= clear_way(f.eye + off + float3(0, 0.1, 0), key, 900, MASK_FIXED);
 #endif
     float3 c = direct(s, v, key, f0, diffuse, r.shadow) * f.sky.sun;
 
@@ -352,7 +364,15 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
             float3 l = d / sqrt(d2);
             float3 falls = lamp_light(q, l, d2);
             // While the sky is still bright most lamps add nothing that anybody could see.
-            if (falls.g * around.lamps > least) sum += direct(s, v, l, f0, diffuse, 1) * falls;
+            if (falls.g * around.lamps <= least) continue;
+            if (q.kind != 2) { sum += direct(s, v, l, f0, diffuse, 1) * falls; continue; }
+            // Paving mirrors an oncoming headlamp at a low angle many times over white. Its lobe is as wide as a lens is, not a point's, and what would
+            // burn out is pressed together before the filter spreads it.
+            float rough = s.rough;
+            s.rough = max(rough, 0.34);
+            float3 e = direct(s, v, l, f0, diffuse, 1) * falls;
+            s.rough = rough;
+            sum += e / (1 + 1.6 * luma(e) * f.exposure.now);
         }
         c += sum * around.lamps;
     }
@@ -390,6 +410,8 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     float dim = saturate(pow(nv + ao, exp2(-16 * s.rough - 1)) - 1 + ao);
     // Multiple scattering: what one bounce loses returns coloured by f0 (Fdez-Aguera).
     float3 once = f0 * e.x + e.y;
+    // The sky on hair has its colour too, or dark hair goes grey from above.
+    if (s.model == 8) once *= lerp(1, min(s.base / max(luma(s.base), 0.01), 2.0), 0.7) * lerp(0.45, 1, saturate(luma(s.base) * 4));
     float all = e.x + e.y;
     float3 spec = once * (1 + f0 * (1 / all - 1));
     float under = 1;

@@ -181,14 +181,19 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         if k.tram == 99 { let p = blend(g.town.was.walker.pose, g.town.now.walker.pose, alpha); cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } }
         for q in g.town.now.trams { if q.clip == 0 { if n == k.tram { if g.tram_between(q.id | k.part << 12, alpha) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }; n += 1 } }
     } }
-    // Life goes on around the driver, or around a camera that looks at another place than his.
-    if garage || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0) { g.watch(.None) } else { g.watch(.Some(cam.pose)) }
+    // Life goes on around the driver, or around a camera that looks at another place than his. Behind the loading screen nobody looks: the streets
+    // around the player fill once, not first those of the title.
+    if garage || g.loading == 2 || (g.town.sim.present && flat_gap(cam.pose.pos, g.town.sim.person_pos()) < 80.0) { g.watch(.None) } else { g.watch(.Some(cam.pose)) }
     let now = g.town.now
     let cut = cam.cut || g.scenery.fresh || garage != g.in_garage
     g.in_garage = garage
     if cut { g.scenery.fresh = true }
     g.scene.prev_cam = if cut { cam } else { g.scene.cam }
     cam.cut = cut
+    // Faces in a talk or a service must be read at night too; on a walk a hint of it is enough.
+    let close = !garage && (g.f.ui.flow.screen is .Talk || g.f.ui.flow.screen is .Shop || now.play.kind != contract.PLAY_NONE)
+    let fill: f32 = if close { 1.0 } else if g.town.sim.drives() { 0.0 } else { 0.27 }
+    cam.fill = if cut { fill } else { g.scene.prev_cam.fill + (fill - g.scene.prev_cam.fill) * (1.0 - (-dt / 0.35).exp()) }
     g.scene.cam = cam
     g.cam = cam
     g.cam.cut = false

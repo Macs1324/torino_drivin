@@ -69,6 +69,22 @@ float3 river_lamps(FrameData* f, Surface s, float3 p) {
     return sum * (one * most + two * next) / (most + next);
 }
 
+// By night no paving and no wall a body stands before sends back enough to read it by, though the eye does find it: people near a camera get
+// what a film would lend them, soft, from beside the lens and above, in the colour of the light around them. It is measured against the picture, so
+// a face in a talk never falls under its floor, and `film_light` gives way to every light that is there.
+float3 film_light(FrameData* f, float3 p, float3 n, Around around, float ao, bool body) {
+    float dark = saturate((-0.02 - f.sun_dir.y) * 9), away = length(p);
+    if (dark <= 0) return 0;
+    float much = max(CROWD_FILL * lerp(1, 0.4, smoothstep(12, 45, away)), f.fill * smoothstep(6, 3.5, away));
+    // In a talk shot some of it falls on what they stand at: a fountain, a counter, a door.
+    if (!body) much = 0.26 * saturate(f.fill * 1.8 - 0.8) * smoothstep(4.5, 2.2, away);
+    if (much <= 0) return 0;
+    float3 from = normalize(f.up * 0.75 - f.ahead * 0.55 - f.right * 0.55), hue = clamp(around.light / max(luma(around.light), 1e-6), 0.4, 1.8);
+    float turn = dot(n, from) * 0.5 + 0.5;
+    return lerp(hue, kelvin(3400), 0.6) * (much * dark * (0.18 + 0.82 * turn * turn) * (0.4 + 0.6 * ao) * FILL_LIGHT / f.exposure.now);
+}
+static const float CROWD_FILL = 0.17, FILL_LIGHT = 1.3;
+
 // One pixel of a tile that holds nothing but the kinds `K`: see material/kinds.slang.
 void shade_as<let K: uint>(uint2 at) {
     FrameData* f = pc.f;
@@ -110,8 +126,10 @@ void shade_as<let K: uint>(uint2 at) {
             uint vis = tex_u[IMG_VIS][id.xy], who = vis == 0xffffffff ? 0 : f.visible[vis >> 6].instance;
             if (who >= f.static_count && (f.instances[who].flags & DYN_SKIN) == 0) ao = lerp(1, ao, 0.35);
         }
+        float3 lent = body || f.fill > 0.5 ? film_light(f, p, s.normal, around, ao * s.occlusion, body) : 0;
         Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around, body);
         c = lit.colour;
+        if (lent.g > 0) c += lent * (s.base + 0.015) / (1 + luma(c) / max(luma(lent) * max(luma(s.base), 0.03), 1e-6));
         // Whoever stands near keeps a faint edge of sky at night, or a dark coat is lost before dark trees.
         float night = night_lift(f) - 1;
         if ((K & K_THING) != 0 && night > 0 && dot(p, f.ahead) < 12) {
