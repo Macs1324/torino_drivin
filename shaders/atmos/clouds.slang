@@ -72,6 +72,8 @@ Column column_at(Fx* q, float3 at) {
     // Fair weather heaps up single clouds in loose herds, large ones with small ones about them: `heap` is how high they stand, in km.
     c.heap = 0;
     if (c.deck < 1) c.heap = (noise(float3(w.x / 9, 0.41 + at.y / 9, w.y / 9)).r * 0.80 + noise(float3(w.x / 3.7 + 0.3, 0.67 + at.y / 3.7, w.y / 3.7)).r * 0.20 + (patches - 0.5) * 0.5 - 0.475 + 0.55 * q.cover) * 3.2;
+    // Away from the herds only the peaks of the noise would reach over the ground, a hundred metres wide: balls of cotton on an empty sky.
+    c.heap -= 0.45 * (1 - smoothstep(0.42, 0.6, patches));
     // A front makes a deep even deck.
     c.cover = saturate(q.cover * 1.35 - 0.12 + (patches - 0.5) * lerp(1.3, 0.35, c.deck));
     // The deck is thick and thin by turns, which is what gives a grey sky its folds.
