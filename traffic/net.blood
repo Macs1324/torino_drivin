@@ -175,6 +175,8 @@ priv fn squares_near(b: Buckets, p: math.Vec3, r: f32) -> (u32, u32, u32, u32) {
 pub struct Net {
     pub lanes: Vec<Lane> = []
     pub points: Vec<math.Vec3> = []
+    /// Which way each piece of a lane runs, by its first point; filled when nothing moves any more.
+    priv ways: Vec<math.Vec3> = []
     pub next: Vec<u32> = []
     pub prev: Vec<u32> = []
     pub rels: Vec<Rel> = []
@@ -204,6 +206,8 @@ pub struct Net {
     pub crossing: Vec<u32> = []
     /// How far before its start and its end each foot lane reaches the kerb, where it runs on into the road.
     pub kerb: Vec<[f32; 2]> = []
+    /// How far the pavement goes on to the left and to the right of where they wait at its start, and at its end.
+    pub ledge: Vec<[f32; 4]> = []
     priv owner: Vec<u32> = []
     priv x0: f32 = 0.0
     priv z0: f32 = 0.0
@@ -218,14 +222,17 @@ pub fn Net.at(net: Net, lane: u32, s: f32) -> Spot {
     let l = net.lanes[lane.to_u64()]
     let k = (s / l.step).to_u32()
     if k > l.count - 2 { k = l.count - 2 }
-    let a = net.points[(l.at + k).to_u64()]
-    let b = net.points[(l.at + k + 1).to_u64()]
-    let d = b.sub(a)
-    let inv = 1.0 / l.step
-    let dir = d.scale(inv)
-    Spot { pos: a.add(dir.scale(s - k.to_f32() * l.step)), dir: dir.normalize_or_zero() }
+    let i = (l.at + k).to_u64()
+    let a = net.points[i]
+    let dir = net.points[i + 1].sub(a).scale(1.0 / l.step)
+    Spot { pos: a.add(dir.scale(s - k.to_f32() * l.step)), dir: if net.ways.is_empty() { dir.normalize_or_zero() } else { net.ways[i] } }
 }
 
+/// Every step of everybody asks for a direction, and a root each time was a seventh of the traffic's time.
+priv fn fill_ways(mut net: Net) {
+    net.ways = Vec.filled(net.points.len(), math.Vec3.ZERO)
+    for l in net.lanes { for k in l.at..l.at + l.count - 1 { net.ways[k.to_u64()] = net.points[k.to_u64() + 1].sub(net.points[k.to_u64()]).scale(1.0 / l.step).normalize_or_zero() } }
+}
 
 /// Lanes of the given kinds within `r` of `p`, nearest point each. Reuses `out`.
 pub fn Net.near(net: Net, p: math.Vec3, r: f32, kinds: u8, mut out: Vec<Hit>) {
@@ -456,6 +463,7 @@ fn NetBuilder.close(move b: NetBuilder, parts: [Shared]) -> Net {
         }
         for r in p.rels { net.rels.push(r) }
     }
+    fill_ways(mut net)
     fill_zebras(mut net)
     fill_holds(mut net)
     fill_outs(mut net)
@@ -495,6 +503,7 @@ fn NetBuilder.close(move b: NetBuilder, parts: [Shared]) -> Net {
     for i in 0..net.signals.len() { for g in net.signals[i].first..net.signals[i].first + net.signals[i].plan.groups { net.group_signal[g.to_u64()] = i.to_u32() } }
     net.crossing = Vec.filled(net.lanes.len(), NONE)
     net.kerb = Vec.filled(net.lanes.len(), [0.0, 0.0])
+    net.ledge = Vec.filled(net.lanes.len(), [0.8; 4])
     for i in 0..net.crossings.len() { net.crossing[net.crossings[i].foot.to_u64()] = i.to_u32() }
     for _ in 0..net.junctions { net.blocked.push(false) }
     for l in net.lanes {

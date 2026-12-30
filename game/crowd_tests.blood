@@ -143,7 +143,7 @@ test "who steps aside on a narrow pavement does not step into a parked car" { pr
     assert all == 0
 } }
 
-/// Tenths of a second in one minute that walkers spend within 1.4 m of somebody who stands on Piazza Castello with this `bow`, and how many walked by within 6 m.
+/// Tenths of a second in three minutes that walkers spend within 1.4 m of somebody who stands on Piazza Castello with this `bow`, and how many walked by within 6 m.
 fn passers_near(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, bow: f32) -> (u32, u32) {
     let s = Sim.new(w, net, shapes, Start { cars: 0, people: 1400, trams: 0 })
     s.minute = 1000.0
@@ -152,7 +152,7 @@ fn passers_near(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, bow: f3
     let list: Vec<contract.ActorView> = []
     let ev: Vec<contract.SimEvent> = []
     let (near, by) = (0u32, 0u32)
-    for t in 0..120 * 70u32 {
+    for t in 0..120 * 190u32 {
         ev.clear()
         let clock = s.clock()
         clock.tick = t
@@ -170,4 +170,41 @@ test "walkers make a bow round somebody who talks" { provide { std.sys.SystemFs,
     let (kept, still) = passers_near(w, net, shapes, 1.6)
     std.sys.Stdio.eprintln("within 1.4 m: $close tenths of a second without the bow, $kept with it; within 6 m: $by and $still")
     assert close > 20 && kept * 3 < close && still * 2 > by
+} }
+
+test "whoever pushes a pram in the picture pushes one in the street" { for look in 0..200_000u32 { assert traffic.pushes_pram(look * 20_011) == (company(traffic.dress_of(look * 20_011)) == WITH_PRAM) } }
+
+/// Half a minute in the busiest places: neighbours within 15 m differ in face or at least in clothes, and nobody walks along the rails.
+test "neighbours in busy places are different people" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let list: Vec<contract.ActorView> = []
+    let hits: Vec<traffic.Hit> = []
+    for (name, x, z) in [("Piazza Castello", -44.8f32, 18.5f32), ("Palazzo Madama", 0.0, 90.0), ("the tram stop", -20.0, 60.0), ("Via Po", 430.0, 357.0), ("Piazza San Carlo", -172.0, 352.0), ("Piazza Vittorio", 763.0, 692.0)] {
+        let s = Sim.new(w, net, shapes, Start { cars: 160, people: 1400, trams: 12 })
+        s.minute = 1000.0
+        s.set_down(w, x, z, 0.0, 2.0)
+        let me = s.person_pos()
+        let (pairs, faces, same, rails) = (0u32, 0u32, 0u32, 0u32)
+        for t in 0..120 * 35u32 {
+            s.step(w, net, contract.TickInput {}, { => 0u64 })
+            if t % 60 != 0 || t < 600 { continue }
+            s.traffic.people_near(net, me, 45.0, mut list)
+            for i in 0..list.len() {
+                let row = (list[i].id & 0xffff).to_u64()
+                if s.traffic.people.nook[row] == 0xffff_ffff && !net.lanes[s.traffic.people.lane[row].to_u64()].is_link() {
+                    net.near(list[i].pose.pos, 1.2, traffic.LANE_TRAM, mut hits)
+                    if !hits.is_empty() { rails += 1 }
+                }
+                for k in i + 1..list.len() {
+                    if flat_gap(list[k].pose.pos, list[i].pose.pos) > 15.0 { continue }
+                    pairs += 1
+                    if list[k].model != list[i].model { continue }
+                    faces += 1
+                    if traffic.same_look(list[i].model, list[i].tint, list[k].model, list[k].tint) { same += 1 }
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("$name: $pairs pairs, $faces with one face, $same with one face and coat; $rails along the rails")
+        assert pairs > 1000 && faces * 40 < pairs && same * 1000 < pairs && rails == 0
+    }
 } }

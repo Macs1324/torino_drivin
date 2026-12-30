@@ -33,7 +33,7 @@ struct Ways { from: Vec<u32>, open: Vec<bool>, permit: Vec<bool>, inner: Vec<boo
 /// Build the network. Takes a second or two.
 pub fn city(w: world.World) -> Net {
     let d = roads_of(w)
-    d.paths(w, [beside(w, i) for i in 0..d.cars])
+    d.paths(w, [beside(w, d.rails, i) for i in 0..d.cars])
     d.kinks(w, [off_walls(d.b.net, w, i) for i in 0..d.b.net.lanes.len()])
     finished(NetBuilder.finish(move d.b), w)
 }
@@ -41,13 +41,13 @@ pub fn city(w: world.World) -> Net {
 /// The same network by every core, in a third of the time: behind the loading screen.
 pub fn city_wide(w: world.World) -> Net needs { std.tasks.Tasks } {
     let d = roads_of(w)
-    d.paths(w, std.tasks.par_map_dynamic([i for i in 0..d.cars], 64) { i => beside(w, i) })
+    d.paths(w, std.tasks.par_map_dynamic([i for i in 0..d.cars], 64) { i => beside(w, d.rails, i) })
     d.kinks(w, std.tasks.par_map_dynamic([i for i in 0..d.b.net.lanes.len()], 64) { i => off_walls(d.b.net, w, i) })
     finished(NetBuilder.finish_wide(move d.b), w)
 }
 
 /// A network on its way. `cars` counts the lanes that are the map's own.
-struct Draft { b: NetBuilder, owner: Vec<u32>, first: Vec<u32>, cars: u32 }
+struct Draft { b: NetBuilder, owner: Vec<u32>, first: Vec<u32>, cars: u32, rails: Rails }
 
 priv fn roads_of(w: world.World) -> Draft {
     let b = NetBuilder {}
@@ -105,14 +105,15 @@ priv fn roads_of(w: world.World) -> Draft {
     buses(mut b, w, closed)
     let cars = m.lanes.len().to_u32()
     parking(mut b, w)
-    Draft { b, owner, first, cars }
+    let rails = rails_of(b.net)
+    Draft { b, owner, first, cars, rails }
 }
 
-priv fn Draft.paths(mut d: Draft, w: world.World, sides: [Beside]) { pavements_of(mut d.b, w, d.owner, d.first, d.cars, sides) }
+priv fn Draft.paths(mut d: Draft, w: world.World, sides: [Beside]) { pavements_of(mut d.b, w, d.rails, d.owner, d.first, d.cars, sides) }
 
 priv fn Draft.kinks(mut d: Draft, w: world.World, moved: [(Vec<math.Vec3>, f32)]) {
     off_the_walls(mut d.b, moved)
-    places_to_stay(mut d.b, w)
+    places_to_stay(mut d.b, w, d.rails)
     timings(mut d.b, w)
 }
 
@@ -964,6 +965,50 @@ priv fn walkable(w: world.World, a: math.Vec3, b: math.Vec3) -> bool {
     world.ray(w, a.add(up), b.add(up)).is_none()
 }
 
+/// Where trams run, in squares of a metre: nobody walks along there or stands about, one only crosses.
+struct Rails { x0: f32 = 0.0, z0: f32 = 0.0, nx: u32 = 0, nz: u32 = 0, under: Vec<bool> = [] }
+
+/// From the middle of the track to the middle of a square that a tram may brush.
+const RAILS_REACH: f32 = 2.1
+
+priv fn rails_of(net: Net) -> Rails {
+    let r = Rails {}
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for l in net.lanes { if l.kind == LANE_TRAM { for k in l.at..l.at + l.count { lo = lo.min(net.points[k.to_u64()]); hi = hi.max(net.points[k.to_u64()]) } } }
+    if hi.x < lo.x { return r }
+    r.x0 = lo.x - 4.0
+    r.z0 = lo.z - 4.0
+    r.nx = (hi.x - lo.x).to_u32() + 9
+    r.nz = (hi.z - lo.z).to_u32() + 9
+    r.under = Vec.filled(r.nx.to_u64() * r.nz.to_u64(), false)
+    for i in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[i.to_u64()]
+        if l.kind != LANE_TRAM { continue }
+        let s: f32 = 0.0
+        while s <= l.len {
+            let p = net.at(i, s).pos
+            let (x, z) = ((p.x - r.x0).to_u32(), (p.z - r.z0).to_u32())
+            for a in z - 3..z + 4 { for c in x - 3..x + 4 {
+                if (c.to_f32() + 0.5 - p.x + r.x0).hypot(a.to_f32() + 0.5 - p.z + r.z0) < RAILS_REACH { r.under[a.to_u64() * r.nx.to_u64() + c.to_u64()] = true }
+            } }
+            s += 1.0
+        }
+    }
+    r
+}
+
+priv fn Rails.at(r: Rails, p: math.Vec3) -> bool {
+    let (x, z) = (p.x - r.x0, p.z - r.z0)
+    x >= 0.0 && z >= 0.0 && x < r.nx.to_f32() && z < r.nz.to_f32() && r.under[z.to_u32().to_u64() * r.nx.to_u64() + x.to_u32().to_u64()]
+}
+
+/// Whether one would step on rails on the way from `a` to `b`.
+priv fn Rails.between(r: Rails, a: math.Vec3, b: math.Vec3) -> bool {
+    let n = flat(a, b).to_u32() + 1
+    for k in 0..n + 1 { if r.at(a.lerp(b, k.to_f32() / n.to_f32())) { return true } }
+    false
+}
+
 /// Offsets from the lane's edge that are looked at for a place to walk, 0.4 m apart.
 const STRIPS: u32 = 32
 
@@ -975,7 +1020,7 @@ struct Beside { best: u32 = 0, arch: u32 = 0, last: u32 = 0, open: u32 = 0, roof
 /// Lanes with a pavement of their own: the outermost of a street, and long enough.
 priv fn has_side(l: world.Lane) -> bool { l.flags & world.LANE_LINK == 0 && l.right == NONE && l.len >= 8.0 }
 
-priv fn beside(w: world.World, i: u32) -> Beside {
+priv fn beside(w: world.World, rails: Rails, i: u32) -> Beside {
     let l = w.map.lanes[i.to_u64()]
     if !has_side(l) { return Beside {} }
     // How often each strip beside the lane can be walked on, in the open and under an arcade.
@@ -988,7 +1033,7 @@ priv fn beside(w: world.World, i: u32) -> Beside {
         looks += 1
         for k in 0..STRIPS {
             let off = l.width * 0.5 + 0.9 + 0.4 * k.to_f32()
-            if !on_foot(w, side_of(p, off - 0.6)) || !on_foot(w, side_of(p, off + 0.6)) || !clear_of(w, side_of(p, off)) { continue }
+            if !on_foot(w, side_of(p, off - 0.6)) || !on_foot(w, side_of(p, off + 0.6)) || rails.at(side_of(p, off)) || !clear_of(w, side_of(p, off)) { continue }
             if under_roof(w, side_of(p, off)) { covered[k.to_u64()] += 1 } else if k < 20 { bare[k.to_u64()] += 1 }
         }
         s += 6.0
@@ -1006,7 +1051,7 @@ priv fn beside(w: world.World, i: u32) -> Beside {
     Beside { best, arch, last, open: bare[best.to_u64()], roofed, looks }
 }
 
-priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: Vec<u32>, cars: u32, sides: [Beside]) {
+priv fn pavements_of(mut b: NetBuilder, w: world.World, rails: Rails, owner: Vec<u32>, first: Vec<u32>, cars: u32, sides: [Beside]) {
     let m = w.map
     let f = Feet { pos: [], ways: [], cells: std.Map.new() }
     for i in 0..cars {
@@ -1018,9 +1063,9 @@ priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: 
         if q.roofed * 2 >= q.looks || q.roofed > q.open {
             // The middle of the arcade, between the piers and the shops.
             let wide = std.f32.clamp((q.last - q.arch).to_f32() * 0.4 + 0.7, 1.2, 4.4)
-            f.stretch(mut b, w, i, l.width * 0.5 + 0.9 + 0.2 * (q.arch + q.last).to_f32(), Lane { width: wide, ..walk })
+            f.stretch(mut b, w, rails, i, l.width * 0.5 + 0.9 + 0.2 * (q.arch + q.last).to_f32(), Lane { width: wide, ..walk })
         }
-        if q.open * 2 >= q.looks || q.open >= q.roofed { f.stretch(mut b, w, i, l.width * 0.5 + 0.9 + 0.4 * q.best.to_f32(), walk) }
+        if q.open * 2 >= q.looks || q.open >= q.roofed { f.stretch(mut b, w, rails, i, l.width * 0.5 + 0.9 + 0.4 * q.best.to_f32(), walk) }
         // Pedestrian streets are walked in the middle too.
         if l.flags & world.LANE_CLOSED != 0 && l.len > 12.0 {
             let mid = world.lane_at(w, i, l.len * 0.5).pos
@@ -1028,12 +1073,12 @@ priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: 
             f.around(mid, mut near)
             let taken = false
             for k in near { if flat(f.pos[k.to_u64()], mid) < 6.0 && !f.ways[k.to_u64()].is_empty() { taken = true } }
-            if on_foot(w, mid) && clear_of(w, mid) && !taken { f.stretch(mut b, w, i, 0.0, Lane { width: 3.0, ..walk }) }
+            if on_foot(w, mid) && clear_of(w, mid) && !taken { f.stretch(mut b, w, rails, i, 0.0, Lane { width: 3.0, ..walk }) }
         }
     }
     crossings_of(mut b, mut f, w, owner, first)
     let walk = Lane { kind: LANE_FOOT, width: 1.4 }
-    squares_of(mut b, mut f, w)
+    squares_of(mut b, mut f, w, rails)
     quay_of(mut b, mut f, w)
     // Corners: joints near each other with nothing but pavement between them.
     let near: Vec<u32> = []
@@ -1044,17 +1089,17 @@ priv fn pavements_of(mut b: NetBuilder, w: world.World, owner: Vec<u32>, first: 
         for k in near {
             if k <= i || f.ways[k.to_u64()].is_empty() || f.linked(b.net, i, k) { continue }
             let q = f.pos[k.to_u64()]
-            if flat(p, q) < 0.9 || (f.ways[i.to_u64()].len() > 1 && f.ways[k.to_u64()].len() > 1 && flat(p, q) > 5.0) || !walkable(w, p, q) { continue }
+            if flat(p, q) < 0.9 || (f.ways[i.to_u64()].len() > 1 && f.ways[k.to_u64()].len() > 1 && flat(p, q) > 5.0) || rails.between(p, q) || !walkable(w, p, q) { continue }
             f.way(mut b, walk, [p, q], i, k)
         }
     }
-    arcades_on(mut b, mut f, w)
+    arcades_on(mut b, mut f, w, rails)
     for list in f.ways { for x in 0..list.len() { for y in x + 1..list.len() { b.join(list[x], list[y]) } } }
 }
 
 /// An arcade whose way breaks off goes on where the next one begins, up to 24 m further along: beside short lanes and
 /// at the mouths of side streets there is no lane to walk along.
-priv fn arcades_on(mut b: NetBuilder, mut f: Feet, w: world.World) {
+priv fn arcades_on(mut b: NetBuilder, mut f: Feet, w: world.World, rails: Rails) {
     let ends: Vec<u32> = []
     for i in 0..f.pos.len().to_u32() { if f.ways[i.to_u64()].len() == 1 && b.net.lanes[f.ways[i.to_u64()][0].to_u64()].flags & LANE_COVERED != 0 { ends.push(i) } }
     // The way out of the arcade at an end.
@@ -1074,7 +1119,7 @@ priv fn arcades_on(mut b: NetBuilder, mut f: Feet, w: world.World) {
             let d = flat(p, q)
             if y == x || d >= far || d < 0.9 || out[x].dot(out[y]) > -0.9 { continue }
             let on = math.Vec3 { x: q.x - p.x, y: 0.0, z: q.z - p.z }
-            if on.dot(out[x]) < d * 0.85 || !walkable(w, p, q) { continue }
+            if on.dot(out[x]) < d * 0.85 || rails.between(p, q) || !walkable(w, p, q) { continue }
             far = d
             best = y
         }
@@ -1085,7 +1130,7 @@ priv fn arcades_on(mut b: NetBuilder, mut f: Feet, w: world.World) {
 }
 
 /// Ways over the open middle of the squares, from one point of a loose net to the next.
-priv fn squares_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
+priv fn squares_of(mut b: NetBuilder, mut f: Feet, w: world.World, rails: Rails) {
     let step: f32 = 12.0
     let (nx, nz) = ((world.COLS.to_f32() * world.CELL / step).to_u32(), (world.ROWS.to_f32() * world.CELL / step).to_u32())
     let at: Vec<u32> = Vec.filled((nx * nz).to_u64(), NONE)
@@ -1103,7 +1148,7 @@ priv fn squares_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
             let q = world.ground(w, p.x + sin * 4.5, p.z + cos * 4.5, p.y + 0.6)
             if !q.found || !paved(q) || (q.y - p.y).abs() > 0.5 { open = false }
         }
-        if !open || !clear_of(w, p) { continue }
+        if !open || rails.at(p) || !clear_of(w, p) { continue }
         f.around(p, mut near)
         let taken = false
         for k in near { if flat(f.pos[k.to_u64()], p) < 5.0 { taken = true } }
@@ -1117,13 +1162,13 @@ priv fn squares_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
         for (dx, dz) in [(1u32, 0u32), (0, 1), (1, 1)] {
             if x + dx >= nx || z + dz >= nz { continue }
             let j = at[((z + dz) * nx + x + dx).to_u64()]
-            if j != NONE && walkable(w, p, f.pos[j.to_u64()]) { f.way(mut b, way, [p, f.pos[j.to_u64()]], i, j) }
+            if j != NONE && !rails.between(p, f.pos[j.to_u64()]) && walkable(w, p, f.pos[j.to_u64()]) { f.way(mut b, way, [p, f.pos[j.to_u64()]], i, j) }
         }
         // On to the ways along the houses.
         f.around(p, mut near)
         let ties: u32 = 0
         for k in near {
-            if ties == 2 || k == i || f.ways[k.to_u64()].is_empty() || f.linked(b.net, i, k) || !walkable(w, p, f.pos[k.to_u64()]) { continue }
+            if ties == 2 || k == i || f.ways[k.to_u64()].is_empty() || f.linked(b.net, i, k) || rails.between(p, f.pos[k.to_u64()]) || !walkable(w, p, f.pos[k.to_u64()]) { continue }
             f.way(mut b, way, [p, f.pos[k.to_u64()]], i, k)
             ties += 1
         }
@@ -1159,10 +1204,10 @@ priv fn paved(g: world.GroundHit) -> bool { g.flags & world.TRI_FOOT != 0 && g.f
 priv fn find_kerbs(mut net: Net, w: world.World) {
     for i in 0..net.lanes.len().to_u32() {
         let l = net.lanes[i.to_u64()]
-        if l.kind != LANE_FOOT || l.is_link() || l.len < 1.2 { continue }
+        if l.kind != LANE_FOOT || l.is_link() { continue }
         for e in 0..2u64 {
             let back: f32 = 0.0
-            while back < 3.2 && back + 0.6 < l.len {
+            while l.len >= 1.2 && back < 3.2 && back + 0.6 < l.len {
                 // Pavement under the whole width that they stand in, 0.3 m before the end: `walk` stops them at 0.6, and they need the rest to halt.
                 let p = net.at(i, if e == 0 { back + 0.3 } else { l.len - back - 0.3 })
                 let dry = true
@@ -1172,12 +1217,27 @@ priv fn find_kerbs(mut net: Net, w: world.World) {
             }
             // Where no pavement comes at all they stand where they did.
             if back > 0.0 && back < 3.2 && back + 0.6 < l.len { net.kerb[i.to_u64()][e] = back }
+            // How far to either side the pavement goes where they stand and a step behind.
+            for hand in 0..2u64 {
+                let (room, wide) = (0.0f32, true)
+                while wide && room < 0.8 {
+                    for far in [0.3f32, 0.7, 1.1] {
+                        let s = net.kerb[i.to_u64()][e] + far
+                        if s > l.len { continue }
+                        let p = net.at(i, if e == 0 { s } else { l.len - s })
+                        let k = if hand == 0 { -room - 0.2 } else { room + 0.2 }
+                        if !on_foot(w, math.Vec3 { x: p.pos.x - p.dir.z * k, y: p.pos.y, z: p.pos.z + p.dir.x * k }) { wide = false }
+                    }
+                    if wide { room += 0.2 }
+                }
+                net.ledge[i.to_u64()][e * 2 + hand] = room
+            }
         }
     }
 }
 
 /// Foot lanes beside car lane `i`, `off` to the right of its middle, wherever one can walk.
-priv fn Feet.stretch(mut f: Feet, mut b: NetBuilder, w: world.World, i: u32, off: f32, spec: Lane) {
+priv fn Feet.stretch(mut f: Feet, mut b: NetBuilder, w: world.World, rails: Rails, i: u32, off: f32, spec: Lane) {
     let l = w.map.lanes[i.to_u64()]
     let run: Vec<math.Vec3> = []
     let s: f32 = 0.5
@@ -1187,7 +1247,7 @@ priv fn Feet.stretch(mut f: Feet, mut b: NetBuilder, w: world.World, i: u32, off
         let p = world.lane_at(w, i, std.f32.min(s, l.len))
         let q = side_of(p, off)
         q.y = world.ground(w, q.x, q.z, q.y + 0.6).y
-        let ok = !done && on_foot(w, q) && clear_of(w, q) && (run.is_empty() || walkable(w, run[run.len() - 1], q))
+        let ok = !done && on_foot(w, q) && !rails.at(q) && clear_of(w, q) && (run.is_empty() || walkable(w, run[run.len() - 1], q))
         // Pieces of about twelve metres, so that crossings and corners find a joint nearby.
         if ok {
             run.push(q)
@@ -1376,7 +1436,7 @@ priv fn chair_of(p: world.Prop, k: f32) -> (math.Vec3, math.Vec3) {
 }
 
 /// Benches, tram and bus stops, and corners where friends stand and talk or somebody is on the phone.
-priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
+priv fn places_to_stay(mut b: NetBuilder, w: world.World, rails: Rails) {
     for p in w.map.street_props {
         // Two chairs at each table of a cafe, across from each other (cook/mesh/prop.blood `table`).
         if p.kind == world.PROP_TABLE {
@@ -1443,7 +1503,7 @@ priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
         for side in (if dice / 20000 % 2 == 0 { [1.0f32, -1.0] } else { [-1.0f32, 1.0] }) {
             let off = side * (l.width * 0.5 + 0.35 + need)
             let mid = math.Vec3 { x: p.pos.x - p.dir.z * off, y: p.pos.y, z: p.pos.z + p.dir.x * off }
-            if !walkable(w, p.pos, mid) || !clear_of(w, mid) { continue }
+            if rails.at(mid) || !walkable(w, p.pos, mid) || !clear_of(w, mid) { continue }
             let out = math.Vec3 { x: -p.dir.z * side, y: 0.0, z: p.dir.x * side }
             if alone {
                 b.nook(Nook { pos: mid, dir: if dice / 40000 % 3 == 0 { out } else { out.scale(-1.0).add(p.dir.scale(0.8)).normalize_or_zero() }, why: NOOK_ALONE, roofed })

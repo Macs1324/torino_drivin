@@ -106,6 +106,12 @@ pub struct People {
     /// Who is where, for a look at the nearest: the first person of each square of a grid that repeats, and the next one there.
     priv square: Vec<u32> = []
     priv beside: Vec<u32> = []
+    /// What is near enough to matter until the grid is made again: `BY_BODY`, `BY_PASSER`, `BY_ROOM`.
+    priv close: Vec<u8> = []
+    /// Where the body last turned to, and what heading that is.
+    priv aim_x: Vec<f32> = []
+    priv aim_z: Vec<f32> = []
+    priv aim: Vec<f32> = []
     /// People on each crossing, how long it still lets people on, and how long it rests after.
     pub on: Vec<u16> = []
     /// Where each of the net's `zebras` lies, and how many people are in its lane or about to be: for those a driver waits.
@@ -131,7 +137,7 @@ priv fn people_rows(n: u64, net: Net) -> People {
         vx: Vec.filled(n, 0.0), vz: Vec.filled(n, 0.0), scare: Vec.filled(n, 0.0), alarm: Vec.filled(n, 0.0), fear: Vec.filled(n, 0), alarm_x: Vec.filled(n, 0.0), alarm_z: Vec.filled(n, 0.0), look: Vec.filled(n, 0), clip: Vec.filled(n, CLIP_IDLE), face: Vec.filled(n, 0.0)
         turn: Vec.filled(n, 0), mate: Vec.filled(n, NONE), nook: Vec.filled(n, NONE), timer: Vec.filled(n, 0.0), lean: Vec.filled(n, 0.0)
         px: Vec.filled(n, 0.0), pz: Vec.filled(n, 0.0), taken: Vec.filled(net.nooks.len(), NONE)
-        square: Vec.filled((SQUARES * SQUARES).to_u64(), NONE), beside: Vec.filled(n, NONE)
+        square: Vec.filled((SQUARES * SQUARES).to_u64(), NONE), beside: Vec.filled(n, NONE), close: Vec.filled(n, 0), aim_x: Vec.filled(n, 0.0), aim_z: Vec.filled(n, 0.0), aim: Vec.filled(n, 0.0)
         on: Vec.filled(crossings, 0), open: Vec.filled(crossings, 0.0), rest: Vec.filled(crossings, 0.0), band, near: Vec.filled(net.zebras.len(), 0)
     }
 }
@@ -139,6 +145,13 @@ priv fn people_rows(n: u64, net: Net) -> People {
 /// Squares of 3 m; the grid repeats after 64 of them.
 const SQUARES: u32 = 64
 priv fn place_of(x: f32, z: f32) -> (u32, u32) { (((x + 6144.0) / 3.0).to_u32() % SQUARES, ((z + 6144.0) / 3.0).to_u32() % SQUARES) }
+
+/// Ticks for which the grid holds. In that time two people come 0.63 m nearer to each other at most.
+const SORTED: u32 = 6
+/// Somebody may touch this one, or has to be passed, or a room is near, before the grid is made again.
+const BY_BODY: u8 = 1
+const BY_PASSER: u8 = 2
+const BY_ROOM: u8 = 4
 
 priv fn sort_people(mut t: Traffic) {
     for k in 0..t.people.square.len() { t.people.square[k] = NONE }
@@ -149,27 +162,65 @@ priv fn sort_people(mut t: Traffic) {
         t.people.beside[i] = t.people.square[k]
         t.people.square[k] = i.to_u32()
     }
+    for i in 0..t.people.state.len() {
+        if t.people.state[i] == WALK_GONE { continue }
+        t.people.close[i] = t.company_of(i)
+    }
 }
 
-/// The rows of `actors.geo`'s people that make a crowd in October: thrice those in coats, once those in jackets.
-/// Whoever wears a shirt, a skirt or shorts stays at home.
+/// Most people have nobody within reach: they need not look round in every tick.
+priv fn Traffic.company_of(t: Traffic, i: u64) -> u8 {
+    let (px, pz) = (t.people.px[i], t.people.pz[i])
+    let (cx, cz) = place_of(px, pz)
+    let near: f32 = 9.0
+    for q in 0..9u32 {
+        let who = t.people.square[((cz + q / 3 + SQUARES - 1) % SQUARES * SQUARES + (cx + q % 3 + SQUARES - 1) % SQUARES).to_u64()]
+        while who != NONE {
+            let k = who.to_u64()
+            who = t.people.beside[k]
+            let (x, z) = (t.people.px[k] - px, t.people.pz[k] - pz)
+            let d = x * x + z * z
+            if k == i { continue }
+            if d < 2.3 * 2.3 && pushes_pram(t.people.look[k]) { near = 0.0 }
+            if d < near { near = d }
+        }
+    }
+    let out: u8 = if near < 1.3 * 1.3 { BY_BODY | BY_PASSER } else if near < 2.2 * 2.2 { BY_PASSER } else { 0 }
+    for r in t.people.rooms {
+        let (dx, dz) = (px - r.floor.x, pz - r.floor.z)
+        let wide = r.half.x + r.half.z + 1.5
+        if dx * dx + dz * dz <= wide * wide { return out | BY_ROOM }
+    }
+    out
+}
+
+/// The rows of `actors.geo`'s people that make a crowd in October: twice those in coats, once those in jackets, suits and jumpers.
+/// Whoever wears a shirt, bare legs or shorts stays at home.
 const CROWD_OF: [u8; 48] = [
-    35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46
-    15, 27, 28, 29, 32, 29, 1, 13, 18, 19, 41, 44,
+    35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 35, 36, 37, 38, 40, 41, 42, 43, 46,
+    8, 15, 27, 28, 29, 32, 1, 2, 13, 18, 19, 21, 22, 23, 25,
 ]
+/// The municipal police.
+const GUARD: u16 = 16
 
 /// The row of `actors.geo`'s people for a look.
 pub fn person_model(look: u32) -> u16 {
     let k = look % 192
     // Now and then the municipal police go by on foot.
-    if k == 77 { return 16 }
+    if k == 77 { return GUARD }
     CROWD_OF[(k * 11 % 48).to_u64()].to_u16()
 }
 
-/// Which half of the clips fits a person.
+/// The seed of somebody of the crowd in the picture, `ActorView.tint`: the colours of his clothes. The mark says that hair and trousers
+/// may have another colour than in his picture too, which nobody with a name wants.
+pub fn dress_of(look: u32) -> u32 { look >> 8 | ANYBODY << 24 }
+
+/// `ANYBODY` in shaders/material/surface.slang.
+const ANYBODY: u32 = 0x5b
+
 /// The colour of the coat in the shader (`person` in shaders/material/surface.slang) for the seed `tint`; 16 is the picture's own.
 fn coat_of(tint: u32) -> u32 {
-    let h = seed_hash(tint.wrapping_mul(7).wrapping_add(5))
+    let h = seed_hash((if tint >> 24 == ANYBODY { tint & 0xff_ffff } else { tint }).wrapping_mul(7).wrapping_add(5))
     if (h >> 16) % 5 < 4 { h >> 20 & 15 } else { 16 }
 }
 
@@ -188,18 +239,26 @@ fn seed_hash(x0: u32) -> u32 {
 /// The colours of coats, those alike under one number.
 const COAT_KIND: [u8; 17] = [0, 0, 1, 2, 3, 4, 5, 5, 6, 7, 0, 4, 6, 8, 2, 0, 9]
 
+/// Which half of the clips fits a person.
 pub fn is_woman(model: u16) -> bool { (model >= 6 && model <= 12) || model == 15 || (model >= 27 && model <= 40) }
 
 pub fn Traffic.person_at(t: Traffic, net: Net, i: u64) -> Spot {
+    let p = t.due_at(net, i)
+    Spot { pos: t.pushed(i, p.pos), dir: p.dir }
+}
+
+/// Where somebody would be whom nothing had pushed off his way.
+priv fn Traffic.due_at(t: Traffic, net: Net, i: u64) -> Spot {
     if t.people.nook[i] != NONE {
         let n = net.nooks[t.people.nook[i].to_u64()]
-        return Spot { pos: math.Vec3 { x: n.pos.x + t.people.ox[i], y: n.pos.y, z: n.pos.z + t.people.oz[i] }, dir: n.dir }
+        return Spot { pos: n.pos, dir: n.dir }
     }
     let p = net.at(t.people.lane[i], t.people.s[i])
     let k = t.people.side[i]
-    let d = p.dir.scale(t.people.dir[i])
-    Spot { pos: math.Vec3 { x: p.pos.x - p.dir.z * k + t.people.ox[i], y: p.pos.y, z: p.pos.z + p.dir.x * k + t.people.oz[i] }, dir: d }
+    Spot { pos: math.Vec3 { x: p.pos.x - p.dir.z * k, y: p.pos.y, z: p.pos.z + p.dir.x * k }, dir: p.dir.scale(t.people.dir[i]) }
 }
+
+priv fn Traffic.pushed(t: Traffic, i: u64, due: math.Vec3) -> math.Vec3 { math.Vec3 { x: due.x + t.people.ox[i], y: due.y, z: due.z + t.people.oz[i] } }
 
 /// Seconds that drivers get at a crossing without lights once it is empty: three cars, not one.
 const DRIVERS_TURN: f32 = 7.0
@@ -354,7 +413,7 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
             if t.people.rest[k] == 0.0 { t.people.open[k] = 6.0 }
         } else { t.people.open[k] -= DT }
     }
-    if clock.tick % 6 == 0 { sort_people(mut t) }
+    if clock.tick % SORTED == 0 { sort_people(mut t) }
     if t.people.met_s > 0.0 { t.people.met_s -= DT }
     let wild: [f32; 4] = [0.0; 4]
     for k in 0..std.num.min(obstacles.len(), 4u64) { wild[k] = t.wildness(net, obstacles[k]) }
@@ -368,25 +427,32 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         if t.people.alarm[i] > 0.0 { t.people.alarm[i] -= DT; if t.people.alarm[i] <= 0.0 { t.people.fear[i] = 0 } }
         if t.people.nook[i] != NONE { stay(mut t, net, i, think, clock) } else if t.people.mate[i] != NONE { walk_beside(mut t, net, i) } else { walk(mut t, net, f, i, think) }
         if t.people.state[i] == WALK_GONE { continue }
-        let aside = if t.people.nook[i] == NONE && t.people.state[i] != WALK_DODGE { keep_apart(mut t, net, i, obstacles) } else { 0.0 }
+        // From here on only what pushes him changes.
+        let due = t.due_at(net, i)
+        let aside = if t.people.nook[i] == NONE && t.people.state[i] != WALK_DODGE { keep_apart(mut t, net, i, due.dir, obstacles) } else { 0.0 }
         let clears = if line is .Some(o) { clear_sight(mut t, net, i, o) } else { false }
         if !clears && ((t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY) || t.people.state[i] == WALK_WAIT) { make_way(mut t, net, i, obstacles) }
         // Before `dodge`: it has the last word about the player's car.
         if t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { round_parked(mut t, net, i) }
-        dodge(mut t, net, i, obstacles, clock, mut ev)
-        part(mut t, net, i)
-        if t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { keep_out(mut t, net, i) }
-        let p = t.person_at(net, i)
+        dodge(mut t, i, due.pos, obstacles, clock, mut ev)
+        if t.people.close[i] & BY_BODY != 0 { part(mut t, net, i, due.pos) }
+        if t.people.close[i] & BY_ROOM != 0 && t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { keep_out(mut t, net, i, due.pos) }
+        let p = Spot { pos: t.pushed(i, due.pos), dir: due.dir }
         t.people.px[i] = p.pos.x
         t.people.pz[i] = p.pos.z
-        // Now and then: whoever nobody sees puts on another coat if his double has come near.
+        // Now and then: whoever nobody sees becomes somebody else if his double has come near.
         if (clock.tick + i.to_u32() * 7) % 120 == 0 && !watched(f, p.pos, false) && t.doubled(i) { stand_out(mut t, i) }
         // Face where the feet go, or where the place says.
         let scared = t.people.state[i] == WALK_DODGE
         let go = t.flight(i, p.dir)
         let moved = go.x * go.x + go.z * go.z
         let to = if (scared || t.people.state[i] >= WALK_BOARD) && moved > 0.2 { go } else if t.meets(i) { t.people.met_at.sub(p.pos) } else if t.stares(i) && moved < 0.2 { math.Vec3 { x: t.people.alarm_x[i] - p.pos.x, y: 0.0, z: t.people.alarm_z[i] - p.pos.z } } else { math.Vec3 { x: p.dir.x - p.dir.z * aside, y: 0.0, z: p.dir.z + p.dir.x * aside } }
-        let off = (std.f32.atan2(-to.x, -to.z) - t.people.face[i]) % 6.2831855
+        if to.x != t.people.aim_x[i] || to.z != t.people.aim_z[i] {
+            t.people.aim_x[i] = to.x
+            t.people.aim_z[i] = to.z
+            t.people.aim[i] = std.f32.atan2(-to.x, -to.z)
+        }
+        let off = (t.people.aim[i] - t.people.face[i]) % 6.2831855
         if off > 3.1415927 { off -= 6.2831855 }
         if off < -3.1415927 { off += 6.2831855 }
         t.people.face[i] += std.f32.clamp(off * 8.0, -7.0, 7.0) * DT
@@ -458,6 +524,8 @@ priv fn walk(mut t: Traffic, net: Net, f: Focus, i: u64, think: bool) {
     let want = t.people.pace[i]
     let left = if t.people.dir[i] > 0.0 { l.len - t.people.s[i] } else { t.people.s[i] }
     let kerb = net.kerb[t.people.lane[i].to_u64()][if t.people.dir[i] > 0.0 { 1 } else { 0 }]
+    // A pram stands on the pavement too.
+    if l.len > 2.4 + kerb && pushes_pram(t.people.look[i]) { kerb += PRAM_AHEAD }
     if left < 1.5 + kerb && t.people.next[i] == NONE { t.people.next[i] = turn_corner(mut t, net, i) }
     let n = t.people.next[i]
     let over = if n == NONE { NONE } else { net.crossing[n.to_u64()] }
@@ -581,8 +649,8 @@ pub fn Traffic.know_rooms(mut t: Traffic, rooms: Vec<contract.Room>) { t.people.
 
 /// A step aside ends at the front of a house: whoever was pushed through it stands before it again. Halls that a way of the street
 /// leads through hold nobody up.
-priv fn keep_out(mut t: Traffic, net: Net, i: u64) {
-    let p = t.person_at(net, i).pos
+priv fn keep_out(mut t: Traffic, net: Net, i: u64, due: math.Vec3) {
+    let p = t.pushed(i, due)
     for r in t.people.rooms {
         let (dx, dy, dz) = (p.x - r.floor.x, p.y - r.floor.y, p.z - r.floor.z)
         let wide = r.half.x + r.half.z + 1.0
@@ -635,13 +703,12 @@ priv fn round_parked(mut t: Traffic, net: Net, i: u64) {
 
 /// Moves a walker sideways past whoever comes closer than `ROOM` and round what stands in the way.
 /// Returns how much he steps aside for each step ahead, to the right positive.
-priv fn keep_apart(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) -> f32 {
-    let on = net.at(t.people.lane[i], t.people.s[i]).dir.scale(t.people.dir[i])
+priv fn keep_apart(mut t: Traffic, net: Net, i: u64, on: math.Vec3, obstacles: [Obstacle]) -> f32 {
     let (dx, dz) = (on.x, on.z)
     let (px, pz) = (t.people.px[i], t.people.pz[i])
     let move_: f32 = 0.0
     let (cx, cz) = place_of(px, pz)
-    for q in 0..9u32 {
+    for q in 0..(if t.people.close[i] & BY_PASSER != 0 { 9u32 } else { 0 }) {
         let who = t.people.square[((cz + q / 3 + SQUARES - 1) % SQUARES * SQUARES + (cx + q % 3 + SQUARES - 1) % SQUARES).to_u64()]
         while who != NONE {
             let k = who.to_u64()
@@ -680,6 +747,7 @@ priv fn keep_apart(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) -> f
     let by = std.f32.clamp(move_, -most * DT - 1.1 * DT, most * DT + 1.1 * DT)
     let (x, z) = (t.people.ox[i] - dz * by, t.people.oz[i] + dx * by)
     if x * x + z * z > 25.0 { return 0.0 }
+    if t.people.state[i] == WALK_WAIT { let d = on.scale(t.people.dir[i]); if t.at_edge(net, i, d, (d.x * dx + d.z * dz) * by) { return 0.0 } }
     t.people.ox[i] = x
     t.people.oz[i] = z
     std.f32.clamp(by / DT * 0.5, -0.6, 0.6)
@@ -687,12 +755,26 @@ priv fn keep_apart(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle]) -> f
 
 /// Bodies this far apart touch.
 const TOUCH: f32 = 0.52
+/// From somebody to the middle of the pram before him, and how near others come to that.
+const PRAM_AHEAD: f32 = 0.95
+const PRAM_ROOM: f32 = 0.72
+
+/// Whether somebody of this look has a pram: `company` in game/beasts.blood asks the same.
+pub fn pushes_pram(look: u32) -> bool { let k = dress_of(look) / 7 % 64; k == 9 || k == 10 }
+
+/// Whether a step of `by` to the right of his way `d` takes somebody who waits over the edge of the pavement.
+priv fn Traffic.at_edge(t: Traffic, net: Net, i: u64, d: math.Vec3, by: f32) -> bool {
+    let at = t.people.side[i] + t.people.oz[i] * d.x - t.people.ox[i] * d.z
+    let e: u64 = if t.people.dir[i] > 0.0 { 2 } else { 0 }
+    let room = net.ledge[t.people.lane[i].to_u64()]
+    at < -room[e] && by < 0.0 || at > room[e + 1] && by > 0.0
+}
 
 /// The last word after every step: two bodies that touch go apart, whoever they are. Those who have a place keep it, the others go round.
-priv fn part(mut t: Traffic, net: Net, i: u64) {
+priv fn part(mut t: Traffic, net: Net, i: u64, due: math.Vec3) {
     if t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY { return }
-    let p = t.person_at(net, i).pos
-    let (mx, mz) = (0.0f32, 0.0f32)
+    let p = t.pushed(i, due)
+    let (mx, mz, deep) = (0.0f32, 0.0f32, 0.0f32)
     let (cx, cz) = place_of(p.x, p.z)
     for q in 0..9u32 {
         let who = t.people.square[((cz + q / 3 + SQUARES - 1) % SQUARES * SQUARES + (cx + q % 3 + SQUARES - 1) % SQUARES).to_u64()]
@@ -701,12 +783,31 @@ priv fn part(mut t: Traffic, net: Net, i: u64) {
             who = t.people.beside[k]
             if k == i || t.people.state[k] == WALK_GONE { continue }
             let (x, z) = (p.x - t.people.px[k], p.z - t.people.pz[k])
-            let far = x.hypot(z)
-            if far >= TOUCH { continue }
+            let (far, room) = (x.hypot(z), TOUCH)
+            if far >= TOUCH && far < PRAM_AHEAD + PRAM_ROOM && t.people.mate[i] != k.to_u32() && pushes_pram(t.people.look[k]) {
+                let (sin, cos) = t.people.face[k].sin_cos()
+                x += sin * PRAM_AHEAD
+                z += cos * PRAM_AHEAD
+                far = x.hypot(z)
+                room = PRAM_ROOM
+            }
+            if far >= room { continue }
+            deep = std.f32.max(deep, room - far)
             // Straight away from him, and a little to the right, so that two who meet head on do not stop each other.
             let (nx, nz) = if far > 0.02 { (x / far, z / far) } else if i > k { (1.0f32, 0.0f32) } else { (-1.0f32, 0.0f32) }
-            mx += (nx - nz * 0.35) * (TOUCH - far)
-            mz += (nz + nx * 0.35) * (TOUCH - far)
+            mx += (nx - nz * 0.35) * (room - far)
+            mz += (nz + nx * 0.35) * (room - far)
+        }
+    }
+    // Whoever stands at the edge of the pavement steps back from the kerb instead, where there is more of it, unless he is almost in somebody.
+    if deep < 0.13 && t.people.state[i] == WALK_WAIT && t.people.nook[i] == NONE {
+        let d = net.at(t.people.lane[i], t.people.s[i]).dir
+        let by = mz * d.x - mx * d.z
+        if t.at_edge(net, i, d, by) {
+            // Of two abreast the one behind does.
+            let back = if (mx * d.x + mz * d.z) * t.people.dir[i] > 0.0 { 0.0 } else { by.abs() * t.people.dir[i] }
+            mx += d.z * by - d.x * back
+            mz -= d.x * by + d.z * back
         }
     }
     let far = mx.hypot(mz)
@@ -736,7 +837,7 @@ priv fn waits_before(t: Traffic, net: Net, i: u64) -> bool {
     false
 }
 
-/// Whoever waits at the kerb is pushed aside and back by the crowd, but not off the pavement: `find_kerbs` has looked 0.8 m to either side.
+/// Whoever waits at the kerb is pushed aside and back by the crowd, but not off the pavement: `find_kerbs` has looked how far it goes to either side.
 /// Slower than `part` moves people asunder, or it would press him into his neighbour.
 priv fn hold_kerb(mut t: Traffic, net: Net, i: u64) {
     let d = net.at(t.people.lane[i], t.people.s[i]).dir
@@ -744,10 +845,12 @@ priv fn hold_kerb(mut t: Traffic, net: Net, i: u64) {
     let (along, across) = (x * d.x + z * d.z, z * d.x - x * d.z)
     let k = t.people.side[i]
     let on = if t.people.dir[i] > 0.0 { std.f32.min(along, 0.0) } else { std.f32.max(along, 0.0) }
-    let (da, dc) = (on - along, std.f32.clamp(k + across, -0.8, 0.8) - k - across)
+    let e: u64 = if t.people.dir[i] > 0.0 { 2 } else { 0 }
+    let room = net.ledge[t.people.lane[i].to_u64()]
+    let (da, dc) = (on - along, std.f32.clamp(k + across, -room[e], room[e + 1]) - k - across)
     let far = da.hypot(dc)
     if far < 0.001 { return }
-    let by = std.f32.min(1.0, 1.2 * DT / far)
+    let by = std.f32.min(1.0, 0.8 * DT / far)
     t.people.ox[i] += (d.x * da - d.z * dc) * by
     t.people.oz[i] += (d.z * da + d.x * dc) * by
 }
@@ -816,20 +919,22 @@ priv fn clear_sight(mut t: Traffic, net: Net, i: u64, o: Obstacle) -> bool {
     let (x, z) = (o.sight.x / len, o.sight.z / len)
     let on = rx * x + rz * z
     let side = rz * x - rx * z
-    if on < 0.35 || on > len + 0.3 || side.abs() >= SIGHT + 0.12 { return false }
+    // While he does something the picture stays: near the lens a body fills more of it, so there they keep farther off.
+    let wide = SIGHT + (if o.bow > 0.1 { 0.45f32 * ((on / len - 0.35) / 0.65).clamp(0.0, 1.0) } else { 0.0 })
+    if on < 0.35 || on > len + 0.3 || side.abs() >= wide + 0.12 { return false }
     let f = t.people.face[i]
     if t.people.v[i] > 0.3 && (f.sin() * x + f.cos() * z).abs() < 0.7 { return false }
     let gone = t.people.ox[i] * t.people.ox[i] + t.people.oz[i] * t.people.oz[i]
     if gone > 1.7 { return false }
     // Steps aside fade at 1.1 m/s. Beside the line only this is taken back.
-    if side.abs() >= SIGHT {
+    if side.abs() >= wide {
         if gone < 1.0e-4 { return false }
         let k = 1.0 + 1.1 * DT / gone.sqrt()
         t.people.ox[i] *= k
         t.people.oz[i] *= k
         return true
     }
-    let by = std.f32.copysign(std.f32.min(SIGHT - side.abs(), (LEAVES_SIGHT + 1.1) * DT), side)
+    let by = std.f32.copysign(std.f32.min(wide - side.abs(), (LEAVES_SIGHT + 1.1) * DT), side)
     t.people.ox[i] -= z * by
     t.people.oz[i] += x * by
     true
@@ -982,8 +1087,8 @@ pub fn Traffic.clear_paths(mut t: Traffic, net: Net, p: math.Vec3, r: f32, secs:
 }
 
 /// Leap out of the path of anything fast, then drift back. Ends outside every obstacle.
-priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
-    let p = t.person_at(net, i).pos
+priv fn dodge(mut t: Traffic, i: u64, due: math.Vec3, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
+    let p = t.pushed(i, due)
     let push_x: f32 = 0.0
     let push_z: f32 = 0.0
     for n in 0..obstacles.len() {
@@ -1043,9 +1148,9 @@ priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Cl
         t.people.oz[i] += t.people.vz[i] * DT
     }
     for o in obstacles {
-        let q = t.person_at(net, i).pos
-        let rx = q.x - o.pos.x
-        let rz = q.z - o.pos.z
+        let (rx, rz) = (due.x + t.people.ox[i] - o.pos.x, due.z + t.people.oz[i] - o.pos.z)
+        let reach = o.half_len + o.half_width + 2.0 * SKIN
+        if rx * rx + rz * rz > reach * reach { continue }
         let f = rx * o.dir.x + rz * o.dir.z
         let r = -rx * o.dir.z + rz * o.dir.x
         let over_f = o.half_len + SKIN - f.abs()
@@ -1218,16 +1323,19 @@ priv fn Traffic.company(t: Traffic, p: math.Vec3, most: u32) -> bool {
     false
 }
 
-/// How far around somebody the others are counted, so that no face comes twice while there are others left; and how far nobody has a double.
+/// How far around somebody the others are counted, so that no face comes twice while there are others left; how far nobody has a double,
+/// coat and all; and within which one face is seen twice at a glance.
 const ALIKE: f32 = 32.0
 const DOUBLE: f32 = 70.0
+const GLANCE: f32 = 16.0
 
-/// Whether somebody near looks just like `i`.
+/// Whether somebody near looks just like `i`, or somebody beside him has his face.
 priv fn Traffic.doubled(t: Traffic, i: u64) -> bool {
-    let m = person_model(t.people.look[i])
+    let (m, coat) = (person_model(t.people.look[i]), COAT_KIND[coat_of(t.people.look[i] >> 8).to_u64()])
+    let p = math.Vec3 { x: t.people.px[i], y: 0.0, z: t.people.pz[i] }
     for k in 0..t.people.state.len() {
-        if k == i || t.people.state[k] == WALK_GONE || !t.person_by(k, math.Vec3 { x: t.people.px[i], y: 0.0, z: t.people.pz[i] }, DOUBLE) { continue }
-        if same_look(person_model(t.people.look[k]), t.people.look[k] >> 8, m, t.people.look[i] >> 8) { return true }
+        if !t.person_by(k, p, DOUBLE) || k == i || t.people.state[k] == WALK_GONE || person_model(t.people.look[k]) != m { continue }
+        if t.person_by(k, p, GLANCE) || COAT_KIND[coat_of(t.people.look[k] >> 8).to_u64()] == coat { return true }
     }
     false
 }
@@ -1236,29 +1344,32 @@ priv fn Traffic.doubled(t: Traffic, i: u64) -> bool {
 priv fn stand_out(mut t: Traffic, i: u64) {
     let seen: [f32; 64] = [0.0; 64]
     let slots: [f32; 64] = [0.0; 64]
-    // The kinds of coat that each face wears around here.
+    // The kinds of coat that each face wears around here, and how many wear each kind close by.
     let worn: [u32; 64] = [0; 64]
+    let hues: [f32; 16] = [0.0; 16]
     for m in CROWD_OF { slots[m.to_u64()] += 1.0 }
+    let p = math.Vec3 { x: t.people.px[i], y: 0.0, z: t.people.pz[i] }
     for k in 0..t.people.state.len() {
-        if k == i || t.people.state[k] == WALK_GONE { continue }
-        let far = (t.people.px[k] - t.people.px[i]).hypot(t.people.pz[k] - t.people.pz[i])
-        if far >= DOUBLE { continue }
+        if !t.person_by(k, p, DOUBLE) || k == i || t.people.state[k] == WALK_GONE { continue }
+        let far = (t.people.px[k] - p.x).hypot(t.people.pz[k] - p.z)
         let m = person_model(t.people.look[k]).to_u64() % 64
-        let coat = 1u32 << COAT_KIND[coat_of(t.people.look[k] >> 8).to_u64()].to_u32()
-        worn[m] |= coat
+        let coat = COAT_KIND[coat_of(t.people.look[k] >> 8).to_u64()]
+        worn[m] |= 1u32 << coat.to_u32()
         // Side by side it shows most.
-        if far < ALIKE { seen[m] += if far < 9.0 { 4.0 } else { 1.0 } }
+        if far < ALIKE { seen[m] += if far < 9.0 { 9.0 } else if far < GLANCE { 6.0 } else { 1.0 } }
+        if far < 9.0 { hues[coat.to_u64()] += 0.4 }
     }
     for m in t.people.cast { if m.to_u64() < 64 { seen[m.to_u64()] += 1000.0 } }
     let look = t.people.look[i]
     let least: f32 = 1.0e9
-    for _ in 0..160u32 {
-        let m = person_model(look).to_u64() % 64
-        let coat = 1u32 << COAT_KIND[coat_of(look >> 8).to_u64()].to_u32()
-        let twin: f32 = if worn[m] & coat != 0 { 50.0 } else { 0.0 }
-        let much = seen[m] / std.f32.max(slots[m], 1.0) + twin
-        if much < least { least = much; t.people.look[i] = look }
-        if much == 0.0 { return }
+    for n in 0..160u32 {
+        let m = person_model(look)
+        let coat = COAT_KIND[coat_of(look >> 8).to_u64()]
+        let twin: f32 = if worn[m.to_u64()] & 1u32 << coat.to_u32() != 0 { 50.0 } else { 0.0 }
+        let much = seen[m.to_u64()] / std.f32.max(slots[m.to_u64()], 1.0) + hues[coat.to_u64()] + twin
+        // A guard comes by chance, not because there is none here yet.
+        if much < least && (n == 0 || m != GUARD) { least = much; t.people.look[i] = look }
+        if least == 0.0 { return }
         look = seed_hash(look.wrapping_add(0x9e37_79b9))
     }
 }
