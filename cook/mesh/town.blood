@@ -282,7 +282,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
             let c = side_colour(plan.colour[i].to_u64() % 3 * 2)
             plan.covered[i] = true
             plan.plain[i] = true
-            p.low_body(l, Front { at: wall_frame(s, ground), length: s.a.distance(s.b), kit: 6, eaves: tall, seed: wall_key(i.to_u32()), house: alone.building, tint: tint(c[0], c[1], c[2]) }, alone.area < 45.0)
+            p.low_body(l, Front { at: wall_frame(s, ground), length: s.a.distance(s.b), kit: 6, eaves: tall, seed: wall_key(i.to_u32()), house: alone.building, tint: tint(c[0], c[1], c[2]), fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low } else { 0.0 }, pave: sight.paving(i, ground) }, alone.area < 45.0)
             continue
         }
         let ground = s.ya.max(s.yb)
@@ -518,6 +518,8 @@ priv fn bricks(kit: u8) -> bool { kit == 12 || kit >= 17 && kit < 20 }
 /// Material of a shell triangle: `(material, only from afar)`, or none for what a landmark replaces.
 priv fn skin(tag: u32, w: Town, plan: Plan) -> Option<(u16, bool)> {
     let (mat, id) = (tag >> 24, (tag & 0xff_ffff).to_u64())
+    // The paving goes on under every building, for one looks past the feet of many a wall.
+    if mat == 17 { return .Some((M_GROUND + (id >> 18).to_u16(), false)) }
     if mat < 32 { return .Some((M_GROUND + mat.to_u16(), false)) }
     if mat >= 44 && mat <= 49 { return .Some((M_MARK + mat.to_u16() - 44, false)) }
     if mat == 50 { return if id < w.bodies.len() && w.landmark(id.to_u32()) is .Some(_) { .None } else { .Some((M_SHELL_PLASTER, false)) } }
@@ -546,6 +548,19 @@ priv fn skin(tag: u32, w: Town, plan: Plan) -> Option<(u16, bool)> {
     }
     if mat == 38 || mat == 39 || mat == 40 || mat == 37 { if id < w.bodies.len() && (w.landmark(id.to_u32()) is .Some(_) || mat != 37 && under_french(w.bodies[id].mid, w.bodies[id].eaves)) { return .None } }
     .Some((if mat == 37 { M_VAULT } else if mat == 38 { M_SHELL_ROOF } else if mat == 39 { M_CONCRETE } else if mat == 40 { M_TRIM } else if mat == 41 { M_EMBANKMENT } else if mat == 42 { M_STONE } else { M_STEEL }, false))
+}
+
+/// How much lower the paving under a building lies than before it. A room of a house on a slope may lie lower than the street at its other end.
+const UNDER_HOUSE: f32 = 0.3
+/// A turret or a pier has no rooms, and beside it one may see the lower paving from the side.
+const SMALL_HOUSE: f32 = 12.0
+
+/// Whether a triangle of the shell is ground under a building that has walls of its own. Where a model stands for the building the paving goes
+/// on level, for there one may stand on it.
+priv fn under_house(tag: u32, w: Town) -> bool {
+    if tag >> 24 != 17 { return false }
+    // The church of San Lorenzo has a room, and its floor lies lower than the square.
+    match w.landmark(tag & 0x3_ffff) { .Some(8) => true, .Some(_) => false, .None => w.bodies[(tag & 0x3_ffff).to_u64()].area > SMALL_HOUSE }
 }
 
 pub struct ShellFile { pub head: Vec<u8>, pub vertices: Vec<u8>, pub triangles: Vec<u8> }
@@ -649,6 +664,7 @@ priv fn ShellFile.tile(s: ShellFile, i: u64, w: Town, plan: Plan) -> (Build, Bui
             let f = oct_decode(contract.pak.u32_at(s.vertices, at + 8))
             n[k] = v3(f.x, f.z, f.y)
             uv[k] = p2(s.vertices, at + 12)
+            if under_house(tag, w) { c[k].y -= UNDER_HOUSE }
         }
         let mat = tag >> 24
         let id = (tag & 0xff_ffff).to_u64()
@@ -712,6 +728,7 @@ pub fn Geo.add_shell(mut g: Geo, mut p: Placer, s: ShellFile, w: Town, plan: Pla
         for t in t0..t0 + nt {
             let tag = contract.pak.u32_at(s.triangles, t * 16 + 12)
             let .Some((m, _)) = skin(tag, w, plan) else { continue }
+            if under_house(tag, w) { continue }
             for k in 0..3u64 {
                 let v = v0 + contract.pak.u32_at(s.triangles, t * 16 + k * 4)
                 g.shell_indices.push(v)

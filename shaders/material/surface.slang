@@ -16,16 +16,26 @@ static const float3 WORN[16] = {
 static const float3 CUT[5] = { float3(0.010, 0.009, 0.010), float3(0.070, 0.036, 0.018), float3(0.27, 0.175, 0.080), float3(0.105, 0.036, 0.015), float3(0.36, 0.36, 0.37) };
 // The skin of a body under another's face: hundredths of red, green and blue, see `packed_tint` in cook/asset/people.blood.
 float3 tint(float packed) { uint n = uint(packed); return n == 0 ? float3(1) : float3(n & 255, n >> 8 & 255, n >> 16) / 100; }
+// Somebody of the crowd (`dress_of` in traffic/people.blood): hair and trousers are free too. Every other one keeps the hair of the picture.
+static const uint ANYBODY = 0x5b;
+static const uint HAIR_OF[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 3, 4, 5 };
+// Trousers, shoes, scarf and cap: a colour for the brightness of the picture, and how much of it.
+static const float4 OTHERS[8] = { float4(1, 1, 1, 0), float4(1, 1, 1, 0), float4(0.50, 0.72, 1.45, 0.85), float4(1.35, 1.32, 1.25, 0.9), float4(1.45, 0.98, 0.60, 0.8), float4(0.52, 0.50, 0.50, 0.9), float4(1.10, 1.08, 0.66, 0.8), float4(1.70, 0.62, 0.62, 0.6) };
 void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     uint cut = seed >> 16 == 0x4a17 ? min(seed >> 8 & 255, 5u) : 0;
     if (seed >> 16 == 0x4a17) seed &= 255;
-    uint h = hash(seed * 7 + 5), kind = r.model;
+    bool anybody = seed >> 24 == ANYBODY;
+    if (anybody) seed &= 0xffffff;
+    uint h = hash(seed * 7 + 5), kind = r.model, g = anybody ? hash(h + 11) : 0;
+    if (anybody) cut = HAIR_OF[g & 15];
     r.model = 0;
     float light = luma(r.base), dice = (h >> 8 & 255) / 255.0;
     if (kind == 11) {
         // 0 skin, 1/3 hair, 2/3 other clothes, 1 the coat. Roughness is in the picture.
         // From the scarf to the coat the colour runs over half a texel: a hard step showed the squares of the picture.
         float over = saturate((cloth - 0.75) * 6);
+        // White shoes stay white.
+        if (cloth > 0.5) r.base = lerp(r.base, light * OTHERS[g >> 4 & 7].rgb, OTHERS[g >> 4 & 7].w * saturate((0.45 - light) * 4));
         if (cloth > 0.5) r.base = lerp(r.base * lerp(1, 0.7 + 0.6 * dice, 0.8), (h >> 16) % 5 < 4 ? WORN[h >> 20 & 15] * clamp(pow(light / m.params[2], 0.9), 0.2, 2.2) : r.base * (0.75 + 0.45 * dice), over);
         else if (cloth > 0.17 && cut > 0) {
             // The picture calls a little of brow and collar hair as well: what is skin by its colour, or bluish as the lining, keeps it.

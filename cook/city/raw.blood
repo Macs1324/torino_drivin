@@ -94,6 +94,8 @@ pub struct Raw {
     verts: Vec<math.Vec2>
     /// Three corners and the polygon.
     tris: Vec<[u32; 4]>
+    /// The ground inside the outlines of buildings: three corners as in `ring_xz`, and the volume.
+    floors: Vec<([(i32, i32); 3], u32)> = []
     volumes: Vec<RawVolume>
     /// Three corners as x, z, depth behind the eaves; and the volume.
     roof_corners: Vec<math.Vec3>
@@ -165,6 +167,7 @@ priv fn read_raw(b: [u8]) -> Raw fails { contract.pak.Bad } {
     let tv = t.section(b, 4, 8)?
     let ti = t.section(b, 5, 16)?
     let ca = t.section(b, 17, 28)?
+    let fl = t.section(b, 24, 28)?
     let canopy: Vec<math.Vec2> = []
     for i in 0..ca.len() / 28 { for k in 0..3u64 { canopy.push(v2(ca, i * 28 + k * 8)) } }
     let canopy_id: Vec<u32> = [u(ca, i * 28 + 24) for i in 0..ca.len() / 28]
@@ -184,6 +187,7 @@ priv fn read_raw(b: [u8]) -> Raw fails { contract.pak.Bad } {
         ring_xz: [(u(xz, i * 8).to_i32(), u(xz, i * 8 + 4).to_i32()) for i in 0..xz.len() / 8]
         verts: [math.Vec2 { x: u(tv, i * 8).to_i32().to_f32() / GRID, y: u(tv, i * 8 + 4).to_i32().to_f32() / GRID } for i in 0..tv.len() / 8]
         tris: [[u(ti, i * 16), u(ti, i * 16 + 4), u(ti, i * 16 + 8), u(ti, i * 16 + 12)] for i in 0..ti.len() / 16]
+        floors: [([(u(fl, i * 28).to_i32(), u(fl, i * 28 + 4).to_i32()), (u(fl, i * 28 + 8).to_i32(), u(fl, i * 28 + 12).to_i32()), (u(fl, i * 28 + 16).to_i32(), u(fl, i * 28 + 20).to_i32())], u(fl, i * 28 + 24)) for i in 0..fl.len() / 28]
         volumes: [RawVolume {
             eaves: f(s, i * 32), soil: f(s, i * 32 + 4), height: f(s, i * 32 + 8), area: f(s, i * 32 + 12), building: u(s, i * 32 + 16), src: u(s, i * 32 + 20)
             landmark: h(s, i * 32 + 24), floors: s[i * 32 + 26], epoch: s[i * 32 + 27], usage: s[i * 32 + 28], flags: s[i * 32 + 29]

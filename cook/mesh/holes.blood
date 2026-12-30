@@ -1,0 +1,181 @@
+/// Looks for holes in the ground: from the eyes of somebody who walks or drives, every ray that goes down must meet a face that is drawn.
+/// `cook-mesh holes DIR` fails when one does not. The files are those of the game, so this also finds what a later cook tears open.
+namespace cook.mesh
+
+/// Metres between two places to look from, and how far down a ray may run before it counts as lost.
+const EYE_STEP: f32 = 3.0
+const EYE_UP: f32 = 1.65
+/// The same along walls, and how far before them.
+const WALL_STEP: f32 = 1.5
+const BEFORE: f32 = 0.7
+const LOST: f32 = 6000.0
+/// Slopes of the rays, metres down for one metre on, and how many ways round.
+const DOWNS: [f32; 5] = [6.0, 1.3, 0.55, 0.26, 0.13]
+const WAYS: u32 = 16
+/// Two triangles of unlike length meet with a seam finer than any pixel: a hole is wider than this.
+const SEAM: f32 = 0.015
+/// Holes closer together than this are one.
+const SAME_HOLE: f32 = 6.0
+
+pub struct Gap { pub at: math.Vec3, pub eye: math.Vec3, pub rays: u32 }
+
+/// Whether the ray meets something that shows from this side: walls and ground have no back.
+priv fn Tracer.meets(s: Tracer, g: Geo, o: math.Vec3, d: math.Vec3, far: f32) -> bool {
+    let from: f32 = 0.0
+    for _ in 0..32 {
+        let p = o.add(d.scale(from))
+        let h = s.cast(g, p, d, far - from, false)
+        if h.tri == 0xffff_ffff { return false }
+        let t = s.tris[h.tri.to_u64()]
+        let model = g.materials[t.mat.to_u64()].model
+        if model & MODEL_TWO_SIDED != 0 || model & 255 == MODEL_FOLIAGE { return true }
+        let fwd = s.placed[h.inst.to_u64()].fwd
+        if fwd.transform_vector3(t.e1).cross(fwd.transform_vector3(t.e2)).dot(d) < 0.0 { return true }
+        // `cast` passes over the first 0.4 mm: a face right behind the one that shows its back still counts.
+        from += (h.t - 0.0003).max(0.0002)
+    }
+    true
+}
+
+/// Where a lost ray left the ground of the map, or where it would lie as low as the feet.
+priv fn lands(w: world.World, o: math.Vec3, d: math.Vec3) -> math.Vec3 {
+    for i in 1..400u64 {
+        let p = o.add(d.scale(i.to_f32() * 0.1))
+        let g = world.ground(w, p.x, p.z, p.y + 0.5)
+        if g.found && g.y > p.y { return p }
+    }
+    o.add(d.scale(-EYE_UP / d.y))
+}
+
+/// Whether the eye stands within something solid: what it meets first shows its back. Nobody can stand there, for the walls of the map.
+priv fn buried(all: [(Tracer, Geo)], eye: math.Vec3) -> bool {
+    let backs: u32 = 0
+    for k in 0..8u32 {
+        let d = ring(k.to_f32() * std.f32.TAU / 8.0 + 0.2)
+        let near: f32 = 60.0
+        let back = false
+        for t in all { let (far, b) = t.0.side(t.1, eye, d, near); if far < near { near = far; back = b } }
+        if back { backs += 1 }
+    }
+    backs > 3
+}
+
+priv fn seen_through(all: [(Tracer, Geo)], eye: math.Vec3, d: math.Vec3) -> bool {
+    for t in all { if t.0.meets(t.1, eye, d, LOST) { return false } }
+    true
+}
+
+/// How far the first face is, and whether it shows its back.
+priv fn Tracer.side(s: Tracer, g: Geo, o: math.Vec3, d: math.Vec3, far: f32) -> (f32, bool) {
+    let h = s.cast(g, o, d, far, false)
+    if h.tri == 0xffff_ffff { return (far, false) }
+    let t = s.tris[h.tri.to_u64()]
+    let fwd = s.placed[h.inst.to_u64()].fwd
+    let model = g.materials[t.mat.to_u64()].model
+    (h.t, model & MODEL_TWO_SIDED == 0 && model & 255 != MODEL_FOLIAGE && fwd.transform_vector3(t.e1).cross(fwd.transform_vector3(t.e2)).dot(d) > 0.0)
+}
+
+/// What is seen from one place.
+priv fn look_down(w: world.World, all: [(Tracer, Geo)], eye: math.Vec3, mut out: Vec<Gap>) {
+    let from = out.len()
+    for k in 0..WAYS {
+        let round = ring((k.to_f32() + 0.37) * std.f32.TAU / WAYS.to_f32())
+        for down in DOWNS {
+            let d = v3(round.x, -down, round.z).normalize_or_zero()
+            if seen_through(all, eye, d) && seen_through(all, eye.add(v3(SEAM, 0.0, 0.0)), d) && seen_through(all, eye.add(v3(0.0, 0.0, SEAM)), d) { out.push(Gap { at: lands(w, eye, d), eye, rays: 1 }) }
+        }
+    }
+    if out.len() > from && buried(all, eye) { out.truncate(from) }
+}
+
+/// Close before a wall, where its foot is seen from above.
+priv fn holes_at_wall(w: world.World, all: [(Tracer, Geo)], i: u64) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let f = w.map.facades[i]
+    let (a, b) = (v2(f.ax, f.az), v2(f.bx, f.bz))
+    let len = a.distance(b)
+    if len < 0.3 || !world.in_city(a.x, a.y, 30.0) { return out }
+    let across = v2(b.y - a.y, a.x - b.x).scale(BEFORE / len)
+    let n = (len / WALL_STEP).ceil()
+    for k in 0..n.to_u64() {
+        let p = a.lerp(b, (k.to_f32() + 0.5) / n)
+        for side in [p.add(across), p.sub(across)] {
+            let q = world.ground(w, side.x, side.y, f.ya + 0.5)
+            if q.found && (q.y - f.ya).abs() < 6.0 && q.flags & (world.TRI_FOOT | world.TRI_VEHICLE | world.TRI_STAIRS) != 0 && q.flags & world.TRI_WATER == 0 { look_down(w, all, v3(side.x, q.y + EYE_UP, side.y), mut out) }
+        }
+    }
+    out
+}
+
+priv fn holes_in_row(w: world.World, all: [(Tracer, Geo)], row: u64) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let z = world.MIN_Z + row.to_f32() * EYE_STEP
+    for col in 0..(3840.0 / EYE_STEP).to_u64() {
+        let x = world.MIN_X + col.to_f32() * EYE_STEP
+        if !world.in_city(x, z, 30.0) { continue }
+        let q = world.ground(w, x, z, 1000.0)
+        if !q.found || q.flags & (world.TRI_FOOT | world.TRI_VEHICLE | world.TRI_STAIRS) == 0 || q.flags & world.TRI_WATER != 0 { continue }
+        look_down(w, all, v3(x, q.y + EYE_UP, z), mut out)
+    }
+    out
+}
+
+/// Every hole once, the largest first.
+pub fn holes_of(w: world.World, all: [(Tracer, Geo)]) -> Vec<Gap> needs { std.tasks.Tasks } {
+    let rows: Vec<u64> = [i for i in 0..(3840.0 / EYE_STEP).to_u64()]
+    let found = std.tasks.par_map_dynamic(rows, 4) { r => holes_in_row(w, all, r) }
+    let walls: Vec<u64> = [i for i in 0..w.map.facades.len()]
+    found.append_move(std.tasks.par_map_dynamic(walls, 64) { i => holes_at_wall(w, all, i) })
+    let out: Vec<Gap> = []
+    for list in found { for h in list {
+        let known = false
+        for i in 0..out.len() { if out[i].at.distance(h.at) < SAME_HOLE { out[i].rays += 1; known = true; break } }
+        if !known { out.push(Gap { ..h }) }
+    } }
+    out.sort_by { a, b => if a.rays > b.rays { .Less } else if a.rays < b.rays { .Greater } else { .Equal } }
+    out
+}
+
+/// Rooms whose floor lies under the ground of the city: how high it lies over it at the worst place, and where.
+fn sunk_rooms(all: [(Tracer, Geo)], table: str) -> Vec<(str, math.Vec3, f32)> fails { std.Malformed } {
+    let out: Vec<(str, math.Vec3, f32)> = []
+    for line in table.split("\n") {
+        let f = [x.clone() for x in line.split("\t")]
+        if f.len() < 11 || f[1] != "room" { continue }
+        let v = [(std.num.parse_f64(f[k])?).to_f32() for k in 2..10u64]
+        let (s, k) = v[4].sin_cos()
+        let (worst, at) = (0.0f32, math.Vec3.ZERO)
+        for i in 0..24u64 { for j in 0..24u64 {
+            let (x, z) = (((i.to_f32() + 0.5) / 24.0 - 0.5) * (v[5] - 0.6), 0.2 + (j.to_f32() + 0.5) / 24.0 * (v[6] - 0.6))
+            let p = v3(v[1] + k * x - s * z, v[2] + 1.0, v[3] - s * x - k * z)
+            let h = all[0].0.cast(all[0].1, p, v3(0.0, -1.0, 0.0), 1.0, false)
+            if h.tri != 0xffff_ffff && 1.0 - h.t > worst { worst = 1.0 - h.t; at = p }
+        } }
+        if worst > 0.0 { out.push((f[0].clone(), at, worst)) }
+    }
+    out
+}
+
+/// Only what stands: what sways, stands for the distance or is not of this world of streets is left out.
+priv fn tracer_of(move g: Geo) -> (Tracer, Geo) {
+    let one = move g
+    one.instances = [i for i in one.instances if i.flags & INST_FAR == 0 && i.flags & INST_SWAY == 0]
+    one.shell_vertices = []
+    one.shell_indices = []
+    let t = Tracer.new(one, 0)
+    (move t, move one)
+}
+
+fn holes(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    let t0 = std.sys.Clock.now()
+    let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let all: Vec<(Tracer, Geo)> = []
+    for n in ["city", "land", "places"] { all.push(tracer_of(Geo.read(std.sys.Fs.read("$dir/$n.geo")?)?)) }
+    let t1 = std.sys.Clock.now()
+    let sunk = sunk_rooms(all, std.sys.Fs.read_text("$dir/places.tsv")?)?
+    for q in sunk { std.sys.Stdio.write_out("the ground lies ${q.2} m over the floor of ${q.0} at ${q.1.x}, ${q.1.z}\n")? }
+    let out = holes_of(w, all)
+    for i in 0..std.num.min(out.len(), 60) { let h = out[i]; std.sys.Stdio.write_out("hole at ${h.at.x}, ${h.at.y}, ${h.at.z}: ${h.rays} rays, seen from ${h.eye.x}, ${h.eye.y}, ${h.eye.z}\n")? }
+    std.sys.Stdio.write_out("holes: ${out.len()}, ${(t1 - t0) / 1000000} ms to read, ${(std.sys.Clock.now() - t1) / 1000000} ms to look\n")?
+    assert out.is_empty() && sunk.is_empty()
+}

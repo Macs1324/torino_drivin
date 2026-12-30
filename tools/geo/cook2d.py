@@ -350,6 +350,13 @@ cell_poly = np.full(len(cells), -1)
 cell_poly[i] = j
 lost = (cell_poly < 0) & shapely.covers(BOX, at)
 log(len(cells), "cells, outside every polygon:", int(lost.sum()), "area", round(shapely.area(cells[lost]).sum(), 2))
+# The ground under the buildings, for what one sees past their feet: cut from the same net, so that it shares every corner with the paving.
+k = cell_poly >= 0
+k[k] = [poly_key[p][0] >= 0 for p in cell_poly[k]]
+floor_t, own = shapely.get_parts(shapely.constrained_delaunay_triangles(cells[k]), return_index=True)
+floor_xy = np.round(shapely.get_coordinates(floor_t).reshape(-1, 4, 2)[:, :3] * Q).astype("<i4").reshape(-1, 6)
+floor_tris = np.column_stack([floor_xy, np.array([poly_key[p][0] for p in cell_poly[k]], "<i4")[own]]).astype("<i4")
+log(len(floor_tris), "triangles under buildings")
 k = (cell_poly >= 0)
 k[k] = open_[cell_poly[k]]
 cells, cell_poly = cells[k], cell_poly[k]
@@ -773,7 +780,7 @@ def pak_hash(b):
 text = b"".join(s.encode() + b"\0" for s in names)
 sections = [(1, np.array(poly_rows, "<i4")), (2, np.array(ring_rows, "<u4")), (3, np.array(ring_xy, "<i4")), (4, tvtx), (5, tris), (6, vols), (7, roofs),
             (8, info[None]), (9, (dtm - 238).reshape(-1)), (10, roads), (11, np.array(rpts, "<f4")), (12, np.frombuffer(text, "u1")), (13, bridges), (14, slopes),
-            (15, junctions), (16, mons), (17, canopy), (18, trees), (19, oway), (20, np.array(opts, "<f4")), (21, onode), (22, np.array(jring, "<u4")), (23, np.array(jpts, "<f4"))]
+            (15, junctions), (16, mons), (17, canopy), (18, trees), (19, oway), (20, np.array(opts, "<f4")), (21, onode), (22, np.array(jring, "<u4")), (23, np.array(jpts, "<f4")), (24, floor_tris)]
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT + ".tmp", "wb") as f:
     f.write(bytes(64))

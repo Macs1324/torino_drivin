@@ -67,13 +67,23 @@ pub fn Shell.flat(mut s: Shell, q: [math.Vec2; 3], y: f32, up: bool, tag: u32, t
 }
 
 pub const TREAD_H: f32 = 0.155
+const BEHIND: f32 = 0.012
+const PAST: f32 = 0.04
 
-/// Steps on a triangle that climbs, but no steeper than `most`: level treads, and a riser along every line of equal height. The slope itself stays below.
-pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], most: f32, tag_: u32, tile: u32) -> bool {
+/// Whether a triangle climbs enough for steps, but no steeper than `most`.
+pub fn has_steps(q: [math.Vec3; 3], most: f32) -> bool {
     let (lo, hi) = (min3(q[0].y, q[1].y, q[2].y), std.f32.max(std.f32.max(q[0].y, q[1].y), q[2].y))
     let n = q[1].sub(q[0]).cross(q[2].sub(q[0]))
     let flat = std.f32.hypot(n.x, n.z) / std.f32.max(std.f32.abs(n.y), 1.0e-6)
-    if hi - lo < 0.02 || flat < 0.03 || flat > most || hi - lo > 20.0 { return false }
+    hi - lo >= 0.02 && flat >= 0.03 && flat <= most && hi - lo <= 20.0
+}
+
+/// Steps on a triangle that climbs, but no steeper than `most`: level treads, and a riser along every line of equal height. The slope itself stays below.
+/// `ends[k]` says that the flight ends at the side from corner `k` to the next: there its flank is closed down to the slope.
+pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], ends: [bool; 3], most: f32, tag_: u32, tile: u32) -> bool {
+    if !has_steps(q, most) { return false }
+    let (lo, hi) = (min3(q[0].y, q[1].y, q[2].y), std.f32.max(std.f32.max(q[0].y, q[1].y), q[2].y))
+    let n = q[1].sub(q[0]).cross(q[2].sub(q[0]))
     let (first, last) = (std.f32.floor(lo / TREAD_H).to_i32(), std.f32.ceil(hi / TREAD_H).to_i32())
     for k in first..last {
         let (y0, y1) = (k.to_f32() * TREAD_H, (k + 1).to_f32() * TREAD_H)
@@ -81,9 +91,10 @@ pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], most: f32, tag_: u32, tile: 
         if band.len() < 3 { continue }
         let top = y0 + TREAD_H * 0.92
         for i in 1..band.len() - 1 { s.flat([math.Vec2 { x: band[0].x, y: band[0].z }, math.Vec2 { x: band[i].x, y: band[i].z }, math.Vec2 { x: band[i + 1].x, y: band[i + 1].z }], top, true, tag_, tile) }
-        // The riser stands where the band begins.
         for i in 0..band.len() {
             let (a, b) = (band[i], band[(i + 1) % band.len()])
+            for k in 0..3u64 { if ends[k] && on_side(q[k], q[(k + 1) % 3], a) && on_side(q[k], q[(k + 1) % 3], b) { s.flank(a, b, top, tile) } }
+            // The riser stands where the band begins.
             if std.f32.abs(a.y - y0) > 1.0e-3 || std.f32.abs(b.y - y0) > 1.0e-3 || y0 <= lo + 1.0e-3 { continue }
             let (e, f) = (math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: b.x, y: b.z })
             // The slope's normal leans downhill whichever way the corners run.
@@ -98,6 +109,25 @@ pub fn Shell.steps(mut s: Shell, q: [math.Vec3; 3], most: f32, tag_: u32, tile: 
         }
     }
     true
+}
+
+/// Closes the end of a tread `top` high between `a` and `b`, seen from outside, and what it leaves open of the ground beyond, seen from the steps.
+priv fn Shell.flank(mut s: Shell, a: math.Vec3, b: math.Vec3, top: f32, tile: u32) {
+    let (e, f, g) = (math.Vec2 { x: a.x, y: a.z }, math.Vec2 { x: b.x, y: b.z }, tag(world.MAT_KERB, NO_ID))
+    s.wall(f, e, b.y - TREAD_H, a.y - TREAD_H, std.f32.max(top, b.y), std.f32.max(top, a.y), 0.0, top, g, tile)
+    if std.f32.max(a.y, b.y) > top {
+        // A little under the ground beyond and past both ends, so that no look down over the tread finds a seam.
+        let along = f.sub(e).scale(1.0 / std.f32.max(f.sub(e).length(), 1.0e-3))
+        let under = math.Vec2 { x: -along.y * BEHIND, y: along.x * BEHIND }
+        let (e, f) = (e.sub(along.scale(PAST)).add(under), f.add(along.scale(PAST)).add(under))
+        s.wall(e, f, a.y - TREAD_H, b.y - TREAD_H, a.y, b.y, 0.0, top, g, tile)
+    }
+}
+
+/// Whether a point of a triangle lies on its side from `a` to `b`, in the plan.
+priv fn on_side(a: math.Vec3, b: math.Vec3, p: math.Vec3) -> bool {
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    std.f32.abs((p.x - a.x) * dz - (p.z - a.z) * dx) < 0.004 * std.f32.max(std.f32.hypot(dx, dz), 1.0e-3)
 }
 
 /// The part of a polygon above or below `y`.

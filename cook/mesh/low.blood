@@ -80,13 +80,16 @@ pub fn Placer.low_body(mut p: Placer, l: Library, f: Front, small: bool) {
     let paint = wall_tint(l.kits[6], f)
     // Most of a market hall is shut or glazed alike; a kiosk sells from one side.
     let main = dice(f.house, 3, 9)
+    p.foot(l, f)
     for i in 0..n.to_u64() {
         let r = dice(f.seed, i.to_u32(), 77)
         let kind = if f.length / n < w * 0.55 { 0 } else if chance(r, 60) { main % kinds } else { (r >> 8) % kinds }
         let x = f.length * (i.to_f32() + 0.5) / n
+        // Nobody drives in where the ground lies a step lower: there the hall has a window over its stone foot.
+        if !small && ground_at(f.pave, f.fall, x / f.length) < -0.35 { kind = 1 }
         p.put(l.mesh(low_name(first + kind.to_u64())), f.at.mul(scaled(x, 0.0, 0.0, sx, sy)), paint, home_seed(f.seed, i.to_u32(), 0, w, 3.0), INST_MODULE)
         if small && kind == 3 { p.put(l.mesh("poster/${LARGE_PRINTS[(r >> 12).to_u64() % 6]}"), f.at.mul(stretched(x, 0.9 * sy, -0.06, 0.86 * sx, 0.82 * sy, 0.5)), 0xffff_ffff, r, INST_MODULE) }
         p.put(l.mesh(low_name(if small { 4 } else { 9 })), f.at.mul(scaled(x, f.eaves - band, 0.0, sx, 1.0)), paint, r, INST_MODULE)
     }
-    for x in [0.0f32, f.length] { p.put(l.mesh(low_name(if small { 5 } else { 10 })), f.at.mul(scaled(x, -0.3, 0.0, 1.0, f.eaves + 0.25)), paint, 0, INST_MODULE) }
+    for x in [0.0f32, f.length] { p.put(l.mesh(low_name(if small { 5 } else { 10 })), f.at.mul(scaled(x, -0.3 - f.sinks(), 0.0, 1.0, f.eaves + 0.25 + f.sinks())), paint, 0, INST_MODULE) }
 }

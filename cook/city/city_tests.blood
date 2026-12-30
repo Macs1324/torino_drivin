@@ -208,7 +208,7 @@ test "a passage has no hole under its ceiling" {
 
 test "a slope of stairs gets level treads and upright risers" {
     let shell = Shell {}
-    let _ = shell.steps([at3(p2(0.0, 0.0), 0.0), at3(p2(0.0, 4.0), 0.0), at3(p2(4.0, 0.0), 1.5)], 1.6, 0, 0)
+    let _ = shell.steps([at3(p2(0.0, 0.0), 0.0), at3(p2(0.0, 4.0), 0.0), at3(p2(4.0, 0.0), 1.5)], [false; 3], 1.6, 0, 0)
     let (treads, risers) = (0.0f32, 0u32)
     for f in shell.faces {
         let (a, b, c) = (shell.corners[f.a.to_u64()], shell.corners[f.b.to_u64()], shell.corners[f.c.to_u64()])
@@ -218,8 +218,23 @@ test "a slope of stairs gets level treads and upright risers" {
     }
     assert std.f32.abs(treads - 8.0) < 0.01 && risers == 18
     let level = Shell {}
-    let _ = level.steps([at3(p2(0.0, 0.0), 1.0), at3(p2(0.0, 4.0), 1.0), at3(p2(4.0, 0.0), 1.0)], 1.6, 0, 0)
+    let _ = level.steps([at3(p2(0.0, 0.0), 1.0), at3(p2(0.0, 4.0), 1.0), at3(p2(4.0, 0.0), 1.0)], [false; 3], 1.6, 0, 0)
     assert level.faces.is_empty()
+}
+
+test "where a flight of stairs ends its flank is closed" {
+    let shell = Shell {}
+    // The side from the second corner to the third is the end of the flight.
+    let _ = shell.steps([at3(p2(0.0, 0.0), 0.0), at3(p2(0.0, 4.0), 0.0), at3(p2(4.0, 0.0), 1.5)], [false, true, false], 1.6, 0, 0)
+    let (outside, inside) = (0.0f32, 0.0f32)
+    for f in shell.faces {
+        let (a, b, c) = (shell.corners[f.a.to_u64()], shell.corners[f.b.to_u64()], shell.corners[f.c.to_u64()])
+        if a.n.y.abs() > 0.5 || std.f32.abs(a.n.z) < 0.1 { continue }
+        let area = b.p.sub(a.p).cross(c.p.sub(a.p)).length() * 0.5
+        if a.n.x > 0.0 { outside += area } else { inside += area }
+    }
+    // From below the slope up to the treads or the slope, over the whole length of the side.
+    assert outside > 5.65 * TREAD_H && outside < 5.8 * 2.0 * TREAD_H && inside > 5.0 * TREAD_H
 }
 
 test "no cover lies under a rail" {
