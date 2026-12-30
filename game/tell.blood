@@ -28,6 +28,8 @@ struct Tell {
     /// The mark is what a photograph is wanted of, and the player stands where it is taken.
     sight: bool = false
     wait: f32 = 0.0
+    /// The spot of whom the player talked to last, while he is still beside him; 0 for nobody.
+    past: u32 = 0
     /// The camera of a talk: 1 over the right shoulder, -1 over the left, 0 outside a talk. It stays until the talk is over.
     side: f32 = 0.0
     /// Which of the places of front/pair.blood the lens has in this talk.
@@ -134,7 +136,13 @@ fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
     let far = to.x.hypot(to.z)
     let thing = w.minded && x.of_thing()
     if !(w.minded || bed) || g.stroll.eyes || !bed && (far < 0.3 || (far > 3.2 && !thing)) {
-        if g.tell.side != 0.0 { g.tell.side = 0.0; let c = g.cam; g.stroll.part(c) }
+        if g.tell.side != 0.0 {
+            // From the talk back behind him, and level.
+            g.tell.side = 0.0
+            let c = g.cam
+            if !g.stroll.eyes && w.stance == contract.ON_FOOT { g.stroll.snap(); g.stroll.face(front.heading_of(w.pose.rot)) }
+            g.stroll.part(c)
+        }
         return .None
     }
     let cat = thing && x.book.people[x.tale.talk.person.to_u64()].act == rules.ACT_CAT

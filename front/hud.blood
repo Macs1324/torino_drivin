@@ -61,8 +61,8 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.clip = Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }
     let r = Rect { x: edge_x / k + 48.0, y: edge_y / k + 48.0, w: p.w - edge_x / k * 2.0 - 96.0, h: p.h - edge_y / k * 2.0 - 96.0 }
     let base = p.alpha
-    // Map and goal make room while something is played.
-    let calm = 1.0 - std.f32.max(v.play.card_on, v.play.play_on)
+    // Map and goal make room while something is played and while clothes are chosen.
+    let calm = (1.0 - std.f32.max(v.play.card_on, v.play.play_on)) * (1.0 - v.dress)
     p.alpha = base * m.shown[SHOW_SPEED] * (if v.afoot { 0.0f32 } else { 1.0f32 })
     if p.alpha > 0.004 { speed_cluster(mut p, mut m, s, h, r) }
     m.near(mut m.streets, if v.indoors { 0.0 } else { 1.0 }, 0.08)
@@ -71,7 +71,7 @@ priv fn draw_hud(mut p: Pen, mut m: Motion, city: CityMap, s: UiState, v: View, 
     p.alpha = base * m.shown[SHOW_TURN]
     if p.alpha > 0.004 { next_turn(mut p, city, s, h, r) }
     p.alpha = base * m.shown[SHOW_OBJ] * calm
-    if p.alpha > 0.004 { objective(mut p, s, h, v.tale.goal, v.out, v.out_door, r, age[0], m.still) }
+    if p.alpha > 0.004 { m.goal_h = objective(mut p, s, h, v.tale.goal, v.out, v.out_door, r, age[0], m.still) }
     p.alpha = base * m.shown[SHOW_TIMER]
     if p.alpha > 0.004 { timer(mut p, h, r) }
     p.alpha = base * m.shown[SHOW_HEAT]
@@ -332,11 +332,14 @@ priv fn next_turn(mut p: Pen, city: CityMap, s: UiState, h: Hud, r: Rect) {
 /// The text of string `id`, where the stories have a text of their own for one of them.
 priv fn say_goal(p: Pen, mut b: std.bytes.Bytes, id: u16, goal: str) { if id == S_TALE_GOAL { b.push_str(goal) } else { p.say(mut b, id) } }
 
-priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, door: bool, r: Rect, age: f32, still: bool) {
+const GOAL_W: f32 = 460.0
+
+/// The plate of the goal; how tall it is.
+priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, door: bool, r: Rect, age: f32, still: bool) -> f32 {
     // Large when new; after eight seconds the same words stay, smaller, and sooner where one already stands before it. They are never cut: a goal is no use without its place.
     let age = if h.target_m > 0.0 && h.target_m < 12.0 && age > 3.0 { age + 5.0 } else { age }
     let open = if still { if age < 8.0 { 1.0 } else { 0.0 } } else { 1.0 - ease((age - 8.0) / 0.4) }
-    let w: f32 = 460.0
+    let w = GOAL_W
     let words = p.take_buf()
     say_goal(p, mut words, h.objective, goal)
     let b = std.mem.replace(mut p.spare, std.bytes.Bytes.new())
@@ -367,6 +370,7 @@ priv fn objective(mut p: Pen, s: UiState, h: Hud, goal: str, out: Words, door: b
     p.buf = move words
     p.alpha = keep
     p.unclip(old)
+    tall
 }
 
 /// The sign over a door that leads out: an open doorway, and the arrow through it. `x` is its left side, `y` its middle.
@@ -500,26 +504,21 @@ priv fn tip(mut p: Pen, v: View, r: Rect, dev: u8) {
 
 /// Clothes: one after the other, a mark for each, and the key that is done with it.
 priv fn wardrobe(mut p: Pen, s: UiState, v: View, r: Rect, dev: u8) {
-    let w: f32 = 640.0
-    let h: f32 = 132.0
+    let (w, h, big): (f32, f32, f32) = (720.0, 168.0, 56.0)
     let (x, y) = (r.x + (r.w - w) * 0.5, r.bottom() - h)
     p.round_rect(Rect { x, y, w, h }, 3.0, plate(p))
-    let mid = y + 40.0
-    let _ = p.symbol(dev, s.binds.get(ACT_LEFT, dev), x + 22.0, mid, 36.0, CALCE)
-    let rw = p.symbol_width(dev, s.binds.get(ACT_RIGHT, dev), 36.0)
-    let _ = p.symbol(dev, s.binds.get(ACT_RIGHT, dev), x + w - 22.0 - rw, mid, 36.0, CALCE)
-    let _ = p.raw(v.dress_name.b[0..v.dress_name.n], x + w * 0.5, mid + p.cap(T_BODY) * 0.5, T_BODY, CALCE, CENTRE)
-    let step = (w - 160.0) / std.f32.max(v.dress_of.to_f32(), 1.0)
-    for i in 0..v.dress_of { p.rect(x + 80.0 + i.to_f32() * step + 2.0, y + 72.0, step - 4.0, 3.0, if i == v.dress_at { p.pal.accent } else { fade(PIETRA, 0.35) }) }
-    let line = y + 102.0
-    choice(mut p, dev, s.binds.get(ACT_GAS, dev), v.dress_coat, x + 80.0, line)
-    let gw = p.symbol_width(dev, s.binds.get(ACT_USE, dev), 28.0)
-    choice(mut p, dev, s.binds.get(ACT_USE, dev), v.dress_done, x + w - 80.0 - gw - 12.0 - p.wide_raw(T_LABEL, v.dress_done.b[0..v.dress_done.n]), line)
-}
-
-priv fn choice(mut p: Pen, dev: u8, code: u16, words: Words, x: f32, y: f32) {
-    let g = p.symbol(dev, code, x, y, 28.0, CALCE)
-    let _ = p.raw(words.b[0..words.n], x + g + 12.0, y + p.cap(T_LABEL) * 0.5, T_LABEL, PIETRA, LEFT)
+    let mid = y + 54.0
+    let _ = p.symbol(dev, s.binds.get(ACT_LEFT, dev), x + 26.0, mid, big, CALCE)
+    let _ = p.symbol(dev, s.binds.get(ACT_RIGHT, dev), x + w - 26.0 - p.symbol_width(dev, s.binds.get(ACT_RIGHT, dev), big), mid, big, CALCE)
+    let _ = p.raw(v.dress_name.b[0..v.dress_name.n], x + w * 0.5, mid - 4.0, T_BODY, CALCE, CENTRE)
+    let step = (w - 240.0) / std.f32.max(v.dress_of.to_f32(), 1.0)
+    for i in 0..v.dress_of { p.rect(x + 120.0 + i.to_f32() * step + 2.0, mid + 18.0, step - 4.0, 3.0, if i == v.dress_at { p.pal.accent } else { fade(PIETRA, 0.35) }) }
+    let words = v.dress_done.b[0..v.dress_done.n]
+    let use = s.binds.get(ACT_USE, dev)
+    let gw = p.symbol_width(dev, use, 44.0)
+    let at = x + (w - gw - 14.0 - p.wide_raw(T_BODY, words)) * 0.5
+    let _ = p.symbol(dev, use, at, y + 126.0, 44.0, CALCE)
+    let _ = p.raw(words, at + gw + 14.0, y + 126.0 + p.cap(T_BODY) * 0.5, T_BODY, CALCE, LEFT)
 }
 
 /// The key and what it does, close under the thing itself; at the foot of the picture when the thing is out of sight.
@@ -583,6 +582,8 @@ fn Motion.beside(mut m: Motion, q: Within, c: math.Vec2, page: math.Vec2, w: f32
         if wide > 0.0 { cost += 3.0 * overlap(a.x, a.x + w, c.x - wide, c.x + wide) }
         // The small map lies there already.
         cost += 6.0 * m.shown[SHOW_MAP] * m.streets * overlap(a.x, a.x + w, r.x, r.x + MAP_W + 8.0) * overlap(a.y, a.y + h, r.bottom() - MAP_H - 8.0, r.bottom())
+        // And above it the goal.
+        cost += 6.0 * m.shown[SHOW_OBJ] * overlap(a.x, a.x + w, r.x, r.x + GOAL_W + 8.0) * overlap(a.y, a.y + h, r.y, r.y + m.goal_h + 8.0)
         if !fresh && i.to_u8() == m.beside_at { cost -= 0.45 }
         if cost < least { least = cost; best = i.to_u8(); to = a }
     }

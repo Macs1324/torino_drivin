@@ -55,3 +55,57 @@ fn holds_apart(minute: f64, long_s: u32) needs { std.sys.Fs, std.sys.Stdio } fai
 
 test "ten minutes of Via Po at eight: nobody is in another and nobody is seen twice" { provide { std.sys.SystemFs, std.sys.SystemStdio } { holds_apart(480.0, 600)? } }
 test "four minutes of Via Po at six: nobody is in another and nobody is seen twice" { provide { std.sys.SystemFs, std.sys.SystemStdio } { holds_apart(1080.0, 240)? } }
+
+/// Via Po at six for ten seconds; then the player stands 1.5 m from the `k`th of those who stand about, who is right before the lens. Tenths of
+/// a second in the 15 s after the first two in which the same person has been in the line for 0.8 s; none if there is no such person.
+fn between(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, k: u64, rule: bool) -> Option<u32> {
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 1400, trams: 0 })
+    s.minute = 1080.0
+    s.set_down(w, 430.0, 357.0, 0.0, 2.0)
+    let list: Vec<contract.ActorView> = []
+    let ev: Vec<contract.SimEvent> = []
+    let to = walk.ahead(k.to_f32() * 0.9)
+    let at = math.Vec3.new(0.0, -90.0, 0.0)
+    let long: Vec<u32> = Vec.filled(1400, 0)
+    let sum: u32 = 0
+    for t in 0..120 * 27u32 {
+        ev.clear()
+        let clock = s.clock()
+        clock.tick = t
+        if t == 1200 {
+            s.traffic.people_near(net, s.focus().pos, 70.0, mut list)
+            let n: u64 = 0
+            for q in list {
+                let why = s.traffic.people.nook[(q.id & 0xffff).to_u64()]
+                if why == 0xffff_ffff || net.nooks[why.to_u64()].why == traffic.NOOK_SIT || net.nooks[why.to_u64()].why == traffic.NOOK_CAFE { continue }
+                if n == k { at = q.pose.pos.sub(to.scale(1.5)) }
+                n += 1
+            }
+            if at.y < -50.0 { return .None }
+        }
+        let me = traffic.Obstacle { pos: at, half_len: 0.3, half_width: 0.3, walks: true, sight: if rule { to.scale(3.0) } else { math.Vec3 {} } }
+        traffic.step(mut s.traffic, net, s.focus(), [me], clock, mut ev)
+        if t % 12 != 0 || t < 1440 { continue }
+        s.traffic.people_near(net, at, 5.0, mut list)
+        for q in list {
+            let d = q.pose.pos.sub(at)
+            let on = d.x * to.x + d.z * to.z
+            let row = (q.id & 0xffff).to_u64()
+            if on > 0.4 && on < 3.0 && (d.z * to.x - d.x * to.z).abs() < 0.4 { long[row] += 1; if long[row] > 8 { sum += 1 } } else { long[row] = 0 }
+        }
+    }
+    .Some(sum)
+}
+
+test "nobody stays between the player and the lens behind him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let (plain, kept, n): (u32, u32, u32) = (0, 0, 0)
+    for k in 0..12u64 {
+        let .Some(a) = between(w, net, shapes, k, false) else { break }
+        plain += a
+        kept += between(w, net, shapes, k, true) ?? 0
+        n += 1
+    }
+    std.sys.Stdio.eprintln("$n who stand about: ${plain.to_f32() * 0.1} s before the lens without the rule, ${kept.to_f32() * 0.1} s with it")
+    assert n > 3 && plain > 100 && kept * 10 < plain
+} }

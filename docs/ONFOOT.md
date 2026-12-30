@@ -119,14 +119,18 @@ by model in `Sim.worn`, and only the paid repair takes them away.
 - Seated, `front/seat.blood` looks for the one good place: 336 candidates, 8 a picture, weighed by what is free between lens, face and room. The mouse still turns it; 7 s without a hand and it goes back.
 - The camera behind the car (`front/camera.blood`) goes round to the side with room when the car is slow and the place behind is taken, and looks down over the roof if there is none.
 - `front/stroll.blood` is the camera on foot: over a shoulder (it changes sides at a wall), or through the eyes with the camera key. Left alone it comes round behind a walker; seated it looks out; in a talk (`WalkerView.minded`) it stands aside of the two. A change of rig is a glide, or a cut where the rule below asks for one.
+- Before a pier or a wall shortens the way back, the lens goes round him to the free side: `Stroll.freest` weighs nine places (up to 0.84 rad) by the room behind him, by the share of the picture that stone nearer than he would take (`Probe.blocked`), and by how far they are from behind his back. `slide` eases there. Nearer than `NEAREST` his head takes more than a third of the picture. The test "under the arcades neither his head nor a pier fills the picture" counts 6,900 pictures.
+- `Stroll.heed` turns the camera to something that has come, from the place where most of it is free: the taxi (`Sim.taxi_parts`). A walk or a hand on the camera ends it. The fact `ride.framed` is the share of the taxi in the middle half of the picture. A taxi stops where the player can see it, if there is such a kerb (`Sim.kerb_seen`).
+- People keep out of the line between him and the lens: `Obstacle.sight` comes from the eyes in the input of the tick, so replays agree. Whoever stands there steps aside, who only crosses goes on, and who stays longer than `CROSSES` fades (`Scenery.hides`).
 - Within 6.5 m of somebody of the story the lens goes over the shoulder that leaves him in view (`stroll.meet`, `lean_for`). When it starts anew it looks for the side with room (`seek`).
 - Talks are two-shots (`front/pair.blood`): `pair_shot` weighs places by both heads in the picture, nobody and nothing between, and goes low for a cat. The bed has a place of its own.
 - Waking up (`game/wake.blood`): `Game.rest` counts seconds of the picture, not of the simulation; a script needs `"pace","ticks":2` while it runs. At home (`HOME_ROOM`) the player wears the body `Home_...`: his head from the coat's mesh on a body in a jumper (`cook_home` in `cook/asset/people.blood`, heads from `tools/gen/people.py`).
 - Leaves less than about 2.5 m before the lens are not drawn (`TREE_BIT` in `shaders/geom/vis.slang`).
 - `game/figure.blood` makes the body: gaits by speed with one step cycle, feet put on the ground, an umbrella in the rain. A new `DOING_*` gets its clip in the `match now.doing` of `figure_step`.
 - The prompt comes from `walker.reach` and the words of `game/words.blood`; nobody draws one by hand. `EVT_STEP`, `EVT_DOOR` and `EVT_FALL` have sounds in `sound/mixer.blood`.
+- A prompt needs a clear line from the eyes to the thing (`in_sight`). If only the lens does not see it, the words stand at the foot of the picture. They keep off the map, the goal, faces and the player. Somebody who has just said all he had to say is not offered again until one has gone away from him (`Game.told_off`).
 - Clips from Mesh2Motion (CC0) come in through `cook/asset/moves.blood`: add a row to `MOVES`, run `build/cook-asset anim`.
-- Clothes: `Game.dress(true)` opens the choice; `CMD_LOOKS` a model, b seed of the coat's colour. New games open it; so does Right in the pause screen on foot.
+- Clothes: `Game.dress(true)` opens the choice; `CMD_LOOKS` a model, b seed of the coat's colour. Left and Right go through all of them, everybody in two coats; goal and map are away meanwhile. New games open it; so does Right in the pause screen on foot.
 
 ## Scripts and facts
 

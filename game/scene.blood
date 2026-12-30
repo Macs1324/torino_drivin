@@ -5,7 +5,7 @@ namespace game
 const PARKED_FAR: f32 = 250.0
 
 @derive(Copy)
-struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0, foot: f32 = 0.0, near: f32 = 1.0 }
+struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0, foot: f32 = 0.0, near: f32 = 1.0, between: f32 = 0.0 }
 
 @derive(Copy)
 struct Held { id: u32 = 0, turn: u32 = 0, at: math.Transform = math.Transform {} }
@@ -24,6 +24,8 @@ pub struct Scenery {
     shows_coats: bool = false
     /// Nobody is drawn nearer to the lens than this: while the player chooses his clothes only he is in the picture's middle.
     clear_to: f32 = 0.0
+    /// Whom the picture is about: nobody stays between him and the lens.
+    subject: Option<math.Vec3> = .None
     pub frozen: bool = false
     /// The camera sits where the driver would.
     pub from_seat: bool = false
@@ -383,6 +385,21 @@ const RINGS: [f32; 6] = [0.0, 12.0, 30.0, 65.0, 110.0, 1.0e9]
 @derive(Copy)
 struct Seen { far: f32 = 0.0, fade: f32 = 0.0, now: u32 = 0, was: u32 = 0xffff_ffff }
 
+/// Seconds in which somebody crosses between the lens and the player.
+const CROSSES: f32 = 0.45
+
+/// Whether somebody at `p` hides the player from a lens at `eye`; `more` is added to his width.
+fn Scenery.hides(c: Scenery, eye: math.Vec3, p: math.Vec3, more: f32) -> bool {
+    let .Some(to) = c.subject else { return false }
+    let (dx, dz) = (to.x - eye.x, to.z - eye.z)
+    let all = dx.hypot(dz)
+    if all < 1.0 || (p.y - to.y).abs() > 1.2 { return false }
+    let on = ((p.x - eye.x) * dx + (p.z - eye.z) * dz) / all
+    if on < 0.3 || on > all - 0.45 { return false }
+    // The narrow cone round his body.
+    ((p.z - eye.z) * dx - (p.x - eye.x) * dz).abs() / all < 0.20 + 0.22 * on / all + more
+}
+
 /// People who found no room in the worst picture so far.
 pub fn Scenery.refused(c: Scenery) -> u32 { c.crowd.worst }
 
@@ -408,7 +425,12 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         let known = c.gaits[seat].id == q.id && !c.fresh && !r.cam.cut
         // Gone or there, with a hand's breadth between: who keeps pace with the camera would otherwise stay half seen.
         let clear = near > least + (if known && c.gaits[seat].near >= 0.5 { 0.0 } else { 0.15 })
-        let step = if known { r.dt / 0.12 } else { 1.0 }
+        // Between the lens and the player: gone while he stays there, but not when he only crosses.
+        let hides = (q.id & 0xffff) < traffic.RIDERS_FROM && q.id >> 24 != GUEST_ID >> 24 && q.id >> 24 != FOLK_ID >> 24 && c.hides(eye, q.pose.pos, if known && c.gaits[seat].between > CROSSES { 0.12 } else { 0.0 })
+        c.gaits[seat].between = if !hides { 0.0 } else if known { std.f32.min(c.gaits[seat].between + r.dt, 9.0) } else { 9.0 }
+        // Right before the lens at once, farther off softly.
+        let step = if !known { 1.0 } else if clear { r.dt / 0.28 } else { r.dt / 0.12 }
+        clear = clear && c.gaits[seat].between <= CROSSES
         c.gaits[seat].near = (c.gaits[seat].near + (if clear { step } else { -step })).clamp(0.0, 1.0)
         let fade = c.reach.fade(far) * c.gaits[seat].near
         // Nothing of somebody well behind the camera is seen, not even a shadow.

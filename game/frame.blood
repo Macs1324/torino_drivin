@@ -5,11 +5,21 @@ namespace game
 /// Pictures that he may be missing after a door, a seat, a talk or a ride, and at any other time while he stands.
 const LOST_AFTER: u32 = 5
 const LOST_AT_ALL: u32 = 40
+/// The camera may be on its way to him for so many pictures.
+const LOST_GLIDING: u32 = 7
+/// Pictures in which his head may fill the picture while he stands in a room.
+const LOST_CLOSE: u32 = 5
 /// Seconds after a change for which the first of them counts.
 const CHANGED: f32 = 2.5
 /// The same on the way through a door, and how far ahead the end of that way may lie.
 const LOST_IN_DOOR: u32 = 2
 const DOORWAY: f32 = 4.0
+/// Seconds that a place which was looked for stays at least.
+const REST: f32 = 0.8
+/// So far from him the plain camera is better than any place that was looked for.
+const EASY: f32 = 1.9
+/// And so near his head takes a third of the picture.
+const CRAMPED: f32 = 1.25
 const CLOSE_IN_DOOR: f32 = 1.0
 
 @derive(Copy)
@@ -27,6 +37,9 @@ pub struct Framing {
     on: bool = false
     shot: contract.Camera = contract.Camera {}
     at: math.Vec3 = math.Vec3 {}
+    held: f32 = 0.0
+    /// Pictures in a row that his head has filled.
+    close: u32 = 0
 }
 
 fn Game.aspect(g: Game) -> f32 { g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0) }
@@ -78,15 +91,25 @@ fn Game.keep_him(mut g: Game, c0: contract.Camera, look: front.Look, free: bool,
         g.framing = q
         return q.shot
     }
-    if q.on { c = q.shot; g.scenery.body = 1.0 }
+    // The plain camera looks the same way in the meantime, level and from behind; it has him again as soon as there is room for it.
+    if q.on && !doorway && q.held > REST && g.shows_him(c, g.scenery.body) && c.pose.pos.distance(g.head_of()) > EASY {
+        q.on = false
+        g.stroll.leave(q.shot)
+        g.framing = q
+        return q.shot
+    }
+    if q.on { c = q.shot; q.held += dt; g.scenery.body = 1.0 }
     let body = g.scenery.body
     // A picture made for the place, such as that of a door, was chosen by eye: the map has a wall where its open door is.
     let seen = if free || body < 0.5 { g.shows_him(c, body) } else { front.inside(c, g.aspect(), g.head_of()) }
     // In a doorway the wall behind him pushes the lens to the back of his head: cut before that fills the picture.
     if doorway && free && seen && c.pose.pos.distance(g.head_of()) < CLOSE_IN_DOOR { seen = false; q.lost = LOST_IN_DOOR }
+    // Nor may it do so where he stands in a narrow room.
+    let stays = w.vel.x.hypot(w.vel.z) < 0.4 || w.held
+    let cramped = free && seen && !q.on && stays && w.stance == contract.ON_FOOT && w.room != contract.OUTSIDE && g.stroll.stands() && c.pose.pos.distance(g.head_of()) < CRAMPED
+    q.close = if cramped { q.close + 1 } else { 0 }
     q.lost = if seen || w.dark > 0.8 { 0 } else { q.lost + 1 }
-    let still = w.vel.x.hypot(w.vel.z) < 0.4 || w.held
-    if !seen && free && !hand && (doorway && q.lost > LOST_IN_DOOR || still && q.lost > LOST_AT_ALL || q.since < CHANGED && q.lost > LOST_AFTER) {
+    if (!seen || cramped) && free && !hand && (doorway || g.stroll.stands() || q.lost > LOST_GLIDING) && (doorway && q.lost > LOST_IN_DOOR || stays && (q.lost > LOST_AT_ALL || q.close > LOST_CLOSE) || q.since < CHANGED && q.lost > LOST_AFTER) {
         g.town.around_him(true)
         let from = heading_of_camera(c)
         let head = g.head_of()
@@ -95,11 +118,15 @@ fn Game.keep_him(mut g: Game, c0: contract.Camera, look: front.Look, free: bool,
         if front.frame_shot(mut g.town.probe, foot, high, if doorway { go.face } else { from }, if doorway { .Some(head) } else { .None }, g.aspect()) is .Some(s) {
             q.on = true
             q.shot = contract.Camera { cut: false, ..s }
+            q.held = 0.0
+            g.stroll.snap()
+            g.stroll.yaw_from(s)
             q.at = foot
             q.lost = 0
             c = s
             g.scenery.body = 1.0
         }
+        q.close = 0
         q.hunts += 1
         g.town.around_him(false)
     }

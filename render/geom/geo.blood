@@ -149,9 +149,10 @@ fn shift(kind: u32, mut r: [u8], base: [u32; 7]) {
     if kind == 6 { add_at(mut r, 16, base[4]) }
 }
 
-/// Reads every file twice at most: first the tables, to size the buffers, then the sections in pieces of the ring.
+/// First what is small and names the rest, then the sections in pieces by some readers at once, with the images behind them.
 /// `more`, `land`, `people` and `places` are further texture packs for sets that `textures` lacks; `stone` goes before all.
-pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: str, people: str, places: str, max_side: u32, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Geo needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+/// The ray scene comes from `rays` as soon as somebody has gathered it, and is built while the images arrive.
+pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: str, people: str, places: str, max_side: u32, rays: std.sync.Channel<Result<Gathered, Unread>>, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> (Geo, Rays) needs { native.Native, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
     let files: Vec<Opened> = []
     for s in sources { files.push(open_source(s, GEO_MAGIC)?) }
     let total: [u64; 7] = [0; 7]
@@ -177,7 +178,11 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
     sets.open(land)?
     sets.open(people)?
     sets.open(places)?
-    for o in files {
+    let all: Vec<Batch> = []
+    // Batches of vertices: the ray scene waits for them.
+    let corners: u64 = 0
+    for file in 0..files.len().to_u32() {
+        let o = files[file.to_u64()]
         let set_names = text_of(o, 10)?
         let own_names = text_of(o, 9)?
         let turf = (0xffff_ffffu32, 0u32)
@@ -192,24 +197,28 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
             let elem = size.to_u64()
             let step = std.num.min(l.piece() / 4, 4194304u64) / elem * elem
             let at: u64 = 0
+            // Meshes and materials are few, and what they say is wanted here.
+            if kind != 4 && kind != 7 {
+                while at < s.count * elem {
+                    let n = std.num.min(READ_AT_ONCE / elem * elem, s.count * elem - at)
+                    all.push(Batch { bytes: n, kind, base, turf: [turf.0, turf.1], from: [(file, s.offset + at)], moves: [core.Move { image: false, slot, at: base[i].to_u64() * elem + at, from: 0, bytes: n.to_u32(), mip: 0, w: 0, h: 0 }] })
+                    if kind == 1 { corners += 1 }
+                    at += n
+                }
+                continue
+            }
             while at < s.count * elem {
                 let n = std.num.min(step, s.count * elem - at)
                 l.reserve(mut g, mut f, n)?
                 let from = l.staging.len()
                 read_into(o, s.offset + at, n, mut l.staging)?
-                if kind == 7 { for k in 0..n / elem { 
+                if kind == 7 { for k in 0..n / elem {
                     let i = at / elem + k
                     sets.patch(mut l.staging.slice_mut(from + k * elem, from + (k + 1) * elem), set_names, if i < own_names.len() { own_names[i] } else { "" })
+                } } else { for k in 0..n / elem {
+                    shift(kind, mut l.staging.slice_mut(from + k * elem, from + (k + 1) * elem), base)
+                    r.radius.push(contract.pak.f32_at(l.staging, from + k * elem + 12) * 32767.0)
                 } }
-                if kind >= 3 { for k in 0..n / elem { shift(kind, mut l.staging.slice_mut(from + k * elem, from + (k + 1) * elem), base) } }
-                // Bit 2 marks what sways in the wind, and bit 10, set here, the blades of lawns.
-                if kind == 5 { for k in 0..n / elem {
-                    let q = from + k * elem
-                    let mesh = contract.pak.u32_at(l.staging, q + 48)
-                    if mesh >= turf.0 && mesh < turf.1 { let bits = contract.pak.u32_at(l.staging, q + 60) | INST_TURF; put(mut l.staging.slice_mut(q, q + 64), 60, bits) }
-                    if contract.pak.u32_at(l.staging, q + 60) & 4 != 0 { r.trees.push(math.Vec3.new(contract.pak.f32_at(l.staging, q + 12), contract.pak.f32_at(l.staging, q + 28), contract.pak.f32_at(l.staging, q + 44))) }
-                } }
-                if kind == 4 { for k in 0..n / elem { r.radius.push(contract.pak.f32_at(l.staging, from + k * elem + 12) * 32767.0) } }
                 l.to_buffer(slot, base[i].to_u64() * elem + at, n)
                 at += n
             }
@@ -253,9 +262,100 @@ pub fn load_geo(sources: [Source], textures: str, more: str, land: str, stone: s
     r.wear = sets.named("wear")
     r.street = sets.named("street")
     r.fall = sets.named("fall")
-    r.texture_bytes = sets.upload(max_side, mut l, mut g, mut f)?
+    r.texture_bytes = sets.place(max_side, files.len().to_u32(), mut all)?
+    for o in sets.files { files.push(o.clone()) }
+    let next = std.sync.Atomic.new(0u64)
+    let ready: std.sync.Channel<Result<Piece, Unread>> = std.sync.Channel.new(READERS)
+    let trees: Vec<Vec<math.Vec3>> = []
+    for _ in all { trees.push([]) }
+    // Empty until the ray scene is gathered, then the one work on it.
+    let work: Vec<RayWork> = []
+    let wrong: Option<Wrong> = .None
+    scope {
+        let job = fork { std.tasks.par_for(Vec.filled(READERS, 0u32)) { _ => read_batches(files, all, next, ready) } }
+        for _ in 0..all.len() {
+            let got = ready.recv() catch { _ => break }
+            // After a fault the readers still end their round.
+            if wrong.is_some() { continue }
+            try {
+                let p = match move got { .Ok(q) => q, .Err(.Io(e)) => fail e, .Err(.Bad(e)) => fail e }
+                let Piece { batch, bytes, trees: found } = move p
+                trees[batch] = move found
+                if all[batch].kind == 1 { corners -= 1 }
+                l.pass_on(move bytes, all[batch].moves.clone(), mut g, mut f)?
+                if corners == 0 {
+                    if work.is_empty() { if rays.try_recv() is .Ok(q) { work.push(begin_rays(move q, r, mut l, mut g, mut f)?) } }
+                    if !work.is_empty() { let _ = work[0].step(false, mut g, mut f)? }
+                }
+            } catch {
+                std.sys.IoError { kind, path } => { wrong = .Some(.Io(std.sys.IoError { kind, path })) }
+                contract.pak.Bad { fault, kind } => { wrong = .Some(.Bad(contract.pak.Bad { fault, kind })) }
+                core.Failed { what, code } => { wrong = .Some(.Failed(core.Failed { what, code })) }
+            }
+        }
+        std.tasks.Task.join_ok(move job)
+    }
+    std.sync.Channel.release(move ready)
+    match wrong { .Some(.Io(e)) => fail e, .Some(.Bad(e)) => fail e, .Some(.Failed(e)) => fail e, .None => () }
+    for some in trees { for q in some { r.trees.push(q) } }
     l.flush(mut g, mut f)?
-    r
+    if work.is_empty() { work.push(begin_rays(rays.recv() catch { _ => fail core.Failed { what: "nobody gathered the ray scene" } }, r, mut l, mut g, mut f)?) }
+    let w = work.pop() catch { _ => fail core.Failed { what: "nobody gathered the ray scene" } }
+    let scene = w.finish(mut g, mut f)?
+    (r, scene)
+}
+
+enum Unread { Io(std.sys.IoError), Bad(contract.pak.Bad) }
+
+enum Wrong { Io(std.sys.IoError), Bad(contract.pak.Bad), Failed(core.Failed) }
+
+/// Bytes that one reader fetches in one go.
+const READ_AT_ONCE: u64 = 16777216
+/// Readers beside the thread that feeds the card. More of them wait for memory.
+const READERS: u64 = 4
+
+/// Pieces of files, in the order in which they lie together when read. `kind` is a section of a model file, or 0 for images.
+struct Batch { bytes: u64 = 0, kind: u32 = 0, base: [u32; 7] = [0; 7], turf: [u32; 2] = [0; 2], from: Vec<(u32, u64)> = [], moves: Vec<core.Move> = [] }
+
+/// A batch that was read. `trees` are the feet of those among its instances.
+struct Piece { batch: u64, bytes: std.bytes.Bytes, trees: Vec<math.Vec3> }
+
+/// One reader: takes the next batch that nobody has, until there is none.
+fn read_batches(files: [Opened], all: [Batch], next: std.sync.Atomic<u64>, ready: std.sync.Channel<Result<Piece, Unread>>) needs { std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        let k = next.fetch_add(1, .Relaxed)
+        if k >= all.len() { return }
+        let bytes = std.bytes.Bytes.with_capacity(all[k].bytes)
+        let got: Result<Piece, Unread> = try {
+            for i in 0..all[k].moves.len() {
+                while bytes.len() < all[k].moves[i].from { bytes.push_byte(0) }
+                read_into(files[all[k].from[i].0.to_u64()], all[k].from[i].1, all[k].moves[i].bytes.to_u64(), mut bytes)?
+            }
+            let trees = settle(all[k], mut bytes)
+            .Ok(Piece { batch: k, bytes: move bytes, trees: move trees })
+        } catch {
+            std.sys.IoError { kind, path } => .Err(.Io(std.sys.IoError { kind, path }))
+            contract.pak.Bad { fault, kind } => .Err(.Bad(contract.pak.Bad { fault, kind }))
+        }
+        if ready.send(move got) is .Err(_) { return }
+    }
+}
+
+/// Turns the numbers of one file into those of all files together. Gives the feet of the trees that it met.
+fn settle(b: Batch, mut bytes: std.bytes.Bytes) -> Vec<math.Vec3> {
+    let trees: Vec<math.Vec3> = []
+    if b.kind < 3 { return trees }
+    let elem: u64 = if b.kind == 5 { 64 } else { 32 }
+    for k in 0..bytes.len() / elem {
+        let q = k * elem
+        shift(b.kind, mut bytes.slice_mut(q, q + elem), b.base)
+        if b.kind != 5 { continue }
+        // Bit 2 marks what sways in the wind, and bit 10, set here, the blades of lawns.
+        let mesh = contract.pak.u32_at(bytes, q + 48)
+        if mesh >= b.turf[0] && mesh < b.turf[1] { let bits = contract.pak.u32_at(bytes, q + 60) | INST_TURF; put(mut bytes.slice_mut(q, q + 64), 60, bits) }
+        if contract.pak.u32_at(bytes, q + 60) & 4 != 0 { trees.push(math.Vec3.new(contract.pak.f32_at(bytes, q + 12), contract.pak.f32_at(bytes, q + 28), contract.pak.f32_at(bytes, q + 44))) }
+    }
+    trees
 }
 
 @derive(Copy)
@@ -373,9 +473,11 @@ fn mip_bytes(format: u32, w: u32, h: u32) -> u64 {
     w.to_u64() * h.to_u64() * texel
 }
 
-/// Creates and fills every wanted image, without the levels larger than `max_side`. Returns the bytes sent.
-fn TextureSets.upload(mut t: TextureSets, max_side: u32, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> u64 needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+/// Creates every wanted image and adds its levels to `all`, without those larger than `max_side`. The packs come after `files` others.
+/// Returns the bytes.
+fn TextureSets.place(t: TextureSets, max_side: u32, files: u32, mut all: Vec<Batch>) -> u64 needs { native.Native } fails { contract.pak.Bad, core.Failed } {
     let sent: u64 = 0
+    let first = all.len()
     for i in t.images {
         if i.slot == 0 { continue }
         let skip: u32 = 0
@@ -388,9 +490,13 @@ fn TextureSets.upload(mut t: TextureSets, max_side: u32, mut l: core.Loader, mut
             let n = mip_bytes(i.format, w, h)
             if at + n > i.at + i.bytes { fail contract.pak.Bad { fault: .Range, kind: 1 } }
             if m >= skip {
-                l.reserve(mut g, mut f, n)?
-                read_into(t.files[i.file.to_u64()], at, n, mut l.staging)?
-                l.to_image(i.slot, m - skip, w, h, n)
+                // Every image begins on 256 bytes.
+                if all.len() == first || (all[all.len() - 1].bytes + 255) / 256 * 256 + n > READ_AT_ONCE { all.push(Batch {}) }
+                let last = all.len() - 1
+                let from = (all[last].bytes + 255) / 256 * 256
+                all[last].from.push((files + i.file, at))
+                all[last].moves.push(core.Move { image: true, slot: i.slot, at: 0, from, bytes: n.to_u32(), mip: m - skip, w, h })
+                all[last].bytes = from + n
                 sent += n
             }
             at += n

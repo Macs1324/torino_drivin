@@ -65,8 +65,9 @@ pub fn Pipelines.slot(p: Pipelines, name: str) -> u32 fails { Failed } {
 
 pub fn Pipelines.offset(p: Pipelines, field: str) -> Option<u32> { p.offsets.lookup(field) }
 
+/// A piece of `staging` on its way into a buffer or an image.
 @derive(Copy)
-struct Move { image: bool, slot: u32, at: u64, from: u64, bytes: u32, mip: u32, w: u32, h: u32 }
+pub struct Move { image: bool, slot: u32, at: u64, from: u64, bytes: u32, mip: u32, w: u32, h: u32 }
 
 /// Collects data for buffers and images and sends it a ring-full at a time.
 pub struct Loader {
@@ -94,6 +95,16 @@ pub fn Loader.to_buffer(mut l: Loader, slot: u32, at: u64, bytes: u64) {
 
 pub fn Loader.to_image(mut l: Loader, slot: u32, mip: u32, w: u32, h: u32, bytes: u64) {
     l.moves.push(Move { image: true, slot, at: 0, from: l.staging.len() - bytes, bytes: bytes.to_u32(), mip, w, h })
+}
+
+/// Sends what others have read, as it is: `moves` say where in `bytes` each image lies. No more than `piece` at a time.
+pub fn Loader.pass_on(mut l: Loader, move bytes: std.bytes.Bytes, move moves: Vec<Move>, mut g: Graph, mut f: Frames) needs { native.Native } fails { Failed } {
+    assert bytes.len() <= l.room
+    l.flush(mut g, mut f)?
+    std.mem.swap(mut l.staging, mut bytes)
+    l.moves = move moves
+    l.flush(mut g, mut f)?
+    std.mem.swap(mut l.staging, mut bytes)
 }
 
 pub fn Loader.flush(mut l: Loader, mut g: Graph, mut f: Frames) needs { native.Native } fails { Failed } {

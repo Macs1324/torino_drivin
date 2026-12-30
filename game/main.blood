@@ -59,14 +59,16 @@ fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } { std.sys.Fs
 fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
 
 /// The city without its picture: what walks and drives know of it.
-struct Plan { w: world.World, net: traffic.Net }
+struct Plan { w: world.World, net: traffic.Net, known: Fixtures }
 
-fn plan_of(data: str) -> Result<Plan, Broken> needs { std.sys.Fs } {
+fn plan_of(data: str) -> Result<Plan, Broken> needs { std.sys.Fs, std.tasks.Tasks } {
     try {
         let w = world.World.load(read("$data/torino.world")?, read("$data/torino_osm.world")?)?
         furnish(mut w, if exists("$data/stands.tsv") { std.text.from_utf8_lossy(read("$data/stands.tsv")?) } else { "" })
-        let net = the_city(w)
-        .Ok(Plan { w: move w, net: move net })
+        let net = traffic.city_wide(w)
+        hear_places(w, mut net)
+        let known = fixtures(w, net)
+        .Ok(Plan { w: move w, net: move net, known })
     } catch {
         Broken { code, why } => .Err(Broken { code, why })
         contract.pak.Bad { fault, kind } => .Err(Broken { code: EXIT_DATA, why: "a data file is broken: $fault in section $kind" })
@@ -132,12 +134,12 @@ fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, st
     let bytes = read(actors_file)?
     let scenery = Scenery.new()
     scenery.load(bytes, if exists("${o.data}/anim.pak") { read("${o.data}/anim.pak")? } else { Vec.new<u8>() }, r.geo)?
-    let Plan { w, net } = move city
+    let Plan { w, net, known } = move city
     let shapes = [q for q in scenery.cast.cars]
     let shelf = Shelf.open(dir)
     let begin = Start { seed: o.seed, save: title_save(), player: false, people: (set.share(front.SET_CROWD) * PEOPLE_MOST).to_u32(), density: set.share(front.SET_TRAFFIC) }
-    let town = Town.open(move w, move net, move shapes, move begin)
-    if exists("${o.data}/lens.bin") { town.probe.solid = front.Solid.read(read("${o.data}/lens.bin")?)? }
+    let town = Town.open(move w, move net, move shapes, move begin, .Some(move known))
+    if exists("${o.data}/lens.bin") { town.probe.solid = front.Solid.read(read("${o.data}/lens.bin")?)? } else { std.sys.Stdio.eprintln("no ${o.data}/lens.bin: the camera goes by the walls of the map alone; tools/data.sh makes it") }
     std.sys.Stdio.eprintln("$gpu: ${r.geo.static_count} instances, ${r.geo.triangles} triangles, ${r.geo.texture_bytes >> 20} MB of textures; graphics ${(gpu_done - from) / 1_000_000} ms, city ${(native.Native.now_ns() - gpu_done) / 1_000_000} ms")
     scenery.put_up(town.sim.life.rides, town.probe.city)
     scenery.water = fountains(town.probe.city)
@@ -314,6 +316,7 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                     t.finish(mut a, "", "")
                 }
             }
+            .Switches(k) => { a.g.r.flags = a.g.o.flags | k; t.finish(mut a, "", "") }
             .View(k) => { a.view = k; t.finish(mut a, "", "") }
             .Finish(k) => { a.g.finish = k; t.finish(mut a, "", "") }
             .World(e) => {
@@ -512,7 +515,8 @@ fn App.hands(mut a: App) -> contract.TickInput {
     if a.g.legs.on || a.g.legs.key {
         if a.g.town.sim.drives() { a.g.legs.key = false; return contract.TickInput { buttons: contract.BTN_INTERACT } }
         let i = a.g.legs.step(a.g.town.probe.city, a.g.town.sim.life.walker, a.g.town.sim.life.around.solids)
-        return i
+        // The eyes are those of the camera, as with a player's hands.
+        return contract.with_stride(i, contract.Stride { eyes: a.g.stroll.yaw.rem_euclid(std.f32.TAU), ..contract.stride_of(i) })
     }
     if a.pilot.on {
         let s = a.g.town.sim

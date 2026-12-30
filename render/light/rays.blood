@@ -94,62 +94,70 @@ fn ray_budget(name: str) -> u32 {
 @derive(Copy)
 struct Job { slot: u32, kind: u32, triangles: u32, indices: u64, vertices: u64, max_vertex: u32 }
 
-/// Builds jobs a scratch buffer full at a time, then copies each group into structures of the right size.
-/// Returns the address of every job's structure.
-fn build_parts(jobs: [Job], scratch: u64, mut g: core.Graph, mut f: core.Frames, mut total: u64) -> Vec<u64> needs { native.Native } fails { core.Failed } {
-    let out: Vec<u64> = []
-    let i: u64 = 0
-    while i < jobs.len() {
-        let from = i
-        let room: u64 = 0
-        let builds: Vec<gpuabi.AccelBuild> = []
-        while i < jobs.len() && builds.len() < 256 {
-            let j = jobs[i]
+/// The bottom of the ray scene on its way: a scratch buffer full of raw structures at a time, then a copy of each in its right size.
+/// It never waits for the card unless told to, so other things may load between two steps.
+struct RayWork {
+    t: Gathered
+    // Raw structures of the jobs `from` to `end`, being built or copied until the card has finished frame `due`.
+    from: u64 = 0
+    end: u64 = 0
+    copies: bool = false
+    due: u64 = 0
+    at: Vec<u64> = []
+}
+
+/// One step if the card is ready for it, or in any case with `wait`. False when nothing is left.
+fn RayWork.step(mut w: RayWork, wait: bool, mut g: core.Graph, mut f: core.Frames) -> bool needs { native.Native } fails { core.Failed } {
+    if w.end > w.from {
+        if f.completed < w.due { if !wait { return true }; core.drain(mut f)? }
+        if w.copies {
+            for k in w.from..w.end {
+                let raw = ACC_RAW + (k - w.from).to_u32()
+                core.must(native.Native.destroy(gpuabi.KIND_ACCEL, raw), "destroy")?
+                g.forget(gpuabi.KIND_ACCEL, raw)
+            }
+            w.copies = false
+            w.from = w.end
+        }
+    }
+    let builds: Vec<gpuabi.AccelBuild> = []
+    if w.end > w.from {
+        for k in w.from..w.end {
+            let raw = ACC_RAW + (k - w.from).to_u32()
             let info = gpuabi.AccelInfo {}
-            let raw = ACC_RAW + (i - from).to_u32()
+            core.must(native.Native.accel_create(w.t.jobs[k].slot, gpuabi.AccelDesc { kind: native.ACCEL_COMPACT, count: raw }, mut info), "compact")?
+            w.t.rays.bytes += info.build_bytes
+            w.at.push(info.address)
+            builds.push(gpuabi.AccelBuild { kind: native.ACCEL_COMPACT, slot: w.t.jobs[k].slot, count: raw })
+        }
+        w.copies = true
+    } else {
+        let room: u64 = 0
+        while w.end < w.t.jobs.len() && builds.len() < 256 {
+            let j = w.t.jobs[w.end]
+            let info = gpuabi.AccelInfo {}
+            let raw = ACC_RAW + (w.end - w.from).to_u32()
             core.must(native.Native.accel_create(raw, gpuabi.AccelDesc { kind: j.kind | native.ACCEL_ALLOW_COMPACT, count: j.triangles, max_vertex: j.max_vertex, stride: 16, vertices: j.vertices, indices: j.indices }, mut info), "ray mesh")?
             let need = (info.scratch_bytes + 255) / 256 * 256
             if !builds.is_empty() && room + need > RAY_SCRATCH {
                 core.must(native.Native.destroy(gpuabi.KIND_ACCEL, raw), "destroy")?
                 break
             }
-            builds.push(gpuabi.AccelBuild { kind: native.ACCEL_BLAS, slot: raw, count: j.triangles, vertices: j.vertices, indices: j.indices, scratch: scratch + room, stride: 16, max_vertex: j.max_vertex })
+            builds.push(gpuabi.AccelBuild { kind: native.ACCEL_BLAS, slot: raw, count: j.triangles, vertices: j.vertices, indices: j.indices, scratch: w.t.rays.scratch + room, stride: 16, max_vertex: j.max_vertex })
             room += need
-            i += 1
+            w.end += 1
         }
-        core.begin_waiting(mut f)?
-        g.reset(0)
-        g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
-        g.begin(SCOPE_LOAD)
-        g.buffer(BUF_RAY_SCRATCH, gpuabi.STATE_ACCEL_BUILD)
-        g.accel_build(builds)
-        g.end()
-        core.submit(mut g, mut f)?
-        core.drain(mut f)?
-        let small: Vec<gpuabi.AccelBuild> = []
-        for k in from..i {
-            let raw = ACC_RAW + (k - from).to_u32()
-            let info = gpuabi.AccelInfo {}
-            core.must(native.Native.accel_create(jobs[k].slot, gpuabi.AccelDesc { kind: native.ACCEL_COMPACT, count: raw }, mut info), "compact")?
-            total += info.build_bytes
-            out.push(info.address)
-            small.push(gpuabi.AccelBuild { kind: native.ACCEL_COMPACT, slot: jobs[k].slot, count: raw })
-        }
-        core.begin_waiting(mut f)?
-        g.reset(0)
-        g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
-        g.begin(SCOPE_LOAD)
-        g.accel_build(small)
-        g.end()
-        core.submit(mut g, mut f)?
-        core.drain(mut f)?
-        for k in from..i {
-            let raw = ACC_RAW + (k - from).to_u32()
-            core.must(native.Native.destroy(gpuabi.KIND_ACCEL, raw), "destroy")?
-            g.forget(gpuabi.KIND_ACCEL, raw)
-        }
+        if builds.is_empty() { return false }
     }
-    out
+    w.due = core.begin_waiting(mut f)?.frame
+    g.reset(0)
+    g.batch(gpuabi.QUEUE_GRAPHICS, 0, 0)
+    g.begin(SCOPE_LOAD)
+    if !w.copies { g.buffer(BUF_RAY_SCRATCH, gpuabi.STATE_ACCEL_BUILD) }
+    g.accel_build(builds)
+    g.end()
+    core.submit(mut g, mut f)?
+    true
 }
 
 fn send(slot: u32, b: [u8], mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) needs { native.Native } fails { core.Failed } {
@@ -249,15 +257,28 @@ fn count_bays(mut vertices: [u8], indices: [u8], info: [u8], materials: [str]) {
     }
 }
 
-/// After `load_geo`, from the same files.
-fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> Rays needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
-    let r = Rays { shapes: Vec.filled(geo.meshes.len(), RayShape {}), bodies: Vec.filled(geo.meshes.len(), (0u32, 0u32)) }
-    r.scratch = (core.make_buffer(BUF_RAY_SCRATCH, RAY_SCRATCH + 256, 0, "ray scratch")? + 255) / 256 * 256
-    let jobs: Vec<Job> = []
-    let owner: Vec<u64> = []
-    let prop_i = std.bytes.Bytes.new()
-    let prop_info = std.bytes.Bytes.new()
-    let shell: Vec<[f32; 3]> = []
+/// What the files say about the ray scene, before the card has any of it. Addresses wait until there are buffers: `indices` counts bytes
+/// for the shell and triangles for all else.
+struct Gathered {
+    rays: Rays = Rays {}
+    jobs: Vec<Job> = []
+    // The shape that a job is for, or MAX for a tile of the shell, whose places are in `shell`.
+    owner: Vec<u64> = []
+    shell: Vec<[f32; 3]> = []
+    shell_v: std.bytes.Bytes = std.bytes.Bytes.new()
+    shell_i: std.bytes.Bytes = std.bytes.Bytes.new()
+    shell_info: std.bytes.Bytes = std.bytes.Bytes.new()
+    prop_i: std.bytes.Bytes = std.bytes.Bytes.new()
+    prop_info: std.bytes.Bytes = std.bytes.Bytes.new()
+    vertices: u32 = 0
+}
+
+/// Needs no card, so it runs beside `load_geo` on the same files.
+fn gather_rays(sources: [Source]) -> Gathered needs { std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad } {
+    let t = Gathered {}
+    let many: u64 = 0
+    for s in sources { many += text_of(open_source(s, GEO_MAGIC)?, 8)?.len() }
+    let r = Rays { shapes: Vec.filled(many, RayShape {}), bodies: Vec.filled(many, (0u32, 0u32)) }
     let base: [u32; 7] = [0; 7]
     let have_shell = false
     // A scene without a shell, made for a test, is met by rays as it is drawn.
@@ -269,28 +290,22 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
         let tiles = section_of(o, 15, 32)?
         if tiles.len() != 0 && !have_shell {
             have_shell = true
-            let v = section_of(o, 12, 16)?
-            let i = section_of(o, 13, 4)?
-            let info = section_of(o, 14, 4)?
-            turn_out(v, mut i.slice_mut(0, i.len()))
-            count_bays(mut v.slice_mut(0, v.len()), i, info, text_of(o, 9)?)
-            let av = core.make_buffer(BUF_SHELL_V, v.len(), 0, "shell vertices")?
-            let ai = core.make_buffer(BUF_SHELL_I, i.len(), 0, "shell indices")?
-            core.make_buffer(BUF_SHELL_INFO, info.len(), 0, "shell info")?
-            send(BUF_SHELL_V, v, mut l, mut g, mut f)?
-            send(BUF_SHELL_I, i, mut l, mut g, mut f)?
-            send(BUF_SHELL_INFO, info, mut l, mut g, mut f)?
-            for t in 0..tiles.len() / 32 {
-                let q = t * 32
+            t.shell_v = section_of(o, 12, 16)?
+            t.shell_i = section_of(o, 13, 4)?
+            t.shell_info = section_of(o, 14, 4)?
+            turn_out(t.shell_v, mut t.shell_i.slice_mut(0, t.shell_i.len()))
+            count_bays(mut t.shell_v.slice_mut(0, t.shell_v.len()), t.shell_i, t.shell_info, text_of(o, 9)?)
+            for tile in 0..tiles.len() / 32 {
+                let q = tile * 32
                 let first = contract.pak.u32_at(tiles, q + 20)
                 let triangles = contract.pak.u32_at(tiles, q + 24) / 3
                 if triangles == 0 { continue }
-                jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16, triangles, indices: ai + first.to_u64() * 4, vertices: av, max_vertex: contract.pak.u32_at(tiles, q + 12) + contract.pak.u32_at(tiles, q + 16) - 1 })
-                owner.push(std.u64.MAX)
-                shell.push([contract.pak.f32_at(tiles, q), contract.pak.f32_at(tiles, q + 4), contract.pak.f32_at(tiles, q + 8)])
+                t.jobs.push(Job { slot: ACC_PARTS + t.jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16, triangles, indices: first.to_u64() * 4, vertices: 0, max_vertex: contract.pak.u32_at(tiles, q + 12) + contract.pak.u32_at(tiles, q + 16) - 1 })
+                t.owner.push(std.u64.MAX)
+                t.shell.push([contract.pak.f32_at(tiles, q), contract.pak.f32_at(tiles, q + 4), contract.pak.f32_at(tiles, q + 8)])
                 r.triangles += triangles.to_u64()
                 // The record says where the tile's triangles begin.
-                ray_record(mut r.records, first / 3, 0, 0, 0xff_ffff, t.to_u32(), 0)
+                ray_record(mut r.records, first / 3, 0, 0, 0xff_ffff, tile.to_u32(), 0)
             }
         }
         let meshes = section_of(o, 4, 48)?
@@ -302,27 +317,27 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
             let q = k * 48
             let level: u64 = 0
             while level < 3 && level_count(meshes, q, level) > budget && level_count(meshes, q, level + 1) != 0 { level += 1 }
-            let first = prop_info.len() / 4
+            let first = t.prop_info.len() / 4
             let from = contract.pak.u32_at(meshes, q + 16 + level * 4)
             for m in from..from + level_count(meshes, q, level) {
                 let at = m.to_u64() * 32
                 let vertex = contract.pak.u32_at(lets, at) + base[0]
                 let tri = contract.pak.u32_at(lets, at + 4)
                 let counts = contract.pak.u32_at(lets, at + 8)
-                for t in 0..(counts >> 8 & 255) {
-                    let w = contract.pak.u32_at(tris, (tri + t).to_u64() * 4)
-                    for c in 0..3u32 { prop_i.push_u32_le(vertex + (w >> (8 * c) & 255)) }
-                    prop_info.push_u32_le((counts >> 16) + base[6])
+                for n3 in 0..(counts >> 8 & 255) {
+                    let w = contract.pak.u32_at(tris, (tri + n3).to_u64() * 4)
+                    for c in 0..3u32 { t.prop_i.push_u32_le(vertex + (w >> (8 * c) & 255)) }
+                    t.prop_info.push_u32_le((counts >> 16) + base[6])
                 }
             }
-            let n = (prop_info.len() / 4 - first).to_u32()
+            let n = (t.prop_info.len() / 4 - first).to_u32()
             if n == 0 { continue }
             let id = base[3].to_u64() + k
             let tree = names[k].starts_with("tree/")
             r.shapes[id] = RayShape { first: first.to_u32(), tree, pane: is_pane(names[k]), loose: is_loose(names[k]), origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 }
             // The index address is not known yet; `indices` holds the first triangle.
-            jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16 | (if tree { native.ACCEL_ALPHA } else { 0 }), triangles: n, indices: first, vertices: geo.at[BUF_VERTICES.to_u64()], max_vertex: 0 })
-            owner.push(id)
+            t.jobs.push(Job { slot: ACC_PARTS + t.jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16 | (if tree { native.ACCEL_ALPHA } else { 0 }), triangles: n, indices: first, vertices: 0, max_vertex: 0 })
+            t.owner.push(id)
         }
         if count_of(o, 69, 8)? != 0 {
             let (people, joints, weights) = (section_of(o, 66, 32)?, section_of(o, 68, 64)?, section_of(o, 69, 8)?)
@@ -333,18 +348,18 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
                 let to = homes(joint, joints, contract.pak.u32_at(people, i * 32 + 16).to_u64())
                 let first_limb = r.limbs.len().to_u32()
                 for b in 0..52u8 {
-                    let first = prop_info.len() / 4
+                    let first = t.prop_info.len() / 4
                     // A triangle between two bones goes with both, so that no joint gapes.
-                    for t in 0..corners.len() { if to[joint[t][0].to_u64()] == b || to[joint[t][1].to_u64()] == b || to[joint[t][2].to_u64()] == b {
-                        for c in 0..3u64 { prop_i.push_u32_le(corners[t][c] + base[0]) }
-                        prop_info.push_u32_le(corners[t][3] + base[6])
+                    for n3 in 0..corners.len() { if to[joint[n3][0].to_u64()] == b || to[joint[n3][1].to_u64()] == b || to[joint[n3][2].to_u64()] == b {
+                        for c in 0..3u64 { t.prop_i.push_u32_le(corners[n3][c] + base[0]) }
+                        t.prop_info.push_u32_le(corners[n3][3] + base[6])
                     } }
-                    let n = (prop_info.len() / 4 - first).to_u32()
+                    let n = (t.prop_info.len() / 4 - first).to_u32()
                     if n == 0 { continue }
                     r.limbs.push((b.to_u32(), r.shapes.len().to_u32()))
-                    owner.push(r.shapes.len())
+                    t.owner.push(r.shapes.len())
                     r.shapes.push(RayShape { first: first.to_u32(), origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 })
-                    jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16, triangles: n, indices: first, vertices: geo.at[BUF_VERTICES.to_u64()], max_vertex: 0 })
+                    t.jobs.push(Job { slot: ACC_PARTS + t.jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16, triangles: n, indices: first, vertices: 0, max_vertex: 0 })
                 }
                 r.bodies[base[3].to_u64() + k] = (first_limb, r.limbs.len().to_u32() - first_limb)
             }
@@ -360,17 +375,43 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
         }
         for i in 0..7u64 { base[i] += count_of(o, PARTS[i].0, PARTS[i].1)?.to_u32() }
     }
-    if !have_shell { for (b, name) in [(BUF_SHELL_V, "shell vertices"), (BUF_SHELL_I, "shell indices"), (BUF_SHELL_INFO, "shell info")] { core.make_buffer(b, 64, 0, name)? } }
-    if jobs.len() > (ACC_RAW - ACC_PARTS).to_u64() { fail core.Failed { what: "${jobs.len()} ray meshes do not fit" } }
-    let ap = core.make_buffer(BUF_PROP_I, prop_i.len(), 0, "ray indices")?
-    core.make_buffer(BUF_PROP_INFO, prop_info.len(), 0, "ray info")?
-    send(BUF_PROP_I, prop_i, mut l, mut g, mut f)?
-    send(BUF_PROP_INFO, prop_info, mut l, mut g, mut f)?
+    t.vertices = base[0]
+    t.rays = move r
+    t
+}
+
+/// The same for a job of its own, which may not fail.
+fn gathered_rays(sources: [Source]) -> Result<Gathered, Unread> needs { std.sys.Fs } {
+    try { .Ok(gather_rays(sources)?) } catch {
+        std.sys.IoError { kind, path } => .Err(.Io(std.sys.IoError { kind, path }))
+        contract.pak.Bad { fault, kind } => .Err(.Bad(contract.pak.Bad { fault, kind }))
+    }
+}
+
+/// Sends what was gathered. The vertices of `geo` are on the card by then.
+fn begin_rays(move from: Result<Gathered, Unread>, geo: Geo, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> RayWork needs { native.Native } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+    let t = match move from { .Ok(q) => q, .Err(.Io(e)) => fail e, .Err(.Bad(e)) => fail e }
+    t.rays.scratch = (core.make_buffer(BUF_RAY_SCRATCH, RAY_SCRATCH + 256, 0, "ray scratch")? + 255) / 256 * 256
+    // A scene without a shell has the buffers all the same.
+    let (av, ai) = (core.make_buffer(BUF_SHELL_V, std.num.max(t.shell_v.len(), 64), 0, "shell vertices")?, core.make_buffer(BUF_SHELL_I, std.num.max(t.shell_i.len(), 64), 0, "shell indices")?)
+    core.make_buffer(BUF_SHELL_INFO, std.num.max(t.shell_info.len(), 64), 0, "shell info")?
+    send(BUF_SHELL_V, t.shell_v, mut l, mut g, mut f)?
+    send(BUF_SHELL_I, t.shell_i, mut l, mut g, mut f)?
+    send(BUF_SHELL_INFO, t.shell_info, mut l, mut g, mut f)?
+    if t.jobs.len() > (ACC_RAW - ACC_PARTS).to_u64() { fail core.Failed { what: "${t.jobs.len()} ray meshes do not fit" } }
+    let ap = core.make_buffer(BUF_PROP_I, t.prop_i.len(), 0, "ray indices")?
+    core.make_buffer(BUF_PROP_INFO, t.prop_info.len(), 0, "ray info")?
+    send(BUF_PROP_I, t.prop_i, mut l, mut g, mut f)?
+    send(BUF_PROP_INFO, t.prop_info, mut l, mut g, mut f)?
     l.flush(mut g, mut f)?
-    for i in 0..jobs.len() { if owner[i] != std.u64.MAX {
-        jobs[i].indices = ap + jobs[i].indices * 12
-        jobs[i].max_vertex = base[0] - 1
-        r.triangles += jobs[i].triangles.to_u64()
+    for i in 0..t.jobs.len() { if t.owner[i] != std.u64.MAX {
+        t.jobs[i].vertices = geo.at[BUF_VERTICES.to_u64()]
+        t.jobs[i].indices = ap + t.jobs[i].indices * 12
+        t.jobs[i].max_vertex = t.vertices - 1
+        t.rays.triangles += t.jobs[i].triangles.to_u64()
+    } else {
+        t.jobs[i].vertices = av
+        t.jobs[i].indices += ai
     } }
     // Settled for every later build and read.
     core.begin_waiting(mut f)?
@@ -381,7 +422,15 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
     g.dispatch(0, 0, [], 0, 0, 0)
     g.end()
     core.submit(mut g, mut f)?
-    let at = build_parts(jobs, r.scratch, mut g, mut f, mut r.bytes)?
+    RayWork { t: move t }
+}
+
+/// The rest of the work, and the scene above it all.
+fn RayWork.finish(move w: RayWork, mut g: core.Graph, mut f: core.Frames) -> Rays needs { native.Native } fails { core.Failed } {
+    while w.step(true, mut g, mut f)? {}
+    core.drain(mut f)?
+    let RayWork { t, from: _, end: _, copies: _, due: _, at } = move w
+    let Gathered { rays: r, jobs, owner, shell, shell_v: _, shell_i: _, shell_info: _, prop_i: _, prop_info: _, vertices: _ } = move t
     let tile: u64 = 0
     for i in 0..jobs.len() {
         if owner[i] == std.u64.MAX {

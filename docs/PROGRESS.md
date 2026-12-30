@@ -77,7 +77,10 @@ No faster picture this time: eight ideas were measured in pairs and none was wor
 - The last three scenes of `life.jsonl` had been measuring the river bank, not the cafe and the foyer: a held camera was never let go. Inside the cafe is dearer than its front.
 - `cpu_ms` no longer holds what only a test run does: `mix` (the sound, up to 21 ms) and `robot` (the driver's search for his way) stand beside it.
 - What a Blood trap says is now in OUT/crash/crash.txt as well as on stderr.
-- A new game still takes 80 ms in one picture, and a jump of the camera to another quarter 35 ms (new passers-by: 5 ms on Low, 35 on Ultra). By the code both fall while the last picture is held; nobody has watched for it.
+- A new game took 80 ms in one picture and a jump of the camera 35 ms. Since 30 December what stands in the city (signs, stops, boards, workers) is known from the start and not looked for again: `Sim.new` takes 32 ms with 2,000 people and 15 ms with 500, where it was 62 to 79 and 47. A jump takes 10 and 4 ms, since `Traffic.company` stops counting at its limit. Both fall while the last picture is held.
+- **A saved game could be lost on the way to the title:** the city behind the title holds an empty save, and when its rules asked for an autosave it went into the player's slot. `Flow.step` now answers a wish to save only while a world is loaded, and model 9 of the flow proves it for every order of events.
+- **Lamps behind walls** are not worked out for a pixel that gets less than 0.2 % of their light: 0.2 ms in rooms and at noon in the rain.
+- **Start:** four readers take the geometry and its pictures from the disk while the ray scene is built, and the city relates its lanes in parts (2.1 to 0.6 s of work). The graphics part of the start fell from 1.5 to 1.8 s to 0.8 s with a warm cache.
 
 ## Speed, wave 9 (29 December 2026, Intel Arc Pro B60, 3440 x 1440, Ultra)
 

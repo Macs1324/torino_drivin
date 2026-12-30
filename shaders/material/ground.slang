@@ -72,13 +72,13 @@ float rim_at(Laying l, Stone s) {
     return l.corner - length(max(d, 0)) - min(max(d.x, d.y), 0);
 }
 // Height over the bottom of the joints, 0 to 1.
-float height_at(Laying l, float2 p) {
-    Stone s = stone_at(l, p);
+float height_of(Laying l, Stone s) {
     float d = rim_at(l, s), up = saturate(d / l.rim);
     float top = up * (2 - up);
     if (l.arcs) { float2 k = s.q / s.half; top *= 1 - 0.22 * dot(k, k); }
     return top * (1 - 0.16 * unit(s.id >> 7));
 }
+float height_at(Laying l, float2 p) { return height_of(l, stone_at(l, p)); }
 // Follows the eye's ray down into the joints: at most ten steps of the layout. Returns the shift in metres.
 float2 sink(Laying l, float2 p, float3 v, float jitter, float share) {
     float2 way = -v.xy / max(v.z, 0.14) * l.deep * share;
@@ -152,14 +152,15 @@ void ground(FrameData* f, GpuMaterial m, uint kind, inout Surface r, float3 at, 
         float most = max(own.x, own.y);
         // The wear of rims: chips where the clouds of a fine mask eat in.
         float4 fine = wear(f, q / 1.37, sx / 1.37, sy / 1.37);
-        float rim = rim_at(l, s) - (kind == MARBLE ? 0.001 : 0.007) * smoothstep(0.45, 0.95, fine.a) * smoothstep(0.03, 0, rim_at(l, s));
+        float rim = rim_at(l, s);
+        rim -= (kind == MARBLE ? 0.001 : 0.007) * smoothstep(0.45, 0.95, fine.a) * smoothstep(0.03, 0, rim);
         // Share of the pixel that is stone: exact near by, the mean of the pattern where a pixel holds whole stones.
         float2 inside = s.half - l.joint / 2 - abs(s.q);
         float2 box = lerp(1 - l.joint / size, saturate(inside / own + 0.5), clear);
         float stone = lerp(box.x * box.y, saturate(rim / max(texel, 1e-4) + 0.5), saturate(2 - most / l.joint));
         // Rims and tilt.
         float step = clamp(texel * 0.7, 0.0008, 0.01), show = saturate(1.6 - most / l.rim) * min(clear.x, clear.y);
-        float h = height_at(l, q);
+        float h = height_of(l, s);
         if (show > 0) {
             float2 slope = (float2(height_at(l, q + float2(step, 0)), height_at(l, q + float2(0, step))) - h) * l.deep / step;
             up_n.xy -= clamp(slope, -1.2, 1.2) * show * 0.8;

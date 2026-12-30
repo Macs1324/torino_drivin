@@ -121,3 +121,43 @@ test "whoever sits down anywhere is seen whole and from the open" { provide { st
     std.sys.Stdio.eprintln("$n seats of ${seats.len()}, $wrong with a fault\n$bad")
     assert n > 40 && bad == ""
 } }
+
+/// The camera behind somebody who stands at `at` and looks along `yaw`, half a second after he was put there: how near it is to his head, and
+/// how much of the picture is taken by what is nearer than he.
+fn behind_him(mut t: Town, at: math.Vec3, yaw: f32) -> (f32, f32) {
+    let v = contract.WalkerView { stance: contract.ON_FOOT, pose: contract.Pose { pos: at, rot: math.Quat.from_rotation_y(-yaw) }, room: t.sim.room_at(at) }
+    let r = front.Stroll.new()
+    let set = front.Settings.new()
+    let head = at.add(math.Vec3.new(0.0, 1.62, 0.0))
+    let c = contract.Camera {}
+    for _ in 0..30u32 { c = front.stroll_step(mut r, mut t.probe, v, v, head, 1.0, front.Look {}, set, false, 1.0 / 60.0) }
+    let far = c.pose.pos.distance(head)
+    (far, t.probe.blocked(c.pose.pos, front.heading_of(c.pose.rot), 0.69, far * 0.9))
+}
+
+test "under the arcades neither his head nor a pier fills the picture" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some(t) = lens_town()? else { return }
+    let bad: str = ""
+    let (n, close, full): (u32, u32, u32) = (0, 0, 0)
+    // Piazza Castello, Via Po and Piazza Vittorio, wherever somebody fits under a roof.
+    for (x0, z0, x1, z1) in [(100.0f32, 60.0f32, 180.0f32, 180.0f32), (380.0, 300.0, 480.0, 400.0), (640.0, 560.0, 760.0, 680.0), (-60.0, 60.0, 20.0, 130.0)] {
+        let (x, z) = (x0, z0)
+        while z < z1 {
+            let g = world.ground(t.probe.city, x, z, 6.0)
+            let at = math.Vec3.new(x, g.y, z)
+            let walls: Vec<world.Wall> = []
+            if g.found && g.roof - g.y < 9.0 && t.sim.room_at(at) == contract.OUTSIDE && walk.fits(t.probe.city, at, mut walls) {
+                for k in 0..8u32 {
+                    let (far, share) = behind_him(mut t, at, k.to_f32() * 0.7853982)
+                    n += 1
+                    if far < 0.95 { close += 1; if bad.len() < 3000 { bad.push("close $far at $x $z from $k\n") } }
+                    if share > 0.34 { full += 1; if bad.len() < 3000 { bad.push("full $share at $x $z from $k\n") } }
+                }
+            }
+            x += 2.3
+            if x > x1 { x = x0; z += 2.3 }
+        }
+    }
+    std.sys.Stdio.eprintln("$n pictures, $close with the lens at his ear, $full with a third behind stone\n$bad")
+    assert n > 1000 && close * 100 < n && full * 25 < n
+} }

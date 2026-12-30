@@ -48,8 +48,12 @@ pub struct Life {
     pub places: Places = Places {}
     pub rides: Rides = Rides {}
     pub play: Pastime = Pastime {}
+    /// To the lens behind the player, by where he looks: people keep out of this line. Nothing where another camera has the picture.
+    sight: math.Vec3 = math.Vec3 {}
 }
 
+/// How far behind the player people make room for the lens.
+const LENS_BACK: f32 = 3.0
 /// Rows of the seats of the street among the ids of FOOT.
 const SPOT_NOOK: u32 = 0x1001_0000
 const SPOT_CAR: u32 = 0x1000_0001
@@ -85,7 +89,43 @@ pub fn furnish(mut w: world.World, stands: str) {
 }
 
 /// MAP: ground that is not in the cooked city.
-fn map_build(mut m: world.Map) {}
+fn map_build(mut m: world.Map) { round_podium(mut m) }
+
+/// The round podium behind the Gran Madre as it is built (`cook/mesh/landmark.blood`), and the same round in the outline of the map, which lies
+/// 1.4 m farther out: middle and radius.
+const PODIUM: [f32; 3] = [1091.49, 1004.60, 21.72]
+const PODIUM_MAP: [f32; 3] = [1092.71, 1005.38, 21.78]
+
+/// Walls that stand before the podium go back to it, and the ground follows.
+fn round_podium(mut m: world.Map) {
+    let old: Vec<world.Wall> = []
+    let keep: Vec<world.Wall> = Vec.with_capacity(m.walls.len() + 64)
+    for s in m.walls {
+        let mine = s.kind == world.WALL_BUILDING && s.y0 < -14.5 && s.y1 > -9.5 && s.y1 < -8.9 && (before_podium(s.ax, s.az) || before_podium(s.bx, s.bz))
+        if mine { old.push(s) } else { keep.push(s) }
+    }
+    if old.len() == 0 { return }
+    m.walls = move keep
+    for s in old {
+        let (a, b) = (to_podium(s.ax, s.az), to_podium(s.bx, s.bz))
+        m.add_wall(world.Wall { ax: a.x, az: a.y, bx: b.x, bz: b.y, ..s })
+        // A wall begins this far under the ground.
+        let y = s.y0 + 0.5
+        m.add_floor([math.Vec3.new(s.ax, y, s.az), math.Vec3.new(s.bx, y, s.bz), math.Vec3.new(b.x, y, b.y), math.Vec3.new(a.x, y, a.y)], world.Tri { surface: contract.SURF_SLAB })
+    }
+}
+
+/// Whether a corner of the map's outline is on its round and outside of the podium.
+fn before_podium(x: f32, z: f32) -> bool {
+    ((x - PODIUM_MAP[0]).hypot(z - PODIUM_MAP[1]) - PODIUM_MAP[2]).abs() < 0.5 && (x - PODIUM[0]).hypot(z - PODIUM[1]) > PODIUM[2]
+}
+
+fn to_podium(x: f32, z: f32) -> math.Vec2 {
+    if !before_podium(x, z) { return math.Vec2.new(x, z) }
+    let (dx, dz) = (x - PODIUM[0], z - PODIUM[1])
+    let k = PODIUM[2] / dx.hypot(dz)
+    math.Vec2.new(PODIUM[0] + dx * k, PODIUM[1] + dz * k)
+}
 
 /// Every toret of the city can be drunk from.
 fn torets(w: world.World, mut out: Vec<contract.Spot>) {
@@ -189,6 +229,8 @@ fn Sim.follow_car(mut s: Sim) {
 fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput, hit: u32) {
     let key = hit & contract.BTN_INTERACT != 0
     let go = contract.stride_of(i)
+    let plain = i.buttons & contract.BTN_FEET != 0 && i.buttons & contract.BTN_EYES == 0 && s.life.walker.stance == contract.ON_FOOT && s.life.walker.doing == contract.DOING_NOTHING && s.life.play.kind == contract.PLAY_NONE
+    s.life.sight = if plain { walk.ahead(go.eyes).scale(-LENS_BACK) } else { math.Vec3 {} }
     s.gather(net)
     s.ride_step(w, net, i, key)
     s.story_step(w, net, i, key)
@@ -222,6 +264,8 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
         s.ride_spots(net)
         if !rides { s.story_spots(net); s.places_spots(net); s.play_spots(net) }
         s.life.reach = s.life.spots.pick(s.life.walker, last)
+        // Nothing is used through a wall.
+        if !rides && s.life.reach.id != 0 && !in_sight(w, s.life.walker.pos, s.life.reach) { s.life.reach = contract.Spot {} }
         if s.aside(s.life.reach) { s.life.reach.flags |= contract.SPOT_ASIDE }
         if key && s.life.reach.id != 0 { s.use_spot(w, net, s.life.reach) } else if key && seated { s.get_up() }
     } else if key && s.life.there { s.finish() }
@@ -236,6 +280,24 @@ fn Sim.live(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickInput,
     if done { s.arrived(w, net) }
     if s.tick % 6 == 0 && !rides && !(s.life.walker.errand is .Pass) { s.life.walker.room = s.room_at(s.life.walker.pos) }
 }
+
+/// Whether no wall is between the eyes of somebody at `p` and the spot `q`. The last half metre is the wall that a door or a window is in.
+fn in_sight(w: world.World, p: math.Vec3, q: contract.Spot) -> bool {
+    // Two who talk see each other over what is lower than their eyes.
+    let face = q.kind == contract.USE_TALK && q.verb == 0
+    let eye = p.add(math.Vec3.new(0.0, if face { 1.7 } else { 1.5 }, 0.0))
+    let to = math.Vec3.new(q.at.x, if face { q.at.y + 0.35 } else { std.f32.max(q.at.y, p.y + 0.7) }, q.at.z)
+    let far = flat_gap(eye, to)
+    if q.poised && flat_gap(q.stand, p) < 0.9 { return true }
+    if far < SILL + 0.1 { return true }
+    let end = eye.lerp(to, 1.0 - SILL / far)
+    // Past the edge of a pier it is enough to lean aside.
+    let side = math.Vec3.new((eye.z - to.z) / far, 0.0, (to.x - eye.x) / far).scale(0.3)
+    for k in [0.0f32, -1.0, 1.0] { if world.ray(w, eye.add(side.scale(k)), end.add(side.scale(k))).is_none() { return true } }
+    false
+}
+
+const SILL: f32 = 0.55
 
 /// What stands and moves around the person, from the last tick.
 fn Sim.gather(mut s: Sim, net: traffic.Net) {

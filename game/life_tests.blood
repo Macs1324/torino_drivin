@@ -449,3 +449,43 @@ test "an impatient key ends the way out, and the way in" { provide { std.sys.Sys
     s.step(w, net, press, { => 0u64 })
     assert s.drives()
 } }
+
+test "every spot is in sight of whoever stands before it" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 1, people: 0, trams: 0 })
+    let (n, shut): (u32, u32) = (0, 0)
+    let bad: str = ""
+    for q in s.life.spots.fixed {
+        let from = if q.poised { q.stand } else { continue }
+        n += 1
+        if !in_sight(w, from, q) { shut += 1; if shut < 40 { bad.push("kind ${q.kind} id ${q.id} room ${q.room} at ${q.at.x} ${q.at.y} ${q.at.z} from ${from.x} ${from.y} ${from.z}\n") } }
+    }
+    std.sys.Stdio.eprintln("$n spots of ${s.life.spots.fixed.len()}, $shut behind a wall\n$bad")
+    assert n > 250 && shut == 0
+} }
+
+test "one walks up to the round podium of the Gran Madre and not into it" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, _, _)) = test_city()? else { return }
+    let (n, off, holes): (u32, u32, u32) = (0, 0, 0)
+    let worst: f32 = 0.0
+    // Round the back, by the angle from the steps.
+    for k in 0..57u32 {
+        let a = (227.0 + 110.0 + 2.5 * k.to_f32()) * 0.017453292
+        let (s, c) = (a.sin(), a.cos())
+        let from = world.ground(w, PODIUM[0] + s * 24.6, PODIUM[1] + c * 24.6, -13.0)
+        if !from.found { continue }
+        let far = math.Vec3.new(PODIUM[0] + s * 24.6, from.y + 1.0, PODIUM[1] + c * 24.6)
+        let near = math.Vec3.new(PODIUM[0] + s * 19.0, from.y + 1.0, PODIUM[1] + c * 19.0)
+        let at = 24.6 - 5.6 * (world.ray(w, far, near) ?? 1.0)
+        n += 1
+        if (at - PODIUM[2]).abs() > 0.15 { off += 1; worst = at }
+        let last = from.y
+        for i in 1..14u32 {
+            let r = 24.6 - 0.2 * i.to_f32()
+            let g = world.ground(w, PODIUM[0] + s * r, PODIUM[1] + c * r, from.y + 0.6)
+            if !g.found || (g.y - last).abs() > 0.2 { holes += 1; std.sys.Stdio.eprintln("$k r $r found ${g.found} ${g.y} after $last") } else { last = g.y }
+        }
+    }
+    std.sys.Stdio.eprintln("$n ways to the podium, $off end elsewhere (at $worst), $holes holes")
+    assert n > 40 && off == 0 && holes == 0
+} }

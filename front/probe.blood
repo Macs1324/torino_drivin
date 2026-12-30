@@ -11,6 +11,8 @@ pub trait Probe {
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32)
     /// The share of the picture of `c` that things nearer than `CLOSE` take, 0 to 1.
     fn crowding(mut p: Self, c: contract.Camera, aspect: f32) -> f32
+    /// The share of the width of a picture from `at` along `yaw`, `half` radians to each side, that walls and piers nearer than `near` take.
+    fn blocked(mut p: Self, at: math.Vec3, yaw: f32, half: f32, near: f32) -> f32
     /// Whether a lens at `at` would stand in something.
     fn stuck(mut p: Self, at: math.Vec3) -> bool
 }
@@ -26,6 +28,8 @@ impl Probe for Open {
     fn room(mut p: Self, _at: math.Vec3) -> (f32, f32) { (p.y, p.roof) }
 
     fn crowding(mut _p: Self, _c: contract.Camera, _aspect: f32) -> f32 { 0.0 }
+
+    fn blocked(mut _p: Self, _at: math.Vec3, _yaw: f32, _half: f32, _near: f32) -> f32 { 0.0 }
 
     fn stuck(mut _p: Self, _at: math.Vec3) -> bool { false }
 }
@@ -68,6 +72,24 @@ priv fn wall_gap(w: world.Wall, p: math.Vec3) -> f32 {
     let t = (((p.x - w.ax) * dx + (p.z - w.az) * dz) / std.f32.max(dx * dx + dz * dz, 1.0e-6)).clamp(0.0, 1.0)
     let y = if p.y < w.y0 { w.y0 - p.y } else { if p.y > w.y1 { p.y - w.y1 } else { 0.0 } }
     (w.ax + dx * t - p.x).hypot(w.az + dz * t - p.z).hypot(y)
+}
+
+/// Columns of the picture that `blocked` looks along.
+const COLUMNS: u32 = 13
+
+/// Whether the way from `p` by `dx` and `dz` crosses the line of `w`.
+fn meets(w: world.Wall, p: math.Vec3, dx: f32, dz: f32) -> bool {
+    let (ex, ez) = (w.bx - w.ax, w.bz - w.az)
+    let d = dx * ez - dz * ex
+    if d.abs() < 1.0e-6 { return false }
+    let (ax, az) = (w.ax - p.x, w.az - p.z)
+    let (t, u) = ((ax * ez - az * ex) / d, (ax * dz - az * dx) / d)
+    t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0
+}
+
+test "a way crosses a wall before it and none beside it" {
+    let w = world.Wall { ax: -1.0, az: -2.0, bx: 1.0, bz: -2.0, y0: 0.0, y1: 3.0, kind: world.WALL_PIER }
+    assert meets(w, math.Vec3.ZERO, 0.0, -3.0) && !meets(w, math.Vec3.ZERO, 0.0, -1.5) && !meets(w, math.Vec3.ZERO, -3.0, -3.0) && !meets(w, math.Vec3.ZERO, 0.0, 3.0)
 }
 
 /// From the foot of a post to the top of what stands in it, half a metre of which is in the ground.
@@ -213,6 +235,19 @@ impl Probe for CityProbe {
         let (up, across) = ((c.vfov * 0.5 * 0.017453292).tan(), (c.vfov * 0.5 * 0.017453292).tan() * aspect)
         for y in [-0.6f32, 0.0, 0.6] { for x in [-0.8f32, -0.4, 0.0, 0.4, 0.8] { if p.sweep_piers(c.pose.pos, c.pose.pos.add(c.pose.rot.mul_vec3(math.Vec3.new(x * across, y * up, -1.0).scale(CLOSE))), 0.01) < 0.99 { n += 1 } } }
         share + n.to_f32() / 15.0
+    }
+
+    fn blocked(mut p: Self, at: math.Vec3, yaw: f32, half: f32, near: f32) -> f32 {
+        p.near.clear()
+        world.walls(p.city, math.Aabb { min: at.sub(math.Vec3.splat(near)), max: at.add(math.Vec3.splat(near)) }, mut p.near)
+        let n: u32 = 0
+        for k in 0..COLUMNS {
+            // Evenly over the width of the picture, not over the angle.
+            let a = yaw + ((k.to_f32() * 2.0 + 1.0) / COLUMNS.to_f32() - 1.0).atan2(1.0 / half.tan())
+            let (x, z) = (a.sin() * near, -a.cos() * near)
+            for w in p.near { if (w.kind == world.WALL_BUILDING || w.kind == world.WALL_PIER || w.kind == world.WALL_POST) && at.y > w.y0 && at.y < w.y1 && meets(w, at, x, z) { n += 1; break } }
+        }
+        n.to_f32() / COLUMNS.to_f32()
     }
 
     fn stuck(mut p: Self, at: math.Vec3) -> bool {

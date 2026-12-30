@@ -419,12 +419,43 @@ pub fn NetBuilder.signal(mut b: NetBuilder, junction: u32, plan: SignalPlan) -> 
 }
 
 pub fn NetBuilder.finish(move b: NetBuilder) -> Net {
-    let NetBuilder { net, nooks, joins, slots, stops } = move b
+    b.settle()
+    let all = rels_from(b.net, 0, b.net.lanes.len().to_u32())
+    b.close([all])
+}
+
+/// `finish` with every core: for a whole city.
+fn NetBuilder.finish_wide(move b: NetBuilder) -> Net needs { std.tasks.Tasks } {
+    b.settle()
+    let n = b.net.lanes.len().to_u32()
+    let starts: Vec<u32> = [k * RELS_AT_ONCE for k in 0..n / RELS_AT_ONCE + 1]
+    let parts = std.tasks.par_map_dynamic(starts, 1) { from => rels_from(b.net, from, std.num.min(from + RELS_AT_ONCE, n)) }
+    b.close(parts)
+}
+
+/// Lanes that one worker looks at in one go.
+const RELS_AT_ONCE: u32 = 256
+
+fn NetBuilder.settle(mut b: NetBuilder) {
+    fill_joins(mut b.net, b.joins)
+    fill_grid(mut b.net)
+    clear_rails(mut b.net)
+}
+
+/// `parts` has what every lane shares with others, in the order of the lanes.
+fn NetBuilder.close(move b: NetBuilder, parts: [Shared]) -> Net {
+    let NetBuilder { net, nooks, joins: _, slots, stops } = move b
     let as_given = stops.clone()
-    fill_joins(mut net, joins)
-    fill_grid(mut net)
-    clear_rails(mut net)
-    fill_rels(mut net)
+    let at: u64 = 0
+    for p in parts {
+        for q in p.lanes {
+            net.lanes[at].rel_at = net.rels.len().to_u32() + q.0
+            net.lanes[at].rel_n = q.1
+            if q.2 { net.lanes[at].crossed = true }
+            at += 1
+        }
+        for r in p.rels { net.rels.push(r) }
+    }
     fill_zebras(mut net)
     fill_holds(mut net)
     fill_outs(mut net)
@@ -556,6 +587,23 @@ priv fn Net.shares(net: Net, list: Vec<u32>, a_at: u32, a_n: u32, b_at: u32, b_n
     false
 }
 
+/// The ground that a lane covers, and `r` metres about it.
+@derive(Copy)
+struct Ground { x0: f32, z0: f32, x1: f32, z1: f32 }
+
+fn Ground.misses(g: Ground, p: math.Vec3) -> bool { p.x < g.x0 || p.x > g.x1 || p.z < g.z0 || p.z > g.z1 }
+
+priv fn Net.box_of(net: Net, lane: u32, r: f32) -> Ground {
+    let l = net.lanes[lane.to_u64()]
+    let g = Ground { x0: std.f32.INFINITY, z0: std.f32.INFINITY, x1: -std.f32.INFINITY, z1: -std.f32.INFINITY }
+    for k in l.at..l.at + l.count {
+        let q = net.points[k.to_u64()]
+        g = Ground { x0: std.f32.min(g.x0, q.x), z0: std.f32.min(g.z0, q.z), x1: std.f32.max(g.x1, q.x), z1: std.f32.max(g.z1, q.z) }
+    }
+    // A hair more, for the rounding of what lies right on the edge.
+    Ground { x0: g.x0 - r - 0.01, z0: g.z0 - r - 0.01, x1: g.x1 + r + 0.01, z1: g.z1 + r + 0.01 }
+}
+
 /// The overlap of lanes `i` and `j`, seen from `i`.
 priv fn Net.relate(net: Net, i: u32, j: u32) -> Option<Rel> {
     let a = net.lanes[i.to_u64()]
@@ -576,9 +624,12 @@ priv fn Net.relate(net: Net, i: u32, j: u32) -> Option<Rel> {
     let same: f32 = 0.0
     let n: f32 = 0.0
     let steps = (a.len * 2.0).to_u32() + 1
+    // Most of a long lane is far from the other: what lies outside of its box needs no look at every point of it.
+    let (about_a, about_b) = (net.box_of(i, reach), net.box_of(j, reach))
     for k in 0..steps + 1 {
         let s = std.f32.min(k.to_f32() * 0.5, a.len)
         let p = net.at(i, s)
+        if about_b.misses(p.pos) { continue }
         let h = net.project(j, p.pos)
         if h.dist > reach || (h.dist > passing && p.dir.dot(net.at(j, h.s).dir) < -0.9) { continue }
         r.a0 = std.f32.min(r.a0, s)
@@ -593,6 +644,7 @@ priv fn Net.relate(net: Net, i: u32, j: u32) -> Option<Rel> {
     for k in 0..(b.len * 2.0).to_u32() + 2 {
         let s = std.f32.min(k.to_f32() * 0.5, b.len)
         let q = net.at(j, s)
+        if about_a.misses(q.pos) { continue }
         let h = net.project(i, q.pos)
         if h.dist > reach || (h.dist > passing && q.dir.dot(net.at(i, h.s).dir) < -0.9) { continue }
         r.b0 = std.f32.min(r.b0, s)
@@ -690,13 +742,18 @@ priv fn clear_rails(mut net: Net) {
     }
 }
 
-priv fn fill_rels(mut net: Net) {
+/// What a run of lanes shares with others: for each lane where its rows begin in `rels`, how many, and whether rails and road cross on it.
+struct Shared { rels: Vec<Rel> = [], lanes: Vec<(u32, u32, bool)> = [] }
+
+fn rels_from(net: Net, from: u32, end: u32) -> Shared {
+    let out = Shared {}
     let near: Vec<u32> = []
     let mark: Vec<u32> = Vec.filled(net.lanes.len(), NONE)
-    for i in 0..net.lanes.len().to_u32() {
+    for i in from..end {
         let a = net.lanes[i.to_u64()]
-        net.lanes[i.to_u64()].rel_at = net.rels.len().to_u32()
-        if a.kind == LANE_FOOT { continue }
+        let at = out.rels.len().to_u32()
+        if a.kind == LANE_FOOT { out.lanes.push((at, 0, false)); continue }
+        let crossed = false
         near.clear()
         for k in 0..a.count {
             let p = net.points[(a.at + k).to_u64()]
@@ -722,7 +779,7 @@ priv fn fill_rels(mut net: Net) {
             let links = a.is_link() && b.is_link() && a.junction == b.junction
             // A long link may run right through the junction next to its own.
             if a.is_link() && b.is_link() && !links && a.kind == LANE_CAR && b.kind == LANE_CAR && (a.flags | b.flags) & LANE_CLOSED == 0 && !net.follows(i, j) && !net.follows(j, i) {
-                if net.relate(i, j) is .Some(r) { net.rels.push(Rel { kind: REL_CROSS, ..r }) }
+                if net.relate(i, j) is .Some(r) { out.rels.push(Rel { kind: REL_CROSS, ..r }) }
                 continue
             }
             let shared = a.kind != b.kind
@@ -734,30 +791,31 @@ priv fn fill_rels(mut net: Net) {
                     if a.kind == LANE_CAR && net.relate(i, j) is .Some(r) {
                         let start = if a.is_link() { r.b0 } else { r.a0 }
                         let end = if a.is_link() { b.len } else { a.len }
-                        if start > end - 12.0 && start > 1.0 { net.rels.push(Rel { kind: REL_CROSS, ..r }) } else {
+                        if start > end - 12.0 && start > 1.0 { out.rels.push(Rel { kind: REL_CROSS, ..r }) } else {
                             // The nose of a bus also swings over the first metres of the lane it passes.
                             let link = if a.is_link() { a } else { b }
                             let stop = if a.is_link() { r.b1 } else { r.a1 }
-                            if link.flags & LANE_BUS != 0 && start <= 1.0 && stop < 20.0 { net.rels.push(Rel { kind: REL_SWING, ..r }) }
+                            if link.flags & LANE_BUS != 0 && start <= 1.0 && stop < 20.0 { out.rels.push(Rel { kind: REL_SWING, ..r }) }
                         }
                     }
                     continue
                 }
                 if net.brush(i, j) is .Some(r) {
-                    net.rels.push(r)
-                    if a.kind == LANE_TRAM && r.kind == REL_CROSS { net.lanes[i.to_u64()].crossed = true }
+                    out.rels.push(r)
+                    if a.kind == LANE_TRAM && r.kind == REL_CROSS { crossed = true }
                 }
                 continue
             }
             // What follows directly is the leader's business, not a conflict.
             if net.follows(i, j) || net.follows(j, i) { continue }
             if net.relate(i, j) is .Some(r) {
-                net.rels.push(r)
-                if shared && !a.is_link() && r.kind & REL_CROSS != 0 { net.lanes[i.to_u64()].crossed = true }
+                out.rels.push(r)
+                if shared && !a.is_link() && r.kind & REL_CROSS != 0 { crossed = true }
             }
         }
-        net.lanes[i.to_u64()].rel_n = net.rels.len().to_u32() - net.lanes[i.to_u64()].rel_at
+        out.lanes.push((at, out.rels.len().to_u32() - at, crossed))
     }
+    out
 }
 
 /// Step back from the end of each lane until no other lane is within a car's width.

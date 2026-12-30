@@ -32,6 +32,7 @@ const EVENTS: [Ev; 49] = [
 const WRONG_BACK: u8 = 1
 const WRONG_PAY: u8 = 2
 const WRONG_EXIT: u8 = 3
+const WRONG_SAVE: u8 = 4
 
 impl verify.Named<u8> for FlowModel {
     fn action_name(_m: Self, a: u8) -> str { "${EVENTS[a.to_u64()]}" }
@@ -77,7 +78,10 @@ impl verify.Model<Watched, u8> for FlowModel {
             }
         }
         if e is .SaveDone | .SaveBroken { t.writers -= 1 }
-        if (n.fx & FX_SAVE) != 0 { t.writers += 1 }
+        if (n.fx & FX_SAVE) != 0 {
+            t.writers += 1
+            if !s.f.world { t.wrong = WRONG_SAVE }
+        }
         if (n.fx & FX_RESULT) != 0 {
             if !s.owed { t.wrong = WRONG_PAY }
             t.owed = false
@@ -92,6 +96,7 @@ impl verify.Model<Watched, u8> for FlowModel {
     fn check(m: Self, s: Watched, mut broken: Vec<verify.FailureId>) {
         if s.wrong == WRONG_BACK { broken.push(verify.FailureId.invariant("flow", .Custom("back went elsewhere"))) }
         if s.wrong == WRONG_PAY { broken.push(verify.FailureId.invariant("flow", .Custom("result handed over twice"))) }
+        if s.wrong == WRONG_SAVE { broken.push(verify.FailureId.invariant("flow", .Custom("the city of the title was saved"))) }
         if s.wrong == WRONG_EXIT || s.f.gone && s.writers > 0 { broken.push(verify.FailureId.invariant("flow", .Custom("left during a save"))) }
         if s.writers > 1 || s.f.saving != (s.writers == 1) { broken.push(verify.FailureId.invariant("flow", .Custom("not one writer"))) }
         if s.len != s.f.depth { broken.push(verify.FailureId.invariant("flow", .Custom("depth"))) }

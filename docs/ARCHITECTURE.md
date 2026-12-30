@@ -424,6 +424,11 @@ Tried on this card in December 2026, measured in pairs, and left out:
 | clouds after the ray scene, materials on the graphics queue | -0.2 ms in the rain, +0.1 ms elsewhere |
 | crowns to 3.1 pixels of error | -0.25 ms, but trees across the river show gaps |
 | people and cars to 1.5 pixels of error | -0.05 ms |
+| probes beside the materials, the sky's parts for the eye alone beside the bounce rays | rooms -0.02 to -0.15 ms, outdoors 0 to +0.4 ms |
+| `mirror_clean` beside the first round of `gi_clean`, `exposure` beside `bloom` | -0.02 to -0.05 ms, within the noise |
+| froxels behind the depth pyramid renewed one in eight | none: all of `fog` is 0.2 ms |
+| colours of the upscaler in 16 bits | taa +0.82 ms |
+| nine depths of the upscaler by four gathers | taa +0.18 ms |
 
 Group memory with its barriers is dear on this card. Look at the picture and at `tests/run/speed/run.sh OUT --cost` before believing in a gain.
 
@@ -536,6 +541,7 @@ A script is a file of JSON lines. The live channel is the same language: the gam
 | `burst` | name, frames | Consecutive frames for stability checks |
 | `reference` | name, samples | Path-traced image of the same view |
 | `perf` | `start`, or `stop` with name | JSON files, section 9.4 |
+| `flags` | `set`: the switches of `--flags` | From the next picture on, to compare two ways of drawing in one run |
 | `view` | debug view name | Visibility ID, LOD, normals, roughness, motion, cascades, probes, ray distance, reactive mask, history age |
 | `dump` | name | Full state JSON |
 | `assert` | path, op, value | For example `player.speed_kmh > 80`; failure sets exit code 2 |

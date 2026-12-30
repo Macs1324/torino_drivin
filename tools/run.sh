@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
 [[ -n ${TORINO_DEVSHELL:-} ]] || exec nix develop "$root" -c bash "$0" "$@"
 export PATH="$root/build/guard/bin:$PATH"
 mkdir -p build; [[ -e build/gpu.lock ]] || touch build/gpu.lock
-missing=0; for f in city.geo land.geo actors.geo textures.pak people.pak extras.geo extras.pak land.pak sound.pak front.pak map.pak horizon.pak torino.world places.geo places.pak rides.geo mat.pak anim.pak extras_sound.pak life_sound.pak cars.tsv; do [[ -s data/cooked/$f ]] || missing=1; done
+missing=0; for f in city.geo land.geo actors.geo textures.pak people.pak extras.geo extras.pak land.pak lens.bin sound.pak front.pak map.pak horizon.pak torino.world places.geo places.pak rides.geo mat.pak anim.pak extras_sound.pak life_sound.pak cars.tsv; do [[ -s data/cooked/$f ]] || missing=1; done
 if ((missing)); then echo "The city is not complete here: fetching open data (about 5 GB) and cooking the city. This takes a while; logs are in build/data."; bash tools/data.sh; fi
 # Seconds when nothing changed. The guard refuses shaders older than their sources, so they come first.
 if [[ ! -e data/cooked/shaders.pak || -n $(find shaders render/fx render/light render/frame.blood gpuabi -type f -newer data/cooked/shaders.pak -print -quit) ]]; then bash tools/shaders.sh 8 && touch data/cooked/shaders.pak; fi

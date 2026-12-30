@@ -2,7 +2,7 @@
 # run.sh OUT [FROM [TO]]: the whole main story by the keys of a player, one leg after the other. Each leg begins with the save that the one
 # before left behind (OUT/profile; OUT/save.N is a copy). BIN and RES as for build/gpu.sh. Ends with the exit code of the leg that failed.
 set -u
-here=$(dirname "$(realpath "$0")"); root=${TORINO_ROOT:-/home/macs/Code/torino_drivin}
+here=$(dirname "$(realpath "$0")"); root=$(realpath "$here/../../../.."); root=${TORINO_ROOT:-${root%/build/w2/*}}
 out=$1; from=${2:-1}; to=${3:-99}; mkdir -p "$out"; out=$(realpath "$out")
 if [ "$from" -gt 1 ]; then rm -rf "$out/profile"; cp -r "$out/save.$((from - 1))" "$out/profile"; else rm -rf "$out/profile"; fi
 for n in $(seq "$from" "$to"); do

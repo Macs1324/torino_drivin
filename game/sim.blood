@@ -110,7 +110,8 @@ pub struct Sim {
     priv rng: std.rand.Rng
 }
 
-pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start) -> Sim {
+/// `known` are the fixtures of this city, if somebody has found them before.
+pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start, known: Option<Fixtures> = .None) -> Sim {
     let params: Vec<vehicle.CarParams> = []
     for i in 0..std.num.max(shapes.len(), 17u64) { params.push(shape_params(if i < shapes.len() { shapes[i] } else { CarShape {} }, i.to_u16())) }
     let own: Vec<CarShape> = Vec.with_capacity(params.len())
@@ -142,7 +143,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
     q.life.walker.tint = s.save.tint
     q.story_start(s.save)
     q.places_start(s.save)
-    q.ride_start(w, net, s.save)
+    q.ride_start(if known is .Some(k) { k.clone() } else { fixtures(w, net) }, s.save)
     q.play_start(w, net, s.save)
     if s.player && s.save.foot { q.set_down(w, s.save.fx, s.save.fz, s.save.fy, s.save.fheading * 0.017453292) }
     if s.player { q.park_fleet(w, s.save) }
@@ -799,7 +800,7 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
     }
     if s.present && (s.life.walker.stance == contract.ON_FOOT || s.life.walker.stance == contract.FALLEN || s.life.rides.kind == RIDE_CYCLE) && s.life.walker.room == contract.OUTSIDE {
         let q = s.life.walker
-        s.obstacles.push(traffic.Obstacle { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: if s.life.rides.kind == RIDE_CYCLE { 0.85 } else { 0.3 }, half_width: 0.3, walks: s.life.rides.kind != RIDE_CYCLE })
+        s.obstacles.push(traffic.Obstacle { pos: q.pos, dir: walk.ahead(q.heading), vel: q.vel, half_len: if s.life.rides.kind == RIDE_CYCLE { 0.85 } else { 0.3 }, half_width: 0.3, walks: s.life.rides.kind != RIDE_CYCLE, sight: s.life.sight })
     }
     for c in s.fleet {
         let q = s.params[c.model.to_u64()].hull

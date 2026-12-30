@@ -339,7 +339,8 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
 
     Lamps lamps = lamps_at(f, f.eye + p);
     c += diffuse / PI * glow_on(f, f.eye + p, s.normal, length(p));
-    if (lamps.count != 0) {
+    // Where next to none of their light arrives, as behind a wall, nobody could tell them apart.
+    if (lamps.count != 0 && around.lamps > 0.002) {
         float3 sum = 0;
         float least = s.rough > 0.35 ? 0.003 * PI * luma(around.light) : 0;
         for (uint i = 0; i < lamps.count; i++) {
@@ -351,7 +352,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
             float3 l = d / sqrt(d2);
             float3 falls = lamp_light(q, l, d2);
             // While the sky is still bright most lamps add nothing that anybody could see.
-            if (falls.g > least) sum += direct(s, v, l, f0, diffuse, 1) * falls;
+            if (falls.g * around.lamps > least) sum += direct(s, v, l, f0, diffuse, 1) * falls;
         }
         c += sum * around.lamps;
     }

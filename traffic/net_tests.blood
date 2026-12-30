@@ -30,6 +30,40 @@ test "links know what they cross, merge with and part from" {
     assert net.lanes[6].speed < 5.0 && ew.speed > 13.0
 }
 
+/// A row of crossings, more lanes than one worker takes.
+priv fn row_net() -> NetBuilder {
+    let b = NetBuilder {}
+    for i in 0..120u32 {
+        let x = i.to_f32() * 40.0
+        let west = b.lane(Lane {}, [v(x - 18.0, 0.0), v(x - 8.0, 0.0)])
+        let east = b.lane(Lane { flags: LANE_END }, [v(x + 8.0, 0.0), v(x + 18.0, 0.0)])
+        let north = b.lane(Lane {}, [v(x, -30.0), v(x, -8.0)])
+        let south = b.lane(Lane { flags: LANE_END }, [v(x, 8.0), v(x, 30.0)])
+        b.link(west, east, Lane { junction: i, prio: 2 })
+        b.link(north, south, Lane { junction: i, prio: 1 })
+        b.link(west, south, Lane { junction: i, prio: 1 })
+    }
+    b
+}
+
+test "a net related in parts is the same as in one go" {
+    let one = row_net().finish()
+    let b = row_net()
+    b.settle()
+    let n = b.net.lanes.len().to_u32()
+    let parts = [rels_from(b.net, 0, 256), rels_from(b.net, 256, 700), rels_from(b.net, 700, n)]
+    let many = b.close(parts)
+    assert n > 700 && one.rels.len() > 480 && one.rels.len() == many.rels.len()
+    for i in 0..one.rels.len() {
+        let (p, q) = (one.rels[i], many.rels[i])
+        assert p.other == q.other && p.kind == q.kind && p.a0 == q.a0 && p.a1 == q.a1 && p.b0 == q.b0 && p.b1 == q.b1
+    }
+    for i in 0..one.lanes.len() {
+        let (p, q) = (one.lanes[i], many.lanes[i])
+        assert p.rel_at == q.rel_at && p.rel_n == q.rel_n && p.crossed == q.crossed
+    }
+}
+
 test "points project to the right side" {
     let net = cross_net()
     let hits: Vec<Hit> = []

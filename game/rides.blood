@@ -115,10 +115,17 @@ pub struct Rides {
     hits: Vec<traffic.Hit> = []
 }
 
-fn rides_start(w: world.World, net: traffic.Net, save: rules.Save) -> Rides {
+/// What of the rides belongs to the city and is the same in every game. Finding it takes 25 ms, so whoever starts more than one keeps it.
+pub struct Fixtures { park: Vec<Parked>, signs: Vec<StopBoard>, buskers: Vec<Busker>, workers: Vec<Worker>, flights: [math.Vec3; 4], boards: Vec<StopBoard>, stop_names: Vec<str> }
+
+pub fn fixtures(w: world.World, net: traffic.Net) -> Fixtures {
     let signs: Vec<StopBoard> = []
     let park = stands(w, net, mut signs)
-    Rides { trams: save.rides[0], stops: save.rides[1], taxis: save.rides[2], cycled: save.rides[3].to_f32(), tips: save.rides[4], buskers: buskers(w, net), workers: workers(w, net), flights: flights(w), park, stand_signs: signs, last_ajar: Vec.filled(64, 0.0), boards: stop_boards(w, net), stop_names: stop_names(w, net) }
+    Fixtures { park, signs, buskers: buskers(w, net), workers: workers(w, net), flights: flights(w), boards: stop_boards(w, net), stop_names: stop_names(w, net) }
+}
+
+fn rides_start(move q: Fixtures, save: rules.Save) -> Rides {
+    Rides { trams: save.rides[0], stops: save.rides[1], taxis: save.rides[2], cycled: save.rides[3].to_f32(), tips: save.rides[4], buskers: q.buskers, workers: q.workers, flights: q.flights, park: q.park, stand_signs: q.signs, last_ajar: Vec.filled(64, 0.0), boards: q.boards, stop_names: q.stop_names }
 }
 
 fn Rides.keep(r: Rides, mut save: rules.Save) {
@@ -461,7 +468,7 @@ fn Sim.rides_used(mut s: Sim, w: world.World, net: traffic.Net, q: contract.Spot
             if s.traffic.doorway(net, p, 9.0) is .Some(d) { if d.id == s.life.rides.id { s.traffic.give_place(); s.leave_tram(w, d.pos.add(d.out.scale(0.65)), walk.heading_of(math.Vec3.new(d.out.z, 0.0, -d.out.x)) + OUT_OF_TRAM) } }
         }
         R_TAXI => s.board_taxi(net)
-        R_CALL => { let _ = s.call_taxi(net) }
+        R_CALL => { let _ = s.call_taxi(w, net) }
         R_WHERE => s.set_off(w, net)
         R_SKIP | R_NEAR | R_WAIT | R_HOP => { s.life.rides.skip = 1.1; s.life.rides.asked_by = q.id }
         _ => s.cycle_used(w, net, q)
@@ -479,10 +486,11 @@ fn Sim.taxi_pose(s: Sim, net: traffic.Net) -> Option<contract.Pose> {
 }
 
 /// A call by telephone, or a hand in the air: the nearest free one comes.
-pub fn Sim.call_taxi(mut s: Sim, net: traffic.Net) -> bool {
+pub fn Sim.call_taxi(mut s: Sim, w: world.World, net: traffic.Net) -> bool {
     if s.life.walker.stance != contract.ON_FOOT || s.life.rides.kind != RIDE_NONE || s.life.rides.called { return false }
     // The nearest kerb first: a car behind the house is a car that nobody finds.
-    let k: Option<traffic.Hit> = .None
+    // One that is seen from here goes before one behind a house.
+    let k = s.kerb_seen(w, net)
     for r in [KERB, 12.0, 24.0, 45.0] { if k.is_none() { k = s.traffic.kerb(net, s.life.walker.pos, r) } }
     let .Some(k) = k else { return false }
     k.s = s.free_kerb(net, k)
@@ -490,6 +498,18 @@ pub fn Sim.call_taxi(mut s: Sim, net: traffic.Net) -> bool {
     s.life.rides.called = true
     s.life.rides.far = far
     true
+}
+
+/// The best kerb within 45 m to which no wall hides the way from the player's eyes.
+fn Sim.kerb_seen(mut s: Sim, w: world.World, net: traffic.Net) -> Option<traffic.Hit> {
+    let p = s.life.walker.pos
+    let past: f32 = -1.0
+    for _ in 0..12u32 {
+        let (h, score) = s.traffic.kerb_after(net, p, 45.0, past)?
+        if world.ray(w, p.add(math.Vec3.new(0.0, 1.6, 0.0)), net.at(h.lane, h.s).pos.add(math.Vec3.new(0.0, 1.2, 0.0))).is_none() { return .Some(h) }
+        past = score
+    }
+    .None
 }
 
 /// Metres along the lane of `k` where a taxi finds the kerb free of the player's own cars, before them rather than behind.
@@ -511,6 +531,14 @@ pub fn Sim.taxi_waits(s: Sim, net: traffic.Net) -> Option<math.Vec3> {
     if s.life.rides.kind != RIDE_NONE || !s.life.rides.called || !s.traffic.fare.arrived { return .None }
     let .Some(q) = s.taxi_pose(net) else { return .None }
     .Some(q.pos.add(math.Vec3.new(0.0, 1.9, 0.0)))
+}
+
+/// Eight points of the body of the taxi, for whoever wants to see it.
+fn Sim.taxi_parts(s: Sim, net: traffic.Net) -> Option<[math.Vec3; 8]> {
+    let q = s.taxi_pose(net)?
+    let out = [math.Vec3.ZERO; 8]
+    for k in 0..8u64 { out[k] = q.pos.add(q.rot.mul_vec3(math.Vec3.new(if k % 2 == 0 { -0.8 } else { 0.8 }, if k / 2 % 2 == 0 { 0.6 } else { 1.3 }, if k / 4 == 0 { -1.7 } else { 1.7 }))) }
+    .Some(out)
 }
 
 fn Sim.taxi_stands(s: Sim) -> bool { if s.traffic.fare_row() is .Some(k) { s.traffic.cars.v[k] < 0.3 } else { false } }

@@ -5,6 +5,7 @@ pub struct Town {
     pub probe: front.CityProbe
     pub net: traffic.Net
     pub shapes: Vec<CarShape>
+    known: Option<Fixtures>
     pub sim: Sim
     pub was: contract.SimView
     pub now: contract.SimView
@@ -21,16 +22,17 @@ fn sim_view() -> contract.SimView {
     }
 }
 
-pub fn Town.open(move w: world.World, move net: traffic.Net, move shapes: Vec<CarShape>, move start: Start) -> Town {
-    let sim = Sim.new(w, net, shapes, start)
-    let t = Town { probe: front.CityProbe.new(move w), net: move net, shapes: move shapes, sim: move sim, was: sim_view(), now: sim_view(), start: move start }
+pub fn Town.open(move w: world.World, move net: traffic.Net, move shapes: Vec<CarShape>, move start: Start, move known: Option<Fixtures> = .None) -> Town {
+    if known.is_none() { known = .Some(fixtures(w, net)) }
+    let sim = Sim.new(w, net, shapes, start, known)
+    let t = Town { probe: front.CityProbe.new(move w), net: move net, shapes: move shapes, known: move known, sim: move sim, was: sim_view(), now: sim_view(), start: move start }
     t.settle()
     t
 }
 
 /// Begin again from another save.
 pub fn Town.restart(mut t: Town, move start: Start) {
-    t.sim = Sim.new(t.probe.city, t.net, t.shapes, start)
+    t.sim = Sim.new(t.probe.city, t.net, t.shapes, start, t.known)
     t.start = move start
     t.orders.clear()
     t.settle()

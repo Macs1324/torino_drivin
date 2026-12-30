@@ -170,14 +170,13 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
     if (any(id.xy >= f.size)) return;
     uint now = pc.a.y, old = pc.a.z;
-    rw2d[now][id.xy] = 0;
     float d = tex2d[IMG_DEPTH][id.xy].r;
-    if (d == 0) return;
+    if (d == 0) { rw2d[now][id.xy] = 0; return; }
     Surface s = unpack(id.xy);
     float2 uv0 = (id.xy + 0.5) / f.size;
     float3 rel = rel_at(f, uv0, d), v = -normalize(rel);
     float rough = shine_of(s, saturate(dot(s.normal, v)));
-    if (rough >= 1) return;
+    if (rough >= 1) { rw2d[now][id.xy] = 0; return; }
     // Waves are finer than the rays: they share like something rougher, or they show as blocks.
     if (s.model == 5 && s.normal.y > 0.7) rough = max(rough, 0.2);
     float z = f.near / d, away = length(rel), a = max(rough * rough, 0.01), nv = max(dot(s.normal, v), 1e-3);

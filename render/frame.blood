@@ -181,7 +181,7 @@ fn render_size(out: (u32, u32), scale: f32) -> (u32, u32) {
 }
 
 /// After `native.open`. `shaders` is the content of shaders.pak. Blocks until everything is on the GPU.
-pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
+pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Native, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
     let g = core.Graph.new()
     let f = core.Frames {}
     let l = core.Loader.new((o.ring_mb.to_u64() << 20) - 65536)
@@ -194,8 +194,17 @@ pub fn Renderer.load(o: Options, shaders: [u8]) -> Renderer needs { native.Nativ
     }
     let pipes = core.Pipelines.load(shaders)?
     let p = slots(pipes)?
-    let geo = load_geo(o.geo, o.textures, o.more, o.land, o.stone, o.people, o.places, o.max_side, mut l, mut g, mut f)?
-    let light = load_light(o.geo, geo, pipes, mut l, mut g, mut f)?
+    let gathered: std.sync.Channel<Result<Gathered, Unread>> = std.sync.Channel.new(1)
+    defer { std.sync.Channel.release(move gathered) }
+    let loaded: Option<(Geo, Rays)> = .None
+    scope {
+        let job = fork { let _ = gathered.send(gathered_rays(o.geo)) }
+        errdefer { std.tasks.Task.join_ok(move job) }
+        loaded = .Some(load_geo(o.geo, o.textures, o.more, o.land, o.stone, o.people, o.places, o.max_side, gathered, mut l, mut g, mut f)?)
+        std.tasks.Task.join_ok(move job)
+    }
+    let .Some((geo, rays)) = move loaded else { fail core.Failed { what: "no model was loaded" } }
+    let light = load_light(move rays, geo, pipes, mut l, mut g, mut f)?
     let at = Addresses {
         extras: core.make_buffer(BUF_EXTRAS, MAX_DYN.to_u64() * 64, 0, "extras")?
         seen: core.make_buffer(BUF_SEEN, MAX_SEEN * 4, 0, "seen cells")?

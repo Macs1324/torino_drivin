@@ -67,12 +67,64 @@ pub struct Stroll {
     leaning: f32 = 0.0
     priv seek_s: f32 = 0.0
     priv sought: bool = false
+    /// Width of the picture over its height.
+    pub aspect: f32 = 1.78
+    /// How far the lens stands round him from the place behind his back, where it is going, how fast, and seconds since it last looked for a place.
+    slide: f32 = 0.0
+    slide_to: f32 = 0.0
+    priv sliding: f32 = 0.0
+    /// Seconds for which the lens still turns by itself to something that has come: which way it looks then, and how far round him it stands.
+    heed_s: f32 = 0.0
+    priv heed_yaw: f32 = 0.0
+    priv heed_slide: f32 = 0.0
+    priv slide_s: f32 = 9.0
 }
 
 pub fn Stroll.new() -> Stroll { Stroll {} }
 
 /// Start behind the person.
 pub fn Stroll.snap(mut r: Stroll) { r.fresh = true }
+
+/// Turn to something of which `parts` should be seen: from the place behind him, or round him, from where most of them are free. `seen` says for a
+/// lens and a part whether nothing is between them. At once if the picture is cut now. It ends when he walks or a hand turns the view.
+pub fn Stroll.heed<P: Probe>(mut r: Stroll, mut w: P, foot: math.Vec3, parts: [math.Vec3], now: bool) {
+    let mid = math.Vec3.ZERO
+    for q in parts { mid = mid.add(q.scale(1.0 / parts.len().to_f32())) }
+    let line = (mid.x - foot.x).atan2(foot.z - mid.z)
+    let most: f32 = -1.0e9
+    for k in 0..45u32 {
+        let by = 0.21 * (((k % 5) + 1) / 2 * 2).to_f32() * (if k % 2 == 0 { -1.0f32 } else { 1.0f32 })
+        let look = line + 0.13 * ((k / 5 + 1) / 2).to_f32() * (if k / 5 % 2 == 0 { -1.0f32 } else { 1.0f32 })
+        let start = foot.add(math.Vec3.new(look.cos() * 0.4 * r.hand, HEED_HIGH, look.sin() * 0.4 * r.hand))
+        let full = start.sub(on_way(look + 0.5 * by, HEED_PITCH).scale(3.3)).add(math.Vec3.new(0.0, 0.16, 0.0))
+        let free = w.sweep_piers(start, full, 0.17)
+        let c = contract.Camera { pose: aim(start.lerp(full, free), look, HEED_PITCH, 0.0), vfov: r.fov }
+        let worth = 3.0 * shows(mut w, c, r.aspect, foot, parts) - 0.35 * by.abs() - 0.5 * (look - line).abs() - (if free * 3.3 < NEAREST { 1.0f32 } else { 0.0f32 })
+        if worth > most { most = worth; r.heed_slide = by; r.heed_yaw = look - 0.5 * by }
+    }
+    r.heed_s = HEEDS
+    if now { r.snap(); r.face(r.heed_yaw) }
+}
+
+const HEEDS: f32 = 5.0
+const HEED_HIGH: f32 = 1.55
+const HEED_PITCH: f32 = -0.12
+
+/// The share of `parts` that are in the middle half of the picture of `c`, with neither a wall nor somebody at `foot` before them.
+pub fn shows<P: Probe>(mut w: P, c: contract.Camera, aspect: f32, foot: math.Vec3, parts: [math.Vec3]) -> f32 {
+    let n: u32 = 0
+    let eye = c.pose.pos
+    for q in parts {
+        let .Some((at, _)) = project(c, aspect, q) else { continue }
+        if at.x < 0.25 || at.x > 0.75 || at.y < 0.05 || at.y > 0.95 { continue }
+        let (dx, dz) = (q.x - eye.x, q.z - eye.z)
+        let far = std.f32.max(dx.hypot(dz), 0.01)
+        let on = ((foot.x - eye.x) * dx + (foot.z - eye.z) * dz) / far
+        if on > 0.0 && on < far && ((foot.z - eye.z) * dx - (foot.x - eye.x) * dz).abs() / far < 0.27 { continue }
+        if w.sweep_piers(eye, q, 0.02) > 0.98 { n += 1 }
+    }
+    n.to_f32() / std.f32.max(parts.len().to_f32(), 1.0)
+}
 
 /// The next pictures move from `c` to where the rig wants to be.
 pub fn Stroll.leave(mut r: Stroll, c: contract.Camera) { r.from = c; r.glide = 0.0; r.ruled = false }
@@ -203,6 +255,12 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
         let want = to.x.atan2(-to.z) + 0.42
         if r.rest > 0.6 { r.yaw += angle_between(r.yaw, want) * decay(dt, 0.6); r.pitch += (-0.04 - r.pitch) * decay(dt, 0.6) }
     }
+    if turned || speed > 1.0 || seated || b.aboard || b.minded { r.heed_s = 0.0 }
+    if r.heed_s > 0.0 {
+        r.heed_s -= dt
+        r.yaw += angle_between(r.yaw, r.heed_yaw) * decay(dt, 0.22)
+        r.pitch += (HEED_PITCH - r.pitch) * decay(dt, 0.3)
+    }
     r.yaw = r.yaw.rem_euclid(std.f32.TAU)
     r.foot.x = pos.x
     r.foot.z = pos.z
@@ -246,7 +304,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let view = r.yaw + r.lean
     let dir = math.Vec3.new(view.sin() * r.pitch.cos(), r.pitch.sin(), -view.cos() * r.pitch.cos())
     let right = math.Vec3.new(view.cos(), 0.0, view.sin())
-    let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high + 0.08 * r.tight, r.foot.z)
+    let pivot = math.Vec3.new(r.foot.x, r.foot.y + r.high + 0.20 * r.tight, r.foot.z)
     // A wall on this side: over the other shoulder, if there is more room.
     r.hand_s += dt
     if placed { r.hand = if shot.side > 0.0 { 1.0 } else { -1.0 }; r.hand_s = 0.0 } else if r.hand_s > 0.8 || cut {
@@ -258,7 +316,7 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     }
     // No room behind at all, as with the back to a door: the lens goes round to where there is some, so that the person stays in the picture.
     r.seek_s += dt
-    if !placed && !b.minded && (cut || r.seek_s > 0.25 && r.rest > 0.6 && speed < 1.0) {
+    if !placed && !b.minded && (cut || r.seek_s > 0.25 && r.rest > 0.6 && (speed < 1.0 || r.arm * r.back < 0.9)) {
         r.seek_s = 0.0
         r.seek = 0.0
         if std.f32.max(behind(mut w, pivot, right, dir, 0.4, r.back), behind(mut w, pivot, right, dir, -0.4, r.back)) * r.back < (if cut { 1.7f32 } else { 1.15 }) {
@@ -286,11 +344,19 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     // No room behind: close beside the ear, never through the back of the head.
     r.tight += ((if placed { 0.0f32 } else { 1.0 - smooth(0.75, 1.5, std.f32.min(r.arm, r.pier) * r.back) }) - r.tight) * (if cut { 0.0 } else { decay(dt, 0.2) })
     r.side += ((if placed { shot.side } else { (if speed > 2.6 { 0.24f32 } else { 0.40f32 + 0.16 * r.tight }) * r.hand }) - r.side) * (if cut { 1.0 } else { decay(dt, 0.28) })
+    // A pier or a wall behind him: round it to the free side, before the way back gets short.
+    r.slide_s += dt
+    if placed || b.minded { r.slide_to = 0.0 } else if r.heed_s > 0.0 { r.slide_to = r.heed_slide } else if cut || r.slide_s > 0.11 { r.slide_s = 0.0; r.slide_to = r.freest(mut w, pivot, view, cut) }
+    if cut { r.slide = r.slide_to; r.sliding = 0.0 } else {
+        r.sliding += ((r.slide_to - r.slide) / 0.26 - r.sliding) * decay(dt, 0.07)
+        r.slide += r.sliding * dt
+    }
+    let (view, back_dir) = (view + 0.5 * r.slide, on_way(view + r.slide, r.pitch))
     // First out to the shoulder, then back: both only as far as nothing is in the way.
     let shoulder = pivot.add(right.scale(r.side))
     let reach = w.sweep_piers(pivot, shoulder, 0.16)
     let start = pivot.lerp(shoulder, reach)
-    let full = start.sub(dir.scale(r.back)).add(math.Vec3.new(0.0, 0.16, 0.0))
+    let full = start.sub(back_dir.scale(r.back)).add(math.Vec3.new(0.0, 0.16, 0.0))
     let free = w.sweep(start, full, 0.17)
     // Floors and ceilings are not walls.
     let end = start.lerp(full, free)
@@ -302,7 +368,9 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     r.arm += (free - r.arm) * (if cut { 1.0 } else { decay(dt, if free < r.arm { 0.035 } else { 0.38 }) })
     // Not only the lens itself: a pier that it has just slipped past would fill half the picture.
     let wide = right.scale(if placed { 0.05f32 } else { 0.5f32 })
-    let open = std.f32.min(w.sweep_piers(start, full, 0.14), std.f32.min(w.sweep_piers(start, full.add(wide), 0.14), w.sweep_piers(start, full.sub(wide), 0.14)))
+    let past = std.f32.min(w.sweep_piers(start, full.add(wide), 0.14), w.sweep_piers(start, full.sub(wide), 0.14))
+    // But one beside the way brings the lens no nearer than his head allows.
+    let open = std.f32.min(w.sweep_piers(start, full, 0.14), std.f32.max(past, std.f32.min(NEAREST / r.back, 1.0)))
     r.pier += (open - r.pier) * (if cut { 1.0 } else { decay(dt, if open > r.pier { 0.7 } else if speed > 0.7 { 0.32 } else { 0.14 }) })
     let at = start.lerp(full, std.f32.min(r.arm, r.pier))
     let gap = at.distance(pivot)
@@ -317,6 +385,39 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let lift = r.solid * head_room(math.Vec2.new(to.x.hypot(to.z), to.y + 0.34), fov, r.pitch)
     let c = r.reach(mut w, contract.Camera { pose: aim(at, view + turn, r.pitch + lift, 0.0), vfov: fov, near: 0.06, cut, shutter }, [eye], 0.8, dt)
     r.thread(mut w, r.foot, c, dt)
+}
+
+/// Nearer than this his head takes more than a third of the picture's height.
+const NEAREST: f32 = 1.3
+
+/// Where the lens looks along the heading `yaw`, `pitch` up.
+fn on_way(yaw: f32, pitch: f32) -> math.Vec3 { math.Vec3.new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()) }
+
+/// How far round him, to either side of the place behind his back, there is room for the lens and nothing close by fills the picture: as little
+/// as will do.
+fn Stroll.freest<P: Probe>(r: Stroll, mut w: P, pivot: math.Vec3, view: f32, cut: bool) -> f32 {
+    let half = ((r.fov * 0.5 * 0.017453292).tan() * r.aspect).atan()
+    let best: f32 = 1.0e9
+    let out: f32 = 0.0
+    let shoulder = pivot.add(math.Vec3.new(view.cos(), 0.0, view.sin()).scale(r.side))
+    let start = pivot.lerp(shoulder, w.sweep_piers(pivot, shoulder, 0.16))
+    for k in 0..9u32 {
+        let by = 0.21 * ((k + 1) / 2).to_f32() * (if k % 2 == 0 { -1.0f32 } else { 1.0f32 }) * r.hand
+        let cost = 0.5 * by.abs() + (if cut { 0.0 } else { 0.22 * (by - r.slide_to).abs() })
+        if cost >= best { continue }
+        let look = view + 0.5 * by
+        let full = start.sub(on_way(view + by, r.pitch).scale(r.back)).add(math.Vec3.new(0.0, 0.16, 0.0))
+        let free = w.sweep_piers(start, full, 0.17)
+        let far = free * r.back
+        cost += 1.3 * std.f32.max(1.0 - far / std.f32.min(2.4, r.back), 0.0) + (if far < NEAREST { 0.5f32 } else { 0.0f32 })
+        if cost >= best { continue }
+        // What fills the picture is nearer than he is.
+        cost += 1.6 * std.f32.max(w.blocked(start.lerp(full, free), look, half, std.f32.max(far * 0.9, 1.0)) - 0.08, 0.0)
+        // Nothing to mend: stay behind him.
+        if k == 0 && cost < 0.08 { return 0.0 }
+        if cost < best { best = cost; out = by }
+    }
+    out
 }
 
 /// The first picture once more, from the side that was found to have room.

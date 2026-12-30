@@ -56,7 +56,7 @@ step geo_city "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world da
 ( step textures "build/cook-asset data/cooked/tex" "build/cook-asset textures" && step people_tex "build/cook-asset build/people/tex" "build/cook-asset people" &&
   step moves "tools/tex/unpack_glb.py data/raw/assets/m2m" "python3 -I tools/tex/unpack_glb.py build/moves data/raw/assets/m2m/*.glb" &&
   step actors "build/cook-asset data/cooked/tex data/cooked/work/people build/people build/moves cook/asset" "build/cook-asset actors anim" ) &
-step geo_places "build/cook-mesh game/rooms.blood data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh places data/cooked game/rooms.blood" &
+step geo_places "build/cook-mesh game/rooms.blood data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "cp -p game/rooms.blood build/rooms.blood; build/cook-mesh places data/cooked game/rooms.blood; ! cmp -s build/rooms.blood game/rooms.blood || mv build/rooms.blood game/rooms.blood" &
 step places_tex "build/cook-asset build/places/tex" "build/cook-asset places" &
 step rides "build/cook-mesh data/cooked/extras.geo" "build/cook-mesh rides data/cooked" &
 step geo_land "build/cook-mesh build/land/hill.bin data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh land data/cooked" &
