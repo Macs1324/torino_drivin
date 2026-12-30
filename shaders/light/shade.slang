@@ -1,4 +1,5 @@
 #define HAVE_CASCADES
+#define HAVE_RAYS
 #include "probe.slang"
 #include "../material/kinds.slang"
 //# pipe shade_sky compute=shade_sky

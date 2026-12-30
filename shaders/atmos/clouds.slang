@@ -222,6 +222,9 @@ void cloud_dome(uint3 id: SV_DispatchThreadID) {
         float clear = exp(-path);
         sum = lerp(sky_clear(d, f.sun_dir) * (1 - through), sum, clear);
     }
+    // Once the sun is gone a rag of cloud has no light that the sky about it has not: it stands before it as grey, never as a lamp.
+    float gone = smoothstep(-0.03, -0.10, f.sun_dir.y) * (1 - deck_of(q)), own = luma(sum) / max(1 - through, 1e-3);
+    if (gone > 0 && own > 0) sum *= lerp(1, min(1, luma(sky_clear(d, f.sun_dir)) * lerp(0.95, 1.3, smoothstep(-0.16, -0.26, f.sun_dir.y)) / own), gone);
     // The dome ends in the haze.
     float low_fade = smoothstep(0.0, 0.035, d.y);
     float4 now = float4(min(sum * low_fade / hour_light(), 60000), lerp(1, through, low_fade));

@@ -53,7 +53,7 @@ float3 settled(Texture2D<float4> t, int2 p, int2 last) {
     return lerp(c.rgb, r, young);
 }
 
-// a.x: the filtered picture.
+// a.x: the filtered picture. Its alpha goes on to `final`.
 [shader("compute")] [numthreads(8, 8, 1)]
 void blur(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
@@ -70,7 +70,7 @@ void blur(uint3 id: SV_DispatchThreadID) {
     float reach = length(wide);
     // A smear of two pixels nobody sees, but its weights come from the small depth picture and would break up smooth edges.
     float share = smoothstep(2, 6, reach);
-    if (share <= 0) { rw2d[FX_BLUR][id.xy] = float4(c, 1); return; }
+    if (share <= 0) { rw2d[FX_BLUR][id.xy] = float4(c, t[id.xy].a); return; }
     float2 at = id.xy + 0.5, scale = float2(f.size) / f.out_size;
     uint2 last = f.size - 1;
     // The small picture stands where its jitter put it.
@@ -93,5 +93,5 @@ void blur(uint3 id: SV_DispatchThreadID) {
         sum += t.SampleLevel(samplers[CLAMP], p / f.out_size, 0).rgb * w;
         weight += w;
     }
-    rw2d[FX_BLUR][id.xy] = float4(lerp(c, sum / weight, share), 1);
+    rw2d[FX_BLUR][id.xy] = float4(lerp(c, sum / weight, share), t[id.xy].a);
 }

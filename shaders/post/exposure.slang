@@ -81,7 +81,9 @@ void expose() {
     float gold = smoothstep(0.30, 0.10, f.sun_dir.y) * smoothstep(-0.12, 0.02, f.sun_dir.y);
     // Blue hour under a front: lamps and wet stone carry the picture, not the sky.
     float dusk = smoothstep(0.02, -0.06, f.sun_dir.y) * smoothstep(-0.24, -0.12, f.sun_dir.y) * smoothstep(0.75, 1, fx_of(f).cover);
-    float key = 6.6 * exp2(-0.17 * max(9 - ev, 0) - 0.25 * gold) * (1 - 0.32 * smoothstep(0.75, 1, fx_of(f).cover)) * exp2(-0.55 * dusk) * f.exposure_scale, next = key / exp2(ev);
+    // After dark a lit street is a dark picture with pools of light in it. Where no lamp is near the eye is as open as it gets already.
+    float night = 1.65 * smoothstep(-0.10, -0.24, f.sun_dir.y) * smoothstep(-0.4, 0.6, ev);
+    float key = 6.6 * exp2(-0.17 * max(9 - ev, 0) - 0.25 * gold) * (1 - 0.32 * smoothstep(0.75, 1, fx_of(f).cover)) * exp2(-0.55 * dusk - night) * f.exposure_scale, next = key / exp2(ev);
     e.ratio = next / e.now;
     e.now = next;
     e.ev = ev;

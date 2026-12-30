@@ -137,6 +137,7 @@ fn start(move o: Options, dir: str) -> App needs { native.Native, std.sys.Fs, st
     let shelf = Shelf.open(dir)
     let begin = Start { seed: o.seed, save: title_save(), player: false, people: (set.share(front.SET_CROWD) * PEOPLE_MOST).to_u32(), density: set.share(front.SET_TRAFFIC) }
     let town = Town.open(move w, move net, move shapes, move begin)
+    if exists("${o.data}/lens.bin") { town.probe.solid = front.Solid.read(read("${o.data}/lens.bin")?)? }
     std.sys.Stdio.eprintln("$gpu: ${r.geo.static_count} instances, ${r.geo.triangles} triangles, ${r.geo.texture_bytes >> 20} MB of textures; graphics ${(gpu_done - from) / 1_000_000} ms, city ${(native.Native.now_ns() - gpu_done) / 1_000_000} ms")
     scenery.put_up(town.sim.life.rides, town.probe.city)
     scenery.water = fountains(town.probe.city)
@@ -444,8 +445,8 @@ fn obey(mut a: App, mut t: Reader, late: std.sync.Atomic<u64>) -> bool needs { n
                 a.view = if aov.len() == 1 && k == 0 { base } else { k }
                 a.g.r.want_capture()
                 t.asked = true
-                // Several views show one moment; a single one keeps its motion.
-                return aov.len() > 1
+                // Several views show one moment; a single one keeps its motion, and so does the first before a picture at rest of the same place.
+                return aov.len() > 1 && (hold == 0 || t.done > 0)
             }
             .Burst { name, frames: n } => {
                 if t.asked {

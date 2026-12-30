@@ -156,9 +156,10 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
     float3 soft = s.model == 7 ? pow(saturate((nl + float3(0.24, 0.11, 0.07)) / (1 + float3(0.24, 0.11, 0.07))), float3(1.27, 1.11, 1.06)) : nl;
     if (nl <= 0) return s.model == 7 ? diffuse / PI * soft * share : 0;
     float3 h = normalize(v + l);
-    // The sun is a disc: widen the highlight a little.
-    float a = max(s.rough * s.rough, 0.0025), nh = saturate(dot(s.normal, h)), vh = saturate(dot(v, h));
-    float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1);
+    // Hair is no smooth cap: each strand turns its own way, so the highlight is broad, weak and has the colour of the hair, also where the sun grazes it.
+    bool hair = s.model == 8;
+    float a = max(s.rough * s.rough, hair ? 0.45 : 0.0025), nh = saturate(dot(s.normal, h)), vh = saturate(dot(v, h));
+    float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * (hair ? f0 * lerp(1, s.base / max(luma(s.base), 0.01), 0.7) * 2 : fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1));
     float3 c = diffuse / PI * (1 - fresnel(f0, vh)) * soft + spec * nl;
     if (s.coat > 0) {
         float k = 0.04 + 0.96 * pow(1 - vh, 5);
@@ -328,6 +329,10 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     // The first metre of a crown lets the sun through.
     if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : p, geo_n, pixel, r.cascade, r.passing) * cloud_shade(f, p);
     if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, p, geo_n, key, pixel);
+#ifdef HAVE_RAYS
+    // The far bank hides a low sun from the river, and the shadow maps end before it: the glitter would lie in bands with hard ends.
+    if (s.model == 5 && r.shadow > 0 && dot(p, p) > 900 && dot(normalize(v + key), s.normal) > 0.97) r.shadow *= clear_way(f.eye + p + float3(0, 0.1, 0), key, 900, MASK_FIXED);
+#endif
     float3 c = direct(s, v, key, f0, diffuse, r.shadow) * f.sky.sun;
 
     Lamps lamps = lamps_at(f, f.eye + p);
@@ -377,7 +382,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     c += diffuse * around.light * open;
     // Leaves pass on what falls on their back.
     if (leaf) c += diffuse * float3(1.2, 1.3, 0.5) * 0.9 * around.light * open;
-    float2 e = env_brdf(s.rough, nv);
+    float2 e = env_brdf(s.rough, nv) * (s.model == 8 ? float2(1, 0.4) : 1);
     float3 back = reflect(-v, s.normal);
     float dim = saturate(pow(nv + ao, exp2(-16 * s.rough - 1)) - 1 + ao);
     // Multiple scattering: what one bounce loses returns coloured by f0 (Fdez-Aguera).

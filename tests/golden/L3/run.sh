@@ -4,7 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-cd "$root"
+cd "${root%/build/w2/*}"
 out=$(realpath -m "$1"); shift
 bash build/gpu.sh "$here/views.jsonl" "$out" | tail -1
 exec bash build/shared.sh python3 -I "$here/compare.py" "$out" "$@"

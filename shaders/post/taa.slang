@@ -5,21 +5,26 @@
 
 float3 to_ycc(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 float3 from_ycc(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
-// Weighs down bright samples, so that one spark does not own a pixel.
-// Only far above white, or every edge between two bright things would come out dark.
-static const float KNEE = 0.2;
+// Weighs down bright samples, so that one spark does not own a pixel. A lamp's glass is hundreds of times brighter than the wall behind it,
+// and a pixel that it covers by a tenth would show as white as the lamp itself, in steps like a paper cut-out. With much more than this an
+// edge between two bright things comes out dark, with 0.2 lamps and noon walls ran in steps.
+static const float KNEE = 0.5;
 float3 squeeze(float3 c) { return c / (1 + KNEE * max(c.r, max(c.g, c.b))); }
 float3 stretch(float3 c) { return c / max(1 - KNEE * max(c.r, max(c.g, c.b)), 1e-4); }
 
-// Catmull-Rom in five bilinear taps.
-float4 sharp(Texture2D<float4> t, float2 uv, float2 size) {
+// Catmull-Rom in five bilinear taps, each weighed down first: beside a lamp the negative ones would leave a black rim.
+float3 sharp(Texture2D<float4> t, float2 uv, float2 size, float scale) {
     float2 p = uv * size, c = floor(p - 0.5) + 0.5, f = p - c;
     float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
     float2 w12 = w1 + w2, a = (c - 1) / size, b = (c + w2 / w12) / size, d = (c + 2) / size;
-    SamplerState s = samplers[CLAMP];
-    float4 r = t.SampleLevel(s, float2(b.x, a.y), 0) * w12.x * w0.y + t.SampleLevel(s, float2(a.x, b.y), 0) * w0.x * w12.y + t.SampleLevel(s, b, 0) * w12.x * w12.y
-             + t.SampleLevel(s, float2(d.x, b.y), 0) * w3.x * w12.y + t.SampleLevel(s, float2(b.x, d.y), 0) * w12.x * w3.y;
-    return max(r / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), 0);
+    #define TAP(x, y) squeeze(t.SampleLevel(samplers[CLAMP], float2(x, y), 0).rgb * scale)
+    float3 m = TAP(b.x, b.y), n = TAP(b.x, a.y), e = TAP(d.x, b.y), w = TAP(a.x, b.y), k = TAP(b.x, d.y);
+    #undef TAP
+    float3 r = m * w12.x * w12.y + n * w12.x * w0.y + w * w0.x * w12.y + e * w3.x * w12.y + k * w12.x * w3.y;
+    r /= w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    // Never brighter than what it was made of: picture after picture an edge would grow a white rim. A little darker, or thin lines wash out.
+    float3 lo = min(m, min(min(n, k), min(e, w))), hi = max(m, max(max(n, k), max(e, w))), under = 0.1 * (hi - lo);
+    return clamp(r, max(lo - under, 0), hi);
 }
 
 // Did the light around a place turn? One answer for 3 x 3 pixels of the small picture, from 36 points about them, in the image that held the
@@ -95,7 +100,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
     float2 motion = tex2d[IMG_MOTION][front].rg, old = uv + motion;
     float4 result = float4(calm, 1);
     // What something hid a picture ago has no past here: taking it would drag a ghost behind every car.
-    bool fresh = false, stands = false;
+    bool fresh = false, stands = false, same = false;
     float strays = best > 0 ? 1e6 : 0; // pixels that the thing itself moved
     if (best > 0 && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
         float2 half = float2(fx_of(f).prev_size + 1) / 2, g = old * half;
@@ -113,6 +118,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
             close = min(close, z == 0 ? 1e6 : z);
         }
         fresh = far < (stands ? expect * 0.98 - 0.05 : expect * 0.93 - 0.3);
+        same = close > expect * 0.99 && far < expect * 1.01;
         // Under a resting eye only what moves can uncover something. Railings finer than a pixel are now before the wall and now not.
         if (fresh && length(motion * f.out_size) < 0.25) {
             fresh = false;
@@ -126,10 +132,9 @@ void taa(uint3 id: SV_DispatchThreadID) {
         fresh = fresh || close < expect * 0.6 && length(f.eye_step) > 0.06;
     }
     if (!fresh && (f.flags & FLAG_HISTORY) != 0 && all(old > 0) && all(old < 1)) {
-        float4 h = sharp(tex2d[pc.a.x], old, f.out_size);
         float kept = tex2d[pc.a.x][uint2(old * f.out_size)].a;
-        h.a = age_of(kept);
-        float3 c = to_ycc(squeeze(h.rgb * f.exposure.ratio)), mean = m1 / 9, dev = sqrt(max(m2 / 9 - mean * mean, 0));
+        float lived = age_of(kept);
+        float3 c = to_ycc(sharp(tex2d[pc.a.x], old, f.out_size, f.exposure.ratio)), mean = m1 / 9, dev = sqrt(max(m2 / 9 - mean * mean, 0));
         float speed = length(motion * f.out_size), shade = shade_of(kept), change = abs(shade - passing);
         // At a resting edge each picture finds another share: a mean of some pictures tells that from a shadow that moves.
         passing = lerp(shade, passing, 0.35);
@@ -137,7 +142,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // and where all nine fall between two bars they would wipe out the bars.
         // Only where nothing has moved for a while: a walker's past would stay behind him as a ghost. What moves never gets older than 22.
         // The sky has no motion of its own, so a moving eye never counts as rest: every wire would stay in it.
-        float still = smoothstep(0.004, 0.001, length(f.eye_step)) * (moves_of(kept) ? 0 : 1) * saturate(1 - speed * 4) * smoothstep(0.08, 0.03, strays) * saturate((h.a - 13) / 8) * smoothstep(0.1, 0.02, change);
+        float still = smoothstep(0.004, 0.001, length(f.eye_step)) * (moves_of(kept) ? 0 : 1) * saturate(1 - speed * 4) * smoothstep(0.08, 0.03, strays) * saturate((lived - 13) / 8) * smoothstep(0.1, 0.02, change);
         // A smooth sky has nothing finer than a pixel to keep. At dusk it would hold the light of a minute ago, in blocks with bright rims.
         if (best == 0) still *= smoothstep(0.02, 0.08, (hi.x - lo.x) / max(mean.x, 1e-5));
         // When the light changes, nearly all places around get brighter, or all darker. Bars before a wall get both. Then the old light has to go,
@@ -159,12 +164,13 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // Trust in the history grows with its age, and a sample far from this output pixel says little about it: it counts, and adds to the
         // age, by how near it lies. The age is kept in whole numbers, so a part of one is added by chance.
         float near_by = lerp(1, clamp(weight, 0.12, 1), saturate(scale * 2 - 2) * (1 - turned));
-        float age = min(floor(h.a + near_by + ign(id.xy, f.frame + 7)), speed > 0.25 ? 22 : 32);
+        float age = min(floor(lived + near_by + ign(id.xy, f.frame + 7)), speed > 0.25 ? 22 : 32);
         // Where the shadow of a walker comes or goes the past is wrong over a whole patch. What the clip leaves of it would break up into
         // dots, so it goes at once.
         age = lerp(age, 1, smoothstep(0.06, 0.25, change));
-        // Something that moves was here and has gone, off the sky too, which has no depth to tell it by.
-        if (moves_of(kept) && strays < 0.03) age = 1;
+        // Something that moves was here and has gone, off the sky too, which has no depth to tell it by. Cloth in the wind stands for a
+        // moment at each turn and is still the same cloth.
+        if (moves_of(kept) && strays < 0.03 && !same) age = 1;
         // The rim of ground beside something that moves took its past along with it: forget it soon, or it stays as a comb.
         int2 own = clamp(near, 0, last);
         if (tex2d[IMG_DEPTH][own].r < best * 0.98 && length(tex2d[IMG_MOTION][own].rg - motion) * f.out_size.x > 0.12) age = 1;

@@ -60,16 +60,32 @@ static const Grade GRADES[8] = {
     { float3(1.30, 1.00, 0.62), 0.28, float3(1.00, 1.00, 1.00), 0.00, float3(0.000, 0.000, 0.000), 0.01 },
 };
 // Shade under a blue sky: the eye takes grey stone there for grey, a camera shows it as slate. `solid` is 0 for sky, water and
-// the far hills, which stay blue, and what is blue or green by itself keeps its colour too.
-float3 grey_shade(FrameData* f, float3 c, float solid) {
-    float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c);
-    float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(1.4, 0.4, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
-    return lerp(c, l * lerp(float3(1.0, 1.0, 1.04), float3(1.13, 1.0, 0.83), golden(f)), lerp(0.80, 0.60, golden(f)) * cool);
+// the far hills, which stay blue, and what is blue or green by itself keeps its colour too. In the last hour of sun paving lies under the
+// open sky and stays cool, while walls look at the lit fronts across: `level` is 1 for what lies flat. `base` is what the thing is made of:
+// red cobbles come back red, not grey.
+float3 grey_shade(FrameData* f, float3 c, float solid, float level, float3 base) {
+    float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c), gold = golden(f);
+    float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(2.6, 1.0, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
+    float3 own = lerp(1, clamp(base / max(luma(base), 1e-4), 0.3, 2.5), 0.6 - 0.35 * gold);
+    c = lerp(c, l * own / luma(own) * lerp(float3(1.0, 1.0, 1.04), lerp(float3(1.20, 1.0, 0.76), float3(0.99, 0.99, 1.06), level), gold), lerp(0.80, lerp(0.8, 0.6, level), gold) * cool);
+    c *= lerp(1, float3(1.07, 1.0, 0.88), gold * (1 - level) * solid * smoothstep(0.7, 0.2, l));
+    // White paint takes red from the sun and blue from the sky, and green from nothing: beside a grey card it stood there pink.
+    float top = max(c.r, max(c.g, c.b)), pale = smoothstep(0.34, 0.16, (top - min(c.r, min(c.g, c.b))) / max(top, 1e-5));
+    // Red cobbles under a blue sky turn violet in the same way.
+    c.g = lerp(c.g, max(c.g, (c.r + c.b) * 0.485), max(gold, 0.25 * smoothstep(-0.2, -0.05, f.sun_dir.y) + 0.5 * smoothstep(-0.06, 0.06, f.sun_dir.y)) * pale * solid);
+    return c;
+}
+// Lamps on yellow plaster multiply to a glowing orange that no eye sees and no wall has: what is orange and bright at once gives some of it
+// back. Dark brick, coats and lamps' glass keep theirs.
+float3 calm_orange(float3 c) {
+    float top = max(c.r, 1e-5), l = luma(c), orange = saturate((c.r - c.b) / top) * smoothstep(0.15, 0.45, (c.g - c.b) / top) * smoothstep(1.02, 1.12, c.r / max(c.g, 1e-5));
+    return lerp(c, l, 0.28 * orange * smoothstep(0.06, 0.35, l));
 }
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c, float solid = 1) {
     c *= white(f, solid);
     // In the dark the eye loses colour, reds first.
+    if (f.sun_dir.y < 0.02) c = lerp(c, calm_orange(c), saturate(0.4 - f.sun_dir.y * 8));
     float l = luma(c), dim = saturate((-0.02 - f.sun_dir.y) * 9) * smoothstep(0.4, 0.01, l) * 0.5;
     c = lerp(c, l * float3(0.90, 1.0, 1.18), dim);
     Fx* q = fx_of(f);
@@ -85,17 +101,36 @@ float3 shown(FrameData* f, float3 c, float solid = 1) {
 }
 
 // Contrast-limited sharpening after AMD's RCAS (MIT): four neighbours, never past their range.
-float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount) {
-    uint2 e = size - 1;
-    float3 m = t[p].rgb * scale, a = t[uint2(p.x, max(p.y, 1) - 1)].rgb * scale, b = t[uint2(max(p.x, 1) - 1, p.y)].rgb * scale;
-    float3 c = t[uint2(min(p.x + 1, e.x), p.y)].rgb * scale, d = t[uint2(p.x, min(p.y + 1, e.y))].rgb * scale;
+// `moves` 0 to 1: a picture in motion has few samples at its edges, and they run in steps and dots. There the edge is first smoothed along
+// its own direction, which leaves it as sharp across as it was, and what is young is not sharpened at all.
+float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount, float moves) {
+    int2 e = int2(size) - 1, o = int2(p);
+    float4 own = t[p];
+    float3 m = own.rgb * scale, a = t[int2(o.x, max(o.y - 1, 0))].rgb * scale, b = t[int2(max(o.x - 1, 0), o.y)].rgb * scale;
+    float3 c = t[int2(min(o.x + 1, e.x), o.y)].rgb * scale, d = t[int2(o.x, min(o.y + 1, e.y))].rgb * scale;
     // In a display-like range, so that a lamp does not ring.
     m /= 1 + m; a /= 1 + a; b /= 1 + b; c /= 1 + c; d /= 1 + d;
     float3 lo = min(min(a, b), min(c, d)), hi = max(max(a, b), max(c, d));
+    if (moves > 0) {
+        amount *= lerp(1, smoothstep(4, 16, age_of(own.a)), moves);
+        if (luma(max(hi, m) - min(lo, m)) > 0.03) {
+            float3 k0 = t[clamp(o + int2(-1, -1), 0, e)].rgb * scale, k1 = t[clamp(o + int2(1, -1), 0, e)].rgb * scale;
+            float3 k2 = t[clamp(o + int2(-1, 1), 0, e)].rgb * scale, k3 = t[clamp(o + int2(1, 1), 0, e)].rgb * scale;
+            k0 /= 1 + k0; k1 /= 1 + k1; k2 /= 1 + k2; k3 /= 1 + k3;
+            float n = luma(a), w = luma(b), i = luma(m), f = luma(c), s = luma(d), nw = luma(k0), ne = luma(k1), sw = luma(k2), se = luma(k3);
+            // How much changes along each of four directions, a pixel's step in each.
+            float4 change = float4(abs(w - i) + abs(i - f) + (abs(nw - n) + abs(n - ne) + abs(sw - s) + abs(s - se)) * 0.5, abs(n - i) + abs(i - s) + (abs(nw - w) + abs(w - sw) + abs(ne - f) + abs(f - se)) * 0.5,
+                                   (abs(nw - i) + abs(i - se) + abs(w - s) + abs(n - f)) * 0.7071, (abs(ne - i) + abs(i - sw) + abs(n - w) + abs(f - s)) * 0.7071);
+            bool4 pick = change <= min(min(change.x, change.y), min(change.z, change.w));
+            float3 mean = pick.x ? b + c : pick.y ? a + d : pick.z ? k0 + k3 : k1 + k2;
+            float cross = pick.x ? change.y : pick.y ? change.x : pick.z ? change.w : change.z, own_way = pick.x ? change.x : pick.y ? change.y : pick.z ? change.z : change.w;
+            m = lerp(m, mean * 0.5, 0.65 * moves * smoothstep(0.9, 0.5, own_way / max(cross, 1e-4)));
+        }
+    }
     float3 k = max(-lo / max(4 * hi, 1e-4), (1 - hi) / min(4 * lo - 4, -1e-4));
     float lobe = clamp(max(k.r, max(k.g, k.b)), -0.1875, 0) * amount;
-    float3 o = saturate((m + lobe * (a + b + c + d)) / (1 + 4 * lobe));
-    return o / max(1 - o, 1e-3);
+    float3 r = saturate((m + lobe * (a + b + c + d)) / (1 + 4 * lobe));
+    return r / max(1 - r, 1e-3);
 }
 
 // Drops on the glass before the eye, a hand's breadth away and so far out of focus: soft discs that hold a blurred, turned picture.
@@ -126,7 +161,7 @@ float2 lens_drops(float2 uv, float aspect, float t, float rain, out float clear)
 float local_stops(FrameData* f, float base) {
     // At night the dark beside a lit square is lifted further, or the eye that is set for the lamps sees nothing in it.
     float night = saturate((-0.02 - f.sun_dir.y) * 8);
-    float up = min(max(-1.4 - base, 0) * lerp(0.42, 0.5, night), lerp(1.2, 1.7, night)), down = min(max(base - 0.1, 0) * 0.8, 4);
+    float up = min(max(-1.4 - base, 0) * lerp(0.42, 0.40, night), lerp(1.2, 1.5, night)), down = min(max(base - 0.1, 0) * 0.8, 4);
     return up - down;
 }
 // Read at the pixel's own brightness, so that a wall beside the sky takes the mean of the wall and the sky that of the sky.
@@ -161,7 +196,7 @@ void final(uint3 id: SV_DispatchThreadID) {
     Fx* fx = fx_of(f);
     // A moving picture was taken from between the points of the last one, again and again, and is the softer for it.
     float speed = length(tex2d[IMG_MOTION][uint2(uv * f.size)].rg * f.out_size);
-    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)));
+    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)), saturate(speed * 2));
     if (fx.wet_lens > 0.02) {
         float drop;
         float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
@@ -179,17 +214,24 @@ void final(uint3 id: SV_DispatchThreadID) {
     base = lerp(base, min(base, l), 0.6 * saturate(open * 2 - 1));
     c *= exp2(local_stops(f, base));
     // The glow lies over the picture in the lens: it follows no neighbourhood.
-    c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, 0.035 * fx.lens);
+    c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, (0.035 + 0.025 * saturate(-0.4 - f.sun_dir.y * 8)) * fx.lens);
     float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
-    float solid = saturate(1 - 2 * open) * (d == 0 ? 1 : unpack(at).model == 5 ? 0 : saturate(1.5 - f.near / d / 300));
-    c = grey_shade(f, c, solid);
+    float solid = saturate(1 - 2 * open), level = 0;
+    float3 made = 1;
+    if (d != 0) {
+        Surface s = unpack(at);
+        solid *= s.model == 5 ? 0 : saturate(1.5 - f.near / d / 300);
+        made = s.base;
+        level = smoothstep(0.5, 0.9, s.normal.y);
+    }
+    c = grey_shade(f, c, solid, level, made);
     float3 o = shown(f, c, solid);
     // Between the gold about a low sun and the blue farther off no sky turns green.
     o.g = lerp(o.g, min(o.g, max(o.r, o.b)), open);
-    float g = (hash(id.x + hash(id.y + hash(f.frame))) & 0xffff) / 65535.0 - 0.5;
-    // Triangular noise of one step hides the bands of 8 bits.
-    float n = ((hash(id.x * 3 + hash(id.y * 5 + f.frame)) & 0xffff) + (hash(id.x * 7 + hash(id.y * 11 + f.frame)) & 0xffff)) / 65535.0 - 1;
+    // Triangular noise of one step hides the bands of 8 bits: the sum of two halves of one number.
+    uint h = hash(id.x + hash(id.y + f.frame * 7919)), h2 = hash(h);
+    float g = (h2 & 0xffff) / 65535.0 - 0.5, n = ((h & 0xffff) + (h >> 16)) / 65535.0 - 1;
     o += (g * f.grain * 0.028 * (1 - luma(o)) * smoothstep(0, 0.08, luma(o)) + n / 255);
     rw2d[IMG_FINAL][id.xy] = float4(saturate(o), 1);
 }

@@ -124,7 +124,7 @@ static const uint WIRE_BIT = 1u << 29;
 // What stands still and is slender gives way close before the lens, as people and cars do: the camera passes through posts.
 // Parts of a wall never do: no camera goes through them, and plates and bells are there to be read.
 static const uint POST_BIT = 1u << 30;
-static const float POST_FAR = 1.6;
+static const float POST_FAR = 0.95;
 // Leaves are gone altogether that close: a branch before the lens would fill the picture with dots.
 static const uint TREE_BIT = 1u << 31;
 static const float LEAVES_NEAR = 2.4, LEAVES_FAR = 2.8;
