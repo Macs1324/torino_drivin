@@ -46,7 +46,7 @@ fn Sim.cut_moment(mut s: Sim) -> bool {
     false
 }
 
-/// Where the car's bonnet can be reached from: before the nose, or beside a wing.
+/// Where the car's bonnet can be reached from: beside a wing, or before the nose.
 fn Sim.mend_moment(mut s: Sim, w: world.World) -> bool {
     let c = s.cars[0]
     let q = s.params[c.model.to_u64()]
@@ -55,7 +55,7 @@ fn Sim.mend_moment(mut s: Sim, w: world.World) -> bool {
     let foot = p.y - q.cg
     let walls: Vec<world.Wall> = []
     let nose = p.add(on.scale(q.hull.x * 0.72))
-    for (along, aside) in [(q.hull.x + 0.24, 0.12f32), (q.hull.x - 0.55, q.hull.y + 0.26), (q.hull.x - 0.55, -q.hull.y - 0.26)] {
+    for (along, aside) in [(q.hull.x - 0.42, q.hull.y + 0.24f32), (q.hull.x - 0.42, -q.hull.y - 0.24), (q.hull.x + 0.24, 0.12)] {
         let at = p.add(on.scale(along)).add(right.scale(aside))
         let g = world.ground(w, at.x, at.z, foot + 0.4)
         if !g.found || (g.y - foot).abs() > 0.3 { continue }
@@ -87,7 +87,7 @@ fn Sim.moment_in(mut s: Sim, w: world.World) {
         let hull = s.params[s.cars[0].model.to_u64()].hull
         let there = q.conjugate().mul_vec3(m.by.pos.sub(m.at.pos))
         let side: f32 = if there.x > 0.3 { -1.0 } else { 1.0 }
-        let at = m.at.pos.add(q.mul_vec3(math.Vec3.new(side * (hull.y + 0.45), 0.0, -hull.x + 0.5)))
+        let at = m.at.pos.add(q.mul_vec3(math.Vec3.new(side * (hull.y + 0.42), 0.0, -hull.x + 0.42)))
         at = walk.clear_place(w, at, 0.8) ?? s.life.walker.pos
         s.life.walker.put(at, walk.heading_of(m.at.pos.add(q.mul_vec3(math.Vec3.new(0.0, 0.0, -hull.x * 0.8))).sub(at)))
         return
@@ -178,13 +178,13 @@ fn Game.moment_look(mut g: Game) -> contract.Camera {
             let bay = at.pos.add(at.rot.mul_vec3(math.Vec3.new(0.0, 0.92, -hull.x * 0.78)))
             let best = bay
             let far: f32 = 0.0
-            for (x, z) in [(-1.9f32, -1.35f32), (1.9, -1.35), (-2.3, 0.4), (2.3, 0.4)] {
+            for (x, z) in [(0.35f32, -2.0f32), (-0.35, -2.0), (-1.9, -1.35), (1.9, -1.35), (-2.3, 0.4), (2.3, 0.4)] {
                 if there.x.abs() > 0.3 && x * there.x > 0.0 && z > -1.0 { continue }
                 let to = bay.add(at.rot.mul_vec3(math.Vec3.new(x + 0.25 * k, 0.62 - 0.08 * k, z)))
                 let share = g.town.probe.sweep(bay.add(math.Vec3.new(0.0, 0.5, 0.0)), to, 0.2)
                 if share > far + 0.05 { far = share; best = bay.add(math.Vec3.new(0.0, 0.5, 0.0)).lerp(to, share) }
             }
-            lens(best, bay.lerp(by.pos.add(math.Vec3.new(0.0, 1.02, 0.0)), 0.45), 44.0, best.distance(bay), 4.0)
+            lens(best, bay.lerp(by.pos.add(math.Vec3.new(0.0, 1.02, 0.0)), 0.18).add(math.Vec3.new(0.0, 0.16, 0.0)), 50.0, best.distance(bay), 4.0)
         }
         _ => {
             // Behind the last row: heads before the light.
@@ -205,24 +205,31 @@ fn Scenery.moment_put(mut c: Scenery, car: contract.VehicleView, mut r: contract
     let b = actors.Bearing { grips_held: 1.0, plant: 0.0 }
     let man: u64 = 1
     b.layers[0] = actors.Layer { clip: c.river.idle[man], phase: (t * 0.11).fract(), w: 1.0 }
-    let f = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
     if v.which == contract.MOMENT_CUT {
-        // Round the head from one ear to the other.
-        let a = -0.5 + 1.0 * smooth_to((t / 5.0).clamp(0.0, 1.0))
-        let head = math.Vec3.new(0.0, HEAD_SAT, -BEHIND + 0.02)
+        // Behind one ear, and after the cut behind the other; always on the lens's side, or the head would hide him.
+        let side: f32 = if t < MOMENT_S[contract.MOMENT_CUT.to_u64()] * 0.5 { -1.0 } else { 1.0 }
+        let chair = v.other.rot
+        let head = c.figure.head.add(math.Vec3.new(0.0, 0.09, 0.0))
+        let pos = head.add(chair.mul_vec3(math.Vec3.new(0.33 * side, 0.0, 0.38)))
+        pos.y = v.pose.pos.y
+        let to = head.sub(pos)
+        let rot = math.Quat.from_rotation_y(-walk.heading_of(math.Vec3.new(to.x, 0.0, to.z)))
         let snip = if snips(t) { (t * SNIPS * std.f32.TAU).sin() * 0.5 + 0.5 } else { 0.0 }
-        let right = head.add(math.Vec3.new(0.15 * (a + 0.9).cos() + 0.03, 0.03 + 0.03 * (t * 1.7).sin(), 0.13 - 0.05 * a))
-        let left = head.add(math.Vec3.new(-0.14, 0.05 + 0.02 * (t * 1.1).sin(), 0.10 + 0.05 * a))
-        b.grips = [left, right]
-        b.bow = 0.13
-        b.bank = 0.10 * a
-        b.nod = -0.34
-        b.look = 0.16 * a
-        let at = v.pose.pos.add(v.pose.rot.mul_vec3(math.Vec3.new(0.16 * a, 0.0, 0.0)))
+        // The comb lifts a lock and the scissors follow it over the ear.
+        let slow = (t * 1.3).sin()
+        let right = chair.mul_vec3(math.Vec3.new(0.115 * side + 0.01 * slow, 0.045 + 0.030 * slow, 0.065)).add(head)
+        let left = chair.mul_vec3(math.Vec3.new(0.02 * side - 0.02 * slow, 0.135 + 0.018 * (t * 1.9).sin(), 0.075)).add(head)
+        let own = rot.conjugate()
+        b.grips = [own.mul_vec3(left.sub(pos)), own.mul_vec3(right.sub(pos))]
+        b.aim = [math.Vec3.new(0.35, -0.10, -1.0), math.Vec3.new(-0.25, 0.0, -1.0)]
+        b.thumb = [math.Vec3.new(0.7, 0.6, 0.0), math.Vec3.new(-0.7, 0.7, 0.0)]
+        b.bow = 0.16
+        b.nod = -0.42
+        b.look = 0.06 * slow
         // White, over whatever his clothes are.
-        let hands = c.labour(APRON_FROM.to_u64() + BARBER - FIRST_COAT.to_u64(), MOMENT_ID, WHITE_COAT, contract.Pose { pos: at, rot: v.pose.rot }, b, 1.0, mut r)
-        c.tool(1, math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_y(0.9)).mul(math.Quat.from_rotation_z(0.25 * snip)), pinch(hands[1])), mut r)
-        c.tool(0, math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_y(-0.8)).mul(math.Quat.from_rotation_x(0.5)), pinch(hands[0])), mut r)
+        let hands = c.labour(APRON_FROM.to_u64() + BARBER - FIRST_COAT.to_u64(), MOMENT_ID, WHITE_COAT, contract.Pose { pos, rot }, b, 1.0, mut r)
+        c.tool(1, math.Transform.from_rotation_translation(rot.mul(math.Quat.from_rotation_y(0.35)).mul(math.Quat.from_rotation_z(0.25 * snip)), pinch(hands[1])), mut r)
+        c.tool(0, math.Transform.from_rotation_translation(rot.mul(math.Quat.from_rotation_y(-0.5)).mul(math.Quat.from_rotation_x(-0.3)), pinch(hands[0])), mut r)
         return
     }
     let work = (t * 1.7 * std.f32.TAU).sin()
@@ -235,8 +242,6 @@ fn Scenery.moment_put(mut c: Scenery, car: contract.VehicleView, mut r: contract
     c.tool(2, math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_y(0.5 * work)).mul(math.Quat.from_rotation_x(-0.5)), pinch(hands[1])), mut r)
     c.open_bonnet(car, mut r)
 }
-/// The head of somebody in the barber's chair, over the floor.
-const HEAD_SAT: f32 = 1.30
 /// A seed of `person` in surface.slang whose jumper is near white.
 const WHITE_COAT: u32 = 3002
 const BLUE_COAT: u32 = 3055

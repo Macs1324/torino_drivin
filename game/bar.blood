@@ -167,9 +167,15 @@ fn Sim.bar_view(s: Sim, mut v: contract.PastimeView) {
 
 /// The keeper leaves his place to the one who helps, and nobody else stands at the counter.
 fn Sim.bar_people(s: Sim, mut out: Vec<contract.ActorView>) {
-    if s.life.play.kind != contract.PLAY_BAR || s.life.play.stage == 0 { return }
     let c = s.life.play.bar
+    if !c.there || c.at.distance(s.life.walker.pos) > 40.0 { return }
     let inv = c.frame().inverse()
+    // Whoever stands behind this counter with nothing to say dries cups.
+    for k in 0..out.len() {
+        let q = inv.transform_point3(out[k].pose.pos)
+        if out[k].clip & 0xff == 0 && q.y.abs() < 1.0 && q.x > -1.6 && q.x < 3.2 && q.z < -0.9 && q.z > -2.2 { out[k].clip = out[k].clip | traffic.CLIP_DRIES }
+    }
+    if s.life.play.kind != contract.PLAY_BAR || s.life.play.stage == 0 { return }
     let k: u64 = 0
     while k < out.len() {
         let q = inv.transform_point3(out[k].pose.pos)
@@ -242,7 +248,7 @@ fn bar_hands(v: contract.PastimeView, pose: contract.Pose, mut b: actors.Bearing
     let serves = v.sway > 0.02 && v.guests[i].state == rules.GUEST_DRINKS
     // Seen by the barman, who faces the guests, the way to the door is on his right.
     let right = if serves { t.transform_point3(math.Vec3.new(BAR_X[i], TOP_Y + 0.05, CUP_Z - 0.16)) } else { t.transform_point3(math.Vec3.new(CUP_UNDER.0 - 0.12, CUP_UNDER.1 + 0.02, CUP_UNDER.2 - 0.07)) }
-    let left = if serves { t.transform_point3(math.Vec3.new(BAR_X[i] + 0.45, TOP_Y + 0.02, -0.88)) } else { t.transform_point3(math.Vec3.new(1.68, 1.27, -1.04)) }
+    let left = if serves { t.transform_point3(math.Vec3.new(BAR_X[i] + 0.45, TOP_Y + 0.02, -0.88)) } else { t.transform_point3(math.Vec3.new(1.68, 1.33, -1.03)) }
     b.grips = [left, right]
     b.grips_held = 1.0
     b.bow = if serves { 0.20 } else { 0.10 }
@@ -288,7 +294,7 @@ fn Scenery.bar_room(mut c: Scenery, mut r: contract.RenderScene) {
     let f = math.Transform.from_rotation_translation(v.pose.rot, v.pose.pos)
     let serves = v.sway > 0.3
     if v.sway <= 0.0 { c.cup_at(f, math.Vec3.new(CUP_UNDER.0, CUP_UNDER.1, CUP_UNDER.2), 0, mut r) }
-    if v.open > 0.03 { r.emitters.push(contract.Emitter { kind: contract.EMIT_EXHAUST, pos: f.transform_point3(math.Vec3.new(CUP_UNDER.0, CUP_UNDER.1 + 0.07, CUP_UNDER.2)), vel: math.Vec3.new(0.0, 0.09, 0.0), rate: 3.0, size: 0.009 }) }
+    if v.open > 0.03 { r.emitters.push(contract.Emitter { kind: contract.EMIT_STEAM, pos: f.transform_point3(math.Vec3.new(CUP_UNDER.0, CUP_UNDER.1 + 0.05, CUP_UNDER.2)), vel: math.Vec3.new(0.0, 0.13, 0.0), rate: 14.0, size: 0.02 }) }
     for i in 0..3u64 {
         let g = v.guests[i]
         let who = g.model.to_u64()

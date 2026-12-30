@@ -35,9 +35,10 @@ priv fn seat_back(s: f32, t: f32, out: f32) -> math.Vec3 {
     v3(p.x, p.y, p.z - (if p.z < 0.205 { 0.045 } else { 0.012 }) * side * side * side * (1.0 - 0.5 * u))
 }
 
-priv fn head_rest(s: f32, t: f32, out: f32) -> math.Vec3 {
-    let (y, inset, share) = plump(t, 0.15, 0.036)
-    cushion(s, v3(0.0, 0.592 + y, 0.195), (0.125 - inset) * share + out, (0.045 - inset) * share + out)
+/// The head rest, `up` over the back. Nobody sits beside the driver: there it is pushed down, and the guest behind sees the street over it.
+priv fn head_rest(s: f32, t: f32, up: f32) -> math.Vec3 {
+    let (y, inset, share) = plump(t, 0.115, 0.034)
+    cushion(s, v3(0.0, 0.578 + up + y, 0.195), (0.108 - inset) * share, (0.043 - inset) * share)
 }
 
 /// The cushion of a front seat, hips at the origin.
@@ -48,7 +49,7 @@ priv fn seat_low(s: f32, t: f32) -> math.Vec3 {
 }
 
 /// A front seat: leather, a middle of cloth, seams, head rest on two chromed bars, a net for papers behind. Origin at the hips.
-priv fn Build.front_seat(mut b: Build, d: u64) {
+priv fn Build.front_seat(mut b: Build, up: f32, d: u64) {
     let keep = b.xf
     let (nu, nv): (u64, u64) = if d == 0 { (48, 40) } else { (24, 20) }
     // Cushion.
@@ -57,15 +58,14 @@ priv fn Build.front_seat(mut b: Build, d: u64) {
     b.cuboid(M_SHOP_BLACK, v3(-0.20, -0.36, -0.28), v3(0.20, -0.23, 0.14), F_BOTTOM)
     b.xf = keep.mul(math.Transform.from_rotation_x(0.20))
     b.sheet(M_SEAT, nu, nv) { s, t => seat_back(s, t, 0.0) }
-    b.sheet(M_SEAT, nu, 24) { s, t => head_rest(s, t, 0.0) }
-    for x in [-0.055f32, 0.055] { b.tube(M_CHROME, [v3(x, 0.54, 0.20), v3(x, 0.62, 0.196)], [0.006], if d == 0 { 8 } else { 5 }) }
+    b.sheet(M_SEAT, nu, 24) { s, t => head_rest(s, t, up) }
+    for x in [-0.055f32, 0.055] { b.tube(M_CHROME, [v3(x, 0.54, 0.20), v3(x, 0.60 + up, 0.196)], [0.006], if d == 0 { 8 } else { 5 }) }
     // The middle of the back in cloth, before and behind; the seams in light thread.
     for (from, to) in [(0.10f32, 0.40f32), (0.61, 0.89)] {
         b.sheet(M_SEAT_CLOTH, 16, nv) { s, t => seat_back(from + (to - from) * s, 0.22 + 0.56 * t, 0.0015) }
         for s in [from, to] { b.tube(M_THREAD, [seat_back(s, 0.22 + 0.56 * i.to_f32() / 20.0, 0.0022) for i in 0..=20u32], [0.0009], 4) }
         for t in [0.22f32, 0.60, 0.78] { b.tube(M_THREAD, [seat_back(from + (to - from) * i.to_f32() / 16.0, t, 0.0024) for i in 0..=16u32], [0.0009], 4) }
     }
-    b.tube(M_THREAD, [head_rest(i.to_f32() / 32.0, 0.5, 0.0008) for i in 0..=32u32], [0.0009], 4)
     // The pocket behind, with a folded paper in it.
     b.sheet(M_SHOP_BLACK, 14, 8) { s, t => seat_back(0.12 + 0.26 * s, 0.27 + 0.20 * t, 0.006 + 0.014 * t) }
     b.tube(M_DASH, [seat_back(0.12 + 0.26 * i.to_f32() / 14.0, 0.47, 0.021) for i in 0..=14u32], [0.0045], 6)
@@ -234,9 +234,9 @@ fn taxi_cabin(d: u64) -> Build {
     b.tube(M_DIODE, [v3(0.0, -0.06, 0.0018), v3(-0.02, -0.012, 0.0018), v3(0.03, 0.03, 0.0018), v3(0.055, 0.034, 0.0018)], [0.0026], 4)
     // The taximeter stands on the dashboard to the right of the screen; the game sets its figures.
     b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.16), v3(0.245, 1.018, -0.56)))
-    b.slab(M_SHOP_BLACK, v3(-0.092, -0.034, -0.045), v3(0.092, 0.034, 0.0), 0.006)
-    b.text(M_WHITE, "EURO", -0.066, 0.023, 0.0008, 0.0085, 0.0014)
-    b.text(M_WHITE, "KM", 0.052, 0.023, 0.0008, 0.0085, 0.0014)
+    b.slab(M_SHOP_BLACK, v3(-0.108, -0.034, -0.045), v3(0.108, 0.046, 0.0), 0.006)
+    b.text(M_WHITE, "EURO", -0.075, 0.034, 0.0008, 0.0085, 0.0014)
+    b.text(M_WHITE, "KM", 0.082, 0.034, 0.0008, 0.0085, 0.0014)
     for i in 0..4u32 { b.slab(M_PANEL_IN, v3(-0.075 + 0.04 * i.to_f32(), -0.030, 0.0), v3(-0.051 + 0.04 * i.to_f32(), -0.022, 0.003), 0.001) }
     // The card with the number of the licence.
     b.xf = keep.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(-0.5), v3(0.50, 1.022, -0.60)))
@@ -255,8 +255,8 @@ fn taxi_cabin(d: u64) -> Build {
     b.vent(0.0, 0.50, 0.303, 0.055, 0.030)
     for i in 0..3u32 { b.lathe_z_at(M_CHROME, v3(-0.06 + 0.06 * i.to_f32(), 0.795, -0.500), 0.017) }
     // Seats, and the bench of the guests.
-    b.xf = keep.mul(move_to(HIP_X, HIP_Y - 0.02, HIP_Z)); b.front_seat(d)
-    b.xf = keep.mul(move_to(-HIP_X, HIP_Y - 0.02, HIP_Z)); b.front_seat(d)
+    b.xf = keep.mul(move_to(HIP_X, HIP_Y - 0.02, HIP_Z)); b.front_seat(0.035, d)
+    b.xf = keep.mul(move_to(-HIP_X, HIP_Y - 0.02, HIP_Z)); b.front_seat(-0.02, d)
     b.xf = keep
     b.sheet(M_SEAT, 24, 10) { s, t => let q = s * 2.0 - 1.0; v3(q * 0.70, 0.30 + 0.20 * (1.0 - (1.0 - t).pow(3.0)) - 0.03 * t * t + 0.012 * (q * 3.0 * std.f32.PI).cos(), 0.78 + 0.52 * t * t) }
     b.sheet(M_SEAT, 24, 10) { s, t => let q = s * 2.0 - 1.0; v3(q * 0.68, 0.47 + 0.60 * t, 1.29 + 0.19 * t + 0.012 * (q * 3.0 * std.f32.PI).cos()) }

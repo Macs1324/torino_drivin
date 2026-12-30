@@ -24,6 +24,8 @@ pub const CLIP_HEED: u16 = 0x1000
 pub const CLIP_LAMP: u16 = 0x800
 /// Works behind a counter in an apron.
 pub const CLIP_APRON: u16 = 0x2000
+/// Dries cups behind his counter while he stands.
+pub const CLIP_DRIES: u16 = 0x4000
 /// A run, out of somebody's way.
 pub const CLIP_DODGE: u16 = 2
 pub const CLIP_LOOK: u16 = 3
@@ -369,6 +371,8 @@ priv fn step_people(mut t: Traffic, net: Net, f: Focus, obstacles: [Obstacle], c
         let aside = if t.people.nook[i] == NONE && t.people.state[i] != WALK_DODGE { keep_apart(mut t, net, i, obstacles) } else { 0.0 }
         let clears = if line is .Some(o) { clear_sight(mut t, net, i, o) } else { false }
         if !clears && ((t.people.nook[i] != NONE && t.people.state[i] == WALK_STAY) || t.people.state[i] == WALK_WAIT) { make_way(mut t, net, i, obstacles) }
+        // Before `dodge`: it has the last word about the player's car.
+        if t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { round_parked(mut t, net, i) }
         dodge(mut t, net, i, obstacles, clock, mut ev)
         part(mut t, net, i)
         if t.people.nook[i] == NONE && t.people.state[i] < WALK_BOARD { keep_out(mut t, net, i) }
@@ -598,6 +602,35 @@ priv fn keep_out(mut t: Traffic, net: Net, i: u64) {
         t.people.oz[i] += mz * c - mx * s
         return
     }
+}
+
+/// Nor does a step aside lead off the kerb into a parked car: whoever was pushed into one stands beside it again, on the side of the way.
+priv fn round_parked(mut t: Traffic, net: Net, i: u64) {
+    if t.people.ox[i].abs() + t.people.oz[i].abs() < 0.05 { return }
+    let p = t.person_at(net, i).pos
+    let (x0, x1, z0, z1) = squares_near(net.slot_cells, p, 6.0)
+    for z in z0..z1 + 1 { for x in x0..x1 + 1 {
+        let c = (z * net.slot_cells.nx + x).to_u64()
+        for q in net.slot_cells.at[c]..net.slot_cells.at[c + 1] {
+            let k = net.slot_cells.rows[q.to_u64()].to_u64()
+            let e = net.slot_spots[k]
+            let (dx, dz) = (p.x - e.pos.x, p.z - e.pos.z)
+            if t.slots[k] != 1 || dx * dx + dz * dz > 49.0 || (p.y - e.pos.y).abs() > 2.0 { continue }
+            let b = body_of((t.slot_look[k] & 0xffff).to_u16())
+            // From the front end back, and to the right.
+            let (on, side) = (dx * e.dir.x + dz * e.dir.z, dz * e.dir.x - dx * e.dir.z)
+            let half = b.width * 0.5 + SKIN
+            if on > SKIN || on < -b.len - SKIN || side.abs() >= half { continue }
+            let way = net.at(t.people.lane[i], t.people.s[i]).pos
+            let home = (way.z - e.pos.z) * e.dir.x - (way.x - e.pos.x) * e.dir.z
+            // A way that crosses the bay itself leads between the cars.
+            if home.abs() < half { continue }
+            let by = std.f32.copysign(half, home) - side
+            t.people.ox[i] -= e.dir.z * by
+            t.people.oz[i] += e.dir.x * by
+            return
+        }
+    } }
 }
 
 /// Moves a walker sideways past whoever comes closer than `ROOM` and round what stands in the way.

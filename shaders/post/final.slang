@@ -117,7 +117,8 @@ float3 shown(FrameData* f, float3 c, float solid = 1) {
 // Contrast-limited sharpening after AMD's RCAS (MIT): four neighbours, never past their range.
 // `moves` 0 to 1: a picture in motion has few samples at its edges, and they run in steps and dots. There the edge is first smoothed along
 // its own direction, which leaves it as sharp across as it was, and what is young is not sharpened at all. `line` 0 to 1: so is a wire before the sky.
-float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount, float moves, float line) {
+// `about`: the least and the most luminance of the four.
+float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amount, float moves, float line, out float2 about) {
     int2 e = int2(size) - 1, o = int2(p);
     float4 own = t[p];
     float3 m = own.rgb * scale, a = t[int2(o.x, max(o.y - 1, 0))].rgb * scale, b = t[int2(max(o.x - 1, 0), o.y)].rgb * scale;
@@ -125,6 +126,7 @@ float3 sharpen(Texture2D<float4> t, uint2 p, uint2 size, float scale, float amou
     // In a display-like range, so that a lamp does not ring.
     m /= 1 + m; a /= 1 + a; b /= 1 + b; c /= 1 + c; d /= 1 + d;
     float3 lo = min(min(a, b), min(c, d)), hi = max(max(a, b), max(c, d));
+    about = float2(luma(lo / max(1 - lo, 1e-3)), luma(hi / max(1 - hi, 1e-3)));
     amount *= lerp(1, smoothstep(4, 16, age_of(own.a)), moves);
     moves = max(moves, line);
     if (moves > 0) {
@@ -214,7 +216,8 @@ void final(uint3 id: SV_DispatchThreadID) {
     // A moving picture was taken from between the points of the last one, again and again, and is the softer for it.
     float speed = length(tex2d[IMG_MOTION][uint2(uv * f.size)].rg * f.out_size);
     float open = sky_about(f, uv);
-    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)), saturate(speed * 2), saturate(open * 3 - 1.5));
+    float2 ends;
+    float3 c = sharpen(tex2d[pc.a.x], id.xy, f.out_size, f.exposure.ratio, fx.sharp * lerp(1.1, 1.4, saturate(speed)), saturate(speed * 2), saturate(open * 3 - 1.5), ends);
     if (fx.wet_lens > 0.02) {
         float drop;
         float2 shift = lens_drops(uv, float(f.out_size.x) / f.out_size.y, f.seconds, fx.wet_lens, drop);
@@ -227,17 +230,32 @@ void final(uint3 id: SV_DispatchThreadID) {
         c = c * (1 - r.a) + r.rgb * f.exposure.ratio;
     }
     uint2 at = min(uint2(uv * f.size + f.jitter), f.size - 1);
-    float d = tex2d[IMG_DEPTH][at].r, l = log2(max(luma(c), 1e-4)), base = local_base(f, uv, l);
+    // A pixel on an edge is a mix of its two sides and belongs to neither: looked up by its own brightness it came out lighter or darker
+    // than both, a line along every shadow. So the darkest and the brightest about it are looked up, and it lies between them as before.
+    float d = tex2d[IMG_DEPTH][at].r, y = max(luma(c), 1e-4);
+    ends = float2(min(max(ends.x, 1e-4), y), max(ends.y, y));
+    // Only from a room: out of doors the stops differ too little for a line to show, and the second look costs a quarter of a millisecond.
+    bool edge = f.exposure.white.w > 0 && ends.y > 1.25 * ends.x;
+    if (edge) for (uint i = 0; i < 4; i++) {
+        static const int2 ABOUT[4] = { int2(2, 1), int2(-1, 2), int2(-2, -1), int2(1, -2) };
+        float n = max(luma(tex2d[pc.a.x][uint2(clamp(int2(id.xy) + ABOUT[i], 0, int2(f.out_size) - 1))].rgb) * f.exposure.ratio, 1e-4);
+        ends = float2(min(ends.x, n), max(ends.y, n));
+    }
+    else ends = y;
+    float2 l = log2(ends), bases = local_base(f, uv, l.x);
+    if (edge) bases.y = local_base(f, uv, l.y);
     // A cloud has no edge that its neighbourhood could end at: half of what holds it back is its own brightness, or its rim would shine.
-    base = lerp(base, min(base, l), 0.6 * saturate(open * 2 - 1));
-    c *= exp2(local_stops(f, base, open));
+    bases = lerp(bases, min(bases, l), 0.6 * saturate(open * 2 - 1));
+    float share = edge ? (y - ends.x) / (ends.y - ends.x) : 0, base = lerp(bases.x, bases.y, share), gain = exp2(local_stops(f, bases.x, open));
+    c *= edge ? lerp(ends.x * gain, ends.y * exp2(local_stops(f, bases.y, open)), share) / y : gain;
     // What is far brighter than the room is out in the street, and lies in the light of the street.
     if (f.exposure.white.w > 0) c *= lerp(1, 1 / max(f.exposure.white.rgb, 0.3), 0.75 * f.exposure.white.w * smoothstep(0.8, 2.5, base) * saturate(f.sun_dir.y * 8));
     // The glow lies over the picture in the lens: it follows no neighbourhood.
     c = lerp(c, tex2d[IMG_BLOOM].SampleLevel(samplers[CLAMP], uv, 0).rgb * f.exposure.ratio, (0.035 + 0.025 * saturate(-0.4 - f.sun_dir.y * 8)) * fx.lens);
     float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
-    float solid = saturate(1 - 2 * open), level = 0;
+    // What a pane mirrors has nothing of the colour of what stands behind it.
+    float pane = saturate(tex2d[IMG_LIT][at].a - 1), solid = saturate(1 - 2 * open), level = 0;
     bool skin = false;
     float paint = 0;
     float3 made = 1;
@@ -253,8 +271,9 @@ void final(uint3 id: SV_DispatchThreadID) {
         level = smoothstep(0.5, 0.9, s.normal.y);
     }
     // By night nothing of it applies.
-    if (f.sun_dir.y > -0.2) c = grey_shade(f, c, solid, level, made);
-    if (skin) { float3 w = max(white(f, solid), 1e-3); c = flesh(c * w, made, saturate(f.sun_dir.y * 5 - 0.5)) / w; }
+    if (f.sun_dir.y > -0.2) c = lerp(grey_shade(f, c, solid, level, made), c, pane);
+    if (skin && pane < 0.5) { float3 w = max(white(f, solid), 1e-3); c = flesh(c * w, made, saturate(f.sun_dir.y * 5 - 0.5)) / w; }
+    paint *= 1 - pane;
     if (paint > 0) { float3 w = max(white(f, solid), 1e-3); c = white_paint(c * w, made, paint) / w; }
     float3 o = shown(f, c, solid);
     // Between the gold about a low sun and the blue farther off no sky turns green.

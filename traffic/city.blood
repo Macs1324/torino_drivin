@@ -1367,16 +1367,21 @@ priv fn Feet.joint(f: Feet, w: world.World, p: math.Vec3, mut near: Vec<u32>) ->
 
 // ---- where people stay --------------------------------------------------------------------------
 
+/// Where one sits at a table of a cafe and where one looks, on the side `k` (1 or -1). The simple table has its chairs across from each
+/// other along z; those of `prop/cafeset` (variant 1) stand along x, a little behind the table and half turned towards it.
+priv fn chair_of(p: world.Prop, k: f32) -> (math.Vec3, math.Vec3) {
+    let (at, to): ((f32, f32), (f32, f32)) = if p.variant == 1 { ((0.65 * k, 0.20), (-0.7071 * k, -0.7071)) } else { ((0.0, 0.6 * k), (0.0, -k)) }
+    let (s, c) = p.yaw.sin_cos()
+    (math.Vec3 { x: p.x + at.0 * c + at.1 * s, y: p.y, z: p.z - at.0 * s + at.1 * c }, math.Vec3 { x: to.0 * c + to.1 * s, y: 0.0, z: to.1 * c - to.0 * s })
+}
+
 /// Benches, tram and bus stops, and corners where friends stand and talk or somebody is on the phone.
 priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
     for p in w.map.street_props {
         // Two chairs at each table of a cafe, across from each other (cook/mesh/prop.blood `table`).
         if p.kind == world.PROP_TABLE {
             let roofed = under_roof(w, math.Vec3 { x: p.x, y: p.y, z: p.z })
-            for k in [0.6f32, -0.6] {
-                let out = math.Vec3 { x: p.yaw.sin() * k, y: 0.0, z: p.yaw.cos() * k }
-                b.nook(Nook { pos: math.Vec3 { x: p.x + out.x, y: p.y, z: p.z + out.z }, dir: out.scale(-1.0 / k.abs()), why: NOOK_CAFE, roofed })
-            }
+            for k in [1.0f32, -1.0] { let (pos, dir) = chair_of(p, k); b.nook(Nook { pos, dir, why: NOOK_CAFE, roofed }) }
         }
         // Two or three wait at a kiosk, one behind the other, on the side that has room.
         if p.kind == world.PROP_KIOSK { for turn in [0.0f32, 3.1415927, 1.5707964, 4.712389] {
@@ -1469,4 +1474,17 @@ priv fn places_to_stay(mut b: NetBuilder, w: world.World) {
 pub fn Traffic.head_colours(t: Traffic, net: Net, mut out: Vec<u8>) {
     out.clear()
     for h in net.heads { out.push(if h == NONE { contract.SIG_OFF } else { t.colours[h.to_u64()] }) }
+}
+
+test "those at a cafe table sit on its chairs and look at each other or at the table" {
+    for yaw in [0.0f32, 0.7, 2.9, -1.8] { for variant in [0u16, 1] {
+        let p = world.Prop { x: 10.0, y: 2.0, z: -4.0, yaw, kind: world.PROP_TABLE, variant }
+        let ((a, u), (b, v)) = (chair_of(p, 1.0), chair_of(p, -1.0))
+        assert (a.distance(b) - (if variant == 1 { 1.3f32 } else { 1.2 })).abs() < 1.0e-3
+        assert (u.length() - 1.0).abs() < 1.0e-3 && (v.length() - 1.0).abs() < 1.0e-3
+        // Both look towards the other's side; the chairs of the bought set stand across the row, those of the simple table along it.
+        assert u.dot(b.sub(a)) > 0.5 && v.dot(a.sub(b)) > 0.5
+        let row = math.Vec3 { x: yaw.sin(), y: 0.0, z: yaw.cos() }
+        assert (a.sub(b).dot(row).abs() < 1.0e-3) == (variant == 1)
+    } }
 }

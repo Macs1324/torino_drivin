@@ -109,3 +109,36 @@ test "nobody stays between the player and the lens behind him" { provide { std.s
     std.sys.Stdio.eprintln("$n who stand about: ${plain.to_f32() * 0.1} s before the lens without the rule, ${kept.to_f32() * 0.1} s with it")
     assert n > 3 && plain > 100 && kept * 10 < plain
 } }
+
+/// How many people get into parked cars within 60 m of a player who stands at (x, z) for `long_s` seconds.
+fn in_cars(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, x: f32, z: f32, minute: f64, long_s: u32) -> u32 needs { std.sys.Stdio } {
+    let s = Sim.new(w, net, shapes, Start { cars: 120, people: 1400, trams: 4 })
+    s.minute = minute
+    s.set_down(w, x, z, 0.0, 2.0)
+    let who: Vec<u32> = []
+    let cars: Vec<contract.VehicleView> = []
+    let people: Vec<contract.ActorView> = []
+    for t in 0..long_s * 120 {
+        s.step(w, net, contract.TickInput {}, { => 0 })
+        if t < 240 || t % 12 != 0 { continue }
+        let p = s.person_pos()
+        cars.clear()
+        s.traffic.parked_views(net, p, 70.0, mut cars)
+        s.traffic.people_near(net, p, 60.0, mut people)
+        for a in people { for c in cars {
+            let q = c.pose.rot.conjugate().mul_vec3(a.pose.pos.sub(c.pose.pos))
+            if q.x.abs() > 0.75 || q.z.abs() > 2.0 || q.y.abs() > 1.5 || who.contains(a.id) { continue }
+            who.push(a.id)
+            std.sys.Stdio.eprintln("${t / 120} s: ${a.id & 0xffff} in a car at ${a.pose.pos.x} ${a.pose.pos.z}")
+        } }
+    }
+    who.len().to_u32()
+}
+
+// Three, ten and none without `round_parked`.
+test "who steps aside on a narrow pavement does not step into a parked car" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let all: u32 = 0
+    for (x, z) in [(634.0f32, 826.0f32), (660.0, 850.0), (480.0, 420.0)] { all += in_cars(w, net, shapes, x, z, 1006.0, 120) }
+    assert all == 0
+} }

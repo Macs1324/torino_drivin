@@ -728,6 +728,17 @@ def dyed(rgb, kind):
     return out.astype(np.float32), int(wide.sum())
 
 
+def grey_through(rgb, kind):
+    """Grey hair is grey down to the crown: the brown of the skin that the painter let through takes the tint of the hair and keeps its light."""
+    hair = kind == 85
+    if not hair.any(): return rgb
+    tint = 1 - rgb.min(-1) / np.maximum(rgb.max(-1), 1e-4); usual = np.median(tint[hair])
+    if usual > .3: return rgb
+    hue = np.median(rgb[hair & (tint < usual * 1.2 + .02)], 0); hue = hue / (hue @ LUMA)
+    share = np.clip(blur((hair & (tint > usual * 1.5 + .05)).astype(np.float32), 2.0) * 2, 0, 1) * hair
+    return (rgb + ((rgb @ LUMA)[..., None] * hue - rgb) * share[..., None]).astype(np.float32)
+
+
 def within(m, x, sigma):
     """`x` blurred over the texels of `m` alone, whatever lies beside them in the picture."""
     m = m.astype(np.float32); n = np.maximum(blur(m, sigma), 1e-3)
@@ -797,6 +808,7 @@ def paint(name, src, q, p, uv, t, w, at, hem, long, wears, size=2048):
     rgb = lin(fit_(q["col"]))
     rgb, spots = dyed(rgb, kind)
     if spots: print(f"{name}: {spots} white texels in the hair dyed", flush=True)
+    rgb = grey_through(rgb, kind)
     rgb = even_hands(rgb, kind, p, uv, t, w, at)
     rgb = less_red(rgb, kind, p, uv, t, p[:, 1].max(), name)
     nrm = fit_(q["nrm"]).astype(np.float32) / 127.5 - 1

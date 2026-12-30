@@ -42,8 +42,8 @@ pub struct Scenery {
     priv acts: Repertoire = Repertoire {}
     /// Who is seen in this picture: how far, how solid, and the row now and a tick ago.
     priv seen: Vec<Seen>
-    /// Umbrella, bag, telephone, lantern, blanket; a cup, one with milk, and their saucer.
-    priv goods: [u32; 8] = [0xffff_ffff; 8]
+    /// Umbrella, bag, telephone, lantern, blanket; a cup, one with milk, their saucer, and a towel.
+    priv goods: [u32; 9] = [0xffff_ffff; 9]
     tools: Tools = Tools {}
     priv held: Vec<Held> = []
     priv turn: u32 = 1
@@ -104,7 +104,7 @@ pub fn Scenery.load(mut c: Scenery, actors_file: [u8], anim: [u8], g: render.Geo
     c.wild.find(g, c.clips)
     c.river.find(g, c.acts)
     c.tools = Tools.of(g, c.cast)
-    c.goods = [g.mesh("thing_umbrella") ?? NONE, g.mesh("thing_bag") ?? NONE, g.mesh("thing_phone") ?? NONE, g.mesh("thing_lantern") ?? NONE, g.mesh("thing_quilt") ?? NONE, g.mesh("thing_cup") ?? NONE, g.mesh("thing_cup_milk") ?? NONE, g.mesh("thing_saucer") ?? NONE]
+    c.goods = [g.mesh("thing_umbrella") ?? NONE, g.mesh("thing_bag") ?? NONE, g.mesh("thing_phone") ?? NONE, g.mesh("thing_lantern") ?? NONE, g.mesh("thing_quilt") ?? NONE, g.mesh("thing_cup") ?? NONE, g.mesh("thing_cup_milk") ?? NONE, g.mesh("thing_saucer") ?? NONE, g.mesh("thing_towel") ?? NONE]
 }
 
 /// Radians by which a clip of sitting has its whole back too far over the table.
@@ -515,6 +515,8 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         c.gaits[seat] = g
         // The clips of sitters have their hips where they are when standing; benches and chairs are 0.475 m high.
         if doing == DO_SIT || doing == DO_TABLE { v.pose.pos.y -= p.skeleton.pelvis * size - 0.59 }
+        // On a chair of a room the back stays before its back rest.
+        if indoors && (doing == DO_SIT || doing == DO_TABLE) { v.pose.pos = v.pose.pos.add(v.pose.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -0.075))) }
         // Whoever comes near is looked at, by most.
         let look: f32 = 0.0
         let heeds = false
@@ -548,6 +550,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
             let turn = if doing == DO_TALK { ((c.clock + (dice & 63).to_f32()) / 3.7).fract() < 0.62 } else { doing == DO_PHONE && ((c.clock + (dice & 63).to_f32()) / 5.3).fract() < 0.5 }
             face = actors.alive(c.clock, dice, if own { c.says } else if turn && c.says == 0.0 { 0.75 } else { 0.0 }, ((look - g.look) * 2.2).clamp(-1.0, 1.0), 0.0, if heeds { 1.0 } else { 0.0 })
         }
+        if q.clip & traffic.CLIP_DRIES != 0 && far < 24.0 { c.dries(who, v, clip, g, face, fade * g.age, mut r); continue }
         let act = actors.Act { face, hold: if wet { smooth_to(up) } else { 1.0 }, look: g.look, level: if g.level > 0.02 { g.level } else { 0.0 }, gaze_up: g.rise, low: if with == WITH_PRAM { 0.80 } else { 0.0 }, clip, phase: g.phase, from: g.from, from_phase: g.from_phase, mix: g.mix, arms: things.arms, arms_phase: g.phase * 0.3 + (dice & 255).to_f32() / 255.0, which: things.which, size }
         if !c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade * g.age, actors.effort_at(far), mut r) {
             if c.crowd.refused != 0 && (short == 0.0 || far < short) { short = far }
@@ -562,6 +565,20 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
     } }
     c.reach.want = 105.0 + 90.0 * c.ease
     c.reach.step(short, r.dt)
+}
+
+/// Somebody behind a bar turns a cup in a towel, and stops for whoever comes to him.
+fn Scenery.dries(mut c: Scenery, who: u64, v: contract.ActorView, clip: u32, g: Gait, face: actors.Face, fade: f32, mut r: contract.RenderScene) {
+    let t = c.clock * 5.2
+    let busy = 1.0 - 0.9 * (g.level / 0.8).clamp(0.0, 1.0)
+    let b = actors.Bearing { grips_held: 1.0, face, look: g.look, nod: -0.30 * busy + 0.6 * g.rise, bow: 0.05 }
+    b.layers[0] = actors.Layer { clip, phase: g.phase, w: 1.0 }
+    b.grips = [math.Vec3.new(-0.075, 1.115, -0.30), math.Vec3.new(0.030 + 0.022 * busy * t.cos(), 1.150 + 0.018 * busy * t.sin(), -0.315)]
+    b.aim = [math.Vec3.new(0.55, 0.12, -0.85), math.Vec3.new(-0.60, -0.05, -0.80)]
+    b.thumb = [math.Vec3.new(0.45, 0.9, 0.0), math.Vec3.new(-0.5, 0.85, 0.0)]
+    let hands = c.labour(who, v.id, v.tint, v.pose, b, fade, mut r)
+    c.put_thing(c.goods[5], math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_z(0.25)), pinch(hands[0]).add(v.pose.rot.mul_vec3(math.Vec3.new(0.047, 0.01, 0.0)))), mut r)
+    c.put_thing(c.goods[8], math.Transform.from_rotation_translation(v.pose.rot.mul(math.Quat.from_rotation_x(0.06 * busy * t.cos())), pinch(hands[1])), mut r)
 }
 
 /// The flame of a lantern that hangs from a hand, a little before the body so that the coat does not swallow it.

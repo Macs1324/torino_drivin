@@ -149,7 +149,7 @@ pub fn bonnet(mut g: cook.mesh.Geo, name: str, parts: [cook.mesh.RawMesh], glass
     let liner = material_index(mut g, "bay_liner", plain([0.030, 0.030, 0.032], 0.95, 0.0, 0))
     let steel = steel_of(mut g)
     let iron = material_index(mut g, "bay_iron", plain([0.11, 0.105, 0.10], 0.55, 0.8, 0))
-    let dark = material_index(mut g, "bay_black", plain([0.020, 0.020, 0.022], 0.42, 0.0, 0))
+    let dark = material_index(mut g, "bay_black", plain([0.014, 0.014, 0.015], 0.55, 0.0, 0))
     let red = material_index(mut g, "bay_red", plain([0.30, 0.03, 0.02], 0.45, 0.0, 0))
     let tank = material_index(mut g, "bay_tank", plain([0.62, 0.62, 0.55], 0.4, 0.0, 0))
     let b = cook.mesh.Build {}
@@ -161,34 +161,71 @@ pub fn bonnet(mut g: cook.mesh.Geo, name: str, parts: [cook.mesh.RawMesh], glass
     b.tube(paint, rim, [0.011], 6)
     let _ = g.add("bonnet_$name", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
 
-    // The bay: a dark floor, and on it engine, filter, battery, tanks and hoses, all low.
+    // The bay: a floor in shadow, and on it all that one sees in one of these, standing close.
+    let soot = material_index(mut g, "bay_soot", plain([0.0045, 0.0045, 0.005], 1.0, 0.0, 0))
+    let alloy = material_index(mut g, "bay_alloy", plain([0.36, 0.36, 0.35], 0.42, 1.0, 0))
+    let brass = material_index(mut g, "bay_brass", plain([0.45, 0.30, 0.10], 0.4, 1.0, 0))
     b = cook.mesh.Build {}
-    b.sheet(dark, LID_X, LID_Z) { s, t => lid.place(0.05 + 0.90 * s, 0.05 + 0.88 * t).add(vec(0.0, 0.006, 0.0)) }
-    // The rocker cover with its bolts and the oil cap.
-    let e = lid.on(0.5, 0.50)
-    b.slab_up(iron, vec(e.x - 0.23, e.y - 0.05, e.z - 0.14), vec(e.x + 0.23, e.y + 0.050, e.z + 0.10), 0.016)
-    for k in 0..7u64 { b.cuboid(steel, vec(e.x - 0.205 + k.to_f32() * 0.064, e.y + 0.050, e.z - 0.11), vec(e.x - 0.190 + k.to_f32() * 0.064, e.y + 0.058, e.z + 0.07), cook.mesh.F_BOTTOM) }
-    b.turn_at(dark, e.x + 0.12, e.y + 0.05, e.z - 0.02, [math.Vec2.new(0.034, 0.0), math.Vec2.new(0.034, 0.018), math.Vec2.new(0.028, 0.024), math.Vec2.new(0.0, 0.024)], 14)
-    for k in 0..4u64 { let x = e.x - 0.17 + k.to_f32() * 0.105; b.tube(red, [vec(x, e.y + 0.052, e.z + 0.05), vec(x + 0.01, e.y + 0.085, e.z + 0.11), vec(x + 0.05, e.y + 0.06, e.z + 0.19)], [0.0055], 6) }
-    // The round filter and its trunk.
-    let f = lid.on(0.27, 0.34)
-    b.turn_at(steel, f.x, f.y - 0.02, f.z, [math.Vec2.new(0.115, 0.0), math.Vec2.new(0.115, 0.055), math.Vec2.new(0.105, 0.066), math.Vec2.new(0.0, 0.066)], 28)
-    b.turn_at(steel, f.x, f.y + 0.046, f.z, [math.Vec2.new(0.014, 0.0), math.Vec2.new(0.014, 0.014), math.Vec2.new(0.0, 0.014)], 6)
-    b.tube(dark, [vec(f.x + 0.06, f.y + 0.03, f.z - 0.08), vec(f.x + 0.09, f.y + 0.045, f.z - 0.18), lid.on(0.36, 0.80).add(vec(0.0, 0.03, 0.0))], [0.030], 12)
-    // Battery, washer tank, brake fluid.
-    let a = lid.on(0.80, 0.30)
-    b.slab_up(dark, vec(a.x - 0.10, a.y - 0.04, a.z - 0.07), vec(a.x + 0.10, a.y + 0.062, a.z + 0.07), 0.006)
-    for (x, m) in [(-0.07f32, red), (0.07, steel)] { b.turn_at(m, a.x + x, a.y + 0.062, a.z + 0.03, [math.Vec2.new(0.012, 0.0), math.Vec2.new(0.010, 0.018), math.Vec2.new(0.0, 0.018)], 10) }
-    let w = lid.on(0.83, 0.68)
-    b.slab_up(tank, vec(w.x - 0.06, w.y - 0.04, w.z - 0.09), vec(w.x + 0.06, w.y + 0.040, w.z + 0.09), 0.012)
-    b.turn_at(dark, w.x, w.y + 0.04, w.z + 0.04, [math.Vec2.new(0.024, 0.0), math.Vec2.new(0.024, 0.014), math.Vec2.new(0.0, 0.016)], 12)
-    // The radiator across the front, and hoses to it.
-    let r0 = lid.on(0.20, 0.90)
-    let r1 = lid.on(0.80, 0.90)
-    b.tube(iron, [r0, lid.on(0.5, 0.90), r1], [0.028], 8)
-    b.tube(dark, [vec(e.x + 0.20, e.y + 0.02, e.z - 0.10), lid.on(0.72, 0.70).add(vec(0.0, 0.035, 0.0)), lid.on(0.70, 0.89).add(vec(0.0, 0.02, 0.0))], [0.019], 8)
-    b.tube(dark, [vec(e.x - 0.20, e.y + 0.0, e.z + 0.06), lid.on(0.16, 0.55).add(vec(0.0, 0.03, 0.0)), lid.on(0.15, 0.14).add(vec(0.0, 0.02, 0.0))], [0.013], 8)
-    b.tube(red, [vec(a.x - 0.07, a.y + 0.078, a.z + 0.03), vec(a.x - 0.13, a.y + 0.07, a.z - 0.05), vec(e.x + 0.16, e.y + 0.05, e.z + 0.10)], [0.006], 6)
+    b.sheet(soot, LID_X, LID_Z) { s, t => lid.place(0.03 + 0.94 * s, 0.04 + 0.92 * t).add(vec(0.0, 0.006, 0.0)) }
+    // The inner wings and the wall behind the engine, in the car's colour.
+    for (s0, s1) in [(0.03f32, 0.115f32), (0.885, 0.97)] { b.sheet(paint, 3, LID_Z) { s, t => lid.place(s0 + (s1 - s0) * s, 0.04 + 0.92 * t).add(vec(0.0, 0.010 + 0.010 * (s * std.f32.PI).sin(), 0.0)) } }
+    b.sheet(paint, LID_X, 2) { s, t => lid.place(0.115 + 0.77 * s, 0.04 + 0.08 * t).add(vec(0.0, 0.014, 0.0)) }
+    // Towers of the springs, with three nuts each.
+    for s in [0.15f32, 0.85] {
+        let p = lid.on(s, 0.36)
+        b.turn_at(paint, p.x, p.y, p.z, [math.Vec2.new(0.092, 0.0), math.Vec2.new(0.084, 0.026), math.Vec2.new(0.070, 0.036), math.Vec2.new(0.0, 0.038)], 28)
+        b.turn_at(dark, p.x, p.y + 0.037, p.z, [math.Vec2.new(0.034, 0.0), math.Vec2.new(0.030, 0.014), math.Vec2.new(0.0, 0.016)], 20)
+        for k in 0..3u64 { let (sn, cs) = (k.to_f32() * 2.094 + 0.5).sin_cos(); b.turn_at(steel, p.x + 0.053 * cs, p.y + 0.036, p.z + 0.053 * sn, [math.Vec2.new(0.008, 0.0), math.Vec2.new(0.008, 0.009), math.Vec2.new(0.0, 0.009)], 6) }
+    }
+    // The engine across the car: block, red cover with its ribs, oil cap, leads to four plugs.
+    let e = lid.on(0.50, 0.44)
+    b.slab_up(iron, vec(e.x - 0.25, e.y - 0.05, e.z - 0.15), vec(e.x + 0.25, e.y + 0.030, e.z + 0.11), 0.012)
+    b.slab_up(red, vec(e.x - 0.225, e.y + 0.028, e.z - 0.075), vec(e.x + 0.225, e.y + 0.082, e.z + 0.075), 0.018)
+    for k in 0..5u64 { b.cuboid(alloy, vec(e.x - 0.17, e.y + 0.080, e.z - 0.052 + k.to_f32() * 0.022), vec(e.x + 0.09, e.y + 0.086, e.z - 0.044 + k.to_f32() * 0.022), cook.mesh.F_BOTTOM) }
+    b.turn_at(dark, e.x + 0.155, e.y + 0.080, e.z, [math.Vec2.new(0.033, 0.0), math.Vec2.new(0.033, 0.016), math.Vec2.new(0.027, 0.022), math.Vec2.new(0.0, 0.022)], 20)
+    for k in 0..4u64 {
+        let x = e.x - 0.165 + k.to_f32() * 0.105
+        b.turn_at(dark, x, e.y + 0.028, e.z + 0.092, [math.Vec2.new(0.013, 0.0), math.Vec2.new(0.011, 0.030), math.Vec2.new(0.0, 0.032)], 10)
+        b.tube(dark, [vec(x, e.y + 0.056, e.z + 0.092), vec(x + 0.012, e.y + 0.082, e.z + 0.115), vec(x * 0.5 + 0.10, e.y + 0.060, e.z + 0.150 + 0.008 * k.to_f32()), vec(e.x + 0.27, e.y + 0.040, e.z + 0.135)], [0.0048], 6)
+        // The four pipes of the intake come over from the front.
+        b.tube(alloy, [vec(x, e.y + 0.030, e.z - 0.085), vec(x, e.y + 0.062, e.z - 0.125), vec(x, e.y + 0.048, e.z - 0.185)], [0.020], 12)
+    }
+    b.turn_at(dark, e.x + 0.29, e.y - 0.01, e.z + 0.125, [math.Vec2.new(0.036, 0.0), math.Vec2.new(0.036, 0.040), math.Vec2.new(0.024, 0.056), math.Vec2.new(0.0, 0.058)], 18)
+    b.tube(alloy, [vec(e.x - 0.20, e.y + 0.045, e.z - 0.195), vec(e.x + 0.20, e.y + 0.045, e.z - 0.195)], [0.031], 16)
+    // Belt and generator at its side.
+    b.tube(iron, [vec(e.x - 0.275, e.y + 0.020, e.z - 0.12), vec(e.x - 0.345, e.y + 0.020, e.z - 0.12)], [0.046], 18)
+    for z in [-0.12f32, 0.02] { b.tube(steel, [vec(e.x - 0.258, e.y + 0.020, e.z + z), vec(e.x - 0.272, e.y + 0.020, e.z + z)], [0.040], 18) }
+    // The round filter on its trunk.
+    let f = lid.on(0.27, 0.70)
+    b.turn_at(dark, f.x, f.y - 0.01, f.z, [math.Vec2.new(0.105, 0.0), math.Vec2.new(0.105, 0.046), math.Vec2.new(0.098, 0.056), math.Vec2.new(0.0, 0.058)], 32)
+    b.turn_at(alloy, f.x, f.y + 0.047, f.z, [math.Vec2.new(0.060, 0.0), math.Vec2.new(0.054, 0.006), math.Vec2.new(0.0, 0.006)], 28)
+    b.turn_at(brass, f.x, f.y + 0.052, f.z, [math.Vec2.new(0.013, 0.0), math.Vec2.new(0.011, 0.012), math.Vec2.new(0.0, 0.012)], 6)
+    b.tube(dark, [vec(f.x + 0.09, f.y + 0.022, f.z), vec(f.x + 0.16, f.y + 0.034, f.z + 0.03), vec(e.x - 0.02, e.y + 0.045, e.z - 0.21)], [0.027], 14)
+    // Battery with two terminals, washer tank, brake fluid.
+    let a = lid.on(0.80, 0.62)
+    b.slab_up(dark, vec(a.x - 0.105, a.y - 0.04, a.z - 0.075), vec(a.x + 0.075, a.y + 0.060, a.z + 0.065), 0.005)
+    b.slab_up(tank, vec(a.x - 0.100, a.y + 0.058, a.z - 0.030), vec(a.x + 0.070, a.y + 0.066, a.z + 0.022), 0.003)
+    for (x, m) in [(-0.080f32, red), (0.050, brass)] { b.turn_at(m, a.x + x, a.y + 0.060, a.z + 0.044, [math.Vec2.new(0.013, 0.0), math.Vec2.new(0.011, 0.018), math.Vec2.new(0.0, 0.019)], 12) }
+    b.tube(red, [vec(a.x - 0.080, a.y + 0.075, a.z + 0.044), vec(a.x - 0.13, a.y + 0.070, a.z + 0.02), vec(e.x + 0.24, e.y + 0.036, e.z - 0.06)], [0.0065], 8)
+    b.tube(dark, [vec(a.x + 0.050, a.y + 0.075, a.z + 0.044), vec(a.x + 0.075, a.y + 0.060, a.z + 0.11), lid.on(0.90, 0.46).add(vec(0.0, 0.02, 0.0))], [0.006], 8)
+    let w = lid.on(0.18, 0.13)
+    b.slab_up(tank, vec(w.x - 0.055, w.y - 0.03, w.z - 0.050), vec(w.x + 0.065, w.y + 0.046, w.z + 0.045), 0.014)
+    b.turn_at(dark, w.x, w.y + 0.045, w.z, [math.Vec2.new(0.022, 0.0), math.Vec2.new(0.022, 0.013), math.Vec2.new(0.0, 0.015)], 14)
+    let q = lid.on(0.79, 0.15)
+    b.turn_at(tank, q.x, q.y, q.z, [math.Vec2.new(0.034, 0.0), math.Vec2.new(0.034, 0.036), math.Vec2.new(0.028, 0.042)], 18)
+    b.turn_at(brass, q.x, q.y + 0.041, q.z, [math.Vec2.new(0.030, 0.0), math.Vec2.new(0.028, 0.013), math.Vec2.new(0.0, 0.014)], 18)
+    // The radiator across the front with its cap and two hoses, and the cowl of the fan before it.
+    let r0 = lid.on(0.20, 0.915)
+    let r1 = lid.on(0.80, 0.915)
+    let low = r0.y.min(r1.y)
+    b.slab_up(iron, vec(r0.x, low - 0.03, r0.z - 0.022), vec(r1.x, low + 0.034, r0.z + 0.022), 0.006)
+    b.turn_at(alloy, r1.x - 0.09, low + 0.034, r0.z, [math.Vec2.new(0.024, 0.0), math.Vec2.new(0.024, 0.010), math.Vec2.new(0.0, 0.013)], 16)
+    b.tube(dark, [vec(r1.x - 0.05, low + 0.010, r0.z + 0.02), vec(r1.x - 0.05, low + 0.045, r0.z + 0.09), vec(e.x + 0.21, e.y + 0.05, e.z - 0.20), vec(e.x + 0.20, e.y + 0.035, e.z - 0.10)], [0.018], 12)
+    b.tube(dark, [vec(e.x - 0.22, e.y + 0.020, e.z + 0.08), lid.on(0.24, 0.27).add(vec(0.0, 0.028, 0.0)), lid.on(0.24, 0.11).add(vec(0.0, 0.028, 0.0))], [0.013], 10)
+    // The loom along the wall, and the ring of the dipstick.
+    b.tube(dark, [lid.on(0.24, 0.15).add(vec(0.0, 0.018, 0.0)), lid.on(0.50, 0.17).add(vec(0.0, 0.024, 0.0)), lid.on(0.74, 0.20).add(vec(0.0, 0.018, 0.0)), lid.on(0.88, 0.47).add(vec(0.0, 0.026, 0.0)), lid.on(0.87, 0.78).add(vec(0.0, 0.024, 0.0))], [0.010], 8)
+    let ring: Vec<math.Vec3> = [vec(e.x + 0.262, e.y + 0.066 + 0.013 * (k.to_f32() / 10.0 * TAU).sin(), e.z - 0.02 + 0.013 * (k.to_f32() / 10.0 * TAU).cos()) for k in 0..11u64]
+    b.tube(brass, ring, [0.0026], 6)
     let _ = g.add("bay_$name", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
     hinge
 }

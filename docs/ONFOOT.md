@@ -186,6 +186,7 @@ Facts: `foot.lost` now, `foot.lost_worst` the longest run within 2.5 s of a door
 - Persons 0 to 34 are avatars, 35 to 46 have a coat, 47 to 58 are the same without it, 59 to 70 with an apron. `CLIP_APRON` on an actor asks for the last, for keepers and sellers; the player wears it behind the bar and has no coat in the boat.
 - In the rain everybody out of doors has an umbrella and shuts it under a roof (`Gait.wet`). The arm that holds it, and the hand raised to greet, are made in `cook/asset/moves.blood` (`shelter`, `wave`): the library's own do neither.
 - Services last some seconds that one sees (`game/moment.blood`): the barber at work, Beppe at the open bonnet, the row before the screen. The key ends them.
+- What a drawn body holds goes to `pinch` of the hands that `Scenery.labour` returns, never to a guessed place. `Bearing.aim` and `.thumb` turn a hand (a cup, scissors, keys); without them it lies on a bar. `CLIP_DRIES` on somebody who stands: he dries cups while nobody comes near.
 
 ## Scripts that play it
 

@@ -571,7 +571,7 @@ static VkPipelineColorBlendAttachmentState blend_state(uint32_t blend) {
     b.srcColorBlendFactor = blend == 3 ? VK_BLEND_FACTOR_SRC_ALPHA : blend == 4 ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;
     b.dstColorBlendFactor = blend == 2 ? VK_BLEND_FACTOR_ONE : blend == 4 ? VK_BLEND_FACTOR_SRC_COLOR : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     b.srcAlphaBlendFactor = blend == 4 ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;
-    b.dstAlphaBlendFactor = blend == 2 || blend == 4 ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    b.dstAlphaBlendFactor = blend == 2 || blend == 4 || blend == 5 ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     return b;
 }
 
@@ -645,7 +645,7 @@ static int32_t pipeline_build(uint32_t slot, const PipelineDesc *d, const uint32
 int32_t ts_pipeline_create(uint32_t slot, const PipelineDesc *d, const uint8_t *spirv, size_t n) {
     if (!G.device) return ts_fail(ERR_ARG, "the bridge is not open");
     if (!slot || slot >= MAX_PIPELINES) return ts_fail(ERR_ARG, "pipeline slot %u is outside 1..%u", slot, MAX_PIPELINES - 1);
-    if (d->kind > TS_PIPE_MESH || d->color_count > 4 || d->depth_format >= COUNT(formats) || d->cull > 2 || d->blend > 4 || (d->depth_test & 0xFF) > 4 || d->topology > 2 || d->push_bytes > PUSH_BYTES)
+    if (d->kind > TS_PIPE_MESH || d->color_count > 4 || d->depth_format >= COUNT(formats) || d->cull > 2 || d->blend > 5 || (d->depth_test & 0xFF) > 4 || d->topology > 2 || d->push_bytes > PUSH_BYTES)
         return ts_fail(ERR_ARG, "pipeline %u: a field of PipelineDesc is out of range", slot);
     if (d->depth_format && !is_depth(d->depth_format)) return ts_fail(ERR_ARG, "pipeline %u: depth_format is not a depth format", slot);
     for (uint32_t i = 0; i < d->color_count; i++)

@@ -242,6 +242,39 @@ test "with a wall at the tail the camera of a standing car goes round to the sid
     assert c.pose.pos.z < 2.0 && c.pose.pos.x.abs() > 3.0 && r.solid > 0.9
 }
 
+/// A pier half a metre wide that the car has just passed, to the right of its way.
+priv struct Pier {}
+
+impl Probe for Pier {
+    fn sweep(mut _p: Self, _from: math.Vec3, _to: math.Vec3, _r: f32) -> f32 { 1.0 }
+
+    fn sweep_piers(mut _p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+        let t = (4.0 - from.z) / (to.z - from.z)
+        let x = from.x + (to.x - from.x) * t
+        if t > 0.0 && t < 1.0 && x > -0.2 - r && x < 0.5 + r { t } else { 1.0 }
+    }
+    fn room(mut _p: Self, _at: math.Vec3) -> (f32, f32) { (0.0, 1.0e9) }
+
+    fn crowding(mut _p: Self, _c: contract.Camera, _aspect: f32) -> f32 { 0.0 }
+
+    fn blocked(mut _p: Self, _at: math.Vec3, _yaw: f32, _half: f32, _near: f32) -> f32 { 0.0 }
+
+    fn stuck(mut _p: Self, _at: math.Vec3) -> bool { false }
+}
+
+test "on the move the chase camera swings past a pier that would hide the car, without coming nearer" {
+    let (w, r, set) = (Pier {}, Rig.new(), calm())
+    let v = car_at(0.0, 0.0, 0.0, 9.0)
+    let c = contract.Camera {}
+    for _ in 0..90u32 { c = camera_step(mut r, mut w, v, v, 0.0, Look {}, set, 1.0 / 60.0) }
+    let straight = camera_step(mut Rig.new(), mut Open {}, v, v, 0.0, Look {}, set, 1.0 / 60.0)
+    assert w.sweep_piers(math.Vec3.new(0.0, 1.0, 0.0), c.pose.pos, 0.0) == 1.0
+    assert (c.pose.pos.x.hypot(c.pose.pos.z) - straight.pose.pos.x.hypot(straight.pose.pos.z)).abs() < 0.1
+    let o = Open {}
+    for _ in 0..300u32 { c = camera_step(mut r, mut o, v, v, 0.0, Look {}, set, 1.0 / 60.0) }
+    assert c.pose.pos.x.abs() < 0.05
+}
+
 test "the key goes round the views of a tram: the window, the front, outside, the eyes" {
     let r = Stroll.new()
     let p = Open {}

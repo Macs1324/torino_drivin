@@ -5,7 +5,7 @@
 //# pipe shade_sky compute=shade_sky
 //# pipe shade_land compute=shade_land
 //# pipe shade compute=shade
-//# pipe glass mesh=mesh_glass frag=frag_glass color=RGBA16F depth=D32F test=GREATER_EQUAL blend=PREMULTIPLIED
+//# pipe glass mesh=mesh_glass frag=frag_glass color=RGBA16F depth=D32F test=GREATER_EQUAL blend=GLASS
 
 // Stars down to what a town leaves, fixed to the sky's own turn.
 float3 stars(FrameData* f, float3 d) {
@@ -93,7 +93,7 @@ void shade_as<let K: uint>(uint2 at) {
     float2 uv = (id.xy + 0.5) / f.size;
     float d = tex2d[IMG_DEPTH][id.xy].r;
     float3 c;
-    // Alpha tells the temporal filter where the shadow of something that moves lies.
+    // Alpha tells the temporal filter where the shadow of something that moves lies. Panes add what they cover: `final` finds that above 1.
     float passing = 0;
     if (K == K_SKY || (K & K_SKY) != 0 && d == 0) {
         float3 ray = ray_at(f, uv);
@@ -198,10 +198,11 @@ float4 frag_glass(V v, P p): SV_Target {
     uint cascade;
     float passing;
     // One ray for what the pane mirrors. It strays by a few millimetres a metre, another way in every frame, or edges in the mirror stand as steps.
+    // The panes of a car are bent and cut coarsely: what they mirror ends in a soft border, not in a torn line across a face behind them.
     // What drives by is a new picture every time, with no past to take the grain out: there a second ray goes the opposite way.
     bool drives = e.instance >= f.static_count;
     uint looks = drives && !within && length(prev_xform(f, e.instance).point(0) - now_xform(f, e.instance).point(0) - f.eye_step) > 0.004 ? 2 : 1;
-    float2 stray = (float2(ign(v.pos.xy + 7, f.frame), ign(v.pos.yx + 53, f.frame)) - 0.5) * (looks == 2 ? 0.004 : 0.006);
+    float2 stray = (spread_at(uint2(v.pos.xy), f.frame, 57) - 0.5) * (drives ? 0.014 : 0.006);
     float3 at = f.eye + v.at, seen = 0;
     // From the seat what a pane mirrors is dimmed to a sixteenth below, and unless it is seen at a slant only a twentieth of that comes back:
     // nothing that an eye could find, and the panes of a tram fill the picture. So the ray is sent at a slant only.

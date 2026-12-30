@@ -135,7 +135,7 @@ fn Sim.busk_block(mut s: Sim) {
 
 /// Where the musician stands while somebody else plays: at the wall beside his stool, on the side away from the lens.
 fn Busker.aside(b: Busker) -> (math.Vec3, f32) {
-    let q = b.at.add(walk.ahead(b.heading - 1.5707964).scale(1.05)).add(walk.ahead(b.heading).scale(0.12))
+    let q = b.at.add(walk.ahead(b.heading - 1.5707964).scale(1.05)).add(walk.ahead(b.heading).scale(0.36))
     (q, b.heading + 0.75)
 }
 
@@ -289,11 +289,29 @@ fn Game.busk_show(mut g: Game, english: bool) {
     g.v.play.card = c
 }
 
+/// The accordion on the knees of whoever sits at `at`.
+fn reeds_at(turn: math.Quat, at: math.Vec3) -> math.Transform { math.Transform.from_rotation_translation(turn.mul(math.Quat.from_rotation_x(0.14)), at.add(turn.mul_vec3(math.Vec3.new(0.03, 0.665, -0.265)))) }
+
+/// Both hands of somebody at `body` on the accordion of `turn`, `at`: the right one along the keys, the left one under the strap of the bellows,
+/// with which it goes out and in. `beat` moves the fingers from key to key.
+fn reed_hands(turn: math.Quat, at: math.Vec3, open: f32, beat: f32, body: contract.Pose, mut b: actors.Bearing) {
+    let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    actors.pose_accordion(open, mut bones)
+    let box = reeds_at(turn, at)
+    let own = body.rot.conjugate()
+    let keys = box.transform_point3(math.Vec3.new(0.165, 0.20 + 0.045 * beat, -0.095))
+    let strap = box.mul(bones[1]).transform_point3(math.Vec3.new(-0.175, 0.22, -0.03))
+    b.grips = [own.mul_vec3(strap.sub(body.pos)), own.mul_vec3(keys.sub(body.pos))]
+    b.grips_held = 1.0
+    b.aim = [math.Vec3.new(0.25, -0.15, -1.0), math.Vec3.new(-0.80, -0.35, -0.45)]
+    b.thumb = [math.Vec3.new(0.2, 1.0, 0.0), math.Vec3.new(-0.2, 1.0, -0.2)]
+}
+
 /// The bellows between the hands of whoever sits at `here`.
 fn Scenery.squeeze(mut c: Scenery, turn: math.Quat, at: math.Vec3, open: f32, fade: f32, mut r: contract.RenderScene) {
     let bones: [math.Transform; 52] = [math.Transform {}; 52]
     actors.pose_accordion(open, mut bones)
-    let box = math.Transform.from_rotation_translation(turn.mul(math.Quat.from_rotation_x(0.14)), at.add(turn.mul_vec3(math.Vec3.new(0.03, 0.665, -0.265))))
+    let box = reeds_at(turn, at)
     actors.put_beast(bones, 2, c.wild.mesh[actors.ACCORDION], 0, fade, box, box, bones[0..0], mut r)
 }
 

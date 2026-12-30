@@ -16,17 +16,20 @@ pub fn cook_things(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
     // Eight panels that sag between the ribs, 1.02 m across.
     let b = cook.mesh.Build {}
     let (top, r) = (0.80f32, 0.51f32)
-    b.sheet(c, 32, 7) { s, t =>
+    b.sheet(c, 64, 7) { s, t =>
         let a = -s * std.f32.TAU
         let bay = (s * 8.0).fract() - 0.5
         let sag = (0.25 - bay * bay) * 4.0 * t * t
-        let q = r * t * (1.0 - 0.07 * sag)
-        cook.mesh.v3(q * a.cos(), top - 0.21 * t * t - 0.018 * t + 0.028 * sag, q * a.sin())
+        let q = r * t * (1.0 - 0.09 * sag)
+        cook.mesh.v3(q * a.cos(), top - 0.21 * t * t - 0.018 * t - 0.020 * sag, q * a.sin())
     }
     b.tube(steel, [cook.mesh.v3(0.0, -0.02, 0.0), cook.mesh.v3(0.0, top + 0.05, 0.0)], [0.0055], 6)
     b.tube(dark, [cook.mesh.v3(0.0, 0.05, 0.0), cook.mesh.v3(0.0, -0.08, 0.0), cook.mesh.v3(0.0, -0.105, 0.012), cook.mesh.v3(0.0, -0.115, 0.032), cook.mesh.v3(0.0, -0.105, 0.05), cook.mesh.v3(0.0, -0.085, 0.056)], [0.0115], 7)
     for i in 0..8 {
         let (s, k) = (i.to_f32() / 8.0 * TAU).sin_cos()
+        // The seam over each rib.
+        let seam: Vec<math.Vec3> = [cook.mesh.v3(k * r * 0.125 * j.to_f32(), top - 0.21 * (0.125 * j.to_f32()) * (0.125 * j.to_f32()) - 0.018 * 0.125 * j.to_f32() + 0.0012, s * r * 0.125 * j.to_f32()) for j in 0..9u64]
+        b.tube(c, seam, [0.0028], 4)
         b.tube(steel, [cook.mesh.v3(0.0, top - 0.02, 0.0), cook.mesh.v3(k * 0.26, top - 0.085, s * 0.26), cook.mesh.v3(k * 0.50, top - 0.236, s * 0.50)], [0.0022], 3)
         b.tube(steel, [cook.mesh.v3(0.0, top - 0.26, 0.0), cook.mesh.v3(k * 0.26, top - 0.088, s * 0.26)], [0.002], 3)
     }
@@ -72,6 +75,14 @@ priv fn cups(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
     b.turn_at(china, 0.0, 0.0, 0.0, [math.Vec2.new(0.0, 0.001), math.Vec2.new(0.035, 0.001), math.Vec2.new(0.062, 0.012), math.Vec2.new(0.0625, 0.014), math.Vec2.new(0.034, 0.0065), math.Vec2.new(0.0, 0.006)], 32)
     b.tube(steel, [cook.mesh.v3(-0.044, 0.0150, -0.03), cook.mesh.v3(-0.040, 0.013, 0.025), cook.mesh.v3(-0.038, 0.0125, 0.045)], [0.0016, 0.0016, 0.006], 6)
     let _ = g.add("thing_saucer", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
+    // A tea towel that hangs from the fingers.
+    let linen = material_index(mut g, "thing_linen", plain([0.62, 0.60, 0.55], 0.85, 0.0, cook.mesh.MODEL_TWO_SIDED))
+    b = cook.mesh.Build {}
+    b.sheet(linen, 20, 14) { s, t =>
+        let wide = 0.025 + 0.075 * (t * 1.6).min(1.0)
+        cook.mesh.v3((s - 0.5) * 2.0 * wide, 0.02 - 0.26 * t + 0.02 * (s * 5.0).sin() * t, 0.016 * (s * 13.0 + 1.0).sin() * (0.35 + 0.65 * t))
+    }
+    let _ = g.add("thing_towel", cook.mesh.pack(b.done().parts, cook.mesh.PackOptions {}), 0)
 }
 
 /// How high the blanket lies: feet stand up, knees and belly are low hills, and to the sides it falls to the mattress.
@@ -82,6 +93,9 @@ priv fn quilt_high(x: f32, y: f32) -> f32 {
     -0.105 + (body + 0.105) * side + 0.012 * (x * 11.0 + y * 4.0).sin() * (y * 7.0 - x * 3.0).cos() + 0.009 * ((y * 13.0 + x * 17.0 + 1.5 * (x * 9.0).sin()).sin().abs().sqrt() - 0.7) + 0.006 * (y * 24.0 - x * 13.0).sin() * side
 }
 priv fn bump(v: f32, at: f32, wide: f32) -> f32 { (-((v - at) / wide) * ((v - at) / wide)).exp() }
+
+/// A thread's thickness over the wool at `x`, `y`.
+priv fn stripe_at(x: f32, y: f32) -> math.Vec3 { cook.mesh.v3(x.clamp(-1.02, 0.39), y, quilt_high(x, y) - 2.4 * std.f32.max(std.f32.max(-0.99 - x, x - 0.36), 0.0) + 0.0035) }
 
 /// A woollen blanket over somebody who lies on the back in a bed 1.4 m wide: x across, y from the feet to the head, z up from the back.
 /// The body lies at x 0; the bed goes from -1.0 to 0.40 beside it, 0.13 m below its middle.
@@ -95,6 +109,19 @@ pub fn quilt(mut g: cook.mesh.Geo) needs { cook.mesh.Meshopt } {
         // What hangs over the edges of the bed.
         let over = std.f32.max(std.f32.max(-0.99 - x, x - 0.36), 0.0)
         cook.mesh.v3(x.clamp(-1.02, 0.39), y, quilt_high(x, y) - 2.4 * over)
+    }
+    // A plaid: stripes of another wool, a thread's thickness over the ground.
+    let pale = material_index(mut g, "thing_wool_pale", plain([0.36, 0.33, 0.26], 0.9, 0.0, cook.mesh.MODEL_TWO_SIDED))
+    let red = material_index(mut g, "thing_wool_red", plain([0.20, 0.035, 0.03], 0.9, 0.0, cook.mesh.MODEL_TWO_SIDED))
+    for k in 0..7u64 {
+        let x = -0.96 + 0.21 * k.to_f32()
+        b.sheet(pale, 2, 84) { s, t => stripe_at(x + 0.012 * s, -0.05 + 1.16 * t) }
+        b.sheet(red, 2, 84) { s, t => stripe_at(x + 0.030 + 0.030 * s, -0.05 + 1.16 * t) }
+    }
+    for k in 0..5u64 {
+        let y = 0.06 + 0.21 * k.to_f32()
+        b.sheet(pale, 96, 2) { s, t => stripe_at(-1.09 + 1.58 * s, y + 0.012 * t).add(cook.mesh.v3(0.0, 0.0, 0.0015)) }
+        b.sheet(red, 96, 2) { s, t => stripe_at(-1.09 + 1.58 * s, y + 0.030 + 0.030 * t).add(cook.mesh.v3(0.0, 0.0, 0.0015)) }
     }
     // The sheet folded back over its end.
     b.sheet(hem, 96, 8) { s, t =>

@@ -177,6 +177,12 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
         if k.tram >= 95 && k.tram < 99 { if g.scenery.wild.model_at(k.tram - 95, g.town.now.walker.pose.pos) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }
         // 91 and 92 go with a shell on the river, 93 stands by the nearest sweeper, 94 by the nearest raft of ducks.
         if k.tram >= 91 && k.tram < 95 { if g.scenery.river.model_at(k.tram - 91, g.town.now.walker.pose.pos) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }
+        // 70 to 80 go with the nearest car of traffic's model 0 to 10, parked or on its way.
+        if k.tram >= 70 && k.tram <= 80 {
+            let near: f32 = 1.0e9
+            for v in g.town.now.vehicles { if v.model.to_u32() == k.tram - 70 { let m = flat_gap(v.pose.pos, g.town.now.walker.pose.pos); if m < near { near = m; cam.pose = contract.Pose { pos: v.pose.pos.add(v.pose.rot.mul_vec3(k.pose.pos)), rot: v.pose.rot.mul(k.pose.rot) } } } }
+            for v in g.town.sim.parked { if v.model.to_u32() == k.tram - 70 { let m = flat_gap(v.pose.pos, g.town.now.walker.pose.pos); if m < near { near = m; cam.pose = contract.Pose { pos: v.pose.pos.add(v.pose.rot.mul_vec3(k.pose.pos)), rot: v.pose.rot.mul(k.pose.rot) } } } }
+        }
         // 99 goes with the person.
         if k.tram == 99 { let p = blend(g.town.was.walker.pose, g.town.now.walker.pose, alpha); cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } }
         for q in g.town.now.trams { if q.clip == 0 { if n == k.tram { if g.tram_between(q.id | k.part << 12, alpha) is .Some(p) { cam.pose = contract.Pose { pos: p.pos.add(p.rot.mul_vec3(k.pose.pos)), rot: p.rot.mul(k.pose.rot) } } }; n += 1 } }

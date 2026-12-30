@@ -80,7 +80,7 @@ void taa(uint3 id: SV_DispatchThreadID) {
         // A wider kernel for places without a past, where single pixels of the small picture would show as blocks.
         w = exp(-0.8 * dot(o, o));
         soft += c * w;
-        passing += (1 - lit.a) * w;
+        passing += saturate(1 - lit.a) * w;
         soft_weight += w;
         if (c.x > hot.x) hot = float4(c, w);
         m1 += c;

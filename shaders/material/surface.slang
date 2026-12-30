@@ -314,7 +314,8 @@ Surface surface<let K: uint>(FrameData* f, GpuMaterial m, GpuInstance* it, Tap s
         float2 q = (s.uv - 0.5) * lerp(0.90, 0.84, k) + 0.5 + float2(frac(sin(t * 12.9) * 43.7) - 0.5, frac(sin(t * 78.2) * 43.7) - 0.5) * 0.0022;
         s.uv = (float2(cell % 4, cell / 4) + q) / 4;
         s.dx *= 0.22; s.dy *= 0.22;
-        m.params[3] *= saturate(k * 9) * saturate((1 - k) * 9) * (0.93 + 0.07 * frac(sin(t * 37.7) * 43.7));
+        // Bright enough to light the hall, dark enough that the picture on it keeps its greys.
+        m.params[3] *= 0.3 * saturate(k * 9) * saturate((1 - k) * 9) * (0.93 + 0.07 * frac(sin(t * 37.7) * 43.7));
     }
     if (r.model != 2 && m.albedo != 0) {
         float4 q = tap(m.albedo, s);

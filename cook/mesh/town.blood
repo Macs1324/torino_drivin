@@ -179,6 +179,24 @@ priv fn wall_frame(w: Wall, y: f32) -> math.Transform {
 
 priv fn spot_key(p: math.Vec2) -> u64 { ((p.x + 4096.0) * 4.0).round().to_u64() << 32 | ((p.y + 4096.0) * 4.0).round().to_u64() }
 
+/// Whether the opening in `p` goes on in `q`: in one line and under one ceiling.
+priv fn goes_on(p: Wall, q: Wall) -> bool { p.kind == FACE_GATE && q.kind == FACE_GATE && (p.soffit - q.soffit).abs() < 0.3 && p.a.sub(p.b).normalize_or_zero().dot(q.a.sub(q.b).normalize_or_zero()) > 0.99 }
+
+/// How wide the opening is that begins with gate wall `i`, or 0 when it belongs to one that began before. A kerb or an island below cuts the wall
+/// into pieces; with an arch for each its jambs stood in the lanes, and cars drove through them.
+priv fn gate_run(walls: [Wall], at: Map<u64, u32>, i: u64) -> f32 {
+    let s = walls[i]
+    for q in walls { if spot_key(q.a) == spot_key(s.b) && goes_on(q, s) { return 0.0 } }
+    let end = s
+    // No opening has more pieces than this.
+    for _ in 0..16u32 {
+        let .Some(k) = at.lookup(spot_key(end.a)) else { break }
+        if !goes_on(end, walls[k.to_u64()]) { break }
+        end = walls[k.to_u64()]
+    }
+    s.b.distance(end.a)
+}
+
 priv fn at_corner(s: Wall, fronts: Map<u64, u32>) -> bool { fronts.lookup(spot_key(s.a)) is .Some(_) || fronts.lookup(spot_key(s.b)) is .Some(_) }
 
 /// Distance along `dir` from `p` to the segment, or a big number.
@@ -250,6 +268,8 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
         plan.kit[i] = 21
         plan.colour[i] = (dice(w.bodies[s.volume.to_u64()].building, 3, 1) % 6).to_u8()
     }
+    let gate_at: Map<u64, u32> = Map.new()
+    for i in 0..n { if w.walls[i].kind == FACE_GATE { gate_at.insert(spot_key(w.walls[i].b), i.to_u32()) } }
     // Corners where the straight feet and eaves of church walls meet.
     let joints: Vec<Joint> = []
     for i in 0..n {
@@ -291,7 +311,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
         if s.kind == FACE_PARTY && !hung { plan.dressed[i] = p.gable(l, s, sight.street[i]); continue }
         let c = house_colour(kit, plan.colour[i].to_u64())
         let fr = Front { at: wall_frame(s, ground), length: len, kit, eaves: s.high - ground, seed: wall_key(i.to_u32()), house: v.building, tint: if c[0] > 0 { tint(c[0], c[1], c[2]) } else { 0 }, roof: v.flags & 8 == 0 && v.area > 90.0 && !under_french(v.mid, v.eaves), shops, fall: [s.yb - ground, s.ya - ground], deep: if s.low < ground { ground - s.low - 0.3 } else { 0.0 }, quiet: s.kind == FACE_COURT || shown, pave: sight.paving(i, ground) }
-        if s.kind == FACE_GATE { p.mouth(l, fr.at, len, s.soffit - ground, kit == 4 || kit == 3, wall_tint(k, fr)) }
+        if s.kind == FACE_GATE { p.mouth(l, fr.at, gate_run(w.walls, gate_at, i), s.soffit - ground, kit == 4 || kit == 3, wall_tint(k, fr)) }
         let y0 = if arcaded || s.kind == FACE_GATE { s.soffit } else if hung { s.low.max(ground + 0.1).max(if v.flags & 1 != 0 { s.soffit } else { -1.0e9 }) } else { ground + base }
         let terrace = (arcaded || s.kind == FACE_GATE) && v.flags & 3 != 0 && len > (if s.kind == FACE_GATE { 0.4 } else { 2.0 }) && s.high - y0 < k.cornice_h + 1.9
         let low = !terrace && !fits(k, len, s.high, y0)
@@ -760,3 +780,13 @@ test "a house beside a church that carries its tag stays a house" {
     w.bodies.push(Body { ring: 1, eaves: 16.0, area: 553.0, building: 1100, landmark: 4, flags: 80, seed: 1, mid: v2(-270.5, 463.0) })
     assert w.landmark(0).is_none() && w.landmark(1) is .Some(2)
 }
+
+test "a gate cut into pieces by a kerb gets one arch, a corner starts another" {
+    let piece = gate_piece(4.0, 0.0, 0.0, 0.0)
+    let walls = [gate_piece(6.0, 0.0, 4.0, 0.0), piece, gate_piece(9.0, 0.0, 6.0, 0.0), gate_piece(9.0, 5.0, 9.0, 0.0)]
+    let at: Map<u64, u32> = Map.new()
+    for i in 0..walls.len() { at.insert(spot_key(walls[i].b), i.to_u32()) }
+    assert gate_run(walls, at, 1) == 9.0 && gate_run(walls, at, 0) == 0.0 && gate_run(walls, at, 2) == 0.0 && gate_run(walls, at, 3) == 5.0
+}
+
+priv fn gate_piece(ax: f32, ay: f32, bx: f32, by: f32) -> Wall { Wall { a: v2(ax, ay), b: v2(bx, by), ya: 0.0, yb: 0.0, low: 0.0, high: 9.0, soffit: 6.0, volume: 0, seed: 1, kind: FACE_GATE, kit: 0, bays: 0 } }

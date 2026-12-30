@@ -25,19 +25,20 @@ void paint(FrameData* f, inout Surface r, GpuInstance* it, float3 local, float h
     r.base = pow(r.base, 1.12) * lerp(1, lerp(0.62, 1.32, nv * nv), metal);
     float near = ddx_local(f, it, local).x;
     float show = saturate(1.6 - near / 0.0016) * metal;
+    // Their tilt shows in how bright they are: the lacquer over them is smooth, and there is one normal for both.
     if (show > 0) {
         int3 c = int3(floor(local / 0.0011));
         uint h = hash(uint(c.x) * 7919 ^ hash(uint(c.y) * 104729 ^ hash(uint(c.z))));
         float2 tilt = float2(h & 1023, h >> 10 & 1023) / 1023 - 0.5;
-        r.normal = normalize(r.normal + (t * tilt.x + b * tilt.y) * 0.16 * show);
+        r.normal = normalize(r.normal + (t * tilt.x + b * tilt.y) * 0.012 * show);
         r.base *= 1 + (float(h >> 20 & 255) / 255 - 0.5) * 0.5 * show;
     }
-    // Sprayed lacquer dries with the skin of an orange.
+    // Sprayed lacquer dries with the skin of an orange: slopes of a few thousandths. More would tear the edges of all that it mirrors.
     float peel = saturate(1.5 - near / 0.004);
     if (peel > 0) {
-        float2 q = float2(local.z + local.x * 0.37, local.y + local.x * 0.61) / 0.0085;
+        float2 q = float2(local.z + local.x * 0.37, local.y + local.x * 0.61) / 0.012;
         float h = blobs(q);
-        r.normal = normalize(r.normal + (t * (blobs(q + float2(0.3, 0)) - h) + b * (blobs(q + float2(0, 0.3)) - h)) * 0.045 * peel);
+        r.normal = normalize(r.normal + (t * (blobs(q + float2(0.3, 0)) - h) + b * (blobs(q + float2(0, 0.3)) - h)) * 0.006 * peel);
     }
     // Where metal folded, the lacquer broke and primer shows.
     if (hurt > 0.05) {
@@ -90,12 +91,13 @@ void dirt(FrameData* f, inout Surface r, GpuInstance* it, float3 local) {
     if (much <= 0 || (it.flags & 0x40000) != 0) return;
     float2 q = local.zx + local.y;
     float low = saturate(1.15 - local.y * 1.15), veil = low * low * 0.8 + 0.25;
-    float spots = blobs(q * 7) * 0.5 + blobs(q * 23) * 0.3 + blobs(q * 71) * 0.2;
+    float spots = blobs(q * 7) * 0.62 + blobs(q * 23) * 0.38;
     float k = saturate(much * veil * (0.35 + 1.5 * spots)) * (1 - 0.5 * f.wet);
     r.base = lerp(r.base, float3(0.13, 0.112, 0.09), k * 0.85);
     r.rough = lerp(r.rough, 0.85, k);
     r.metal *= 1 - k;
-    r.coat *= 1 - k;
+    // The film dulls the lacquer but never as far as the limit under which nothing is mirrored: its patches would have hard edges.
+    r.coat *= 1 - 0.3 * k;
 }
 
 // Tyres, rims and brakes: a wheel's mesh turns about its own x axis. Plastic, trim and cabin get a grain.
@@ -106,7 +108,8 @@ void parts(FrameData* f, inout Surface r, GpuInstance* it, float3 local, float3 
         float3 mid = float3(mesh.origin[0], mesh.origin[1], mesh.origin[2]);
         float3 q = local - mid;
         float far = length(q.yz), turn = atan2(q.z, q.y), grey = luma(r.base);
-        bool tyre = r.metal < 0.5 && grey < 0.035 && far > size * 0.55;
+        // The rubber of a picture is paler beside the rim.
+        bool tyre = r.metal < 0.5 && (grey < 0.035 && far > size * 0.55 || grey < 0.10 && far > size * 0.60);
         if (tyre) {
             // Ribs on the wall, a band of letters worn grey, dust where it rolls.
             float side = saturate(1.6 - near / 0.004), x = far / size;
@@ -121,10 +124,10 @@ void parts(FrameData* f, inout Surface r, GpuInstance* it, float3 local, float3 
         }
         if (grey > 0.02) {
             // Brake dust sits in the middle and in the corners; the lathe left fine rings on bare metal.
-            float soot = saturate(0.30 + 0.45 * blobs(float2(turn * 5, far * 30)) - 0.5 * smoothstep(size * 0.45, size * 0.7, far));
+            float soot = saturate(0.30 + 0.45 * blobs(q.yz * 23) - 0.5 * smoothstep(size * 0.45, size * 0.7, far));
             r.base = lerp(r.base * 0.86, float3(0.060, 0.050, 0.042), soot * 0.55);
             r.rough = lerp(r.rough, 0.7, soot * 0.6);
-            r.coat = max(r.coat, r.metal < 0.5 ? 0.5 * (1 - soot) : 0);
+            r.coat = max(r.coat, r.metal < 0.5 ? 0.5 * (1 - soot) * smoothstep(0.08, 0.25, grey) : 0);
             r.normal = normalize(r.normal + normalize(cross(n, float3(0.01, 1, 0.02))) * sin(far * 2600) * 0.05 * r.metal * saturate(1.5 - near / 0.0015));
         }
         return;

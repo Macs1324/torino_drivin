@@ -57,7 +57,7 @@ The voice clips 170 to 189, the bell 190 and the cat 191 are in `extras_sound.pa
 ## Scripts
 
 `{"do": "ride", "a": N, "b": M}`: 1 calls a taxi, 2 sends it to place M, 3 skips the way, 4 into tram M, 5 on the nearest cycle (`b` 1: a kick scooter),
-6 before busker M, 7 into the taxi that waits. `{"do": "camera", "tram": N}` follows tram N; 99 the person, 98 a dog, 97 a flock, 96 a cat, 95 a pram, 94 ducks, 93 a sweeper, 91 and 92 a shell.
+6 before busker M, 7 into the taxi that waits. `{"do": "camera", "tram": N}` follows tram N; 99 the person, 98 a dog, 97 a flock, 96 a cat, 95 a pram, 94 ducks, 93 a sweeper, 91 and 92 a shell, 70 to 80 the nearest car of traffic model 0 to 10, parked or not.
 Facts: `ride.kind` (1 tram, 2 taxi, 3 cycle), `ride.arrived`, `ride.under_way`, `ride.stops`, `ride.cycled` and others in `game/facts.blood`.
 
 ## Tests
@@ -93,6 +93,16 @@ Facts: `door.gap` (least distance of a lens from his head since the script began
 `game/fittings.blood` draws what moves on the player's car: wipers that run while it rains and end their sweep when it stops, the rim that turns with the wheels, two dials with pointers and the inner mirror. The meshes are `ride/wiper`, `needle`, `dials`, `inner_mirror` (`cook/mesh/dash.blood`) and `pulce_steering`. The tint of the car's glass carries the place of the sweep, so `wiped` in `shaders/material/car.slang` keeps the swept part clear; its numbers are those of `fittings.blood`. The two wipers of the source model are dropped in `carfix.tsv`.
 `cook/asset/round.blood` splits the edges of tyres, rims, arches and the steering rim along their circles.
 At the kerb no car stands beside one of its own shape (`like_a_neighbour` in `traffic/cars.blood`).
+
+## What makes a car look real
+
+- Lacquer is almost flat: the skin of an orange has slopes of a few thousandths. With ten times that every reflection had torn edges (`shaders/material/car.slang`).
+- Dirt dulls the coat but never under 0.4, where `mirror.slang` stops to look sharply: that border would be a hard edge in the reflection.
+- Panes add what they cover to the alpha of the lit picture (`BLEND_GLASS`); `final` finds the share of a pane as what is over 1. Its colour rules go by what a pixel is made of, and behind a pane that is not what sends the light: a driver became an orange patch on the windscreen. The temporal filter reads the alpha clamped.
+- `cook/asset/cars.blood` mends the sources: tyres are always rubber, a wheel is never lacquered, white corners of a picture become silver or lacquer (`in_white`), the Pulce's door mirrors are mirrors, and the Stura has linings in its arches.
+- The taxi's ceiling has no weave: so fine and so near it stands as rings. Letters on displays are real type.
+- On the move the chase camera swings up to 0.38 rad round a pier that would hide the car (`SWING`, `front/camera.blood`).
+- A street that runs under a house has one arch at each end, however many pieces a kerb or an island cuts the wall into (`gate_run`, `cook/mesh/town.blood`). One arch for each piece put pillars into the lanes, and cars drove through them.
 
 ## Cars at crossings
 

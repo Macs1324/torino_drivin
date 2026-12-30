@@ -17,6 +17,8 @@ const ARM_LEAST: f32 = 2.0
 const ARM_SHORT: f32 = 3.6
 /// Where a slow car lets its camera go when the place behind it is taken, radians to either side.
 const ROUND: [f32; 9] = [0.0, 0.45, -0.45, 0.85, -0.85, 1.25, -1.25, 1.65, -1.65]
+/// The same on the move, for a pillar that comes between lens and car.
+const SWING: [f32; 7] = [0.0, 0.12, -0.12, 0.24, -0.24, 0.38, -0.38]
 
 @derive(Copy)
 priv struct Rig0 { arm: f32, up: f32, fov: f32, opens: f32 }
@@ -248,8 +250,18 @@ pub fn camera_step<P: Probe>(mut r: Rig, mut w: P, a: contract.VehicleView, b: c
             if has > best { best = has; r.way = d }
             if d == 0.0 && r.way == 0.0 && best > 0.9 { break }
         }
-    } else if flat > 6.5 { r.way = 0.0 }
-    r.round += (r.way - r.round) * (if cut { 1.0 } else { decay(dt, if slow { 0.35 } else { 0.6 }) })
+    } else if flat > 6.5 {
+        // Piers do not pull the lens in, or it would pump along an arcade. One that would hide the car makes it swing past, and only while it does.
+        r.way = 0.0
+        let best: f32 = 0.0
+        for d in SWING {
+            let a = straight + d
+            let has = w.sweep_piers(from_y, from_y.add(math.Vec3.new(-a.sin() * arm, q.up - 1.0, a.cos() * arm)), 0.20) - d.abs() * 0.12 - (d - r.round).abs() * 0.08
+            if has > best { best = has; r.way = d }
+            if d == 0.0 && best > 0.9 { break }
+        }
+    }
+    r.round += (r.way - r.round) * (if cut { 1.0 } else { decay(dt, if slow { 0.35 } else if r.way != 0.0 { 0.14 } else { 0.6 }) })
     let turn = straight + r.round
     let dir = math.Vec3.new(turn.sin(), 0.0, -turn.cos())
     let pivot = math.Vec3.new(pos.x, r.ground.x + 1.0, pos.z)
