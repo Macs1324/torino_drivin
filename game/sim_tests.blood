@@ -353,3 +353,19 @@ test "police come to a wanted player who stands in the street and catch him" { p
     }
     assert caught >= 5
 } }
+
+test "a new game leaves the player alone for its first ten seconds" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 60, people: 900, trams: 4, player: true, save: first_save() })
+    let v = contract.SimView {}
+    let least: f32 = 1.0e9
+    let near: u32 = 0
+    for t in 0..1200u32 {
+        s.step(w, net, contract.TickInput {}, { => 0u64 })
+        if t % 30 != 0 { continue }
+        s.publish(net, mut v)
+        for p in v.people { let far = flat_gap(p.pose.pos, v.walker.pose.pos); if far < least { least = far }; if t == 0 && far < 40.0 { near += 1 }; if far < 3.0 { std.sys.Stdio.eprintln("${p.id >> 24} ${p.id & 0xffffff} at $far m, tick $t clip ${p.clip}") } }
+    }
+    std.sys.Stdio.eprintln("nearest $least m, $near about him at the start")
+    assert least > 3.0 && near > 20
+} }

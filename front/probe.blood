@@ -9,6 +9,10 @@ pub trait Probe {
     fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32
     /// Ground and ceiling at a point. No ceiling is 1e9.
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32)
+    /// The share of the picture of `c` that things nearer than `CLOSE` take, 0 to 1.
+    fn crowding(mut p: Self, c: contract.Camera, aspect: f32) -> f32
+    /// Whether a lens at `at` would stand in something.
+    fn stuck(mut p: Self, at: math.Vec3) -> bool
 }
 
 /// Flat ground without anything on it, for the garage, menus and tests.
@@ -20,6 +24,10 @@ impl Probe for Open {
     fn sweep_piers(mut _p: Self, _from: math.Vec3, _to: math.Vec3, _r: f32) -> f32 { 1.0 }
 
     fn room(mut p: Self, _at: math.Vec3) -> (f32, f32) { (p.y, p.roof) }
+
+    fn crowding(mut _p: Self, _c: contract.Camera, _aspect: f32) -> f32 { 0.0 }
+
+    fn stuck(mut _p: Self, _at: math.Vec3) -> bool { false }
 }
 
 /// The real city. Keeps its list of walls, so a frame allocates nothing once it has grown.
@@ -35,6 +43,8 @@ pub struct CityProbe {
     pub strict: bool = false
     /// A ceiling the map does not know: the awnings over the stalls of a market hall.
     pub lid: f32 = 1.0e9
+    /// What the meshes have there; it counts for a lens that must see somebody (`strict`).
+    pub solid: Solid = Solid {}
 }
 
 /// A vehicle as a box: the ground in its middle, the way it points, and its size.
@@ -143,6 +153,7 @@ fn past_hulls(list: Vec<Hull>, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
 
 fn CityProbe.indoors(p: CityProbe, t0: f32, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
     let t = std.f32.min(t0, past_hulls(p.hulls, from, to, r))
+    if p.strict { t = std.f32.min(t, p.solid.sweep(from, to, r)) }
     let .Some(q) = p.here else { return if p.strict { std.f32.min(t, past_bodies(p.bodies, from, to, r)) } else { t } }
     std.f32.min(t, std.f32.min(held_in(q, from, to, SHY), past_bodies(p.bodies, from, to, r)))
 }
@@ -184,5 +195,28 @@ impl Probe for CityProbe {
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32) {
         let g = world.ground(p.city, at.x, at.z, at.y)
         (if g.found { g.y } else { at.y - 10.0 }, std.f32.min(g.roof, p.lid))
+    }
+
+    fn crowding(mut p: Self, c: contract.Camera, aspect: f32) -> f32 {
+        let share = p.solid.crowding(c, aspect, CLOSE)
+        let wide = 2.0 * ((c.vfov * 0.5 * 0.017453292).tan() * aspect).atan()
+        let on = c.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+        for b in p.bodies {
+            let d = math.Vec3.new(b.foot.x - c.pose.pos.x, 0.0, b.foot.z - c.pose.pos.z)
+            let far = d.length()
+            if far > CLOSE + BODY || c.pose.pos.y > b.foot.y + b.high + 0.1 || c.pose.pos.y < b.foot.y { continue }
+            if d.x * on.x + d.z * on.z > -0.1 { share += 2.0 * (BODY / std.f32.max(far, 0.1)).atan() / wide }
+        }
+        if p.solid.knows() { return share }
+        // Where nothing is written down, the walls of the map have to do.
+        let n: u32 = 0
+        let (up, across) = ((c.vfov * 0.5 * 0.017453292).tan(), (c.vfov * 0.5 * 0.017453292).tan() * aspect)
+        for y in [-0.6f32, 0.0, 0.6] { for x in [-0.8f32, -0.4, 0.0, 0.4, 0.8] { if p.sweep_piers(c.pose.pos, c.pose.pos.add(c.pose.rot.mul_vec3(math.Vec3.new(x * across, y * up, -1.0).scale(CLOSE))), 0.01) < 0.99 { n += 1 } } }
+        share + n.to_f32() / 15.0
+    }
+
+    fn stuck(mut p: Self, at: math.Vec3) -> bool {
+        let (low, over) = p.room(at)
+        p.solid.holds(at, 0.08) || at.y < low + 0.15 || at.y > over - 0.08
     }
 }

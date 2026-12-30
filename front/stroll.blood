@@ -35,6 +35,8 @@ pub struct Stroll {
     /// A change of rig is a move of the camera, not a cut: where it came from and how far it has got.
     priv from: contract.Camera = contract.Camera {}
     priv glide: f32 = 1.0
+    /// The move begins or ends at a shot made for somebody: it goes by the rule of `shot.blood`.
+    priv ruled: bool = false
     priv turned: bool = false
     priv turn_to: f32 = 0.0
     /// Inside a vehicle, its heading in the last picture, and what the last picture saw.
@@ -73,7 +75,20 @@ pub fn Stroll.new() -> Stroll { Stroll {} }
 pub fn Stroll.snap(mut r: Stroll) { r.fresh = true }
 
 /// The next pictures move from `c` to where the rig wants to be.
-pub fn Stroll.leave(mut r: Stroll, c: contract.Camera) { r.from = c; r.glide = 0.0 }
+pub fn Stroll.leave(mut r: Stroll, c: contract.Camera) { r.from = c; r.glide = 0.0; r.ruled = false }
+
+/// The same from or to a shot made for somebody: a cut where the straight way is not free.
+pub fn Stroll.part(mut r: Stroll, c: contract.Camera) { r.leave(c); r.ruled = true }
+
+/// The lens has arrived.
+pub fn Stroll.stands(r: Stroll) -> bool { r.glide >= 1.0 }
+
+/// `settle` for a move that `part` began. `heads` are those that it must not pass through.
+pub fn Stroll.reach<P: Probe>(mut r: Stroll, mut w: P, to: contract.Camera, heads: [math.Vec3], seconds: f32, dt: f32) -> contract.Camera {
+    let end = to
+    if r.ruled && r.glide == 0.0 && cuts(mut w, r.from, to, heads) { r.glide = 1.0; end.cut = true }
+    r.settle(end, seconds, dt)
+}
 
 /// Between two rigs: `to` is where the camera ends.
 pub fn Stroll.settle(mut r: Stroll, to: contract.Camera, seconds: f32, dt: f32) -> contract.Camera {
@@ -287,7 +302,9 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let to = pivot.sub(at)
     let aside = angle_between(view, to.x.atan2(-to.z))
     let turn = if placed { 0.0f32 } else { std.f32.copysign(std.f32.max(aside.abs() - room_beside(to.x.hypot(to.z)), 0.0), aside) }
-    let c = r.settle(contract.Camera { pose: aim(at, view + turn, r.pitch, 0.0), vfov: r.fov + 5.0 * r.tight, near: 0.06, cut, shutter }, 0.8, dt)
+    let fov = r.fov + 5.0 * r.tight
+    let lift = r.solid * head_room(math.Vec2.new(to.x.hypot(to.z), to.y + 0.34), fov, r.pitch)
+    let c = r.reach(mut w, contract.Camera { pose: aim(at, view + turn, r.pitch + lift, 0.0), vfov: fov, near: 0.06, cut, shutter }, [eye], 0.8, dt)
     r.thread(mut w, r.foot, c, dt)
 }
 
@@ -304,6 +321,15 @@ priv fn stroll_again<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, 
 
 /// How far beside the middle of the picture a person can be who is this near, and still be whole in it.
 fn room_beside(gap: f32) -> f32 { std.f32.max(0.74 - (0.27 / std.f32.max(gap, 0.2)).atan(), 0.1) }
+
+/// How much higher the lens has to look for the hair to be in the picture too, which is `top` away, along the ground and up.
+fn head_room(top: math.Vec2, vfov: f32, pitch: f32) -> f32 { std.f32.max(top.y.atan2(std.f32.max(top.x, 0.2)) - vfov * 0.0078 - pitch, 0.0) }
+
+test "a lens pushed close from above keeps the hair in the picture, and one far off looks where it likes" {
+    let up = head_room(math.Vec2.new(0.8, 0.1), 50.0, -0.7)
+    assert up > 0.4 && (0.1f32.atan2(0.8) - (up - 0.7)).abs() < 25.0 * 0.017453292
+    assert head_room(math.Vec2.new(3.3, 0.2), 50.0, -0.15) == 0.0 && head_room(math.Vec2.new(1.0, -2.6), 50.0, -1.2) == 0.0
+}
 
 /// How far the view turns about the player's person so that somebody at `off` from its middle is not hidden: those ahead go to the side of
 /// the lens, and those behind keep out of its way.

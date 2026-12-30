@@ -63,4 +63,6 @@ step geo_land "build/cook-mesh build/land/hill.bin data/cooked/shell.bin data/co
 step land_tex "build/cook-asset build/land/tex" "build/cook-asset land" &
 step mat_tex "build/cook-asset build/mat/tex" "build/cook-asset mat" &
 all
+# Where the lens cannot be: cut from the finished geometry.
+step lens "build/cook-mesh data/cooked/torino.world data/cooked/torino_osm.world data/cooked/places.tsv data/cooked/places.geo data/cooked/land.geo data/cooked/city.geo" "build/cook-mesh lens data/cooked" || exit 1
 echo "data/cooked is complete"

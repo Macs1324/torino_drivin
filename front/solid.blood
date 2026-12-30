@@ -1,0 +1,112 @@
+/// What really stands about the places where people talk, buy and sit, as cubes of an eighth of a metre: `cook/mesh/lens.blood` takes them
+/// from the meshes themselves, so a lens knows of boards, awnings and shelves that the map of walls has never heard of.
+namespace front
+
+const CUBE: f32 = 0.125
+/// A step of a ball on its way.
+const STRIDE: f32 = 0.07
+/// Whoever leans on a thing touches it: within this of its start a way may leave what it begins in.
+const LEAVES: f32 = 0.35
+
+@derive(Copy)
+struct Region { lo: math.Vec3, n: [u32; 3], room: u32, first: u64 }
+
+pub struct Solid { priv list: Vec<Region> = [], priv bits: Vec<u32> = [], priv at: u64 = 0xffff_ffff }
+
+pub fn Solid.read(b: [u8]) -> Solid fails { contract.pak.Bad } {
+    let t = contract.pak.open(b, ['T', 'L', 'N', 'S'], 1)?
+    let s = Solid {}
+    let r = t.section(b, 1, 32)?
+    let words = t.section(b, 2, 4)?
+    s.bits = [contract.pak.u32_at(words, i * 4) for i in 0..words.len() / 4]
+    for i in 0..r.len() / 32 {
+        let u = [contract.pak.u32_at(r, i * 32 + k * 4) for k in 3..8u64]
+        let q = Region { lo: math.Vec3.new(contract.pak.f32_at(r, i * 32), contract.pak.f32_at(r, i * 32 + 4), contract.pak.f32_at(r, i * 32 + 8)), n: [u[0], u[1], u[2]], room: u[3], first: u[4].to_u64() }
+        if q.first + (q.n[0] / 32).to_u64() * q.n[1].to_u64() * q.n[2].to_u64() > s.bits.len() { fail contract.pak.Bad { fault: .Range, kind: 1 } }
+        s.list.push(q)
+    }
+    s
+}
+
+/// The place that counts from now on: room `room`, or in the street the one about `p`. None when nothing is written down there.
+pub fn Solid.about(mut s: Solid, room: u16, p: math.Vec3) {
+    s.at = 0xffff_ffff
+    let least: f32 = 6.5
+    for i in 0..s.list.len() {
+        let q = s.list[i]
+        if q.room != room.to_u32() { continue }
+        let mid = q.lo.add(math.Vec3.new(q.n[0].to_f32(), q.n[1].to_f32(), q.n[2].to_f32()).scale(CUBE * 0.5))
+        let far = if room != 0 { 0.0 } else { std.f32.max((mid.x - p.x).abs(), (mid.z - p.z).abs()) + std.f32.max((mid.y - p.y).abs() - 2.0, 0.0) * 4.0 }
+        if far < least { least = far; s.at = i }
+    }
+}
+
+pub fn Solid.knows(s: Solid) -> bool { s.at < s.list.len() }
+
+fn full(s: Solid, q: Region, p: math.Vec3) -> bool {
+    let d = p.sub(q.lo).scale(1.0 / CUBE)
+    if d.x < 0.0 || d.y < 0.0 || d.z < 0.0 { return false }
+    let (x, y, z) = (d.x.to_u32(), d.y.to_u32(), d.z.to_u32())
+    if x >= q.n[0] || y >= q.n[1] || z >= q.n[2] { return false }
+    s.bits[q.first + ((y * q.n[2] + z) * (q.n[0] / 32) + x / 32).to_u64()] >> (x % 32) & 1 != 0
+}
+
+fn touches(s: Solid, q: Region, p: math.Vec3, r: f32) -> bool {
+    if full(s, q, p) { return true }
+    if r < CUBE * 0.5 { return false }
+    for v in [math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z] { if full(s, q, p.add(v.scale(r))) { return true } }
+    false
+}
+
+/// The share of the way that a ball of radius `r` goes before it touches something.
+pub fn Solid.sweep(s: Solid, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
+    if !s.knows() { return 1.0 }
+    let q = s.list[s.at]
+    let len = from.distance(to)
+    if len < 0.01 { return 1.0 }
+    let n = std.num.min((len / STRIDE).ceil().to_u32(), 400u32)
+    let clear = false
+    for i in 0..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let hit = touches(s, q, from.lerp(to, t), r)
+        if !hit { clear = true } else if clear || t * len > LEAVES { return std.f32.max((i.to_f32() - 1.0) / n.to_f32(), 0.0) }
+    }
+    1.0
+}
+
+/// Whether a ball at `p` touches something.
+pub fn Solid.holds(s: Solid, p: math.Vec3, r: f32) -> bool { s.knows() && touches(s, s.list[s.at], p, r) }
+
+/// How much of the picture of `c` is taken by what is nearer than `near` metres, 0 to 1.
+pub fn Solid.crowding(s: Solid, c: contract.Camera, aspect: f32, near: f32) -> f32 {
+    if !s.knows() { return 0.0 }
+    let q = s.list[s.at]
+    let k = (c.vfov * 0.5 * 0.017453292).tan()
+    let n: u32 = 0
+    for y in 0..9u32 { for x in 0..16u32 {
+        let d = math.Vec3.new((x.to_f32() - 7.5) / 8.0 * k * aspect, (4.0 - y.to_f32()) / 4.5 * k, -1.0)
+        let way = c.pose.rot.mul_vec3(d.scale(near / 7.0))
+        for i in 1..8u32 { if full(s, q, c.pose.pos.add(way.scale(i.to_f32()))) { n += 1; break } }
+    } }
+    n.to_f32() / 144.0
+}
+
+/// A room of 4 x 3 x 4 m with an upright board 1 m high across its middle, for tests.
+fn board() -> Solid {
+    let s = Solid { list: [Region { lo: math.Vec3.ZERO, n: [32, 24, 32], room: 3, first: 0 }], bits: Vec.filled(768, 0u32) }
+    for y in 0..8u64 { s.bits[y * 32 + 16] = 0xffff_ffff }
+    s.about(3, math.Vec3.ZERO)
+    s
+}
+
+test "a lens stops at a board, passes over it, and may leave what it leans on" {
+    let s = board()
+    let t = s.sweep(math.Vec3.new(1.0, 0.5, 1.0), math.Vec3.new(1.0, 0.5, 3.0), 0.1)
+    assert t > 0.35 && t < 0.5
+    assert s.sweep(math.Vec3.new(1.0, 1.5, 1.0), math.Vec3.new(1.0, 1.5, 3.0), 0.1) == 1.0
+    assert s.sweep(math.Vec3.new(1.0, 0.5, 2.05), math.Vec3.new(1.0, 0.5, 3.5), 0.1) == 1.0
+    let c = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(1.5, 0.5, 2.3) }, vfov: 50.0 }
+    assert s.crowding(c, 1.78, 0.5) > 0.6
+    c.pose.pos.y = 1.9
+    assert s.crowding(c, 1.78, 0.5) == 0.0
+}

@@ -35,6 +35,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
         }
         else if (cloth > 0.17) r.base *= (h >> 18 & 3) == 0 ? float3(0.55, 0.52, 0.50) : lerp(float3(0.85, 0.82, 0.8), float3(1.25, 1.12, 1.0), dice);
         else r.model = 7;
+        if (cloth > 0.17 && cloth <= 0.5) r.model = 8;
     } else if (kind == 8) {
         float above = saturate(cloth * 4 - 2.5), worn = saturate(cloth * 4 - 0.6);
         if (m.params[2] > 0) {
@@ -55,7 +56,7 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
             r.base = lerp(r.base, tone, hair);
         }
         r.rough = lerp(0.52, 0.70, hair);
-        if (hair < 0.5) { r.model = 7; r.base *= tint(m.params[3]); }
+        if (hair < 0.5) { r.model = 7; r.base *= tint(m.params[3]); } else r.model = 8;
     }
     // No two skins are alike, but neck and hands are those of the face.
     if (r.model == 7) r.base *= kind == 11 || m.params[3] > 0 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);

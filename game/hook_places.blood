@@ -160,10 +160,10 @@ fn places_rooms(w: world.World, mut rooms: Vec<contract.Room>, mut spots: Vec<co
                 if g.found { foot.y = g.y }
                 let (out, inn) = (heading_of(v[3]), heading_of(v[7]))
                 let q = math.Vec3.new(v[4], v[5], v[6])
-                // It may be in another room: the hall of the stair.
+                // It may be in another room: the hall of the stair. There its words stand over the steps that lead up to it.
                 let within: u16 = 0
                 for o in rooms { if o.id != id && o.holds(foot.add(math.Vec3.new(0.0, 0.5, 0.0))) { within = o.id } }
-                spots[k - 2] = contract.Spot { room: within, stand: if within != 0 { foot } else { foot.add(walk.ahead(out).scale(0.9)) }, at: foot.add(math.Vec3.new(0.0, 1.25, 0.0)), face: out + std.f32.PI, arg2: 1, ..spots[k - 2] }
+                spots[k - 2] = contract.Spot { room: within, stand: if within != 0 { foot } else { foot.add(walk.ahead(out).scale(0.9)) }, at: if within != 0 { foot.add(walk.ahead(out + std.f32.PI).scale(1.1)).add(math.Vec3.new(0.0, 0.7, 0.0)) } else { foot.add(math.Vec3.new(0.0, 1.25, 0.0)) }, face: out + std.f32.PI, arg2: 1, ..spots[k - 2] }
                 spots[k - 1] = contract.Spot { stand: q, at: q.add(walk.ahead(inn).scale(0.4)).add(math.Vec3.new(0.0, 1.25, 0.0)), face: inn, arg2: 1, ..spots[k - 1] }
             }
             "seat" => {
@@ -461,12 +461,14 @@ fn Places.views(x: Places, his: u16, eye: math.Vec3, tick: u32, minute: f64, mut
             taken = face_bit(his)
             for q in out { if q.id >> 24 == FOLK_ID >> 24 && q.pose.pos.distance(g.pos) < 14.0 { taken |= face_bit(q.model) } }
         }
+        // The barber is the man who cuts: the same face and the same white jumper.
+        let barber = g.clip == 0 && p.trade == SHOP_BARBER
         g.look = own_look(g.look, taken)
-        taken |= face_bit(traffic.person_model(g.look))
+        if barber { taken |= face_bit(BARBER.to_u16()) } else { taken |= face_bit(traffic.person_model(g.look)) }
         if g.clip != 0 && g.place.to_u64() < x.taken.len() && x.rank(k) >= x.taken[g.place.to_u64()] { continue }
         // Somebody of the stories keeps this counter now.
         if g.clip == 0 { let taken = false; for q in out { if q.pose.pos.distance(g.pos) < 0.9 { taken = true; break } }; if taken { continue } }
-        out.push(contract.ActorView { id: guest_id(k), model: traffic.person_model(g.look), clip: g.clip | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_SWEETS || p.trade == SHOP_MARKET) { traffic.CLIP_APRON } else { 0 }), phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: g.look })
+        out.push(contract.ActorView { id: guest_id(k), model: if barber { BARBER.to_u16() } else { traffic.person_model(g.look) }, clip: g.clip | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_SWEETS || p.trade == SHOP_MARKET || barber) { traffic.CLIP_APRON } else { 0 }), phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: if barber { WHITE_COAT } else { g.look } })
     }
 }
 

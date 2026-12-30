@@ -32,6 +32,10 @@ struct Tell {
     side: f32 = 0.0
     /// Which of the places of front/pair.blood the lens has in this talk.
     place: u8 = 0
+    /// How far out along the way to it there is room, what is wrong with that picture (`front.faults`), and the talk for which the lens stands.
+    arm: f32 = 1.0
+    bad: f32 = 0.0
+    stood: u32 = 0xffff_ffff
     /// The stop that was called last.
     called: u32 = 0xffff_ffff
     /// What is said on the way: the lines to come, whether they come over the phone, and seconds until the next one.
@@ -130,43 +134,47 @@ fn Game.talk_look(mut g: Game) -> Option<contract.Camera> {
     let far = to.x.hypot(to.z)
     let thing = w.minded && x.of_thing()
     if !(w.minded || bed) || g.stroll.eyes || !bed && (far < 0.3 || (far > 3.2 && !thing)) {
-        if g.tell.side != 0.0 { g.tell.side = 0.0; let c = g.cam; g.stroll.leave(c) }
+        if g.tell.side != 0.0 { g.tell.side = 0.0; let c = g.cam; g.stroll.part(c) }
         return .None
     }
     let cat = thing && x.book.people[x.tale.talk.person.to_u64()].act == rules.ACT_CAT
-    if thing && !cat { return .Some(g.thing_look(w.mind, w.pose.pos, math.Vec3.new(to.x / far, 0.0, to.z / far))) }
+    if thing && !cat {
+        if g.tell.side == 0.0 { let c = g.cam; g.stroll.part(c); g.tell.side = 1.0 }
+        let c = g.town.thing_look(w.mind, w.pose.pos, math.Vec3.new(to.x / far, 0.0, to.z / far))
+        c.cut = g.rig_fresh
+        return .Some(c)
+    }
     let fresh = g.tell.side == 0.0
-    if fresh { let l = g.cam; g.stroll.leave(l); g.tell.side = 1.0 }
+    if fresh { let l = g.cam; g.stroll.part(l); g.tell.side = 1.0 }
     if bed { return .Some(home_shot(BED_SHOT, 0.0)) }
     let me = w.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0))
     // From below the umbrellas.
     let low = math.Vec3.new(0.0, if g.scenery.figure.dry > 0.4 { -0.22 } else { 0.0 }, 0.0)
-    if fresh {
-        let crowd = [math.Vec3 { x: 1.0e6, y: 0.0, z: 0.0 }; 24]
-        let n: u64 = 0
-        for p in g.town.now.people {
-            let far = flat_gap(p.pose.pos, w.mind)
-            if n < crowd.len() && far > 0.35 && far < 6.0 && flat_gap(p.pose.pos, me) > 0.3 { crowd[n] = p.pose.pos; n += 1 }
-        }
-        let best: f32 = -1.0e9
-        for i in 0..front.PAIR_PLACES {
-            let v = front.pair_worth(i, me, w.mind, mut g.town.probe, crowd)
-            // Of two that are as good, the one near where the camera is.
-            v -= 0.06 * front.pair_place(i, me, w.mind).distance(g.cam.pose.pos)
-            if v > best { best = v; g.tell.place = i.to_u8() }
-        }
-    }
-    let full = front.pair_place(g.tell.place.to_u64(), me, w.mind).add(low)
-    let pos = me.lerp(full, g.town.probe.sweep_piers(me, full, 0.17))
-    let c = front.pair_shot(pos, me, w.mind, g.r.out.0.to_f32() / std.f32.max(g.r.out.1.to_f32(), 1.0))
+    let aspect = g.aspect()
+    if fresh { let q = g.town.talk_place(me, w.mind, low, g.cam.pose.pos, aspect); g.tell.place = q.0; g.tell.arm = q.1; g.tell.bad = q.2 }
+    let c = front.pair_shot(me.lerp(front.pair_place(g.tell.place.to_u64(), me, w.mind).add(low), g.tell.arm), me, w.mind, aspect)
     c.cut = g.rig_fresh
     .Some(c)
 }
 
+/// Where the lens goes for a talk between the heads `me` and `other`: the place, how far out it can go, and what is still wrong there.
+fn Town.talk_place(mut t: Town, me: math.Vec3, other: math.Vec3, low: math.Vec3, from: math.Vec3, aspect: f32) -> (u8, f32, f32) {
+    let crowd = [math.Vec3 { x: 1.0e6, y: 0.0, z: 0.0 }; 24]
+    let n: u64 = 0
+    for p in t.now.people {
+        let far = flat_gap(p.pose.pos, other)
+        if n < crowd.len() && far > 0.35 && far < 6.0 && flat_gap(p.pose.pos, me) > 0.3 { crowd[n] = p.pose.pos; n += 1 }
+    }
+    t.around_him(true)
+    let (place, bad) = front.pair_best(mut t.probe, me, other, crowd, low, from, aspect)
+    let arm = t.probe.sweep_piers(me, front.pair_place(place.to_u64(), me, other).add(low), 0.17)
+    t.around_him(false)
+    (place, arm, bad)
+}
+
 /// The camera while one reads about a thing: from the eyes, as close as the thing deserves, and the thing above the words.
-fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3) -> contract.Camera {
-    if g.tell.side == 0.0 { let c = g.cam; g.stroll.leave(c); g.tell.side = 1.0 }
-    let x = g.town.sim.life.story
+fn Town.thing_look(mut t: Town, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3) -> contract.Camera {
+    let x = t.sim.life.story
     let f = x.folk[x.tale.talk.person.to_u64()]
     // In a room its place is the one from which it is best seen, wherever the player stands; so with a small thing on a wall.
     let own = (f.room != contract.OUTSIDE || x.book.people[x.tale.talk.person.to_u64()].span < 1.5) && !f.spout && flat_gap(f.pos, at) > 0.6
@@ -184,7 +192,7 @@ fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3
     let back = std.f32.min(span * 1.3 - flat_gap(at, pos), 14.0)
     if span > 3.0 && back > 0.5 {
         let away = pos.sub(at).mul(math.Vec3.new(1.0, 0.0, 1.0)).normalize_or_zero()
-        let free = world.ray(g.town.probe.city, pos, pos.add(away.scale(back + 0.6))) ?? 1.0
+        let free = world.ray(t.probe.city, pos, pos.add(away.scale(back + 0.6))) ?? 1.0
         pos = pos.add(away.scale(std.f32.max((back + 0.6) * free - 0.6, 0.0)))
     }
     // Into a drawer or a box from half above, not down on it from under the ceiling.
@@ -192,7 +200,7 @@ fn Game.thing_look(mut g: Game, at: math.Vec3, feet: math.Vec3, ahead: math.Vec3
     let d = at.sub(pos)
     let half = (span / std.f32.max(d.length(), 0.3)).atan().clamp(0.10, 0.52)
     let pitch = (d.y.atan2(d.x.hypot(d.z)) - 0.42 * half).clamp(-1.1, 1.1)
-    contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-d.x.atan2(-d.z)).mul(math.Quat.from_rotation_x(pitch)) }, vfov: half * 114.59156, near: 0.06, cut: g.rig_fresh }
+    contract.Camera { pose: contract.Pose { pos, rot: math.Quat.from_rotation_y(-d.x.atan2(-d.z)).mul(math.Quat.from_rotation_x(pitch)) }, vfov: half * 114.59156, near: 0.06 }
 }
 
 /// Once a picture, before the devices are read.
@@ -205,7 +213,7 @@ fn Game.tell_tale(mut g: Game, dt: f32) {
     let (talking, buying) = (x.tale.talk.on, x.tale.shop.is_some())
     if !talking && !buying { g.tell.left = false }
     k.on_foot = !g.town.sim.drives()
-    // The words first, so that a screen never opens empty.
+    // The words first, so that a screen never opens empty. It opens when the shot stands.
     let lang = g.f.ui.set.get(front.SET_LANG)
     let fresh = lang != g.tell.lang
     g.tell.lang = lang
@@ -238,7 +246,7 @@ fn Game.tell_tale(mut g: Game, dt: f32) {
     g.v.know = k
     if flow.modal is .None && !g.tell.left {
         if flow.screen is .Drive {
-            if talking { g.f.step(k, .Flow(.Open(.Talk))) }
+            if talking { if g.tell.stood == x.tale.talk.count || g.town.sim.drives() { g.f.step(k, .Flow(.Open(.Talk))) } }
             else if buying { g.f.step(k, .Flow(.Open(.Shop))) }
             else if g.tell.job != 0 {
                 g.f.ui.mission = g.tell.job - 1

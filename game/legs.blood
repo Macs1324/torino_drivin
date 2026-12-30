@@ -218,23 +218,32 @@ fn Game.feet(mut g: Game) -> contract.TickInput {
 const AWNINGS: f32 = 2.12
 
 /// The room around the lens and who is in it, for the sweeps of this picture.
-fn Game.around_lens(mut g: Game, q: contract.WalkerView) {
-    g.town.probe.bodies.clear()
-    g.town.probe.hulls.clear()
-    g.town.probe.here = .None
-    g.town.probe.lid = 1.0e9
+fn Town.around_lens(mut t: Town, q: contract.WalkerView) {
+    t.probe.bodies.clear()
+    t.probe.hulls.clear()
+    t.probe.here = .None
+    t.probe.lid = 1.0e9
+    t.probe.solid.about(q.room, q.pose.pos)
     if q.aboard || q.stance == contract.IN_RIDE { return }
     if q.room == contract.OUTSIDE {
-        for c in g.town.sim.life.around.solids { g.town.probe.hulls.push(front.Hull { at: c.pos, dir: c.dir, half_len: c.half_len, half_width: c.half_width, high: if c.half_len > 4.0 { 3.4 } else if c.half_len > 2.5 { 2.6 } else if c.half_len > 1.2 { 1.5 } else { 1.0 } }) }
+        for c in t.sim.life.around.solids { t.probe.hulls.push(front.Hull { at: c.pos, dir: c.dir, half_len: c.half_len, half_width: c.half_width, high: if c.half_len > 4.0 { 3.4 } else if c.half_len > 2.5 { 2.6 } else if c.half_len > 1.2 { 1.5 } else { 1.0 } }) }
         return
     }
-    for r in g.town.sim.life.rooms { if r.id == q.room { g.town.probe.here = .Some(r); break } }
-    let .Some(r) = g.town.probe.here else { return }
-    for p in g.town.sim.life.places.list { if p.id == q.room && p.trade == SHOP_MARKET { g.town.probe.lid = r.floor.y + AWNINGS } }
-    for p in g.town.now.people {
+    for r in t.sim.life.rooms { if r.id == q.room { t.probe.here = .Some(r); break } }
+    let .Some(r) = t.probe.here else { return }
+    for p in t.sim.life.places.list { if p.id == q.room && p.trade == SHOP_MARKET { t.probe.lid = r.floor.y + AWNINGS } }
+    for p in t.now.people {
         if p.pose.pos.distance(q.pose.pos) > 12.0 || !r.holds(p.pose.pos) { continue }
-        g.town.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.id >= GUEST_ID && (p.clip == 4 || p.clip == 9) { 1.36 } else { 1.8 } })
+        t.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.id >= GUEST_ID && (p.clip == 4 || p.clip == 9) { 1.36 } else { 1.8 } })
     }
+}
+
+/// On to a shot made for somebody, by the one rule for them.
+fn Game.reach(mut g: Game, c: contract.Camera, heads: [math.Vec3], dt: f32) -> contract.Camera {
+    g.town.around_him(true)
+    let out = g.stroll.reach(mut g.town.probe, c, heads, 0.7, dt)
+    g.town.around_him(false)
+    out
 }
 
 /// The camera on foot, and the move between it and the driver's.
@@ -247,7 +256,7 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
     if taxi is .Some(p) { if !g.hailed && g.town.sim.life.walker.dark > 0.0 { g.stroll.snap(); g.stroll.face(walk.heading_of(p.sub(now.pose.pos))) } }
     g.hailed = taxi.is_some()
     if !live && !g.rig_fresh { return g.cam }
-    g.around_lens(now)
+    g.town.around_lens(now)
     if g.dressing {
         // From the front and a little from the side, turning slowly.
         let from = front.heading_of(now.pose.rot) + 0.42 + (g.dress_s * 0.35).sin() * 0.4
@@ -257,7 +266,7 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
         let pos = foot.add(out.scale(far)).add(math.Vec3.new(0.0, 1.15, 0.0))
         let rot = math.Quat.from_rotation_y(-(from + std.f32.PI)).mul(math.Quat.from_rotation_x(-0.05))
         g.stroll.solid = 1.0
-        return g.stroll.settle(contract.Camera { pose: contract.Pose { pos, rot }, vfov: 38.0, near: 0.06, cut: g.rig_fresh }, 0.9, dt)
+        return g.reach(contract.Camera { pose: contract.Pose { pos, rot }, vfov: 38.0, near: 0.06, cut: g.rig_fresh }, [], dt)
     }
     if g.play_look(dt) is .Some(c) {
         g.stroll.solid = 1.0
@@ -265,16 +274,23 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
     }
     if g.talk_look() is .Some(c) {
         g.stroll.solid = 1.0
-        let d = g.stroll.settle(c, 0.9, dt)
-        return g.stroll.thread(mut g.town.probe, now.pose.pos, d, dt)
+        let d = g.reach(c, [now.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)), now.mind], dt)
+        if g.stroll.stands() { g.tell.stood = g.town.sim.life.story.tale.talk.count }
+        return d
     }
+    // A talk without a shot of its own: through the eyes, or on the telephone.
+    g.tell.stood = g.town.sim.life.story.tale.talk.count
     g.stroll.meet = .None
     if now.stance == contract.ON_FOOT {
         let least: f32 = 6.5
         for k in g.town.sim.life.story.near { let f = g.town.sim.life.story.folk[k.to_u64()]; let far = flat_gap(f.pos, now.pose.pos); if f.on && !f.thing && f.room == now.room && far < least { least = far; g.stroll.meet = .Some(f.pos) } }
     }
     let head = if g.scenery.figure.shown { g.scenery.figure.head } else { now.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0)) }
-    front.stroll_step(mut g.stroll, mut g.town.probe, was, now, head, alpha, look, g.f.ui.set, g.f.input.device == front.DEV_KEYS, dt)
+    // At a table and between the stalls of a market the lens minds what the map does not know.
+    g.town.probe.strict = now.stance == contract.IN_SEAT && !now.aboard || g.town.probe.lid < 1.0e8
+    let c = front.stroll_step(mut g.stroll, mut g.town.probe, was, now, head, alpha, look, g.f.ui.set, g.f.input.device == front.DEV_KEYS, dt)
+    g.town.probe.strict = false
+    c
 }
 
 /// What the key does now, for the display: written in the language of the player, with the place of the thing on the screen.

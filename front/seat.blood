@@ -16,6 +16,13 @@ pub const SEAT_HIGH: f32 = 1.12
 @derive(Copy)
 pub struct SeatShot { pub yaw: f32 = 0.0, pub pitch: f32 = -0.15, pub back: f32 = 2.6, pub side: f32 = 0.4 }
 
+/// The picture that the rig makes of it for somebody whose seat is at `foot`.
+pub fn SeatShot.camera(s: SeatShot, foot: math.Vec3) -> contract.Camera {
+    let dir = math.Vec3.new(s.yaw.sin() * s.pitch.cos(), s.pitch.sin(), -s.yaw.cos() * s.pitch.cos())
+    let at = foot.add(math.Vec3.new(s.yaw.cos() * s.side, SEAT_HIGH + 0.16, s.yaw.sin() * s.side)).sub(dir.scale(s.back))
+    contract.Camera { pose: aim(at, s.yaw, s.pitch, 0.0), vfov: 52.0, near: 0.06 }
+}
+
 /// The search for it, a few places a picture.
 @derive(Copy)
 pub struct SeatHunt { next: u32 = 0, best: f32 = -1.0e9, shot: SeatShot = SeatShot {}, at: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }, face: f32 = 0.0, from: f32 = 0.0 }
@@ -87,6 +94,10 @@ impl Probe for Cell {
     fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 { p.sweep(from, to, r) }
 
     fn room(mut p: Self, _at: math.Vec3) -> (f32, f32) { (0.0, p.half.y) }
+
+    fn crowding(mut _p: Self, _c: contract.Camera, _aspect: f32) -> f32 { 0.0 }
+
+    fn stuck(mut _p: Self, _at: math.Vec3) -> bool { false }
 }
 
 test "a seat with its back to the wall gets a place in the room, before the face" {

@@ -3,7 +3,9 @@ namespace front
 
 /// Where the lens can stand for a talk: metres behind the player's person, seen along the line to the other, and metres beside it.
 const PAIR_AT: [[f32; 2]; 8] = [[1.25, 1.15], [0.95, 1.35], [1.55, 0.95], [0.6, 1.5], [0.2, 1.7], [1.3, 0.75], [-0.35, 1.8], [0.45, 1.05]]
-pub const PAIR_PLACES: u64 = 16
+/// The second half of the places is the first a head higher, to see over what stands on a counter.
+pub const PAIR_PLACES: u64 = 32
+const RAISED: u64 = 16
 /// Half the width of the player's back and of the other, and the air that has to stay between them, in radians.
 const BACK: f32 = 0.31
 const FACE: f32 = 0.24
@@ -20,7 +22,7 @@ pub fn pair_place(i: u64, me: math.Vec3, other: math.Vec3) -> math.Vec3 {
     let right = math.Vec3.new(-on.z, 0.0, on.x)
     let q = PAIR_AT[i / 2 % PAIR_AT.len()]
     let low = ((me.y - other.y - 0.35) / 0.8).clamp(0.0, 1.0)
-    me.sub(on.scale(q[0] + 0.7 * low)).add(right.scale((q[1] + 0.35 * low) * (if i % 2 == 0 { 1.0f32 } else { -1.0f32 }))).add(math.Vec3.new(0.0, 0.03 - 0.55 * low, 0.0))
+    me.sub(on.scale(q[0] + 0.7 * low)).add(right.scale((q[1] + 0.35 * low) * (if i % 2 == 0 { 1.0f32 } else { -1.0f32 }))).add(math.Vec3.new(0.0, 0.03 - 0.55 * low + (if i < RAISED { 0.0f32 } else { 0.42f32 }), 0.0))
 }
 
 /// The air between the player's back and the other, in radians, for a lens at `at`; below 0 the back hides part of the other.
@@ -35,7 +37,7 @@ pub fn pair_worth<P: Probe>(i: u64, me: math.Vec3, other: math.Vec3, mut w: P, o
     let at = pair_place(i, me, other)
     let free = w.sweep_piers(me, at, 0.2)
     let sees = w.sweep_piers(at, other.lerp(at, 0.12), 0.1)
-    let v = 2.0 * free + 1.5 * sees - 0.05 * (i / 2).to_f32()
+    let v = 2.0 * free + 1.5 * sees - 0.05 * (i / 2 % PAIR_AT.len()).to_f32() - (if i < RAISED { 0.0f32 } else { 0.4f32 })
     // Where a wall pushes the lens in, the player's back grows wide.
     v -= 5.0 * std.f32.max(AIR - pair_gap(me.lerp(at, free), me, other), 0.0)
     let (dx, dz) = (other.x - at.x, other.z - at.z)
@@ -115,4 +117,8 @@ impl Probe for LongWall {
     fn sweep(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 { if to.z + r <= p.z || to.z <= from.z { 1.0 } else { ((p.z - r - from.z) / (to.z - from.z)).clamp(0.0, 1.0) } }
     fn sweep_piers(mut p: Self, from: math.Vec3, to: math.Vec3, r: f32) -> f32 { p.sweep(from, to, r) }
     fn room(mut _p: Self, _at: math.Vec3) -> (f32, f32) { (0.0, 1.0e9) }
+
+    fn crowding(mut _p: Self, _c: contract.Camera, _aspect: f32) -> f32 { 0.0 }
+
+    fn stuck(mut _p: Self, _at: math.Vec3) -> bool { false }
 }

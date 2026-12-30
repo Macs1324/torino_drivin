@@ -1,0 +1,123 @@
+/// The cameras of all talks and things of the stories, judged by the rule of `front/shot.blood` where they really are, without a picture.
+namespace game
+
+fn lens_town() -> Option<Town> needs { std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad } {
+    let .Some((w, net, shapes)) = test_city()? else { return .None }
+    if !std.sys.Fs.exists("data/cooked/lens.bin")? { return .None }
+    let t = Town.open(move w, move net, move shapes, Start { cars: 10, people: 60, trams: 2, save: first_save() })
+    t.probe.solid = front.Solid.read(std.sys.Fs.read("data/cooked/lens.bin")?)?
+    .Some(move t)
+}
+
+test "every talk of the stories is seen whole and from the open" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some(t) = lens_town()? else { return }
+    quiet(mut t.sim, t.probe.city, t.net, 30)
+    let bad: str = ""
+    let list: str = ""
+    let (n, wrong, round, astray): (u32, u32, u32, u32) = (0, 0, 0, 0)
+    for p in 0..t.sim.life.story.folk.len() {
+        let l = t.sim.life.story.book.people[p].posts
+        for i in l.at..l.at + l.n {
+            let q = t.sim.life.story.book.posts[i.to_u64()]
+            meet_at(mut t, p, q)
+            let f = t.sim.life.story.folk[p]
+            if f.spot != q.spot { continue }
+            let name = t.sim.life.story.book.text(t.sim.life.story.book.people[p].name, true).to_owned()
+            let place = t.sim.life.story.book.text(t.sim.life.story.book.spots[q.spot.to_u64()].name, true).to_owned()
+            t.settle()
+            // From where the plain camera is before the talk.
+            let before = t.now.walker.pose
+            use_it(mut t.sim, t.probe.city, t.net, 60)
+            t.settle()
+            let v = t.now.walker
+            if v.minded {
+                n += 1
+                t.around_lens(v)
+                let me = v.pose.pos.add(math.Vec3.new(0.0, 1.62, 0.0))
+                let to = v.mind.sub(v.pose.pos)
+                let far = std.f32.max(to.x.hypot(to.z), 0.01)
+                let from = before.pos.sub(walk.ahead(front.heading_of(before.rot)).scale(2.5)).add(math.Vec3.new(0.0, 1.75, 0.0))
+                let thing = f.thing && t.sim.life.story.book.people[p].act != rules.ACT_CAT
+                let fault: f32 = 0.0
+                let c = contract.Camera {}
+                if thing {
+                    c = t.thing_look(v.mind, v.pose.pos, math.Vec3.new(to.x / far, 0.0, to.z / far))
+                    t.around_him(true)
+                    fault = front.faults(mut t.probe, c, 1.78, [])
+                } else {
+                    let (at, arm, left) = t.talk_place(me, v.mind, math.Vec3.ZERO, from, 1.78)
+                    c = front.pair_shot(me.lerp(front.pair_place(at.to_u64(), me, v.mind), arm), me, v.mind, 1.78)
+                    fault = left
+                    t.around_him(true)
+                }
+                // And from wherever else he may come up to them.
+                if !thing { for k in 0..8u32 {
+                    let side = walk.ahead(k.to_f32() * 0.7853982)
+                    let stand = v.mind.add(side.scale(1.25))
+                    let feet = world.ground(t.probe.city, stand.x, stand.z, v.pose.pos.y + 0.4)
+                    if v.room == contract.OUTSIDE && (!feet.found || (feet.y - v.pose.pos.y).abs() > 0.3) { continue }
+                    let head = math.Vec3.new(stand.x, me.y, stand.z)
+                    if t.probe.sweep_piers(v.mind, head, 0.25) < 0.99 || t.probe.stuck(head) { continue }
+                    round += 1
+                    let left = t.talk_place(head, v.mind, math.Vec3.ZERO, head.add(side.scale(2.5)), 1.78).2
+                    t.around_him(true)
+                    if left > 0.0 { astray += 1; list.push("$left $name at $place from $k (${stand.x} ${stand.z}) room ${v.room}\n") }
+                } }
+                let crowd = t.probe.crowding(c, 1.78)
+                t.around_him(false)
+                if fault > 0.0 { wrong += 1; bad.push("$fault $name at $place (${v.pose.pos.x} ${v.pose.pos.y} ${v.pose.pos.z}), room ${v.room}, thing $thing, known ${t.probe.solid.knows()}, crowd $crowd, gap $far\n") }
+            }
+            story(mut t.sim, t.probe.city, t.net, STORY_LEAVE, 0)
+            quiet(mut t.sim, t.probe.city, t.net, 30)
+        }
+    }
+    std.sys.Stdio.eprintln("$n meetings, $wrong with a fault; $round other ways to stand, $astray with a fault\n$bad\n$list")
+    assert n > 70 && bad == ""
+} }
+
+/// The player before person `p` of the stories at post `q`, at the hour and with the facts that the post asks for.
+fn meet_at(mut t: Town, p: u64, q: rules.Post) {
+    t.sim.minute = ((q.from.to_u32() + 5) % 1440).to_f64()
+    let (from, to) = (q.cond.at, q.cond.at + q.cond.n)
+    for c in from..to { if t.sim.life.story.book.terms[c.to_u64()].ask is .Near { if t.sim.standing(t.probe.city, t.net, q.spot) is .Some(o) { t.sim.set_down(t.probe.city, o.x, o.z + 3.0, o.y, 0.0) } } }
+    for base in [0i32, rules.DONE] {
+        for f in 0..t.sim.life.story.tale.facts.len() { t.sim.life.story.tale.facts[f] = base }
+        for c in from..to { let r = t.sim.life.story.book.terms[c.to_u64()]; if r.ask is .Fact { t.sim.life.story.tale.facts[r.a.to_u64()] = 0 } }
+        for c in from..to {
+            let r = t.sim.life.story.book.terms[c.to_u64()]
+            if r.ask is .Fact && !r.not { t.sim.life.story.tale.facts[r.a.to_u64()] = std.num.max(r.lo, t.sim.life.story.tale.facts[r.a.to_u64()]) }
+        }
+        if t.sim.life.story.tale.post(t.sim.life.story.book, p.to_u32(), t.sim.moment()) is .Some(o) { if o.spot == q.spot { break } }
+    }
+    story(mut t.sim, t.probe.city, t.net, STORY_MEET, p.to_i32())
+    quiet(mut t.sim, t.probe.city, t.net, 90)
+}
+
+test "whoever sits down anywhere is seen whole and from the open" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some(t) = lens_town()? else { return }
+    t.sim.minute = 900.0
+    quiet(mut t.sim, t.probe.city, t.net, 30)
+    let seats: Vec<contract.Spot> = [q for q in t.sim.life.spots.fixed if q.kind == contract.USE_SIT && q.poised]
+    let bad: str = ""
+    let (n, wrong): (u32, u32) = (0, 0)
+    for q in seats {
+        t.sim.set_down(t.probe.city, q.stand.x, q.stand.z, q.stand.y, q.face)
+        t.sim.life.walker.room = q.room
+        t.sim.life.walker.pos = q.stand
+        t.settle()
+        t.around_lens(t.now.walker)
+        if t.probe.solid.knows() {
+            n += 1
+            t.probe.strict = true
+            let h = front.SeatHunt.new(q.stand, q.face, q.face + 2.4)
+            while !h.over() { h.step(mut t.probe, 1.0) }
+            let .Some(s) = h.found() else { wrong += 1; bad.push("no place at ${q.stand.x} ${q.stand.y} ${q.stand.z} room ${q.room}\n"); continue }
+            let c = s.camera(q.stand)
+            let f = front.faults(mut t.probe, c, 1.78, [q.stand.add(math.Vec3.new(0.0, 1.22, 0.0))])
+            if f > 0.0 { wrong += 1; bad.push("$f at ${q.stand.x} ${q.stand.y} ${q.stand.z} room ${q.room}, crowd ${t.probe.crowding(c, 1.78)}, back ${s.back}, pitch ${s.pitch}\n") }
+        }
+        t.probe.strict = false
+    }
+    std.sys.Stdio.eprintln("$n seats of ${seats.len()}, $wrong with a fault\n$bad")
+    assert n > 40 && bad == ""
+} }

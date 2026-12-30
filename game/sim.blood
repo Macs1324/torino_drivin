@@ -149,6 +149,7 @@ pub fn Sim.new(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, s: Start
     q.dark = q.is_dark()
     q.lamps = q.dark
     traffic.populate_at(mut q.traffic, net, q.focus(), s.per_line, q.clock())
+    q.introduce(net)
     q.traffic.parked_views(net, q.person_pos(), 260.0, mut q.parked)
     q
 }
@@ -232,6 +233,13 @@ fn Sim.see_parked(mut s: Sim, net: traffic.Net) {
 fn Sim.refill(mut s: Sim, net: traffic.Net) {
     s.life.story.cast(s.focus().pos, s.life.walker.model, mut s.traffic.people.cast)
     traffic.move_to(mut s.traffic, net, s.focus(), s.clock())
+    s.introduce(net)
+}
+
+/// Nobody comes between the lens and the player while a new game shows him for the first time.
+fn Sim.introduce(mut s: Sim, net: traffic.Net) {
+    let p = s.person_pos()
+    if s.tick < 240 && !s.drives() && (p.x - FIRST_STEP[0]).hypot(p.z - FIRST_STEP[1]) < 2.0 { s.traffic.clear_paths(net, p, 4.2, 11.0) }
 }
 
 fn Sim.focus(s: Sim) -> traffic.Focus {

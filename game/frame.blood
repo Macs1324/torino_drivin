@@ -10,6 +10,7 @@ const CHANGED: f32 = 2.5
 /// The same on the way through a door, and how far ahead the end of that way may lie.
 const LOST_IN_DOOR: u32 = 2
 const DOORWAY: f32 = 4.0
+const CLOSE_IN_DOOR: f32 = 1.0
 
 @derive(Copy)
 pub struct Framing {
@@ -81,10 +82,12 @@ fn Game.keep_him(mut g: Game, c0: contract.Camera, look: front.Look, free: bool,
     let body = g.scenery.body
     // A picture made for the place, such as that of a door, was chosen by eye: the map has a wall where its open door is.
     let seen = if free || body < 0.5 { g.shows_him(c, body) } else { front.inside(c, g.aspect(), g.head_of()) }
+    // In a doorway the wall behind him pushes the lens to the back of his head: cut before that fills the picture.
+    if doorway && free && seen && c.pose.pos.distance(g.head_of()) < CLOSE_IN_DOOR { seen = false; q.lost = LOST_IN_DOOR }
     q.lost = if seen || w.dark > 0.8 { 0 } else { q.lost + 1 }
     let still = w.vel.x.hypot(w.vel.z) < 0.4 || w.held
     if !seen && free && !hand && (doorway && q.lost > LOST_IN_DOOR || still && q.lost > LOST_AT_ALL || q.since < CHANGED && q.lost > LOST_AFTER) {
-        g.around_him(true)
+        g.town.around_him(true)
         let from = heading_of_camera(c)
         let head = g.head_of()
         let high = std.f32.max(head.y - w.pose.pos.y, 0.7)
@@ -98,7 +101,7 @@ fn Game.keep_him(mut g: Game, c0: contract.Camera, look: front.Look, free: bool,
             g.scenery.body = 1.0
         }
         q.hunts += 1
-        g.around_him(false)
+        g.town.around_him(false)
     }
     if q.since < CHANGED { q.worst = std.num.max(q.worst, q.lost) } else { q.longest = std.num.max(q.longest, q.lost) }
     g.framing = q
@@ -108,10 +111,12 @@ fn Game.keep_him(mut g: Game, c0: contract.Camera, look: front.Look, free: bool,
 fn heading_of_camera(c: contract.Camera) -> f32 { front.heading_of(c.pose.rot) }
 
 /// Those about him, for a lens that must see past them; in a room `around_lens` has them already.
-fn Game.around_him(mut g: Game, on: bool) {
-    g.town.probe.strict = on
-    if !on || g.town.probe.here.is_some() { return }
-    let at = g.town.now.walker.pose.pos
-    g.town.probe.bodies.clear()
-    for p in g.town.now.people { if flat_gap(p.pose.pos, at) < 5.0 && g.town.probe.bodies.len() < 48 { g.town.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.clip & 0xff == traffic.CLIP_SIT || p.clip & 0xff == traffic.CLIP_TABLE { 1.36 } else { 1.8 } }) } }
+fn Town.around_him(mut t: Town, on: bool) {
+    t.probe.strict = on
+    if !on { return }
+    let at = t.now.walker.pose.pos
+    if t.probe.here.is_none() { t.probe.bodies.clear() }
+    t.probe.bodies.push(front.Body { foot: at, high: if t.now.walker.stance == contract.IN_SEAT { 1.36 } else { 1.8 } })
+    if t.probe.here.is_some() { return }
+    for p in t.now.people { if flat_gap(p.pose.pos, at) < 5.0 && t.probe.bodies.len() < 48 { t.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.clip & 0xff == traffic.CLIP_SIT || p.clip & 0xff == traffic.CLIP_TABLE { 1.36 } else { 1.8 } }) } }
 }

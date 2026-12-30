@@ -1,0 +1,89 @@
+/// The one rule for every camera that is not the plain one behind the back: whoever the picture is about is in it with his whole head and
+/// hair and nothing before it, nothing close by takes more than a tenth of it, and the lens stands in the open. A new shot is reached in one
+/// free move or by a cut, never through a wall or a head.
+namespace front
+
+/// Nearer than this a thing crowds the picture, and the share of it that is allowed.
+pub const CLOSE: f32 = 0.5
+pub const CROWDED: f32 = 0.10
+/// From the middle of a head to the top of the hair and to the chin.
+const HAIR: f32 = 0.20
+const CHIN: f32 = 0.15
+/// A lens this near to a head goes through it, for the eye.
+const THROUGH: f32 = 0.55
+/// Radians: beyond this a move is a cut.
+const ABOUT_FACE: f32 = 1.5707964
+
+/// What is wrong with the picture of `c`, 0 for nothing. Each broken part of the rule counts 0.3 at least.
+pub fn faults<P: Probe>(mut w: P, c: contract.Camera, aspect: f32, heads: [math.Vec3]) -> f32 {
+    let bad: f32 = 0.0
+    let crowd = w.crowding(c, aspect)
+    if crowd > CROWDED { bad += 0.3 + crowd }
+    if w.stuck(c.pose.pos) { bad += 1.0 }
+    for h in heads {
+        let (top, low) = (project(c, aspect, h.add(math.Vec3.new(0.0, HAIR, 0.0))), project(c, aspect, h.sub(math.Vec3.new(0.0, CHIN, 0.0))))
+        let (.Some((t, k)), .Some((l, _))) = (top, low) else { bad += 1.0; continue }
+        let half = 0.13 * k / aspect
+        let out = std.f32.max(std.f32.max(half - t.x, t.x + half - 1.0), std.f32.max(-t.y, l.y - 1.0))
+        if out > 0.0 { bad += 0.3 + std.f32.min(out, 0.7) }
+        // Nothing before the face nor before the hair. From the head outwards, so that its own body does not count.
+        if w.sweep_piers(h, c.pose.pos, 0.03) < 0.97 || w.sweep_piers(h.add(math.Vec3.new(0.0, 0.12, 0.0)), c.pose.pos, 0.02) < 0.97 { bad += 0.6 }
+    }
+    bad
+}
+
+/// Whether the way from one picture to the next is no move but a cut: too far, too much of a turn, or through something. `heads` are those
+/// in the picture.
+pub fn cuts<P: Probe>(mut w: P, from: contract.Camera, to: contract.Camera, heads: [math.Vec3]) -> bool {
+    let (a, b) = (from.pose.pos, to.pose.pos)
+    if a.distance(b) > 9.0 { return true }
+    let (u, v) = (from.pose.rot.mul_vec3(math.Vec3.NEG_Z), to.pose.rot.mul_vec3(math.Vec3.NEG_Z))
+    if angle_between(u.x.atan2(-u.z), v.x.atan2(-v.z)).abs() > ABOUT_FACE { return true }
+    if w.sweep_piers(a, b, 0.12) < 0.995 { return true }
+    let d = b.sub(a)
+    for h in heads {
+        let t = (h.sub(a).dot(d) / std.f32.max(d.dot(d), 1.0e-4)).clamp(0.0, 1.0)
+        // Where the way begins or ends close by, that is the shot itself.
+        if t > 0.02 && t < 0.98 && a.add(d.scale(t)).distance(h) < THROUGH { return true }
+    }
+    false
+}
+
+/// The best of the places for a talk of two, and what is still wrong with it. `from` is where the lens is now.
+pub fn pair_best<P: Probe>(mut w: P, me: math.Vec3, other: math.Vec3, others: [math.Vec3], low: math.Vec3, from: math.Vec3, aspect: f32) -> (u8, f32) {
+    let best: f32 = -1.0e9
+    let out: (u8, f32) = (0, 9.0)
+    for i in 0..PAIR_PLACES {
+        let c = pair_camera(i, mut w, me, other, low, aspect)
+        let bad = faults(mut w, c, aspect, [me, other])
+        // Of two that are as good, the one near where the camera is.
+        let v = pair_worth(i, me, other, mut w, others) - 4.0 * bad - 0.06 * c.pose.pos.distance(from)
+        if v > best { best = v; out = (i.to_u8(), bad) }
+    }
+    out
+}
+
+/// The picture from place `i`, as far out as there is room.
+pub fn pair_camera<P: Probe>(i: u64, mut w: P, me: math.Vec3, other: math.Vec3, low: math.Vec3, aspect: f32) -> contract.Camera {
+    let full = pair_place(i, me, other).add(low)
+    pair_shot(me.lerp(full, w.sweep_piers(me, full, 0.17)), me, other, aspect)
+}
+
+test "a move past a head or half round is a cut, a short free one is none" {
+    let w = Open {}
+    let from = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(0.0, 1.7, 3.0) } }
+    let to = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(1.0, 1.7, 2.0) } }
+    assert !cuts(mut w, from, to, [math.Vec3.new(0.0, 1.6, 0.0)])
+    to.pose.pos = math.Vec3.new(0.0, 1.7, -3.0)
+    assert cuts(mut w, from, to, [math.Vec3.new(0.2, 1.6, 0.0)]) && !cuts(mut w, from, to, [math.Vec3.new(1.2, 1.6, 0.0)])
+    to.pose = contract.Pose { pos: math.Vec3.new(0.5, 1.7, 2.8), rot: math.Quat.from_rotation_y(2.0) }
+    assert cuts(mut w, from, to, [])
+}
+
+test "a head cut at the hair is a fault, a whole one is none" {
+    let w = Open {}
+    let c = contract.Camera { pose: contract.Pose { pos: math.Vec3.new(0.0, 1.6, 2.0) }, vfov: 40.0 }
+    assert faults(mut w, c, 1.78, [math.Vec3.new(0.0, 1.62, 0.0)]) == 0.0
+    c.pose.pos.y = 1.0
+    assert faults(mut w, c, 1.78, [math.Vec3.new(0.0, 1.62, 0.0)]) > 0.29
+}

@@ -836,6 +836,18 @@ priv fn vanish(mut t: Traffic, i: u64) {
     t.people.state[i] = WALK_GONE
 }
 
+/// Takes away everybody who is within `r` of `p`, or will be in the next `secs` seconds if he goes on as he does.
+pub fn Traffic.clear_paths(mut t: Traffic, net: Net, p: math.Vec3, r: f32, secs: f32) {
+    for i in 0..t.people.state.len() {
+        if t.people.state[i] == WALK_GONE { continue }
+        let q = t.person_at(net, i)
+        let v = if t.people.nook[i] == NONE { t.people.pace[i] } else { 0.0 }
+        let (x, z) = (p.x - q.pos.x, p.z - q.pos.z)
+        let on = std.f32.clamp(x * q.dir.x + z * q.dir.z, 0.0, v * secs)
+        if (x - q.dir.x * on).hypot(z - q.dir.z * on) < r { vanish(mut t, i) }
+    }
+}
+
 /// Leap out of the path of anything fast, then drift back. Ends outside every obstacle.
 priv fn dodge(mut t: Traffic, net: Net, i: u64, obstacles: [Obstacle], clock: Clock, mut ev: Vec<contract.SimEvent>) {
     let p = t.person_at(net, i).pos

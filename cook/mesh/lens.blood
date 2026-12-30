@@ -1,0 +1,132 @@
+/// What stands about the places where people talk, buy and sit: cubes of an eighth of a metre that are full or empty, for the cameras.
+/// The map knows walls and posts; boards, awnings, shelves and scales are only in the meshes. Read by `front/solid.blood`.
+namespace cook.mesh
+
+/// Side of a cube, and how far to each side of a place of the stories they are written down.
+const CUBE: f32 = 0.125
+const ABOUT: f32 = 8.0
+const LENS_UP: f32 = 3.5
+
+struct Region { room: u32, lo: math.Vec3, n: [u32; 3], first: u64 }
+
+/// Cubes along x, then z, then y; a word holds 32 of them.
+struct Cubes { list: Vec<Region> = [], bits: Vec<u32> = [] }
+
+fn Cubes.open(mut c: Cubes, room: u32, lo: math.Vec3, size: math.Vec3) {
+    let n = [((size.x / CUBE).ceil().to_u32() + 31) / 32 * 32, (size.y / CUBE).ceil().to_u32(), (size.z / CUBE).ceil().to_u32()]
+    c.list.push(Region { room, lo, n, first: c.bits.len() })
+    c.bits.append_move(Vec.filled((n[0] / 32 * n[1] * n[2]).to_u64(), 0u32))
+}
+
+fn Cubes.fill(mut c: Cubes, q: Region, p: math.Vec3) {
+    let d = p.sub(q.lo).scale(1.0 / CUBE)
+    if d.x < 0.0 || d.y < 0.0 || d.z < 0.0 { return }
+    let (x, y, z) = (d.x.to_u32(), d.y.to_u32(), d.z.to_u32())
+    if x >= q.n[0] || y >= q.n[1] || z >= q.n[2] { return }
+    let at = q.first + ((y * q.n[2] + z) * (q.n[0] / 32) + x / 32).to_u64()
+    c.bits[at] = c.bits[at] | 1u32 << (x % 32)
+}
+
+/// Every cube that the triangle goes through. What lies flat within a hand of the ground is the ground.
+fn Cubes.triangle(mut c: Cubes, w: world.World, q: Region, hi: math.Vec3, a: math.Vec3, b: math.Vec3, d: math.Vec3) {
+    let (lo, up) = (a.min(b).min(d), a.max(b).max(d))
+    if lo.x > hi.x || lo.y > hi.y || lo.z > hi.z || up.x < q.lo.x || up.y < q.lo.y || up.z < q.lo.z { return }
+    if up.y - lo.y < 0.12 { let m = a.add(b).add(d).scale(1.0 / 3.0); let g = world.ground(w, m.x, m.z, m.y); if q.room == 0 && g.found && m.y - g.y < 0.3 || q.room != 0 && m.y - q.lo.y < 0.3 { return } }
+    let n = (std.f32.max(a.distance(b), std.f32.max(b.distance(d), d.distance(a))) / (CUBE * 0.5)).ceil().max(1.0).to_u32()
+    let k = 1.0 / n.to_f32()
+    for i in 0..n + 1 { for j in 0..n + 1 - i { c.fill(q, a.add(b.sub(a).scale(i.to_f32() * k)).add(d.sub(a).scale(j.to_f32() * k))) } }
+}
+
+/// `opaque[m]`: material `m` hides what is behind it. Leaves give way to a lens, and through glass one sees.
+fn Cubes.take(mut c: Cubes, w: world.World, g: Geo) {
+    let opaque = [(m.model & 255) != MODEL_FOLIAGE && (m.model & 255) != MODEL_GLASS for m in g.materials]
+    let v: Vec<math.Vec3> = Vec.with_capacity(64)
+    for i in g.instances {
+        // Far walls are not there near by.
+        if i.flags & 8 != 0 { continue }
+        let m = g.meshes[i.mesh.to_u64()]
+        let t = unpack(i)
+        let mid = t.transform_point3(v3(m.origin[0], m.origin[1], m.origin[2]))
+        let big = mesh_radius(m) * std.f32.max(t.x_axis.length(), std.f32.max(t.y_axis.length(), t.z_axis.length()))
+        for q in 0..c.list.len() {
+            let r = Region { ..c.list[q] }
+            let hi = r.lo.add(v3(r.n[0].to_f32(), r.n[1].to_f32(), r.n[2].to_f32()).scale(CUBE))
+            if mid.distance(mid.max(r.lo).min(hi)) > big { continue }
+            let (from, count) = lod_range(m, 0)
+            for k in from..from + count {
+                let l = g.meshlets[k]
+                if !opaque[(l.counts >> 16).to_u64()] { continue }
+                v.clear()
+                for j in 0..(l.counts & 255).to_u64() {
+                    let p = g.vertices[l.vertex_off.to_u64() + j]
+                    v.push(t.transform_point3(v3(low16(p.pos_xy), low16(p.pos_xy >> 16), low16(p.pos_z_tangent)).scale(m.scale).add(v3(m.origin[0], m.origin[1], m.origin[2]))))
+                }
+                for j in 0..(l.counts >> 8 & 255).to_u64() {
+                    let x = g.triangles[l.tri_off.to_u64() + j]
+                    c.triangle(w, r, hi, v[(x & 255).to_u64()], v[(x >> 8 & 255).to_u64()], v[(x >> 16 & 255).to_u64()])
+                }
+            }
+        }
+    }
+}
+
+priv fn low16(x: u32) -> f32 { (x & 0xffff).to_u16().to_i16().to_f32() }
+
+fn Cubes.write(c: Cubes) -> Vec<u8> {
+    let w = contract.pak.Writer.new()
+    let b = std.bytes.Bytes.new()
+    for q in c.list { for x in [q.lo.x, q.lo.y, q.lo.z] { b.push_u32_le(x.to_bits()) }; for x in [q.n[0], q.n[1], q.n[2], q.room, q.first.to_u32()] { b.push_u32_le(x) } }
+    w.add(1, 32, b)
+    b.clear()
+    words(c.bits, mut b)
+    w.add(2, 4, b)
+    w.finish(['T', 'L', 'N', 'S'], 1, 0)
+}
+
+/// Rooms whole, by the table that `places` wrote, then the ground about every place of the stories and before every door.
+fn lens(dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, contract.pak.Bad, std.Malformed } {
+    let w = world.World.load(std.sys.Fs.read("$dir/torino.world")?, std.sys.Fs.read("$dir/torino_osm.world")?)?
+    let c = Cubes {}
+    let spots: Vec<math.Vec3> = []
+    for line in std.sys.Fs.read_text("$dir/places.tsv")?.split("\n") {
+        let f = [x.clone() for x in line.split("\t")]
+        if f.len() < 11 || f[1] != "room" { continue }
+        let v = [(std.num.parse_f64(f[k])?).to_f32() for k in 2..10u64]
+        let (s, k) = v[4].sin_cos()
+        let mid = v3(v[1] - s * v[6] * 0.5, v[2], v[3] - k * v[6] * 0.5)
+        let half = v3(v[5] * 0.5 * k.abs() + v[6] * 0.5 * s.abs() + 0.3, 0.0, v[5] * 0.5 * s.abs() + v[6] * 0.5 * k.abs() + 0.3)
+        c.open(v[0].to_u32(), v3(mid.x - half.x, mid.y, mid.z - half.z), v3(half.x * 2.0, std.f32.min(v[7], LENS_UP), half.z * 2.0))
+        spots.push(v3(v[1], v[2], v[3]))
+    }
+    for q in rules.Book.torino().spots { spots.push(v3(q.x, q.y ?? world.ground(w, q.x, q.z, 1000.0).y, q.z)) }
+    let done: Vec<math.Vec3> = []
+    for p in spots {
+        let twice = false
+        for o in done { if o.distance(p) < 2.0 { twice = true; break } }
+        if twice { continue }
+        done.push(p)
+        c.open(0, v3(p.x - ABOUT, p.y - 0.6, p.z - ABOUT), v3(ABOUT * 2.0, LENS_UP, ABOUT * 2.0))
+    }
+    for n in ["places", "land", "city"] { c.take(w, Geo.read(std.sys.Fs.read("$dir/$n.geo")?)?) }
+    let full: u64 = 0
+    for x in c.bits { full += x.popcount().to_u64() }
+    std.sys.Stdio.write_out("lens: ${c.list.len()} regions, ${c.bits.len() * 4 >> 10} KB, $full of ${c.bits.len() * 32} cubes full\n")?
+    std.sys.Fs.write("$dir/lens.bin.part", c.write())?
+    std.sys.Fs.rename("$dir/lens.bin.part", "$dir/lens.bin")?
+}
+
+test "a board in the air fills its cubes, and the floor under it none" {
+    let c = Cubes {}
+    c.open(3, v3(0.0, 0.0, 0.0), v3(4.0, 3.0, 4.0))
+    let w = world.World.of(world.Map.flat(0.0, 4, 4))
+    let q = Region { ..c.list[0] }
+    let hi = v3(4.0, 3.0, 4.0)
+    c.triangle(w, q, hi, v3(1.0, 2.05, 1.0), v3(2.0, 2.05, 1.0), v3(1.0, 2.05, 2.0))
+    let n: u32 = 0
+    for x in c.bits { n += x.popcount() }
+    assert n > 30 && n < 60
+    c.triangle(w, q, hi, v3(0.0, 0.01, 0.0), v3(4.0, 0.01, 0.0), v3(0.0, 0.01, 4.0))
+    let m: u32 = 0
+    for x in c.bits { m += x.popcount() }
+    assert m == n
+}

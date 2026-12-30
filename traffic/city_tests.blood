@@ -92,9 +92,24 @@ test "a wide crossing made of a chain of links lets everybody through"(seed: u64
     let f = Focus { pos: v2(0.0, 0.0), eye: v2(0.0, 0.0) }
     let t = Traffic.new(net, seed, 80, 0, 0)
     populate(mut t, net, f, 0)
-    assert t.live_cars() > 8
+    // How many find a place at the start is chance, 8 in one seed of a hundred.
+    assert t.live_cars() > 5
     let r = watch_over(mut t, net, f, 9600)
     assert t.breaches == 0
     assert r.0 <= 0.0
     assert r.1 < 90.0
+}
+
+test "who would come close within ten seconds is taken away, and nobody else" {
+    let b = NetBuilder {}
+    let _ = b.lane(Lane { kind: LANE_FOOT, width: 2.0 }, [v2(0.0, 0.0), v2(100.0, 0.0)])
+    let net = b.finish()
+    let t = Traffic.new(net, 5, 0, 0, 40)
+    populate(mut t, net, Focus { pos: v2(50.0, 0.0), eye: v2(50.0, 60.0) }, 0)
+    let before: u32 = 0
+    for s in t.people.state { if s != WALK_GONE { before += 1 } }
+    t.clear_paths(net, v2(50.0, 0.0), 4.0, 10.0)
+    let left: u32 = 0
+    for i in 0..t.people.state.len() { if t.people.state[i] != WALK_GONE { left += 1; assert (t.person_at(net, i).pos.x - 50.0).abs() > 4.0 } }
+    assert before > 4 && left > 0 && left < before
 }

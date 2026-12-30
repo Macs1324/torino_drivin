@@ -156,6 +156,46 @@ priv fn stand(mut world: [math.Transform; 52], t: u64, f: Tread, up: f32, plant:
     world[t + 3] = world[t + 2].mul(toe)
 }
 
+/// Moves the foot of leg `k` by `by` in the frame of the body, in a pose that is already done; hip and hips stay.
+pub fn shift_foot(s: Skeleton, mut out: [math.Transform; 52], k: u64, by: math.Vec3) {
+    let t = THIGH[k]
+    let world: [math.Transform; 52] = [math.Transform {}; 52]
+    for j in t..t + 4 { world[j] = out[j].mul(s.joints[j].inverse_bind.inverse()) }
+    stand(mut world, t, Tread { hold: world[t + 2].translation.add(by), held: 1.0 }, 0.0, 0.0)
+    for j in t..t + 4 { out[j] = world[j].mul(s.joints[j].inverse_bind) }
+}
+
+/// A foot on the ground: where the ball of it came down, and how far the leg is bent out of its clip to keep it there.
+@derive(Copy)
+pub struct Pin { at: math.Vec3 = math.Vec3 {}, on: bool = false, pub off: math.Vec3 = math.Vec3 {} }
+
+/// How far a leg gives, metres; beyond that the foot is dragged along.
+const GIVES: f32 = 0.14
+
+/// The next picture: the clip has the ball at `ball`, `high` above the ground, `went` metres on since the last picture; the body is `fast`.
+pub fn Pin.step(mut p: Pin, ball: math.Vec3, high: f32, went: f32, fast: f32, dt: f32) {
+    if p.on { p.on = high < 0.075 } else { p.on = high < 0.06 && went < (0.5 * fast + 0.12) * dt; if p.on { p.at = ball.add(p.off) } }
+    if !p.on { p.off = p.off.scale((-dt / 0.07).exp()); return }
+    let off = math.Vec3.new(p.at.x - ball.x, 0.0, p.at.z - ball.z)
+    p.off = off.scale(std.f32.min(1.0, GIVES / std.f32.max(off.length(), 1.0e-4)))
+}
+
+test "a foot stays where it came down while the clip slides it, and comes back to the clip without a jump" {
+    let p = Pin {}
+    let last = math.Vec3.ZERO
+    let most: f32 = 0.0
+    for i in 0..60 {
+        // Half a second on the ground, drawn along at 0.1 m/s, then up and ahead.
+        let t = i.to_f32() / 60.0
+        let ball = math.Vec3.new(if t < 0.5 { 0.1 * t } else { 0.05 + 3.0 * (t - 0.5) }, 0.0, 0.0)
+        p.step(ball, if t < 0.5 { 0.03 } else { 0.1 }, if i == 0 { 0.0 } else if t < 0.5 { 0.0017 } else { 0.05 }, 1.4, 1.0 / 60.0)
+        let shown = ball.add(p.off)
+        if i > 0 && t < 0.5 { assert shown.distance(last) < 0.0003 } else { most = std.f32.max(most, shown.x - last.x) }
+        last = shown
+    }
+    assert p.off.length() < 0.001 && most < 0.07
+}
+
 /// The turn that brings direction `x` to `u` and `y`, as far as it is square to `x`, to `v`.
 priv fn aligned(x: math.Vec3, y: math.Vec3, u: math.Vec3, v: math.Vec3) -> math.Quat {
     let first = math.Quat.from_rotation_arc(x.normalize_or_zero(), u)
