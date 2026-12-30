@@ -41,7 +41,7 @@ step map "front/tools/map.py data/raw/geo/core_big.gpkg" "python3 -I front/tools
 ( step tex_drawn "tools/tex/draw.py $T" "python3 tools/tex/draw.py"; step tex_derived "tools/tex/derive.py $T" "python3 tools/tex/derive.py" ) &
 ( step people "tools/tex/fbx.sh data/raw/assets/rocketbox" "bash tools/tex/fbx.sh" &&
   step tex_actors "tools/tex/actors.py $T data/cooked/work/people" "python3 tools/tex/actors.py" &&
-  step made_people "tools/gen/people.py tools/gen/people.tsv $T data/raw/gen/people" "python3 tools/gen/people.py" ) &
+  step made_people "tools/gen/people.py tools/gen/people.tsv tools/gen/faces.tsv $T data/raw/gen/people" "python3 tools/gen/people.py" ) &
 step tex_foliage "tools/tex/foliage.py $T" "for k in crown_plane crown_lime crown_elm crown_chestnut crown_needle canopy turf; do python3 tools/tex/foliage.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
 ( step extras_tex "tools/tex/gen.py tools/tex/rooms.py $T data/raw/gen data/manifest/gen.tsv" "for k in 'rooms.py' 'gen.py models' 'gen.py prints' 'gen.py fascias' 'gen.py boards' 'gen.py fronts' 'gen.py art'; do python3 tools/tex/\$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &&
   step extras "build/cook-asset tools/gen build/extras/tex" "python3 tools/gen/prep.py; python3 tools/gen/goods.py; build/cook-asset extras" ) &
@@ -50,13 +50,13 @@ step sound "tests/run/S sound" "bash tests/run/S/lab.sh; bash tests/run/S/pack.s
 all
 step tex_places "tools/tex/places.py $T" "python3 tools/tex/places.py" &
 step tex_masonry "tools/tex/masonry.py $T" "python3 tools/tex/masonry.py" &
-step tex_faces "tools/tex/faces.py tools/tex/draw.py $T data/cooked/torino.world" "for k in gneiss porphyry wear street fall markings; do python3 tools/tex/faces.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
+step tex_faces "tools/tex/faces.py data/cooked/torino_osm.world tools/tex/draw.py $T data/cooked/torino.world" "for k in gneiss porphyry wear street fall markings; do python3 tools/tex/faces.py \$k & p=\"\${p:-} \$!\"; done; for k in \$p; do wait \$k; done" &
 all
 step geo_city "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh city data/cooked" &
 ( step textures "build/cook-asset data/cooked/tex" "build/cook-asset textures" && step people_tex "build/cook-asset build/people/tex" "build/cook-asset people" &&
   step moves "tools/tex/unpack_glb.py data/raw/assets/m2m" "python3 -I tools/tex/unpack_glb.py build/moves data/raw/assets/m2m/*.glb" &&
   step actors "build/cook-asset data/cooked/tex data/cooked/work/people build/people build/moves cook/asset" "build/cook-asset actors anim" ) &
-step geo_places "build/cook-mesh data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh places data/cooked game/rooms.blood" &
+step geo_places "build/cook-mesh game/rooms.blood data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh places data/cooked game/rooms.blood" &
 step places_tex "build/cook-asset build/places/tex" "build/cook-asset places" &
 step rides "build/cook-mesh data/cooked/extras.geo" "build/cook-mesh rides data/cooked" &
 step geo_land "build/cook-mesh build/land/hill.bin data/cooked/shell.bin data/cooked/torino.world data/cooked/extras.geo" "build/cook-mesh land data/cooked" &

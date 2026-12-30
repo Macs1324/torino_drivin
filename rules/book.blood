@@ -47,8 +47,9 @@ pub struct Person {
 @derive(Copy)
 pub struct Page { pub title: Text = Text {}, pub sketch: u16 = 0, pub lines: Span = Span {}, pub fact: u32 = 0, pub kind: u8 = 0 }
 
+/// `text` is short enough for the display, `more` is what the notebook says instead, if anything.
 @derive(Copy)
-pub struct Step { pub text: Text = Text {}, pub to: Aim = .Nowhere, pub ways: Span = Span {}, pub cond: Span = Span {}, pub auto: bool = false, pub deeds: Span = Span {} }
+pub struct Step { pub text: Text = Text {}, pub more: Option<Text> = .None, pub to: Aim = .Nowhere, pub ways: Span = Span {}, pub cond: Span = Span {}, pub auto: bool = false, pub deeds: Span = Span {} }
 
 /// One of several targets of a step, while its condition holds.
 @derive(Copy)
@@ -536,12 +537,13 @@ priv fn Reader.in_quest(mut r: Reader, t: str) {
                 r.b.ways.push(Turnoff { to, cond })
             }
         }
+        "more" => { let x = r.both(after(t, 1)); r.b.steps[k].more = .Some(x) }
         "when" => {
             r.b.steps[k].cond = r.cond(after(t, 1))
             r.b.steps[k].auto = true
         }
         "do" => r.b.steps[k].deeds = r.effects(after(t, 1))
-        _ => r.fault("a step has to, when and do, not $t")
+        _ => r.fault("a step has more, to, when and do, not $t")
     }
 }
 

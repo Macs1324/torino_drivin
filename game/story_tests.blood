@@ -100,6 +100,65 @@ test "the people of the stories have places of their own in the tables of the pi
     assert odd == ""
 }
 
+/// Sets facts, hour and place to what `c` asks for. False when that contradicts what is `set` already.
+fn agree(b: rules.Book, c: rules.Span, mut t: rules.Tale, mut set: Vec<u32>, mut now: rules.Now) -> bool {
+    for i in c.at..c.at + c.n {
+        let q = b.terms[i.to_u64()]
+        match q.ask {
+            .Fact => { if !q.not {
+                let v = t.facts[q.a.to_u64()]
+                if set.contains(q.a) { v = std.num.max(v, q.lo) } else { v = q.lo; set.push(q.a) }
+                t.facts[q.a.to_u64()] = v
+            } }
+            .Near => { let s = b.spots[(if q.a == rules.NOBODY { 0u32 } else { q.a }).to_u64()]; if !q.not { now.pos = math.Vec3.new(s.x, 0.0, s.z) } }
+            .Rain => now.rain = !q.not
+            _ => ()
+        }
+    }
+    t.holds(b, c, now)
+}
+
+test "no two people of the stories ever stand in one place" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let b = rules.Book.torino()
+    let s = Sim.new(w, net, shapes, Start { cars: 10, people: 60, trams: 2, save: first_save() })
+    let at: Vec<Option<math.Vec3>> = []
+    for i in 0..b.spots.len() { at.push(s.standing(w, net, i.to_u32())) }
+    let bad: str = ""
+    let pairs: u32 = 0
+    for p in 0..b.people.len() { for q in p + 1..b.people.len() {
+        let one = b.people[p].posts
+        let two = b.people[q].posts
+        for i in one.at..one.at + one.n { for k in two.at..two.at + two.n {
+            let x = b.posts[i.to_u64()]
+            let y = b.posts[k.to_u64()]
+            let .Some(u) = at[x.spot.to_u64()] else { continue }
+            let .Some(v) = at[y.spot.to_u64()] else { continue }
+            if u.sub(v).length() > 0.7 { continue }
+            pairs += 1
+            // Every half hour, with the stories not begun, and all told but for what the two posts ask.
+            let met = false
+            for m in 0..48u32 { for base in [0i32, rules.DONE] {
+                if met { continue }
+                let t = rules.Tale.new(b)
+                for f in 0..t.facts.len() { t.facts[f] = base }
+                let now = rules.Now { minute: (m * 30 + 5).to_f32(), pos: u }
+                let set: Vec<u32> = []
+                if !agree(b, x.cond, mut t, mut set, mut now) || !agree(b, y.cond, mut t, mut set, mut now) { continue }
+                // Of the chapters one at a time is told.
+                let told: u32 = 0
+                for g in b.quests { if g.order > 0 && t.fact(g.fact) > 0 && t.fact(g.fact) < rules.DONE { told += 1 } }
+                if told > 1 { continue }
+                let .Some(o) = t.post(b, p.to_u32(), now) else { continue }
+                let .Some(e) = t.post(b, q.to_u32(), now) else { continue }
+                if o.spot == x.spot && e.spot == y.spot { met = true; bad.push("${b.text(b.people[p].name, true)} and ${b.text(b.people[q].name, true)} at ${u.x} ${u.z}, minute ${now.minute}\n") }
+            } }
+        } }
+    } }
+    std.sys.Stdio.eprintln("$pairs pairs of posts share a place\n$bad")
+    assert bad == ""
+} }
+
 test "everybody can be reached and talked to wherever the text puts him" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let .Some((w, net, shapes)) = test_city()? else { return }
     let s = Sim.new(w, net, shapes, Start { cars: 10, people: 60, trams: 2, save: first_save() })

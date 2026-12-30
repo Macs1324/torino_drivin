@@ -327,6 +327,22 @@ fn Game.write_counter(mut g: Game, en: bool) {
     }
 }
 
+/// The step in full, and which of several places are still to be seen.
+fn Game.what_to_do(g: Game, step: rules.Step, en: bool) -> str {
+    let x = g.town.sim.life.story
+    let out = x.book.text(step.more ?? step.text, en).to_owned()
+    if step.ways.n < 2 { return out }
+    for i in step.ways.at..step.ways.at + step.ways.n {
+        let w = x.book.ways[i.to_u64()]
+        if !x.tale.holds(x.book, w.cond, g.town.sim.moment()) { continue }
+        if w.to is .Spot(k) {
+            let name = x.book.text(x.book.spots[k.to_u64()].name, en)
+            if name.len() > 0 { out.push("\n– $name") }
+        }
+    }
+    out
+}
+
 /// The open page of the notebook.
 fn Game.write_leaves(mut g: Game, tab: u8, en: bool) {
     let x = g.town.sim.life.story
@@ -342,7 +358,7 @@ fn Game.write_leaves(mut g: Game, tab: u8, en: bool) {
                 let .Some(step) = x.tale.step_of(b, i.to_u32()) else { continue }
                 g.tell.ids.push(i.to_u32())
                 let to = x.tale.target(b, i.to_u32(), g.town.sim.moment())
-                g.v.tale.leaves.push(front.Leaf { at: to ?? math.Vec2.new(1.0e9, 0.0), head: b.text(q.title, en).to_owned(), body: b.text(step.text, en).to_owned(), over: if q.order > 0 { front.S_JR_CHAPTER } else { front.S_JR_ASIDE }, n: q.order.to_u32(), sketch: g.quest_sketch(i.to_u32()), mark: if x.tale.track != .Some(i.to_u32()) { 0 } else if to.is_some() { 1 } else { 3 } })
+                g.v.tale.leaves.push(front.Leaf { at: to ?? math.Vec2.new(1.0e9, 0.0), head: b.text(q.title, en).to_owned(), body: g.what_to_do(step, en), over: if q.order > 0 { front.S_JR_CHAPTER } else { front.S_JR_ASIDE }, n: q.order.to_u32(), sketch: g.quest_sketch(i.to_u32()), mark: if x.tale.track != .Some(i.to_u32()) { 0 } else if to.is_some() { 1 } else { 3 } })
             }
         }
         front.BOOK_PAGES => {
