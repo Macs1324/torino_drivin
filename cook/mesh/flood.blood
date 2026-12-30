@@ -91,23 +91,12 @@ fn top_of(b: Build, view: math.Transform, x: f32, z: f32, most: f32) -> Option<f
     best
 }
 
-/// Whether cars or trams drive over `q`: a lamp there shines, but nobody sees its box in the road.
-fn in_the_way(w: world.World, q: math.Vec3) -> bool {
-    if world.lane_near(w, q, math.Vec3 {}) is .Some(l) && w.map.lanes[l.lane.to_u64()].class < 3 && (l.pos.x - q.x).hypot(l.pos.z - q.z) < 2.0 { return true }
-    for t in w.map.tracks { for i in t.first + 1..t.first + t.count {
-        let (a, b) = (w.map.track_points[(i - 1).to_u64()], w.map.track_points[i.to_u64()])
-        let (ex, ez) = (b.x - a.x, b.z - a.z)
-        let u = (((q.x - a.x) * ex + (q.z - a.z) * ez) / (ex * ex + ez * ez + 1.0e-6)).clamp(0.0, 1.0)
-        if (a.x + ex * u - q.x).hypot(a.z + ez * u - q.z) < 1.8 { return true }
-    } }
-    false
-}
-
 /// The same for a lamp that stands on the paving, which is not level: only `at.x` and `at.z` count.
+/// Nobody sees its box: on a square it looked like a dropped crate, in the road like something to hit.
 pub fn Placer.flood_foot(mut p: Placer, w: world.World, xf: math.Transform, at: math.Vec3, to: math.Vec3, lumens: f32, half: f32, kelvin: f32) {
     let q = xf.transform_point3(at)
     let e = xf.inverse().transform_point3(v3(q.x, world.ground(w, q.x, q.z, q.y + 1.0).y + 0.33, q.z))
-    if in_the_way(w, q) { p.bare.push(p.lights.len()) }
+    p.bare.push(p.lights.len())
     p.flood(xf, if (e.y - at.y).abs() < 4.0 { e } else { at }, to, lumens, half, kelvin)
 }
 

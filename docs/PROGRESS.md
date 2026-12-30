@@ -2,7 +2,7 @@
 
 Newest first. Every finished step is committed and gets a line here. Older history: HANDOFF.md.
 
-## A life in Turin (waves 6 to 8 done, wave 9 running)
+## A life in Turin (waves 6 to 10 done)
 
 The game is no longer only about driving. Read ONFOOT.md, STORY.md, PLACES.md and RIDES.md where they exist.
 
@@ -22,6 +22,8 @@ Reviews, of 100:
 | after wave 6 | 82 | 80 | 85 | 80 | 65 |
 | after wave 7 | 82 | 83 | 85 | 84 | 71 |
 | after wave 8 | 83 | 84 | 84 | 84 | 72 |
+| after wave 9 | 84 | 84 | 87 | 84 | 73 |
+| after wave 10 | 84 | 85 | 88 | 85 | 76 |
 
 - **After the reviews of wave 7:** the picture no longer stays dark when one walks away from a stop after asking for the tram; the taxi's key calls the taxi beside a stop too; a game that hangs while it exits no longer keeps the GPU lock.
 - **Wave 8** brought work behind a bar, the accordion, rowing on the Po, cinema, barber, Vanchiglia, a tram one can enjoy (68, was 42), damage that shows, and the story led by tram and taxi. By the reviews: guidance 65, first minutes 58, services about 60.
@@ -29,6 +31,10 @@ Reviews, of 100:
 - **Open from those reviews, wave 9 works on them:** the hero is out of the picture for a moment after a door; bodies overlap; the taxi sets one down on the carriageway; the hire cycle of Via Bertola cannot be taken; a crash at 137 km/h does not wreck the car (`tests/run/G/lost`, `arrest`, `tests/run/rides/taxi`, `cycle` fail); rooms are too orange; small cobbles shimmer in San Carlo.
 - **Speed, wave 8:** both gates pass without other programs. At 3440 x 1440 Ultra the long drive has p99 14.8 ms alone; with other programs on the card a third of the frames came late.
 - **Wave 9 adds no features.** Looks, performance and polish only; goal p99 11.5 ms at 3440 x 1440 Ultra. Shelved for later: a city that remembers, the Balon, photography, the Egyptian Museum, more landmarks, Borgo Dora as far as the river.
+- **Wave 10, polish only:** car doors swing open and nobody slides through a roof any more (getting in and out: 82, was 35); dark nights with pools of light; true mirrors in the rooms; cameras of talks stay out of walls and bodies; no black and white rims in motion; a round podium for the Gran Madre.
+- **After its first review:** the own headlamps light the road (23 to 27 of 255 levels at 10 to 25 m, was 5); clouds darken with the sky after sunset when the clock runs; no red shapes behind windscreens and palace windows by day; no floodlight boxes on squares.
+- **Open, wave 11 works on them:** people and faces away from lamps are black at night; the camera on foot near pillars and in the market; the called taxi arrives out of the picture; prompts on bare walls; cloth, hair and hands close up; torn reflections in car windows; rooms cost up to 15.3 ms (p99, fixed scale 0.66, 3440 x 1440 Ultra).
+- **Long tests:** give the game suite `--timeout=700` when the machine is busy; the walk from the square to the river takes minutes.
 - **Paid files:** 322, all in git with prompts.
 
 ## Seen in motion, wave 9 (29 December 2026)

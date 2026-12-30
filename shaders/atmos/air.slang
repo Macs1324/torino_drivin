@@ -85,7 +85,8 @@ float3 sky_clear(float3 d, float3 sun) { return tex2d[IMG_SKYVIEW].SampleLevel(s
 float2 dome_uv(float3 d) { return float2(frac(atan2(d.z, d.x) / (2 * PI)), sqrt(asin(saturate(d.y)) / (PI / 2))); }
 // The dome keeps the clouds relative to the light of the hour: it takes some hundred pictures to draw, and what was lit before
 // sunset would hang in the dusk as lamps. Only the course of it counts: what is written is divided by it, what is read multiplied.
-float hour_light() { float y = pc.f.sun_dir.y; return exp2(y > 0 ? 4 - 7 / (1 + 10 * y) : max(70 * y - 3, -12)); }
+// The clear sky overhead is the measure. A curve over the height of the sun ran beside it, and half an hour after sunset clouds shone.
+float hour_light() { return max(luma(sky_clear(float3(0, 1, 0), pc.f.sun_dir)), 1e-6); }
 // A texel of the dome is several pixels of the screen: a smooth curve through sixteen of them, in four looks, leaves no stairs.
 float4 dome(uint i, float3 d, bool soft) {
     Texture2D<float4> t = tex2d[NonUniformResourceIndex(FX_CLOUD + i)];

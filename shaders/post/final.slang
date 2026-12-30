@@ -66,7 +66,9 @@ static const Grade GRADES[8] = {
 float3 grey_shade(FrameData* f, float3 c, float solid, float level, float3 base) {
     float blue = (c.b - c.r) / max(c.b, 1e-5), l = luma(c), gold = golden(f);
     float cool = smoothstep(0, 0.2, blue) * smoothstep(0.7, 0.45, blue) * smoothstep(2.6, 1.0, l) * smoothstep(-0.06, 0.06, f.sun_dir.y) * solid;
-    float3 own = lerp(1, clamp(base / max(luma(base), 1e-4), 0.3, 2.5), 0.6 - 0.35 * gold);
+    // What lies behind glass is not what sends the light: a blue that no light could draw from this red is a reflection.
+    float drawn = (c.b * max(base.r, 0.01)) / max(c.r * max(base.b, 0.01), 1e-6);
+    float3 own = lerp(1, clamp(base / max(luma(base), 1e-4), 0.3, 2.5), (0.6 - 0.35 * gold) * smoothstep(5, 2.5, drawn));
     c = lerp(c, l * own / luma(own) * lerp(float3(1.0, 1.0, 1.04), lerp(float3(1.20, 1.0, 0.76), float3(0.99, 0.99, 1.06), level), gold), lerp(0.80, lerp(0.8, 0.6, level), gold) * cool);
     c *= lerp(1, float3(1.07, 1.0, 0.88), gold * (1 - level) * solid * smoothstep(0.7, 0.2, l));
     // White paint takes red from the sun and blue from the sky, and green from nothing: beside a grey card it stood there pink.

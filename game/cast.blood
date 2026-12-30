@@ -208,10 +208,12 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
     if d.lamps && now.lights & (contract.LAMP_LOW | contract.LAMP_HIGH) != 0 {
         let high = now.lights & contract.LAMP_HIGH != 0
         let ahead = now.pose.rot.mul_vec3(math.Vec3.new(0.0, -0.01, -1.0)).normalize_or_zero()
+        // Who sits behind the lamps has to see by them.
+        let lit: f32 = if d.flags & actors.FLAG_OWN == 0 { if high { 2200.0 } else { 1200.0 } } else if high { 8800.0 } else { 8000.0 }
         for side in [-1.0f32, 1.0] {
             if now.broken & (if side < 0.0 { contract.BROKEN_HEAD_LEFT } else { contract.BROKEN_HEAD_RIGHT }) != 0 { continue }
             let at = now.pose.pos.add(now.pose.rot.mul_vec3(math.Vec3.new(q.head.x * side, q.head.y, q.head.z - 0.1)))
-            s.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: at, dir: ahead, lumens: if high { 2200.0 } else { 1200.0 }, kelvin: 4300.0, range: if high { 110.0 } else { 60.0 }, cone: 0.7, shadow: d.shadow })
+            s.lights.push(contract.Light { kind: contract.LIGHT_HEADLAMP, pos: at, dir: ahead, lumens: lit, kelvin: 4300.0, range: if high { 110.0 } else { 60.0 }, cone: 0.7, shadow: d.shadow })
         }
     }
 }
