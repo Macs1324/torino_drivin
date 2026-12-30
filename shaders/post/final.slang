@@ -278,8 +278,10 @@ void picture<let ROOM : bool>(uint3 id) {
         float dull = 1 - min(made.r, min(made.g, made.b)) / max(max(made.r, max(made.g, made.b)), 1e-4);
         // By night the street around it is as warm: a car with no colour of the lamps shone olive in it.
         if (s.model == 1) paint = lerp(0.35, 1, saturate(f.sun_dir.y * 8 + 0.5)) * (1 - 0.3 * golden(f)) * smoothstep(0.3, 0.55, luma(made)) * smoothstep(0.5, 0.3, dull);
-        else if (!skin && s.model != 5) paint = 0.9 * saturate(f.exposure.white.w) * saturate(f.sun_dir.y * 8) * smoothstep(0.25, 0.5, luma(made)) * smoothstep(0.32, 0.16, dull);
+        else if (!skin && s.model != 5 && s.metal < 0.5) paint = 0.9 * saturate(f.exposure.white.w) * saturate(f.sun_dir.y * 8) * smoothstep(0.25, 0.5, luma(made)) * smoothstep(0.32, 0.16, dull);
         level = smoothstep(0.5, 0.9, s.normal.y);
+        // Nor has silvered glass a colour of its own: all of it is what stands before it.
+        if (s.metal > 0.5 && s.rough < 0.06) pane = 1;
     }
     // By night nothing of it applies.
     if (f.sun_dir.y > -0.2) c = lerp(grey_shade(f, c, solid, level, made), c, pane);
