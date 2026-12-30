@@ -48,8 +48,10 @@ def load(name):
     if name == "accordion":
         folder = os.path.join(STORE, "accordion")
         if not os.path.isdir(folder):
-            os.makedirs(folder)
-            from_7z(os.path.join(SOURCE, "accordion.7z"), folder)
+            # Under another name until it is whole: a folder that a failed unpacking left behind would pass for an accordion without notes.
+            os.makedirs(folder + ".part", exist_ok=True)
+            from_7z(os.path.join(SOURCE, "accordion.7z"), folder + ".part")
+            os.rename(folder + ".part", folder)
     kept = os.path.join(STORE, name + ".npz")
     if os.path.exists(kept):
         z = np.load(kept)
