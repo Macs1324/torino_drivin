@@ -84,7 +84,7 @@ void expose() {
     // After dark a lit street is a dark picture with pools of light in it. Where no lamp is near the eye is as open as it gets already.
     // A lit room is no street: it keeps its light.
     float night = 1.65 * smoothstep(-0.10, -0.24, f.sun_dir.y) * smoothstep(-0.4, 0.6, ev) * (f.light.room == 0 ? 1 : 0);
-    float key = 6.6 * exp2(-0.17 * max(9 - ev, 0) - 0.25 * gold) * (1 - 0.32 * smoothstep(0.75, 1, fx_of(f).cover)) * exp2(-0.55 * dusk - night) * f.exposure_scale, next = key / exp2(ev);
+    float key = 6.6 * exp2(-0.17 * max(9 - ev, 0) - 0.25 * gold) * (1 - lerp(0.20, 0.32, saturate(fx_of(f).rain * 2)) * smoothstep(0.75, 1, fx_of(f).cover)) * (1 + 0.45 * fx_of(f).fog * smoothstep(-0.02, 0.1, f.sun_dir.y)) * exp2(-0.55 * dusk - night) * f.exposure_scale, next = key / exp2(ev);
     e.ratio = next / e.now;
     e.now = next;
     e.ev = ev;

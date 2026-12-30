@@ -165,7 +165,7 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
     // Hair is no smooth cap: each strand turns its own way, so the highlight is broad, weak and has the colour of the hair, also where the sun grazes it.
     bool hair = s.model == 8;
     float a = max(s.rough * s.rough, hair ? 0.45 : 0.0025), nh = saturate(dot(s.normal, h)), vh = saturate(dot(v, h));
-    float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * (hair ? f0 * lerp(1, s.base / max(luma(s.base), 0.01), 0.7) * 1.1 : fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1));
+    float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * (hair ? f0 * lerp(1, s.base / max(luma(s.base), 0.01), 0.7) * lerp(0.35, 1.1, saturate(luma(s.base) * 4)) : fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1));
     float3 c = diffuse / PI * (1 - fresnel(f0, vh)) * soft + spec * nl;
     if (s.coat > 0) {
         float k = 0.04 + 0.96 * pow(1 - vh, 5);
@@ -366,13 +366,16 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
             // While the sky is still bright most lamps add nothing that anybody could see.
             if (falls.g * around.lamps <= least) continue;
             if (q.kind != 2) { sum += direct(s, v, l, f0, diffuse, 1) * falls; continue; }
-            // Paving mirrors an oncoming headlamp at a low angle many times over white. Its lobe is as wide as a lens is, not a point's, and what would
-            // burn out is pressed together before the filter spreads it.
+            // What stands right before a headlamp gets a hundred times the light of the street. The light is pressed together and not what comes back
+            // from it, or a black tyre and a white bumper would end in the same milky grey.
+            falls /= 1 + 0.25 * saturate(dot(s.normal, l)) * luma(falls) * f.exposure.now;
+            // A wet road mirrors an oncoming lamp many times over white: its lobe is as wide as a lens at least, and keeps what tells puddle from film.
             float rough = s.rough;
-            s.rough = max(rough, 0.34);
+            s.rough = sqrt(rough * rough + 0.026);
             float3 e = direct(s, v, l, f0, diffuse, 1) * falls;
             s.rough = rough;
-            sum += e / (1 + 1.6 * luma(e) * f.exposure.now);
+            // By a power and not to a limit, or the streak would be one even column.
+            sum += e / pow(1 + 1.5 * luma(e) * f.exposure.now, 0.7);
         }
         c += sum * around.lamps;
     }

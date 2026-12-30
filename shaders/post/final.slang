@@ -76,6 +76,9 @@ float3 grey_shade(FrameData* f, float3 c, float solid, float level, float3 base)
     float top = max(c.r, max(c.g, c.b)), pale = smoothstep(0.34, 0.16, (top - min(c.r, min(c.g, c.b))) / max(top, 1e-5));
     // Red cobbles under a blue sky turn violet in the same way.
     c.g = lerp(c.g, max(c.g, (c.r + c.b) * 0.485), max(gold, 0.25 * smoothstep(-0.2, -0.05, f.sun_dir.y) + 0.5 * smoothstep(-0.06, 0.06, f.sun_dir.y)) * pale * solid);
+    // Between a blue sky and orange lamps grey stone turns pink in the same way. Brick and tiles are red by themselves.
+    float dusk = smoothstep(-0.20, -0.12, f.sun_dir.y) * smoothstep(0, -0.05, f.sun_dir.y), dull = smoothstep(0.55, 0.30, 1 - min(base.r, min(base.g, base.b)) / max(max(base.r, max(base.g, base.b)), 1e-4));
+    c.g = lerp(c.g, max(c.g, (c.r + c.b) * 0.47), 0.7 * dusk * dull * solid);
     return c;
 }
 // Lamps on yellow plaster multiply to a glowing orange that no eye sees and no wall has: what is orange and bright at once gives some of it
@@ -88,17 +91,22 @@ float3 calm_orange(float3 c) {
 // about three times as much red as blue, dark skin six times, and a fifth less by day, when nothing around is that warm: what is above that loses colour and keeps its light.
 float3 flesh(float3 c, float3 base, float day) {
     float l = luma(c), most = lerp(1, 0.78, day) * lerp(6.0, 3.3, saturate(luma(base) * 5 - 0.4));
-    return max(lerp(l, c, saturate(l * (most - 1) / max(c.r - l - most * (c.b - l), 1e-4))), 0);
+    // In full sun a brow keeps its drawing.
+    return max(lerp(l, c, saturate(l * (most - 1) / max(c.r - l - most * (c.b - l), 1e-4))), 0) * lerp(1, 0.86, day * smoothstep(0.35, 1.2, l));
 }
 // White things in warm light: the eye knows them for white and sees the light warm, a camera shows a salmon car and an orange wall. `much`: 1 for
 // white paint. What a thing is made of stays: a cream car is cream.
 float3 white_paint(float3 c, float3 base, float much) {
-    float3 own = base / max(luma(base), 1e-3) * float3(1.06, 1.0, 0.92);
-    return lerp(c, luma(c) * own / luma(own), 0.9 * much * smoothstep(1.06, 1.25, c.r / max(c.b, 1e-5)));
+    // Under a grey sky, and in a room by day, nothing lends it a hint of gold.
+    float3 own = base / max(luma(base), 1e-3) * lerp(float3(1.06, 1.0, 0.92), 1, max(smoothstep(0.6, 0.9, fx_of(pc.f).cover), 0.6 * saturate(pc.f.exposure.white.w)));
+    // Only what is warmer than the paint itself: behind fog a cream car is paler than its paint, and would come out ochre.
+    return lerp(c, luma(c) * own / luma(own), 0.9 * much * smoothstep(1.0, 1.18, c.r * own.b / max(c.b * own.r, 1e-5)));
 }
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c, float solid = 1) {
     c *= white(f, solid);
+    // A low sun through dust is peach and pale gold; sun, haze and the white of the hour together came out as mustard.
+    c += golden(f) * max(min(c.r, c.g) - c.b, 0) * lerp(float3(0, -0.055, 0.21), float3(0, -0.035, 0.12), solid);
     // In the dark the eye loses colour, reds first.
     if (f.sun_dir.y < 0.02) c = lerp(c, calm_orange(c), saturate(0.4 - f.sun_dir.y * 8));
     float l = luma(c), dim = saturate((-0.02 - f.sun_dir.y) * 9) * smoothstep(0.4, 0.01, l) * 0.5;
@@ -179,9 +187,9 @@ float2 lens_drops(float2 uv, float aspect, float t, float rain, out float clear)
 float local_stops(FrameData* f, float base, float open) {
     // At night the dark beside a lit square is lifted further, or the eye that is set for the lamps sees nothing in it.
     float night = saturate((-0.02 - f.sun_dir.y) * 8);
-    float up = min(max(-1.4 - base, 0) * lerp(0.42, lerp(0.50, 0.40, open), night), lerp(1.2, lerp(1.8, 1.5, open), night));
-    // From a room the street behind the window keeps its drawing.
-    float roof = saturate(f.exposure.white.w), down = min(max(base - lerp(0.1, -0.3, roof), 0) * lerp(0.8, 0.9, roof), 5);
+    float up = min(max(-1.4 - base, 0) * lerp(0.42, lerp(0.44, 0.36, open), night), lerp(1.2, lerp(1.6, 1.4, open), night));
+    // From a room the street behind the window keeps its drawing. A street by night lives by its pools of light: there little is held back.
+    float roof = saturate(f.exposure.white.w) * (f.light.room == 0 ? 1 - night : 1), down = min(max(base - lerp(0.1, -0.3, roof), 0) * lerp(lerp(0.8, 0.5, night), 0.9, roof), 5);
     return up - down;
 }
 // Read at the pixel's own brightness, so that a wall beside the sky takes the mean of the wall and the sky that of the sky.
@@ -257,7 +265,7 @@ void picture<let ROOM : bool>(uint3 id) {
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
     // What a pane mirrors has nothing of the colour of what stands behind it.
     float pane = saturate(tex2d[IMG_LIT][at].a - 1), solid = saturate(1 - 2 * open), level = 0;
-    bool skin = false;
+    bool skin = false, hair = false;
     float paint = 0;
     float3 made = 1;
     if (d != 0) {
@@ -265,16 +273,19 @@ void picture<let ROOM : bool>(uint3 id) {
         solid *= s.model == 5 ? 0.5 * golden(f) : saturate(1.5 - f.near / d / 300);
         made = s.base;
         skin = s.model == 7;
+        hair = s.model == 8;
 // Paint of cars wholly, by day the plaster, marble and cloth of a room in part.
         float dull = 1 - min(made.r, min(made.g, made.b)) / max(max(made.r, max(made.g, made.b)), 1e-4);
         // By night the street around it is as warm: a car with no colour of the lamps shone olive in it.
-        if (s.model == 1) paint = lerp(0.35, 1, saturate(f.sun_dir.y * 8 + 0.5)) * smoothstep(0.3, 0.55, luma(made)) * smoothstep(0.5, 0.3, dull);
-        else if (!skin && s.model != 5) paint = 0.75 * saturate(f.exposure.white.w) * saturate(f.sun_dir.y * 8) * smoothstep(0.25, 0.5, luma(made)) * smoothstep(0.32, 0.16, dull);
+        if (s.model == 1) paint = lerp(0.35, 1, saturate(f.sun_dir.y * 8 + 0.5)) * (1 - 0.3 * golden(f)) * smoothstep(0.3, 0.55, luma(made)) * smoothstep(0.5, 0.3, dull);
+        else if (!skin && s.model != 5) paint = 0.9 * saturate(f.exposure.white.w) * saturate(f.sun_dir.y * 8) * smoothstep(0.25, 0.5, luma(made)) * smoothstep(0.32, 0.16, dull);
         level = smoothstep(0.5, 0.9, s.normal.y);
     }
     // By night nothing of it applies.
     if (f.sun_dir.y > -0.2) c = lerp(grey_shade(f, c, solid, level, made), c, pane);
     if (skin && pane < 0.5) { float3 w = max(white(f, solid), 1e-3); c = flesh(c * w, made, saturate(f.sun_dir.y * 5 - 0.5)) / w; }
+    // Beside a lawn or a yellow wall brown and grey hair took a cast of olive.
+    if (hair && pane < 0.5) { c.b = lerp(c.b, max(c.b, c.g * 0.62), saturate(f.sun_dir.y * 8)); c.g = lerp(c.g, min(c.g, 0.51 * (c.r + c.b)), saturate(f.sun_dir.y * 8)); }
     paint *= 1 - pane;
     if (paint > 0) { float3 w = max(white(f, solid), 1e-3); c = white_paint(c * w, made, paint) / w; }
     float3 o = shown(f, c, solid);

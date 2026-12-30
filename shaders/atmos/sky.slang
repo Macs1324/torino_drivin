@@ -107,7 +107,8 @@ void sky_state(uint me: SV_GroupIndex) {
         for (uint i = 0; i < HANDS; i++) down += found[i];
         down *= 2 * PI / LOOKS;
         float3 sun = f.sun_dir.y < -0.12 ? MOON * saturate(f.moon_dir.y * 4) : f.sun_colour * sun_through(GROUND + HEIGHT, f.sun_dir.y), key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
-        sun *= clear;
+        // What comes through a deck comes from everywhere: it throws no shadow and draws no sun on the river.
+        sun *= clear * (1 - 0.95 * deck_of(fx_of(f)));
         // Walls stand in the lower half too and catch a low sun face on.
         float3 ground = (0.2 * (down + sun * max(key.y, 0) * 0.5) + 0.1 * sun * sqrt(1 - key.y * key.y)) / PI * float3(1.06, 1, 0.9);
         if (furnace) { sun = 0; ground = 1000; }

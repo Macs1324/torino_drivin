@@ -129,6 +129,8 @@ void shade_as<let K: uint>(uint2 at) {
         float3 lent = body || f.fill > 0.5 ? film_light(f, p, s.normal, around, ao * s.occlusion, body) : 0;
         Lit lit = light_up(f, s, p, flat_normal(f, id.xy, d, p, s.normal), ao, id.xy, around, body);
         c = lit.colour;
+        // Dark skin and dark hair send back a tenth of it and would stay a hole in the picture: a film gives them more.
+        if (s.model == 7 || s.model == 8) lent *= lerp(2.2, 1, saturate(luma(s.base) * 5));
         if (lent.g > 0) c += lent * (s.base + 0.015) / (1 + luma(c) / max(luma(lent) * max(luma(s.base), 0.03), 1e-6));
         // Whoever stands near keeps a faint edge of sky at night, or a dark coat is lost before dark trees.
         float night = night_lift(f) - 1;
