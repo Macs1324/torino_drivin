@@ -152,8 +152,8 @@ V particle_vert(uint i: SV_VulkanVertexID) {
         float2 r = float2(c.x * cos(a) - c.y * sin(a), c.x * sin(a) + c.y * cos(a));
         size *= grow;
         at += (x * r.x + y * r.y) * size;
-        float dense = p.kind == SMOKE ? 0.42 : p.kind == SPRAY ? 0.12 : p.kind == DUST ? 0.22 : 0.10;
-        float3 tone = p.kind == DUST ? float3(0.52, 0.44, 0.33) : p.kind == SPRAY ? float3(0.85, 0.9, 0.95) : 0.86;
+        float dense = p.kind == SMOKE ? 0.42 : p.kind == SPRAY ? 0.12 : p.kind == DUST ? 0.22 : p.kind == STEAM ? 0.035 : 0.10;
+        float3 tone = p.kind == DUST ? float3(0.52, 0.44, 0.33) : p.kind == SPRAY ? float3(0.85, 0.9, 0.95) : p.kind == STEAM ? float3(0.52, 0.48, 0.44) : 0.86; // a cup steams under a roof
         float alpha = dense * saturate(t * 12) * pow(1 - t, 1.4);
         // A card right in front of the eye would fill the picture.
         alpha *= p.kind == STEAM ? saturate((z - 0.2) / 0.3) : saturate((z - 0.5) / 1.5);

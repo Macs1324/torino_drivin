@@ -181,7 +181,18 @@ pub fn furnish(r: Room, s: Site) -> Layout {
     if plan_of(r.id) is .Some(p) { furnish_cafe(mut l, r, s, p); l.show_goods(r, s, p.window, p.kelvin) }
     if r.trade == TRADE_BOOKS { l.show_goods(r, s, ["bookshow"], 4700.0) }
     if r.trade == TRADE_ANTIQUES { l.show_goods(r, s, ["vase", "bookshow", "lamp", "candle"], 4700.0) }
+    for i in 0..l.items.len() { if l.items[i].set == "clock" { l.items[i].set = dial_of(r) } }
     l
+}
+
+/// The clock that goes with the trim of a room. Houses next to each other do not have the same one.
+fn dial_of(r: Room) -> str {
+    match r.look.trim {
+        R_BRASS => "clock_brass"
+        R_WALNUT | R_CHERRY | R_MAHOGANY => "clock_wood"
+        R_SILVER | R_GREEN_PAINT | R_IRON => "clock_plain"
+        _ => match r.sign % 3 { 0 => "clock_brass", 1 => "clock", _ => "clock_wood" }
+    }
 }
 
 /// Shelves behind the panes and pictures on the walls, which each room has once.
@@ -211,7 +222,11 @@ priv fn extras_of(r: Room, s: Site, d: u64) -> Build {
     b.fields_of(r, s, [0, 2]) { b, side, j, w, x =>
         if side == 2 && [1.4f32, 2.4, 5.6].any({ z => (z - r.deep * 0.5 - x).abs() < 0.55 }) { return }
         let half = (w * 0.5 - 0.31).min(0.44)
-        if (j + side) % 2 == 0 { b.hung(R_PAINTINGS, R_GILT, j / 2 + side + r.sign.to_u64() / 2, 2, 2, x, 1.58, 0.012, half, half, d) }
+        if (j + side) % 2 == 0 {
+            // The third of the paintings stands on the easels. After the last comes the river, on the other wall only a part of it.
+            let k = j / 2 + side
+            if k == 3 { b.hung_part(side, R_ART, R_GILT, 0, 3, 3, x, 1.58, 0.012, half, half * 0.75, d) } else { b.hung(R_PAINTINGS, R_GILT, [0u64, 1, 3][(k % 3)], 2, 2, x, 1.58, 0.012, half, half, d) }
+        }
         else { b.hung(R_ART, R_GILT, (j * 2 + side) % 9, 3, 3, x, 1.42, 0.012, half, half * 0.75, d); b.hung(R_ART, R_MAHOGANY, (j * 2 + side + 4) % 9, 3, 3, x, 1.62 + half * 1.5, 0.012, half * 0.8, half * 0.6, d) }
     }
     b
@@ -232,7 +247,7 @@ priv fn Build.fields_of(mut b: Build, r: Room, s: Site, sides: [u64], f: (mut Bu
 /// Large photographs of the squares as they were, one in every other field over the stalls.
 priv fn Build.old_squares(mut b: Build, r: Room, s: Site, d: u64) {
     b.fields_of(r, s, [0, 1, 2]) { b, i, j, w, x =>
-        if (i + j) % 2 == 0 { let half = w * 0.5 - 0.24; b.hung(R_PHOTO, R_IRON, (i * 4 + j) % 9, 3, 3, x, 2.62, 0.012, half, half * 0.75, d) }
+        if (i + j) % 2 == 0 { let half = w * 0.5 - 0.24; b.hung_part(2, R_PHOTO, R_IRON, (i * 4 + j) % 9, 3, 3, x, 2.62, 0.012, half, half * 0.75, d) }
     }
 }
 
@@ -243,7 +258,7 @@ priv fn barber_wall(mut b: Build, r: Room, s: Site, d: u64) {
     b.fields_of(r, s, [0, 2]) { b, i, j, w, x =>
         if i == 0 && ((x - 0.4).abs() < 0.75 || x < -1.2) { return }
         let half = (w * 0.5 - 0.34).min(0.30)
-        b.hung(R_PHOTO, R_MAHOGANY, (i * 2 + j * 4 + 1) % 9, 3, 3, x, 1.50, 0.012, half, half * 0.75, d)
+        b.hung_part(3, R_PHOTO, R_MAHOGANY, (i * 2 + j * 4 + 1) % 9, 3, 3, x, 1.50, 0.012, half, half * 0.75, d)
     }
     b.cuboid(R_WHITE, v3(-hw, 0.84, zb + 0.5), v3(-hw + 0.44, 0.88, zb + 5.5), F_LEFT)
     b.cuboid(R_IVORY, v3(-hw, 0.0, zb + 0.52), v3(-hw + 0.36, 0.84, zb + 5.48), F_LEFT | F_BOTTOM | F_TOP)
