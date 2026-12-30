@@ -48,6 +48,7 @@ static const float FIRST_NEAR = 60, FIRST_LARGE = 10;
 static const float LAST = 2.2;
 // A crown is all edge: a little more error shows nowhere, and a wooded hill across the river costs a third less.
 static const float CROWN = 2.1;
+static const float FACES = 0.5;
 static const uint HANDFUL = 8;
 // Pixels a metre between which the blades of a lawn thin out until only the lawn is left.
 static const float TURF_ALL = 24, TURF_NONE = 15;
@@ -64,6 +65,8 @@ void emit(FrameData* f, uint view, uint phase, uint instance, Xform x, float3 c,
     float s = x.scale(), away = v.ortho != 0 ? 1 : max(length(c) - r, f.near);
     float px = s * v.lod_scale / away;
     float most = view == 0 ? ((f.instances[instance].flags & INST_SWAY) != 0 && instance < f.static_count ? CROWN : 1) : max(2.5, 0.6 * blur(f, view, c));
+    // An error that shows on no wall takes the eyes and the mouth out of a face. Below 30 pixels a metre there is none to see.
+    if (view == 0 && instance >= f.static_count && (f.instances[instance].flags & DYN_SKIN) != 0) most = lerp(1, FACES, saturate(px / 30 - 1));
     uint level = 0, last = 4;
     if (view == 0 && instance < f.static_count && (f.instances[instance].flags & INST_TURF) != 0) {
         if (px <= TURF_NONE) return;

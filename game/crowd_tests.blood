@@ -142,3 +142,32 @@ test "who steps aside on a narrow pavement does not step into a parked car" { pr
     for (x, z) in [(634.0f32, 826.0f32), (660.0, 850.0), (480.0, 420.0)] { all += in_cars(w, net, shapes, x, z, 1006.0, 120) }
     assert all == 0
 } }
+
+/// Tenths of a second in one minute that walkers spend within 1.4 m of somebody who stands on Piazza Castello with this `bow`, and how many walked by within 6 m.
+fn passers_near(w: world.World, net: traffic.Net, shapes: Vec<CarShape>, bow: f32) -> (u32, u32) {
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 1400, trams: 0 })
+    s.minute = 1000.0
+    s.set_down(w, -44.7861, 18.4931, 0.0, 2.0)
+    let at = s.person_pos()
+    let list: Vec<contract.ActorView> = []
+    let ev: Vec<contract.SimEvent> = []
+    let (near, by) = (0u32, 0u32)
+    for t in 0..120 * 70u32 {
+        ev.clear()
+        let clock = s.clock()
+        clock.tick = t
+        traffic.step(mut s.traffic, net, s.focus(), [traffic.Obstacle { pos: at, half_len: 0.3, half_width: 0.3, walks: true, bow }], clock, mut ev)
+        if t % 12 != 0 || t < 1200 { continue }
+        s.traffic.people_near(net, at, 6.0, mut list)
+        for q in list { if s.traffic.people.nook[(q.id & 0xffff).to_u64()] == 0xffff_ffff { by += 1; if flat_gap(q.pose.pos, at) < 1.4 { near += 1 } } }
+    }
+    (near, by)
+}
+
+test "walkers make a bow round somebody who talks" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let (close, by) = passers_near(w, net, shapes, 0.0)
+    let (kept, still) = passers_near(w, net, shapes, 1.6)
+    std.sys.Stdio.eprintln("within 1.4 m: $close tenths of a second without the bow, $kept with it; within 6 m: $by and $still")
+    assert close > 20 && kept * 3 < close && still * 2 > by
+} }
