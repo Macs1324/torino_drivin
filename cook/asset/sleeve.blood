@@ -1,0 +1,93 @@
+/// Rounder arms. The avatars have few triangles about the shoulder, and one who lifts his arms close by shows every one of them.
+namespace cook.asset
+
+/// Clavicles, upper arms and forearms.
+fn of_arm(j: u8) -> bool { (j >= 6 && j <= 8) || (j >= 29 && j <= 31) }
+
+/// Splits every edge of `p` an end of which hangs on an arm. The new point lies on the curve that the normals of both ends ask for
+/// and hangs on the joints of both. An edge is split for both of its sides or for none, so nothing opens.
+fn round_arms(mut p: cook.mesh.RawMesh, mut bound: Vec<Weight>) {
+    // A seam of the picture has its points twice, and with a normal each: both sides must bulge alike.
+    let normal: Map<(i32, i32, i32), math.Vec3> = Map.new()
+    for k in 0..p.positions.len() { let at = grain(p.positions[k]); normal.insert(at, (normal.get(at) ?? math.Vec3.ZERO).add(p.normals[k])) }
+    let new: Map<(u32, u32), u32> = Map.new()
+    let out: Vec<u32> = []
+    for t in 0..p.indices.len() / 3 {
+        let c = [p.indices[t * 3], p.indices[t * 3 + 1], p.indices[t * 3 + 2]]
+        let m = [0xffff_ffffu32; 3]
+        let split: u64 = 0
+        for e in 0..3u64 {
+            let (a, b) = (c[e], c[(e + 1) % 3])
+            if !of_arm(chief(bound[a.to_u64()]).to_u8()) && !of_arm(chief(bound[b.to_u64()]).to_u8()) { continue }
+            split += 1
+            let key = if a < b { (a, b) } else { (b, a) }
+            let k = new.get(key) ?? 0xffff_ffff
+            if k == 0xffff_ffff {
+                k = p.positions.len().to_u32()
+                p.halve(key.0.to_u64(), key.1.to_u64(), normal)
+                bound.push(half_way(bound[key.0.to_u64()], bound[key.1.to_u64()]))
+                new.insert(key, k)
+            }
+            m[e] = k
+        }
+        if split == 3 {
+            for q in [c[0], m[0], m[2], m[0], c[1], m[1], m[2], m[1], c[2], m[0], m[1], m[2]] { out.push(q) }
+        } else if split == 0 {
+            for q in c { out.push(q) }
+        } else {
+            // Two of three: the third runs between two points that hang on no arm.
+            let e: u64 = if m[0] == 0xffff_ffff { 0 } else if m[1] == 0xffff_ffff { 1 } else { 2 }
+            let (a, b, top, right, left) = (c[e], c[(e + 1) % 3], c[(e + 2) % 3], m[(e + 1) % 3], m[(e + 2) % 3])
+            for q in [a, b, right, a, right, left, left, right, top] { out.push(q) }
+        }
+    }
+    p.indices = out
+}
+
+/// A point of space in hundredths of a millimetre.
+priv fn grain(v: math.Vec3) -> (i32, i32, i32) { ((v.x * 1.0e5).round().to_i32(), (v.y * 1.0e5).round().to_i32(), (v.z * 1.0e5).round().to_i32()) }
+
+priv fn cook.mesh.RawMesh.halve(mut p: cook.mesh.RawMesh, a: u64, b: u64, normal: Map<(i32, i32, i32), math.Vec3>) {
+    let (u, v) = (p.positions[a], p.positions[b])
+    let nu = (normal.get(grain(u)) ?? p.normals[a]).normalize_or_zero()
+    let nv = (normal.get(grain(v)) ?? p.normals[b]).normalize_or_zero()
+    // The middle of the cubic through both ends, square to their normals.
+    let bulge = nu.scale(v.sub(u).dot(nu)).add(nv.scale(u.sub(v).dot(nv))).scale(-0.125)
+    let most = v.sub(u).length() * 0.12
+    if bulge.length() > most { bulge = bulge.normalize_or_zero().scale(most) }
+    p.positions.push(u.lerp(v, 0.5).add(bulge))
+    p.normals.push(p.normals[a].add(p.normals[b]).normalize_or_zero())
+    let s = p.tangents[a]
+    let q = p.tangents[b]
+    p.tangents.push(math.Vec4.new((s.x + q.x) * 0.5, (s.y + q.y) * 0.5, (s.z + q.z) * 0.5, s.w))
+    p.uvs.push(math.Vec2.new((p.uvs[a].x + p.uvs[b].x) * 0.5, (p.uvs[a].y + p.uvs[b].y) * 0.5))
+}
+
+/// The four strongest joints of both, half and half.
+fn half_way(a: Weight, b: Weight) -> Weight {
+    let joint: Vec<u8> = []
+    let share: Vec<u32> = []
+    for w in [a, b] { for k in 0..4u64 {
+        if w.weight[k] == 0 { continue }
+        let at = joint.len()
+        for i in 0..joint.len() { if joint[i] == w.joint[k] { at = i } }
+        if at == joint.len() { joint.push(w.joint[k]); share.push(0) }
+        share[at] += w.weight[k].to_u32()
+    } }
+    let out = Weight { weight: [0; 4] }
+    let best: [u32; 4] = [0; 4]
+    let sum: u32 = 0
+    for k in 0..4u64 {
+        let top: u64 = 0
+        for i in 0..share.len() { if share[i] > share[top] { top = i } }
+        if share[top] == 0 { break }
+        out.joint[k] = joint[top]
+        best[k] = share[top]
+        sum += share[top]
+        share[top] = 0
+    }
+    let left: u32 = 255
+    for k in 1..4u64 { let w = best[k] * 255 / sum; out.weight[k] = w.to_u8(); left -= w }
+    out.weight[0] = left.to_u8()
+    out
+}

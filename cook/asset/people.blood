@@ -330,6 +330,8 @@ pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str,
         let p = body.parts[i].clone()
         let first = from
         from += p.positions.len()
+        let holds = [body.bound[k] for k in first..from]
+        if apron is .Some(_) && body.materials[i].ends_with("_body") { round_arms(mut p, mut holds) }
         // The avatar's own hair goes, and so does its head.
         if body.materials[i].ends_with("_opacity") || body.materials[i].ends_with("_glasses") { continue }
         let whole = p.positions.len()
@@ -337,14 +339,14 @@ pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str,
         let near: Vec<(math.Vec3, Weight)> = []
         if body.materials[i].ends_with("_head") {
             round = throat_at(p, neck)
-            for k in 0..whole { let w = body.bound[first + k]; if !actors.of_face(chief(w)) { near.push((p.positions[k], w)) } }
+            for k in 0..whole { let w = holds[k]; if !actors.of_face(chief(w)) { near.push((p.positions[k], w)) } }
             open_neck(mut p, round.low)
         }
         let own = avatar_material(mut g, tex, donor, body.materials[i], sets)?
         let m = g.materials[own.to_u64()]
         m.params[3] = packed_tint(if body.materials[i].ends_with("_head") { skin[0] } else { skin[1] })
         p.material = material_index(mut g, "${name}_home_${i}", m)
-        for k in 0..whole { bound.push(body.bound[first + k]) }
+        for w in holds { bound.push(w) }
         if near.is_empty() { parts.push(p); worn.push(true); continue }
         // Below the chin he wears a rolled collar, and what the neck of the jumper leaves open is the same wool.
         let wool = collar_material(mut g, name.len() + name.byte(name.len() - 1).to_u64())
@@ -354,11 +356,31 @@ pub fn cook_home(mut g: cook.mesh.Geo, tex: TexIndex, made: TexIndex, name: str,
         worn.push(true)
         let column = throat(round, heads, near, mut bound)
         column.material = material_index(mut g, "${name}_throat", plain([skin[2].x, skin[2].y, skin[2].z], 0.5, 0.0, MODEL_SKIN))
+        let over: Vec<cook.mesh.RawMesh> = []
+        // Only the women's jackets have a collar that stands up.
+        if donor.starts_with("Female") { for k in 0..body.parts.len() { if k != i && !body.materials[k].ends_with("_opacity") && !body.materials[k].ends_with("_glasses") { over.push(body.parts[k].clone()) } } }
+        let room = room_under(round, over)
+        for k in 0..column.positions.len() { column.positions[k] = kept_under(round, room, column.positions[k], 0.005) }
         parts.push(column)
         worn.push(false)
-        let roll = collar_of(round, chin, !donor.starts_with("Female"), near, mut bound)
+        let roll = collar_of(round, chin, !donor.starts_with("Female"), room, near, mut bound)
         roll.material = wool
         parts.push(roll)
+        worn.push(false)
+    }
+    // Made hair that falls is a shell: past an ear one looked through it to the street. The skull inside goes with the head.
+    if donor.starts_with("Female") {
+        let top: u64 = 0
+        let crown: f32 = -1.0e9
+        let k: u64 = 0
+        for p in heads { for v in p.positions { if v.y > crown { crown = v.y; top = k }; k += 1 } }
+        // Nor does it come through the jacket's collar.
+        let shell = [p.clone() for p in heads]
+        for i in 0..body.parts.len() { if body.materials[i].ends_with("_body") { shell.push(body.parts[i].clone()) } }
+        let skull = skull_in(shell, math.Vec3.new(0.0, chin + 0.076, neck.z + 0.018))
+        skull.material = material_index(mut g, "${name}_throat", plain([skin[2].x, skin[2].y, skin[2].z], 0.5, 0.0, MODEL_SKIN))
+        for _ in skull.positions { bound.push(held[top]) }
+        parts.push(skull)
         worn.push(false)
     }
     for p in heads { parts.push(p.clone()); worn.push(false) }
@@ -417,6 +439,32 @@ priv fn open_neck(mut p: cook.mesh.RawMesh, low: f32) {
         if !above { for k in 0..3u64 { kept.push(p.indices[t * 3 + k]) } }
     }
     p.indices = kept
+}
+
+/// A ball round `mid` inside `heads`, 12 mm under what is outside of it, and no larger than a skull.
+priv fn skull_in(heads: [cook.mesh.RawMesh], mid: math.Vec3) -> cook.mesh.RawMesh {
+    let m = cook.mesh.RawMesh {}
+    let (rows, columns) = (12u64, 24u64)
+    let far: Vec<f32> = []
+    for r in 0..=rows { for c in 0..columns { far.push((way(heads, mid, skull_way(r, c)) - 0.012).clamp(0.01, 1.0)) } }
+    for r in 0..=rows { for c in 0..columns {
+        let out = skull_way(r, c)
+        let least = far[r * columns + c]
+        for (dr, dc) in [(0u64, 1u64), (0, columns - 1), (1, 0), (1, 1), (1, columns - 1)] { if r + dr <= rows { least = least.min(far[(r + dr) * columns + (c + dc) % columns]) }; if r >= dr { least = least.min(far[(r - dr) * columns + (c + dc) % columns]) } }
+        m.positions.push(mid.add(out.scale(least.min(1.0 / (out.x / 0.060).hypot(out.z / 0.072).hypot(out.y / 0.075)))))
+        m.normals.push(out)
+        m.uvs.push(math.Vec2.new(c.to_f32() * 0.05, r.to_f32() * 0.05))
+        if r < rows { let d = (c + 1) % columns; four(mut m, r * columns + c, (r + 1) * columns + c, (r + 1) * columns + d, r * columns + d) }
+    } }
+    m.make_tangents()
+    m
+}
+
+/// From the chin's side up: row `r` of 12, column `c` of 24.
+priv fn skull_way(r: u64, c: u64) -> math.Vec3 {
+    let (sin, cos) = ((r.to_f32() / 12.0) * std.f32.PI).sin_cos()
+    let turn = c.to_f32() / 24.0 * std.f32.TAU
+    math.Vec3.new(turn.sin() * sin, 0.0 - cos, 0.0 - turn.cos() * sin)
 }
 
 /// A plain column from inside the collar up into the new head `heads`, where it stays inside. `skin` is the avatar's own head and throat, and
