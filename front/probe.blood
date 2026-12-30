@@ -11,7 +11,8 @@ pub trait Probe {
     fn room(mut p: Self, at: math.Vec3) -> (f32, f32)
     /// The share of the picture of `c` that things nearer than `CLOSE` take, 0 to 1.
     fn crowding(mut p: Self, c: contract.Camera, aspect: f32) -> f32
-    /// The share of the width of a picture from `at` along `yaw`, `half` radians to each side, that walls and piers nearer than `near` take.
+    /// The share of the width of a picture from `at` along `yaw`, `half` radians to each side, that walls and piers nearer than `near` take,
+    /// and people too for a lens that must see somebody.
     fn blocked(mut p: Self, at: math.Vec3, yaw: f32, half: f32, near: f32) -> f32
     /// Whether a lens at `at` would stand in something.
     fn stuck(mut p: Self, at: math.Vec3) -> bool
@@ -49,6 +50,8 @@ pub struct CityProbe {
     pub lid: f32 = 1.0e9
     /// What the meshes have there; it counts for a lens that must see somebody (`strict`).
     pub solid: Solid = Solid {}
+    /// Where those who walk by will be while he does something: they stop no lens, but a picture is not chosen across their way.
+    pub passing: Vec<Body> = []
 }
 
 /// A vehicle as a box: the ground in its middle, the way it points, and its size.
@@ -173,6 +176,13 @@ fn past_hulls(list: Vec<Hull>, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
     best
 }
 
+/// Whether a look from `at` along `x, z` meets a body nearer than `near`. From a little above their heads they still fill the lower half.
+fn stands_in(b: Body, at: math.Vec3, x: f32, z: f32, near: f32) -> bool {
+    let (dx, dz) = (b.foot.x - at.x, b.foot.z - at.z)
+    let on = dx * x + dz * z
+    on > 0.0 && on < near && (dx * z - dz * x).abs() < BODY && at.y > b.foot.y && at.y < b.foot.y + b.high + 0.7
+}
+
 fn CityProbe.indoors(p: CityProbe, t0: f32, from: math.Vec3, to: math.Vec3, r: f32) -> f32 {
     let t = std.f32.min(t0, past_hulls(p.hulls, from, to, r))
     if p.strict { t = std.f32.min(t, p.solid.sweep(from, to, r)) }
@@ -245,7 +255,11 @@ impl Probe for CityProbe {
             // Evenly over the width of the picture, not over the angle.
             let a = yaw + ((k.to_f32() * 2.0 + 1.0) / COLUMNS.to_f32() - 1.0).atan2(1.0 / half.tan())
             let (x, z) = (a.sin() * near, -a.cos() * near)
-            for w in p.near { if (w.kind == world.WALL_BUILDING || w.kind == world.WALL_PIER || w.kind == world.WALL_POST) && at.y > w.y0 && at.y < w.y1 && meets(w, at, x, z) { n += 1; break } }
+            let hit = false
+            for w in p.near { if (w.kind == world.WALL_BUILDING || w.kind == world.WALL_PIER || w.kind == world.WALL_POST) && at.y > w.y0 && at.y < w.y1 && meets(w, at, x, z) { hit = true; break } }
+            if p.strict && !hit { for b in p.bodies { if stands_in(b, at, x / near, z / near, near) { hit = true; break } } }
+            if p.strict && !hit { for b in p.passing { if stands_in(b, at, x / near, z / near, near) { hit = true; break } } }
+            if hit { n += 1 }
         }
         n.to_f32() / COLUMNS.to_f32()
     }

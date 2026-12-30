@@ -155,7 +155,9 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 g.v.minute = now.time.minute
                 if t >= OPENING { g.opening = -1.0 }
             }
-            g.scenery.subject = if afoot && !g.stroll.eyes && !now.walker.aboard && !me.minded && g.rest < 0.0 && g.closing < 0.0 { .Some(now.walker.pose.pos) } else { .None }
+            g.scenery.subject = if afoot && !g.stroll.eyes && !now.walker.aboard && g.rest < 0.0 && g.closing < 0.0 { .Some(now.walker.pose.pos) } else { .None }
+            g.scenery.partner = if me.minded && g.scenery.subject.is_some() && !g.town.sim.life.story.of_thing() { .Some(math.Vec3.new(me.mind.x, me.pose.pos.y, me.mind.z)) } else { .None }
+            g.scenery.shows = me.minded || me.doing != contract.DOING_NOTHING || now.play.kind != contract.PLAY_NONE || g.dressing
             if afoot {
                 let free = !g.dressing && g.rest < 0.0 && g.closing < 0.0 && g.enters < 0.0 && g.hall < 0.0 && g.opening < 0.0 && !me.minded && !g.shot.on
                 let him = flow.ticks() && g.rest < 0.0 && g.closing < 0.0 && g.opening < 0.0 && now.play.kind == contract.PLAY_NONE && !(g.town.sim.life.story.tale.talk.on && g.town.sim.life.story.of_thing())
@@ -224,7 +226,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     let drives = g.town.sim.drives()
     g.scenery.at_wheel = drives || !flow.world
     if g.held { g.scenery.body = 1.0; g.scenery.play_now(g.town.was.play, now.play, alpha); g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.door_now(own, g.town.was.walker, now.walker, g.town.sim.params[now.player.model.to_u64()].hull.y, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }
-    if garage || !flow.world || g.held { g.scenery.subject = .None }
+    if garage || !flow.world || g.held { g.scenery.subject = .None; g.scenery.partner = .None }
     if garage || !flow.world { g.scenery.body = 0.0 }
     g.scenery.from_seat = drives && flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
     g.scenery.follows = drives && flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR

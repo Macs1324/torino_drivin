@@ -181,6 +181,9 @@ fn corners(w: Way, at: u64, me: math.Vec3, end: math.Vec2, gap: f32, mut out: Ve
     out.push(from.add(d.scale(short)))
 }
 
+/// The way the lens looks at him, for those who would stand in it.
+fn Game.eyes_on_him(g: Game) -> f32 { walk.heading_of(g.town.now.walker.pose.pos.sub(g.cam.pose.pos)).rem_euclid(std.f32.TAU) }
+
 /// The hands of somebody on foot, for one tick.
 fn Game.feet(mut g: Game) -> contract.TickInput {
     let set = g.f.ui.set
@@ -203,12 +206,14 @@ fn Game.feet(mut g: Game) -> contract.TickInput {
             if use && !g.dress_use { g.dress(false) }
             g.dress_use = use
         }
-        return contract.TickInput { buttons: contract.BTN_FEET }
+        return contract.with_stride(contract.TickInput {}, contract.Stride { eyes: g.eyes_on_him() })
     }
     let keep = raw.buttons & (contract.BTN_INTERACT | contract.BTN_HORN)
     if g.f.input.runs(g.f.ui.binds) { keep = keep | contract.BTN_RUN }
     if g.stroll.eyes { keep = keep | contract.BTN_EYES }
     let s = g.f.input.stride(g.f.ui.binds, set, g.stroll.yaw)
+    // In a talk the lens stands where the picture of the two is best.
+    if g.town.now.walker.minded { s.eyes = g.eyes_on_him() }
     g.hurry = s.push > 0.3
     contract.with_stride(contract.TickInput { buttons: keep }, s)
 }
@@ -216,15 +221,25 @@ fn Game.feet(mut g: Game) -> contract.TickInput {
 /// The lens stays a hand's width below this over the floor of a market hall, where the awnings end 2.01 m up.
 const AWNINGS: f32 = 2.12
 
+/// Somebody as a thing for the lens to go round, lower if he sits.
+fn as_body(p: contract.ActorView) -> front.Body { let c = p.clip & 0xff; front.Body { foot: p.pose.pos, high: if c == traffic.CLIP_SIT || c == traffic.CLIP_TABLE { 1.36 } else { 1.8 } } }
+
 /// The room around the lens and who is in it, for the sweeps of this picture.
 fn Town.around_lens(mut t: Town, q: contract.WalkerView) {
     t.probe.bodies.clear()
+    t.probe.passing.clear()
     t.probe.hulls.clear()
     t.probe.here = .None
     t.probe.lid = 1.0e9
     t.probe.solid.about(q.room, q.pose.pos)
     if q.aboard || q.stance == contract.IN_RIDE { return }
     if q.room == contract.OUTSIDE {
+        // At a cafe in the street others sit before him. Who walks past does not count, or the lens would step back and forth.
+        if q.stance == contract.IN_SEAT || q.doing != contract.DOING_NOTHING { for p in t.now.people { if flat_gap(p.pose.pos, q.pose.pos) < 5.0 && p.vel.x.hypot(p.vel.z) < 0.2 && t.probe.bodies.len() < 48 { t.probe.bodies.push(as_body(p)) } } }
+        if q.doing != contract.DOING_NOTHING { for p in t.now.people {
+            if p.vel.x.hypot(p.vel.z) < 0.2 || flat_gap(p.pose.pos, q.pose.pos) > 7.0 || t.probe.passing.len() > 60 { continue }
+            for s in [0.0f32, 1.0, 2.0] { t.probe.passing.push(front.Body { foot: p.pose.pos.add(p.vel.scale(s)), high: 1.8 }) }
+        } }
         for c in t.sim.life.around.solids { t.probe.hulls.push(front.Hull { at: c.pos, dir: c.dir, half_len: c.half_len, half_width: c.half_width, high: if c.half_len > 4.0 { 3.4 } else if c.half_len > 2.5 { 2.6 } else if c.half_len > 1.2 { 1.5 } else { 1.0 } }) }
         return
     }
@@ -233,7 +248,7 @@ fn Town.around_lens(mut t: Town, q: contract.WalkerView) {
     for p in t.sim.life.places.list { if p.id == q.room && p.trade == SHOP_MARKET { t.probe.lid = r.floor.y + AWNINGS } }
     for p in t.now.people {
         if p.pose.pos.distance(q.pose.pos) > 12.0 || !r.holds(p.pose.pos) { continue }
-        t.probe.bodies.push(front.Body { foot: p.pose.pos, high: if p.id >= GUEST_ID && (p.clip == 4 || p.clip == 9) { 1.36 } else { 1.8 } })
+        t.probe.bodies.push(as_body(p))
     }
 }
 
@@ -244,6 +259,12 @@ fn Game.reach(mut g: Game, c: contract.Camera, heads: [math.Vec3], dt: f32) -> c
     g.town.around_him(false)
     out
 }
+
+/// Seconds after rising for which the lens still minds what stands about the seat.
+const SEAT_LEFT: f32 = 2.5
+
+/// Whether the lens minds what the map does not know, `seat_s` seconds after he left a seat.
+fn Town.minds(t: Town, q: contract.WalkerView, seat_s: f32) -> bool { (seat_s < SEAT_LEFT || q.using.kind == contract.USE_SIT || q.doing != contract.DOING_NOTHING) && !q.aboard || t.probe.lid < 1.0e8 }
 
 /// The camera on foot, and the move between it and the driver's.
 fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bool) -> contract.Camera {
@@ -289,7 +310,7 @@ fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bo
     // At a table and between the stalls of a market the lens minds what the map does not know. So it does until it has left the seat behind:
     // round a bench stand potted trees.
     g.seat_s = if now.stance == contract.IN_SEAT { 0.0 } else { g.seat_s + dt }
-    g.town.probe.strict = g.seat_s < 2.5 && !now.aboard || g.town.probe.lid < 1.0e8
+    g.town.probe.strict = g.town.minds(now, g.seat_s)
     g.stroll.aspect = g.aspect()
     let c = front.stroll_step(mut g.stroll, mut g.town.probe, was, now, head, alpha, look, g.f.ui.set, g.f.input.device == front.DEV_KEYS, dt)
     g.town.probe.strict = false
@@ -496,6 +517,7 @@ fn Game.foot_help(mut g: Game, dt: f32) {
     let live = g.f.ui.flow.screen is .Drive && g.opening < 0.0
     if g.dressing && g.town.sim.drives() { g.dressing = false }
     if g.dressing && live { g.dress_s += dt }
+    g.v.dressing = g.dressing
     g.v.dress += ((if g.dressing && live { 1.0f32 } else { 0.0f32 }) - g.v.dress) * front.decay(dt, 0.08)
     if g.dressing {
         g.v.dress_at = g.dress_at().to_u32()
@@ -505,7 +527,9 @@ fn Game.foot_help(mut g: Game, dt: f32) {
     }
     let s = g.town.sim.rules.save
     let q = g.town.now.walker
-    let (words, what) = if live && q.stance == contract.ON_FOOT && g.town.now.play.kind == contract.PLAY_NONE && !g.dressing && s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, english, dt) } else { ("", 0u8) }
+    // How to walk is said to somebody who walks about in the street and does nothing else.
+    let idle = live && q.stance == contract.ON_FOOT && q.room == contract.OUTSIDE && q.doing == contract.DOING_NOTHING && !q.minded && g.town.now.play.kind == contract.PLAY_NONE && !g.dressing && !g.v.reach.on && g.v.reach.shown < 0.05 && !g.v.spoken()
+    let (words, what) = if s.played_s < 900 { g.walked.step(q.gone, q.gait, g.stroll.eyes, idle, english, dt) } else { ("", 0u8) }
     if what != 0 {
         g.v.tip = front.Words.of(words)
         let dev = g.f.input.device

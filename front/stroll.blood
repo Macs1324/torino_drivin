@@ -46,6 +46,12 @@ pub struct Stroll {
     /// Where the lens stands while the person sits, and whether the player has turned it since.
     priv hunt: SeatHunt = SeatHunt {}
     priv own_way: bool = false
+    /// The place beside the seat has been reached. While he sits down or gets up the lens stands: where it looks, and how far beside his head.
+    priv settled: bool = false
+    priv held: bool = false
+    priv toward: math.Vec2 = math.Vec2.ZERO
+    priv began: f32 = 0.0
+    priv off: math.Vec2 = math.Vec2.ZERO
     /// How far a move between two rigs is free of walls.
     priv clip: f32 = 1.0
     /// Aboard: the view chosen, how far the hand has turned it, and where the outer lens stands and since when.
@@ -78,6 +84,10 @@ pub struct Stroll {
     priv heed_yaw: f32 = 0.0
     priv heed_slide: f32 = 0.0
     priv slide_s: f32 = 9.0
+    /// He drinks, looks through a glass or picks something up: how far from behind his back the lens stands then.
+    priv busy: bool = false
+    priv busy_s: f32 = 0.0
+    priv beside: f32 = 0.0
 }
 
 pub fn Stroll.new() -> Stroll { Stroll {} }
@@ -231,24 +241,51 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     // Whoever sits is seen from one good place; a hand on the camera leaves it, and some time without one leads back.
     let placed = false
     let shot = SeatShot {}
-    if b.stance == contract.IN_SEAT && !b.aboard {
-        let sit = b.using.kind == contract.USE_SIT && b.using.poised
+    let sit = b.using.kind == contract.USE_SIT && b.using.poised
+    let sits = b.stance == contract.IN_SEAT && !b.aboard
+    // While he sits down and gets up the lens stands still and looks after him: whatever is about a seat, it saw him before.
+    let holds = sits && !eyes && !b.minded && !turned && !r.own_way && r.rest > 0.3 && (b.leaving || !r.settled)
+    if sits || sit && !b.aboard {
         let (at, face) = if sit { (b.using.stand, b.using.face) } else { (pos, body) }
-        if r.hunt.at.distance(at) > 0.3 { r.hunt = SeatHunt.new(at, face, r.yaw); r.own_way = false }
+        if r.hunt.at.distance(at) > 0.3 && !b.leaving { r.hunt = SeatHunt.new(at, face, r.yaw); r.own_way = false; r.settled = false }
+        // The search begins with the steps to the seat.
         r.hunt.step(mut w, std.f32.min(set.share(SET_CAM_DIST), 1.15))
-        if turned && b.since > 0.3 { r.own_way = true }
+        if turned && b.since > 0.3 && sits { r.own_way = true }
         if r.rest > 7.0 { r.own_way = false }
-        if b.leaving && !eyes { r.yaw += angle_between(r.yaw, body) * decay(dt, 0.45); r.pitch += (-0.15 - r.pitch) * decay(dt, 0.4) }
-        else if !b.minded && !eyes { if r.hunt.found() is .Some(s) {
+        let bad = false
+        // Where it stands badly now, as close behind him in a narrow room, it cannot wait there.
+        if holds && !b.leaving && (r.shown.pose.pos.distance(eye) < NEAREST || !frames(mut w, r.shown, r.aspect, eye)) { bad = true; r.hunt = r.hunt.again(eye); while !r.hunt.over() { r.hunt.step(mut w, std.f32.min(set.share(SET_CAM_DIST), 1.15)) } }
+        // The good place is good for the seat: he should have come to it first.
+        if holds && !b.leaving && r.hunt.over() && (bad || at.distance(pos) < 0.2 || b.since > 1.3) {
+            // From there in one move to the good place, or by a cut where the way is not free.
+            r.settled = true
+            holds = false
+            r.held = false
+            let last = r.shown
+            if bad { r.glide = 1.0 } else { r.part(last) }
+            if r.hunt.found() is .Some(s) { cut = true; r.yaw = s.yaw; r.pitch = s.pitch; r.back = s.back; r.high = SEAT_HIGH }
+        }
+        if sits && !b.leaving && !b.minded && !eyes && !holds { if r.hunt.found() is .Some(s) {
             placed = true
             shot = s
+            r.settled = true
             if !r.own_way { r.yaw += angle_between(r.yaw, s.yaw) * decay(dt, 0.42); r.pitch += (s.pitch - r.pitch) * decay(dt, 0.42) }
         } else if r.hunt.over() && r.rest > 0.8 { r.yaw += angle_between(r.yaw, body - 0.35 * r.hand) * decay(dt, 0.9) } }
     } else { r.hunt.at.x = 1.0e9 }
-    if (b.doing == contract.DOING_FOUNTAIN || b.doing == contract.DOING_SCOPE || b.doing == contract.DOING_PICK) && !eyes && r.rest > 0.3 {
-        // From the side, or the back hides what is done.
-        r.yaw += angle_between(r.yaw, body - 0.95 * r.hand) * decay(dt, 0.35)
+    // So near that it would whip round after his head: then behind him at once.
+    if holds && r.held && b.leaving && angle_between(r.began, r.toward.x).abs() > 0.35 { holds = false; r.own_way = true }
+    if !holds && r.held {
+        // On his feet again, or a hand took the camera.
+        r.held = false
+        if turned { let last = r.shown; r.part(last); r.yaw = heading_of(last.pose.rot) } else { cut = true; r.glide = 1.0; r.yaw = body; r.pitch = -0.15; r.back = 3.0; r.high = 1.52 }
     }
+    if holds && !cut { return r.stay(pos, eye, dt) }
+    if (b.doing == contract.DOING_FOUNTAIN || b.doing == contract.DOING_SCOPE || b.doing == contract.DOING_PICK) && !eyes && r.rest > 0.3 {
+        // From the side, or the back hides what is done, and from the one where fewest stand before the lens.
+        r.busy_s += dt
+        if !r.busy || r.busy_s > 1.0 && crossed(mut w, pos.add(math.Vec3.new(0.0, 1.52, 0.0)), body + r.beside, r.back) > 0.24 { r.busy = true; r.busy_s = 0.0; r.beside = beside_use(mut w, pos.add(math.Vec3.new(0.0, 1.52, 0.0)), body, r.hand, r.back, 0.8); r.hand = if r.beside < 0.0 { 1.0 } else { -1.0 }; r.hand_s = 0.0 }
+        r.yaw += angle_between(r.yaw, body + r.beside) * decay(dt, 0.5)
+    } else { r.busy = false }
     if b.minded && !eyes {
         // In a talk both faces should be seen: the lens goes a little to the side of the line between them.
         let to = b.mind.sub(pos)
@@ -266,6 +303,8 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     r.foot.z = pos.z
     r.foot.y += (pos.y - r.foot.y) * decay(dt, 0.10)
     if (r.foot.y - pos.y).abs() > 1.5 { r.foot.y = pos.y }
+    // The place was weighed about the seat, which he may not have reached yet.
+    if placed { r.foot = r.hunt.at }
 
     let (floor, roof) = w.room(math.Vec3.new(pos.x, pos.y + 0.3, pos.z))
     let covered = roof - pos.y < 7.0
@@ -389,6 +428,47 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
 
 /// Nearer than this his head takes more than a third of the picture's height.
 const NEAREST: f32 = 1.3
+
+/// The lens stays where it is and follows his head, which rises or sinks.
+fn Stroll.stay(mut r: Stroll, foot: math.Vec3, eye: math.Vec3, dt: f32) -> contract.Camera {
+    let c = r.shown
+    let to = eye.sub(c.pose.pos)
+    let (yaw, pitch) = (to.x.atan2(-to.z), to.y.atan2(std.f32.max(to.x.hypot(to.z), 0.2)))
+    if !r.held {
+        let on = c.pose.rot.mul_vec3(math.Vec3.NEG_Z)
+        r.held = true
+        r.off = math.Vec2.new(angle_between(yaw, heading_of(c.pose.rot)).clamp(-0.5, 0.5), (on.y.clamp(-1.0, 1.0).asin() - pitch).clamp(-0.3, 0.1))
+        r.toward = math.Vec2.new(heading_of(c.pose.rot), on.y.clamp(-1.0, 1.0).asin())
+        r.began = r.toward.x
+        r.glide = 1.0
+    }
+    r.toward.x += angle_between(r.toward.x, yaw + r.off.x) * decay(dt, 0.16)
+    r.toward.y += (pitch + r.off.y - r.toward.y) * decay(dt, 0.16)
+    c.pose.rot = aim(c.pose.pos, r.toward.x, r.toward.y, 0.0).rot
+    c.cut = false
+    r.foot = foot
+    r.shown = c
+    c
+}
+
+/// How much of the picture along `yaw` is taken by what stands before him.
+fn crossed<P: Probe>(mut w: P, pivot: math.Vec3, yaw: f32, back: f32) -> f32 {
+    w.blocked(pivot.sub(on_way(yaw, -0.12).scale(back)), yaw, 0.8, std.f32.max(back * 0.85, 0.5))
+}
+
+/// How far to turn from the way he faces, `yaw`, so that what his hands do is seen from the side, with nothing and nobody before the lens.
+fn beside_use<P: Probe>(mut w: P, pivot: math.Vec3, yaw: f32, hand: f32, back: f32, half: f32) -> f32 {
+    let best: f32 = 1.0e9
+    let out: f32 = -0.95 * hand
+    for by in [0.95f32, 1.3, 0.6, 1.7, 2.1] { for s in [-hand, hand] {
+        let to = yaw + by * s
+        let full = pivot.sub(on_way(to, -0.12).scale(back)).add(math.Vec3.new(0.0, 0.16, 0.0))
+        let free = w.sweep_piers(pivot, full, 0.17)
+        let cost = 0.35 * (by - 0.95).abs() + (if s == hand { 0.05f32 } else { 0.0f32 }) + 1.5 * (1.0 - free) + 2.0 * w.blocked(pivot.lerp(full, free), to, half, std.f32.max(back * free * 0.85, 0.5))
+        if cost < best { best = cost; out = by * s }
+    } }
+    out
+}
 
 /// Where the lens looks along the heading `yaw`, `pitch` up.
 fn on_way(yaw: f32, pitch: f32) -> math.Vec3 { math.Vec3.new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()) }

@@ -11,20 +11,22 @@ const LEAVES: f32 = 0.35
 @derive(Copy)
 struct Region { lo: math.Vec3, n: [u32; 3], room: u32, first: u64 }
 
-pub struct Solid { priv list: Vec<Region> = [], priv bits: Vec<u32> = [], priv at: u64 = 0xffff_ffff }
+/// The cubes stay as the bytes of the file, one bit each from `words` on: thirty megabytes, of which a visit reads a few.
+pub struct Solid { priv list: Vec<Region> = [], priv file: Vec<u8> = [], priv words: u64 = 0, priv at: u64 = 0xffff_ffff }
 
-pub fn Solid.read(b: [u8]) -> Solid fails { contract.pak.Bad } {
+pub fn Solid.read(move b: Vec<u8>) -> Solid fails { contract.pak.Bad } {
     let t = contract.pak.open(b, ['T', 'L', 'N', 'S'], 1)?
     let s = Solid {}
     let r = t.section(b, 1, 32)?
-    let words = t.section(b, 2, 4)?
-    s.bits = [contract.pak.u32_at(words, i * 4) for i in 0..words.len() / 4]
+    let count = t.section(b, 2, 4)?.len() / 4
+    if t.find(2) is .Some(w) { s.words = w.offset }
     for i in 0..r.len() / 32 {
         let u = [contract.pak.u32_at(r, i * 32 + k * 4) for k in 3..8u64]
         let q = Region { lo: math.Vec3.new(contract.pak.f32_at(r, i * 32), contract.pak.f32_at(r, i * 32 + 4), contract.pak.f32_at(r, i * 32 + 8)), n: [u[0], u[1], u[2]], room: u[3], first: u[4].to_u64() }
-        if q.first + (q.n[0] / 32).to_u64() * q.n[1].to_u64() * q.n[2].to_u64() > s.bits.len() { fail contract.pak.Bad { fault: .Range, kind: 1 } }
+        if q.first + (q.n[0] / 32).to_u64() * q.n[1].to_u64() * q.n[2].to_u64() > count { fail contract.pak.Bad { fault: .Range, kind: 1 } }
         s.list.push(q)
     }
+    s.file = move b
     s
 }
 
@@ -48,7 +50,7 @@ fn full(s: Solid, q: Region, p: math.Vec3) -> bool {
     if d.x < 0.0 || d.y < 0.0 || d.z < 0.0 { return false }
     let (x, y, z) = (d.x.to_u32(), d.y.to_u32(), d.z.to_u32())
     if x >= q.n[0] || y >= q.n[1] || z >= q.n[2] { return false }
-    s.bits[q.first + ((y * q.n[2] + z) * (q.n[0] / 32) + x / 32).to_u64()] >> (x % 32) & 1 != 0
+    contract.pak.u32_at(s.file, s.words + (q.first + ((y * q.n[2] + z) * (q.n[0] / 32) + x / 32).to_u64()) * 4) >> (x % 32) & 1 != 0
 }
 
 fn touches(s: Solid, q: Region, p: math.Vec3, r: f32) -> bool {
@@ -93,8 +95,8 @@ pub fn Solid.crowding(s: Solid, c: contract.Camera, aspect: f32, near: f32) -> f
 
 /// A room of 4 x 3 x 4 m with an upright board 1 m high across its middle, for tests.
 fn board() -> Solid {
-    let s = Solid { list: [Region { lo: math.Vec3.ZERO, n: [32, 24, 32], room: 3, first: 0 }], bits: Vec.filled(768, 0u32) }
-    for y in 0..8u64 { s.bits[y * 32 + 16] = 0xffff_ffff }
+    let s = Solid { list: [Region { lo: math.Vec3.ZERO, n: [32, 24, 32], room: 3, first: 0 }], file: Vec.filled(3072, 0u8) }
+    for y in 0..8u64 { for k in 0..4u64 { s.file[(y * 32 + 16) * 4 + k] = 0xff } }
     s.about(3, math.Vec3.ZERO)
     s
 }

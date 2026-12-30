@@ -25,10 +25,13 @@ pub fn SeatShot.camera(s: SeatShot, foot: math.Vec3) -> contract.Camera {
 
 /// The search for it, a few places a picture.
 @derive(Copy)
-pub struct SeatHunt { next: u32 = 0, best: f32 = -1.0e9, shot: SeatShot = SeatShot {}, at: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }, face: f32 = 0.0, from: f32 = 0.0 }
+pub struct SeatHunt { next: u32 = 0, best: f32 = -1.0e9, shot: SeatShot = SeatShot {}, at: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }, face: f32 = 0.0, from: f32 = 0.0, comes: Option<math.Vec3> = .None }
 
 /// Begin for a seat at `foot` that faces `face`, seen from `yaw` so far.
 pub fn SeatHunt.new(foot: math.Vec3, face: f32, yaw: f32) -> SeatHunt { SeatHunt { at: foot, face, from: yaw } }
+
+/// Begin again for a picture that starts now, while his head is still at `eye`.
+pub fn SeatHunt.again(h: SeatHunt, eye: math.Vec3) -> SeatHunt { SeatHunt { at: h.at, face: h.face, from: h.from, comes: .Some(eye) } }
 
 pub fn SeatHunt.over(h: SeatHunt) -> bool { h.next >= SEAT_PLACES }
 
@@ -74,7 +77,8 @@ priv fn weigh<P: Probe>(mut w: P, h: SeatHunt, mut s: SeatShot, turn: f32) -> f3
     let open: f32 = 0.0
     for a in [-0.55f32, -0.28, 0.28, 0.55] { let t = s.yaw + a; open += w.sweep_piers(lens, lens.add(math.Vec3.new(t.sin(), -0.1, -t.cos()).scale(1.7)), 0.1) * 0.35 }
     let deep = w.sweep(pivot, pivot.add(math.Vec3.new(s.yaw.sin(), 0.0, -s.yaw.cos()).scale(9.0)), 0.1)
-    see + open + deep * 0.9 - (turn.abs() - ASIDE).abs() * 0.75 - (s.back - 2.35).abs() * 0.45 - std.f32.max(1.55 - s.back, 0.0) * 1.6 - (if s.pitch < -0.4 { 0.35f32 } else { 0.0 }) - angle_between(h.from, s.yaw).abs() * 0.12
+    let missed: f32 = if h.comes is .Some(e) { if frames(mut w, s.camera(h.at), 1.78, e) { 0.0 } else { 1.5 } } else { 0.0 }
+    see + open - missed + deep * 0.9 - (turn.abs() - ASIDE).abs() * 0.75 - (s.back - 2.35).abs() * 0.45 - std.f32.max(1.55 - s.back, 0.0) * 1.6 - (if s.pitch < -0.4 { 0.35f32 } else { 0.0 }) - angle_between(h.from, s.yaw).abs() * 0.12
 }
 
 /// A room of 6 by 5 m with a wall right behind the seat, for tests.

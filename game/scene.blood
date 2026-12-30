@@ -8,6 +8,9 @@ const PARKED_FAR: f32 = 250.0
 struct Gait { id: u32 = 0, phase: f32 = 0.0, clip: u32 = 0, from: u32 = 0, from_phase: f32 = 0.0, mix: f32 = 1.0, age: f32 = 1.0, look: f32 = 0.0, level: f32 = 0.0, rise: f32 = 0.0, wet: f32 = 0.0, foot: f32 = 0.0, near: f32 = 1.0, between: f32 = 0.0 }
 
 @derive(Copy)
+struct Reeds { at: math.Transform = math.Transform {}, open: f32 = 0.0, turn: u32 = 0 }
+
+@derive(Copy)
 struct Held { id: u32 = 0, turn: u32 = 0, at: math.Transform = math.Transform {} }
 
 /// What the picture needs beside the simulation: meshes and memories of the last picture.
@@ -26,6 +29,9 @@ pub struct Scenery {
     clear_to: f32 = 0.0
     /// Whom the picture is about: nobody stays between him and the lens.
     subject: Option<math.Vec3> = .None
+    /// Whom he talks to, and whether he does something that one should see: then also who stands about before the lens is gone.
+    partner: Option<math.Vec3> = .None
+    shows: bool = false
     pub frozen: bool = false
     /// The camera sits where the driver would.
     pub from_seat: bool = false
@@ -46,6 +52,10 @@ pub struct Scenery {
     priv goods: [u32; 9] = [0xffff_ffff; 9]
     tools: Tools = Tools {}
     priv held: Vec<Held> = []
+    /// The accordions of the last pictures: where, how far drawn, and in which picture.
+    reeds: [Reeds; 4] = [Reeds {}; 4]
+    /// Cups, towels and what else hands move.
+    laid: [Held; 24] = [Held {}; 24]
     priv turn: u32 = 1
     priv clips: actors.Clips = actors.Clips {}
     priv gaits: Vec<Gait>
@@ -387,10 +397,18 @@ struct Seen { far: f32 = 0.0, fade: f32 = 0.0, now: u32 = 0, was: u32 = 0xffff_f
 
 /// Seconds in which somebody crosses between the lens and the player.
 const CROSSES: f32 = 0.45
+/// So much wider is the cone in which nobody stands about while he drinks, talks or plays.
+const ABOUT_HIM: f32 = 0.35
 
-/// Whether somebody at `p` hides the player from a lens at `eye`; `more` is added to his width.
+/// Whether somebody at `p` hides the player, or whom he talks to, from a lens at `eye`; `more` is added to his width.
 fn Scenery.hides(c: Scenery, eye: math.Vec3, p: math.Vec3, more: f32) -> bool {
-    let .Some(to) = c.subject else { return false }
+    if c.subject is .Some(to) { if stands_before(eye, p, to, more) { return true } }
+    if c.partner is .Some(to) { return stands_before(eye, p, to, more) }
+    false
+}
+
+/// The same for one who stands at `to`.
+fn stands_before(eye: math.Vec3, p: math.Vec3, to: math.Vec3, more: f32) -> bool {
     let (dx, dz) = (to.x - eye.x, to.z - eye.z)
     let all = dx.hypot(dz)
     if all < 1.0 || (p.y - to.y).abs() > 1.2 { return false }
@@ -426,7 +444,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         // Gone or there, with a hand's breadth between: who keeps pace with the camera would otherwise stay half seen.
         let clear = near > least + (if known && c.gaits[seat].near >= 0.5 { 0.0 } else { 0.15 })
         // Between the lens and the player: gone while he stays there, but not when he only crosses.
-        let hides = (q.id & 0xffff) < traffic.RIDERS_FROM && q.id >> 24 != GUEST_ID >> 24 && q.id >> 24 != FOLK_ID >> 24 && c.hides(eye, q.pose.pos, if known && c.gaits[seat].between > CROSSES { 0.12 } else { 0.0 })
+        let hides = (q.id & 0xffff) < traffic.RIDERS_FROM && q.id >> 24 != GUEST_ID >> 24 && q.id >> 24 != FOLK_ID >> 24 && c.hides(eye, q.pose.pos, (if known && c.gaits[seat].between > CROSSES { 0.12f32 } else { 0.0 }) + (if c.shows && q.vel.x.hypot(q.vel.z) < 0.3 { ABOUT_HIM } else { 0.0 }))
         c.gaits[seat].between = if !hides { 0.0 } else if known { std.f32.min(c.gaits[seat].between + r.dt, 9.0) } else { 9.0 }
         // Right before the lens at once, farther off softly.
         // Half there he is a pattern of dots: three pictures to go, seven to come.
@@ -506,9 +524,12 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
         g.foot = if known && (foot - g.foot).abs() < 1.0 { g.foot + (foot - g.foot) * (1.0 - (-(if c.frozen { 0.0 } else { r.dt }) / 0.05).exp()) } else { foot }
         v.pose.pos.y = g.foot
         // Everybody has a size; steps are as long as the clip's own, so feet do not slide.
-        let size = 0.95 + 0.09 * (dice >> 9 & 255).to_f32() / 255.0
+        let size = 0.94 + 0.10 * (dice >> 9 & 255).to_f32() / 255.0
+        // Half of the people are thinner or stouter than their model, most of them a little.
+        let stout = (dice >> 15 & 255).to_f32() / 127.5 - 1.0
+        let girth = 1.02 + 0.075 * stout * stout.abs()
         let k = c.clips.clips[clip.to_u64()]
-        let metres = k.speed * k.seconds() * p.skeleton.pelvis / std.f32.max(k.pelvis, 0.1) * size
+        let metres = k.speed * k.seconds() * p.skeleton.pelvis / std.f32.max(k.pelvis, 0.1) * size * girth
         let dt = if c.frozen { 0.0 } else { r.dt }
         g.phase = (g.phase + (if metres > 0.1 { speed * dt / metres } else { dt / std.f32.max(k.seconds(), 0.1) })).fract()
         g.mix = std.f32.min(g.mix + dt / CHANGE_S, 1.0)
@@ -552,7 +573,7 @@ fn Scenery.people(mut c: Scenery, was: contract.SimView, now: contract.SimView, 
             face = actors.alive(c.clock, dice, if own { c.says } else if turn && c.says == 0.0 { 0.75 } else { 0.0 }, ((look - g.look) * 2.2).clamp(-1.0, 1.0), 0.0, if heeds { 1.0 } else { 0.0 })
         }
         if q.clip & traffic.CLIP_DRIES != 0 && far < 24.0 { c.dries(who, v, clip, g, face, fade * g.age, mut r); continue }
-        let act = actors.Act { face, hold: if wet { smooth_to(up) } else { 1.0 }, look: g.look, level: if g.level > 0.02 { g.level } else { 0.0 }, gaze_up: g.rise, low: if with == WITH_PRAM { 0.80 } else { 0.0 }, clip, phase: g.phase, from: g.from, from_phase: g.from_phase, mix: g.mix, arms: things.arms, arms_phase: g.phase * 0.3 + (dice & 255).to_f32() / 255.0, which: things.which, size }
+        let act = actors.Act { face, hold: if wet { smooth_to(up) } else { 1.0 }, look: g.look, level: if g.level > 0.02 { g.level } else { 0.0 }, gaze_up: g.rise, low: if with == WITH_PRAM { 0.80 } else { 0.0 }, clip, phase: g.phase, from: g.from, from_phase: g.from_phase, mix: g.mix, arms: things.arms, arms_phase: g.phase * 0.3 + (dice & 255).to_f32() / 255.0, which: things.which, size, girth }
         if !c.crowd.add(p, c.clips, act, v, c.person_mesh[who], fade * g.age, actors.effort_at(far), mut r) {
             if c.crowd.refused != 0 && (short == 0.0 || far < short) { short = far }
             continue

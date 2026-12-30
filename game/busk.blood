@@ -310,9 +310,15 @@ fn reed_hands(turn: math.Quat, at: math.Vec3, open: f32, beat: f32, body: contra
 /// The bellows between the hands of whoever sits at `here`.
 fn Scenery.squeeze(mut c: Scenery, turn: math.Quat, at: math.Vec3, open: f32, fade: f32, mut r: contract.RenderScene) {
     let bones: [math.Transform; 52] = [math.Transform {}; 52]
+    let old = bones
     actors.pose_accordion(open, mut bones)
     let box = reeds_at(turn, at)
-    actors.put_beast(bones, 2, c.wild.mesh[actors.ACCORDION], 0, fade, box, box, bones[0..0], mut r)
+    // The same one in the last picture, or a row that nobody used in it.
+    let (k, was) = (4u64, Reeds { at: box, open })
+    for i in 0..4u64 { let q = c.reeds[i]; if q.turn + 1 == c.turn && q.at.translation.distance(box.translation) < 0.4 { k = i; was = q; break } else if q.turn + 1 < c.turn { k = i } }
+    actors.pose_accordion(was.open, mut old)
+    actors.put_beast(bones, 2, c.wild.mesh[actors.ACCORDION], 0, fade, box, was.at, old[0..2], mut r)
+    if k < 4 { c.reeds[k] = Reeds { at: box, open, turn: c.turn } }
 }
 
 /// The eyes and hands of a script at the stave.

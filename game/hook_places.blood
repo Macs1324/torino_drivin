@@ -47,7 +47,7 @@ pub struct RoomRow { pub room: str, pub kind: str, pub text: str, pub v: [f32; 1
 
 /// Somebody who belongs to a room.
 @derive(Copy)
-struct Guest { place: u16, pos: math.Vec3, heading: f32, clip: u16, look: u32 }
+struct Guest { place: u16, pos: math.Vec3, heading: f32, clip: u16, look: u32, keeps: bool = false }
 
 /// A room as the game knows it.
 pub struct Place { pub id: u16, pub key: str, pub name: str, pub trade: u8, pub from: u8, pub to: u8, pub door: math.Vec3, shop: Option<u32> = .None }
@@ -262,9 +262,10 @@ fn Sim.places_start(mut s: Sim, save: rules.Save) {
         let look = p.new_face(k.to_u16(), mix(id.to_u32() * 7919 + p.guests.len().to_u32()))
         let at = math.Vec3.new(v[0], p.list[k].door.y, v[2])
         if r.kind == "seat" && v[7] > 0.5 { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: if look % 3 == 0 { 4 } else { 9 }, look }) }
-        // Whoever looks at a stall of the market or at a drawing.
-        if r.kind == "stand" && (trade == SHOP_MARKET || trade == PLACE_LIBRARY) && look % 5 != 0 { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: 0, look }) }
-        if r.kind == "keeper" { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: 0, look }) }
+        // Whoever looks at a stall of the market or at a drawing: at the stall a step on, for the place before it is the player's.
+        let aside = if trade == SHOP_MARKET && r.kind == "stand" { walk.ahead(heading_of(v[3]) + 0.5 * std.f32.PI).scale(-0.75) } else { math.Vec3 {} }
+        if r.kind == "stand" && (trade == SHOP_MARKET || trade == PLACE_LIBRARY) && look % 5 != 0 { p.guests.push(Guest { place: k.to_u16(), pos: at.add(aside), heading: heading_of(v[3]), clip: 0, look }) }
+        if r.kind == "keeper" { p.guests.push(Guest { place: k.to_u16(), pos: at, heading: heading_of(v[3]), clip: 0, look, keeps: true }) }
     }
     s.life.places = p
 }
@@ -471,7 +472,7 @@ fn Places.views(x: Places, his: u16, eye: math.Vec3, tick: u32, minute: f64, mut
         if g.clip != 0 && g.place.to_u64() < x.taken.len() && x.rank(k) >= x.taken[g.place.to_u64()] { continue }
         // Somebody of the stories keeps this counter now.
         if g.clip == 0 { let taken = false; for q in out { if q.pose.pos.distance(g.pos) < 0.9 { taken = true; break } }; if taken { continue } }
-        out.push(contract.ActorView { id: guest_id(k), model: if barber { BARBER.to_u16() } else { traffic.person_model(g.look) }, clip: g.clip | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR) { traffic.CLIP_DRIES } else { 0 }) | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_SWEETS || p.trade == SHOP_MARKET || barber) { traffic.CLIP_APRON } else { 0 }), phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: if barber { WHITE_COAT } else { g.look } })
+        out.push(contract.ActorView { id: guest_id(k), model: if barber { BARBER.to_u16() } else { traffic.person_model(g.look) }, clip: g.clip | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR) { traffic.CLIP_DRIES } else { 0 }) | (if g.clip == 0 && (p.trade == SHOP_CAFE || p.trade == SHOP_BAR || p.trade == SHOP_SWEETS || p.trade == SHOP_MARKET && g.keeps || barber) { traffic.CLIP_APRON } else { 0 }), phase: (tick.to_f32() / 960.0 + k.to_f32() * 0.37).fract(), pose: contract.Pose { pos: g.pos, rot: math.Quat.from_rotation_y(-g.heading) }, tint: if barber { WHITE_COAT } else { g.look } })
     }
 }
 

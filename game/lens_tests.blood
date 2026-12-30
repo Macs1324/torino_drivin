@@ -161,3 +161,70 @@ test "under the arcades neither his head nor a pier fills the picture" { provide
     std.sys.Stdio.eprintln("$n pictures, $close with the lens at his ear, $full with a third behind stone\n$bad")
     assert n > 1000 && close * 100 < n && full * 25 < n
 } }
+
+/// One tick with the hands `i`, and the picture between the two that count now.
+fn Town.live_on(mut t: Town, i: contract.TickInput) {
+    std.mem.swap(mut t.was, mut t.now)
+    t.sim.step(t.probe.city, t.net, i, { => 0u64 })
+    t.sim.publish(t.net, mut t.now)
+}
+
+/// Pictures at sixty a second for `n` ticks: the most in a row in which something is between the lens and his head.
+fn Town.films(mut t: Town, mut r: front.Stroll, mut seat_s: f32, n: u32, press: bool, mut worst: str) -> u32 {
+    let set = front.Settings.new()
+    let (run, most): (u32, u32) = (0, 0)
+    for k in 0..n {
+        let i = contract.with_stride(contract.TickInput { buttons: if press && k == 0 { contract.BTN_INTERACT } else { 0 } }, contract.Stride { eyes: r.yaw })
+        t.live_on(i)
+        if k % 2 == 0 { continue }
+        let v = t.now.walker
+        let head = v.pose.pos.add(math.Vec3.new(0.0, if v.stance == contract.IN_SEAT { if v.leaving { 1.22 + 0.36 * std.f32.min(v.since, 1.0) } else { 1.22 } } else { 1.58 }, 0.0))
+        seat_s = if v.stance == contract.IN_SEAT { 0.0 } else { seat_s + 1.0 / 60.0 }
+        t.around_lens(v)
+        t.probe.strict = t.minds(v, seat_s)
+        let c = front.stroll_step(mut r, mut t.probe, t.was.walker, v, head, 1.0, front.Look {}, set, true, 1.0 / 60.0)
+        t.probe.strict = true
+        // The steps to the seat are those of any walk.
+        run = if v.using.kind == contract.USE_SIT && v.stance == contract.ON_FOOT || front.frames(mut t.probe, c, 1.78, head) { 0 } else { run + 1 }
+        t.probe.strict = false
+        if run > most { most = run; worst = "tick $k lens ${c.pose.pos.x} ${c.pose.pos.y} ${c.pose.pos.z} stance ${v.stance}, head ${head.x} ${head.y} ${head.z}, inside ${front.inside(c, 1.78, head)}" }
+    }
+    most
+}
+
+test "nothing stands between the lens and his head while he sits down and gets up" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some(t) = lens_town()? else { return }
+    t.sim.minute = 900.0
+    quiet(mut t.sim, t.probe.city, t.net, 30)
+    let seats: Vec<contract.Spot> = [q for q in t.sim.life.spots.fixed if q.kind == contract.USE_SIT && q.poised]
+    let bad: str = ""
+    let (n, wrong, last, same): (u32, u32, u16, u32) = (0, 0, 0xffff, 0)
+    for i in 0..seats.len() {
+        let q = seats[i]
+        // Four of each room, and every second in the street.
+        same = if q.room == last { same + 1 } else { 0 }
+        last = q.room
+        if q.room != contract.OUTSIDE && same > 3 || q.room == contract.OUTSIDE && i % 2 != 0 { continue }
+        let from = q.stand.add(walk.ahead(q.face).scale(0.7))
+        t.sim.set_down(t.probe.city, from.x, from.z, q.stand.y + 0.4, q.face + 2.6)
+        t.settle()
+        quiet(mut t.sim, t.probe.city, t.net, 8)
+        if t.sim.life.reach.id != q.id { continue }
+        // Put down in somebody's lap, which no player is.
+        let lap = false
+        for p in t.now.people { if flat_gap(p.pose.pos, from) < 0.55 { lap = true } }
+        if lap { continue }
+        let r = front.Stroll.new()
+        let (seat_s, how, up): (f32, str, str) = (9.0, "", "")
+        // The picture that he has while he stands before it.
+        let _ = t.films(mut r, mut seat_s, 60, false, mut how)
+        how = ""
+        let down = t.films(mut r, mut seat_s, 480, true, mut how)
+        if t.now.walker.stance != contract.IN_SEAT { continue }
+        n += 1
+        let rise = t.films(mut r, mut seat_s, 420, true, mut up)
+        if down > 6 || rise > 6 { wrong += 1; bad.push("${q.stand.x} ${q.stand.y} ${q.stand.z} room ${q.room}: down $down ($how), up $rise ($up)\n") }
+    }
+    std.sys.Stdio.eprintln("$n seats of ${seats.len()} tried, $wrong with something before him\n$bad")
+    assert n > 30 && bad == ""
+} }

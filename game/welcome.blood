@@ -86,10 +86,12 @@ const LEARN_MAP: u8 = 32
 pub struct WalkTeacher { now: u8 = 0, known: u8 = 0, rest: f32 = 1.2, shown: f32 = 0.0, eyes: bool = false }
 
 /// The help to show, in the player's language, and the key code or the pad code that it names; no words when there is nothing to say.
-pub fn WalkTeacher.step(mut t: WalkTeacher, gone: f32, gait: u8, eyes: bool, english: bool, dt: f32) -> (str, u8) {
+/// `idle`: he does nothing but walk or stand in the street. Otherwise the help goes and comes back later.
+pub fn WalkTeacher.step(mut t: WalkTeacher, gone: f32, gait: u8, eyes: bool, idle: bool, english: bool, dt: f32) -> (str, u8) {
     if gone > 1.5 { t.known = t.known | 1 }
     if gait > 1 { t.known = t.known | 2 }
     if eyes { t.known = t.known | 4 }
+    if !idle { t.now = 0; t.rest = std.f32.max(t.rest, 1.5); return ("", 0) }
     t.rest = std.f32.max(t.rest - dt, 0.0)
     if t.now != 0 {
         t.shown += dt
@@ -107,6 +109,14 @@ pub fn WalkTeacher.step(mut t: WalkTeacher, gone: f32, gait: u8, eyes: bool, eng
         4 => (if english { "See through your own eyes" } else { "Guarda con i tuoi occhi" }, 4)
         _ => ("", 0)
     }
+}
+
+test "help for a walker keeps out of rooms and of what he does, and comes back in the street" {
+    let t = WalkTeacher { known: 1 }
+    for _ in 0..600u32 { assert t.step(20.0, 1, false, false, true, 0.05).1 == 0 }
+    let shown: u32 = 0
+    for k in 0..60u32 { if t.step(20.0, 1, false, true, true, 0.05).1 == 2 { shown += 1; assert k > 20 } }
+    assert shown > 10 && t.step(20.0, 1, false, false, true, 0.05).1 == 0
 }
 
 /// What the player does now, as far as the teacher cares.

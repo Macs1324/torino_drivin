@@ -1,4 +1,4 @@
-/// A shift behind the bar of the cafe under the arcades: three stand at the counter, the machine hisses, the keeper has a look.
+/// A shift behind the bar of the cafe under the arcades: three stand at the counter, the machine hisses, the keeper has his break.
 /// Who wants what and what counts as right is in rules/bar.blood. docs/LIFE.md.
 ///
 /// All places are in the frame of the counter: x along it away from the door, z towards the guests, the first guest's feet at 0.
@@ -165,7 +165,7 @@ fn Sim.bar_view(s: Sim, mut v: contract.PastimeView) {
     for i in 0..3u64 { let g = p.shift.places[i]; if g.state != 0 { v.guests[i] = contract.BarView { model: not_his(face_of(g.who), s.life.walker.model), tint: mix(g.who.to_u32() * 131 + 7), state: g.state, t: g.t, drink: g.drink } } }
 }
 
-/// The keeper leaves his place to the one who helps, and nobody else stands at the counter.
+/// Whoever keeps the bar has a break while somebody helps, or he would stand right behind him in the picture; nobody else stands at the counter.
 fn Sim.bar_people(s: Sim, mut out: Vec<contract.ActorView>) {
     let c = s.life.play.bar
     if !c.there || c.at.distance(s.life.walker.pos) > 40.0 { return }
@@ -180,7 +180,8 @@ fn Sim.bar_people(s: Sim, mut out: Vec<contract.ActorView>) {
     while k < out.len() {
         let q = inv.transform_point3(out[k].pose.pos)
         if q.y.abs() < 1.0 && q.x > -1.6 && q.x < 3.2 && q.z < 1.0 && q.z > -2.2 {
-            if q.z < -0.9 { out[k].pose = contract.Pose { pos: c.point(2.62, 0.0, -1.45), rot: math.Quat.from_rotation_y(c.yaw + 1.9) } } else { let _ = out.swap_remove(k) catch { _ => return }; continue }
+            let _ = out.swap_remove(k) catch { _ => return }
+            continue
         }
         k += 1
     }
@@ -278,7 +279,17 @@ fn bar_path(state: u8, t: f32, x: f32, door: math.Vec3) -> (math.Vec3, f32, f32,
     (pos, yaw, d, moves)
 }
 
-fn Scenery.put_thing(c: Scenery, mesh: u32, t: math.Transform, mut r: contract.RenderScene) { if mesh != NONE { r.instances.push(contract.DynInstance { mesh, now: t, prev: t }) } }
+/// A thing that hands move: where the same one was in the last picture, so that it does not smear.
+fn Scenery.put_thing(mut c: Scenery, mesh: u32, t: math.Transform, mut r: contract.RenderScene) {
+    if mesh == NONE { return }
+    let (k, was) = (c.laid.len(), t)
+    for i in 0..c.laid.len() {
+        let q = c.laid[i]
+        if q.turn + 1 == c.turn && q.id == mesh && q.at.translation.distance(t.translation) < 0.2 { k = i; was = q.at; break } else if q.turn + 1 < c.turn { k = i }
+    }
+    if k < c.laid.len() { c.laid[k] = Held { id: mesh, turn: c.turn, at: t } }
+    r.instances.push(contract.DynInstance { mesh, now: t, prev: was })
+}
 
 fn Scenery.cup_at(c: Scenery, f: math.Transform, at: math.Vec3, meal: u64, mut r: contract.RenderScene) {
     let mesh = c.tables.meals[meal]
