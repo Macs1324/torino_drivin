@@ -91,10 +91,23 @@ fn top_of(b: Build, view: math.Transform, x: f32, z: f32, most: f32) -> Option<f
     best
 }
 
+/// Whether cars or trams drive over `q`: a lamp there shines, but nobody sees its box in the road.
+fn in_the_way(w: world.World, q: math.Vec3) -> bool {
+    if world.lane_near(w, q, math.Vec3 {}) is .Some(l) && w.map.lanes[l.lane.to_u64()].class < 3 && (l.pos.x - q.x).hypot(l.pos.z - q.z) < 2.0 { return true }
+    for t in w.map.tracks { for i in t.first + 1..t.first + t.count {
+        let (a, b) = (w.map.track_points[(i - 1).to_u64()], w.map.track_points[i.to_u64()])
+        let (ex, ez) = (b.x - a.x, b.z - a.z)
+        let u = (((q.x - a.x) * ex + (q.z - a.z) * ez) / (ex * ex + ez * ez + 1.0e-6)).clamp(0.0, 1.0)
+        if (a.x + ex * u - q.x).hypot(a.z + ez * u - q.z) < 1.8 { return true }
+    } }
+    false
+}
+
 /// The same for a lamp that stands on the paving, which is not level: only `at.x` and `at.z` count.
 pub fn Placer.flood_foot(mut p: Placer, w: world.World, xf: math.Transform, at: math.Vec3, to: math.Vec3, lumens: f32, half: f32, kelvin: f32) {
     let q = xf.transform_point3(at)
     let e = xf.inverse().transform_point3(v3(q.x, world.ground(w, q.x, q.z, q.y + 1.0).y + 0.33, q.z))
+    if in_the_way(w, q) { p.bare.push(p.lights.len()) }
     p.flood(xf, if (e.y - at.y).abs() < 4.0 { e } else { at }, to, lumens, half, kelvin)
 }
 
@@ -141,7 +154,7 @@ priv fn washes() -> Vec<Wash> {
     for k in 0..10 {
         let turn = k.to_f32() * 36.0 + 18.0
         out.push(Wash { mark: 4, cz: -10.7, turn, xs: [0.0], y: 24.0, gap: 1.1, top: 33.0, lumens: 4200.0, half: 0.95, kelvin: 4000.0 })
-        if turn > 40.0 && turn < 320.0 { out.push(Wash { mark: 4, cz: -10.7, turn, xs: [0.0], y: 0.8, gap: 3.0, top: 15.0, lumens: 6100.0, half: 0.71 }) }
+        if turn > 40.0 && turn < 320.0 { out.push(Wash { mark: 4, cz: -10.7, turn, xs: [0.0], y: 6.7, gap: 4.4, top: 19.0, lumens: 4600.0, half: 0.71 }) }
     }
     out.push(Wash { mark: 5, xs: row(60.0, 13), gap: 2.8, top: 19.0, lumens: 6700.0, half: 0.68 })
     out.push(Wash { mark: 6, xs: [-12.6, -7.0, -3.4, 3.4, 7.0, 11.4], gap: 2.0, top: 15.0, lumens: 4200.0, half: 0.68, kelvin: 3100.0 })

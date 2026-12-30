@@ -71,7 +71,7 @@ No faster picture this time: eight ideas were measured in pairs and none was wor
 - The last three scenes of `life.jsonl` had been measuring the river bank, not the cafe and the foyer: a held camera was never let go. Inside the cafe is dearer than its front.
 - `cpu_ms` no longer holds what only a test run does: `mix` (the sound, up to 21 ms) and `robot` (the driver's search for his way) stand beside it.
 - What a Blood trap says is now in OUT/crash/crash.txt as well as on stderr.
-- A new game still takes 80 ms in one picture, and a jump of the camera to another quarter 35 ms (new passers-by). By the code both fall while the last picture is held; nobody has watched for it.
+- A new game still takes 80 ms in one picture, and a jump of the camera to another quarter 35 ms (new passers-by: 5 ms on Low, 35 on Ultra). By the code both fall while the last picture is held; nobody has watched for it.
 
 ## Speed, wave 9 (29 December 2026, Intel Arc Pro B60, 3440 x 1440, Ultra)
 
