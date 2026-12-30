@@ -152,6 +152,8 @@ void ripple(FrameData* f, inout Surface s, float3 n, float2 at, float away, floa
     s.rough = clamp(0.055 + sqrt(lost) * 1.3, 0.055, 0.3);
     // Silt and algae: a murky green that light enters for half a metre.
     s.base = lerp(float3(0.030, 0.044, 0.022), float3(0.042, 0.052, 0.026), lane * 0.6);
+    // Lamps stand low and far: nearly all their light is thrown back by the surface, and the silt below stays dark.
+    s.base *= lerp(1, float3(0.30, 0.34, 0.50), saturate((-0.02 - f.sun_dir.y) * 8));
     s.metal = 0;
     s.coat = 0;
     s.model = 5;
