@@ -302,7 +302,8 @@ void resolve_as<let K: uint>(uint2 at) {
     float texel = length(p) * 2 / (f.focal_y * f.size.y);
     // The side of a hole in a house wall lies behind the wall that rays know: see `inside` in light/rays.slang.
     // A shallow panel looks out like the wall itself: rays that start on it are already outside.
-    if (face.model == 0 && v.instance < f.static_count && (it.flags & 2) != 0 && rest.z < (ln.z > 0.7 ? -0.12 : -0.05) && rest.z > -1.05) {
+    // Not so the piers and vaults of an arcade: they stand in the open.
+    if (face.model == 0 && v.instance < f.static_count && (it.flags & (2 | 64)) == 2 && rest.z < (ln.z > 0.7 ? -0.12 : -0.05) && rest.z > -1.05) {
         face.model = 11;
         // A varnished ledge would mirror the sky as water does.
         if (ln.y > 0.7) { face.rough = max(face.rough, 0.8); face.coat = 0; }
