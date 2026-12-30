@@ -323,12 +323,14 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     float nv = saturate(dot(s.normal, v));
     Lit r;
     float3 key = f.sun_dir.y < -0.12 ? f.moon_dir : f.sun_dir;
-    bool faces = dot(geo_n, key) > (s.model == 7 ? -0.3 : 0) || s.model == 3;
+    // A head has coarse triangles, and each would turn to the sun or away on its own: bodies go by their smooth normal, a little off the skin.
+    float3 side = body ? s.normal : geo_n, off = body ? p + side * 0.012 : p;
+    bool faces = dot(side, key) > (s.model == 7 ? -0.3 : 0) || s.model == 3;
     r.shadow = r.passing = 0;
     r.cascade = CASCADES;
     // The first metre of a crown lets the sun through.
-    if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : p, geo_n, pixel, r.cascade, r.passing) * cloud_shade(f, p);
-    if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, p, geo_n, key, pixel);
+    if (faces) r.shadow = sun_shadow(f, s.model == 3 ? p + key * 0.8 : off, side, pixel, r.cascade, r.passing) * cloud_shade(f, p);
+    if (r.shadow > 0 && s.model != 3) r.shadow *= contact(f, off, side, key, pixel);
 #ifdef HAVE_RAYS
     // The far bank hides a low sun from the river, and the shadow maps end before it: the glitter would lie in bands with hard ends.
     if (s.model == 5 && r.shadow > 0 && dot(p, p) > 900 && dot(normalize(v + key), s.normal) > 0.97) r.shadow *= clear_way(f.eye + p + float3(0, 0.1, 0), key, 900, MASK_FIXED);
