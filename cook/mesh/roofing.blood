@@ -51,6 +51,11 @@ priv fn dormer(arch: bool, d: u64) -> Build {
     b.quad(M_PLASTER, v3(w, -0.4, 0.0), v3(w, -0.4, -deep), v3(w, h, -deep), v3(w, h, 0.0))
     let top: Vec<math.Vec3> = []
     let e = w + 0.16
+    // The underside of the eaves: without it one looks from the street through the roof at the sky.
+    // It ends at the very edge of the sheet, which lies 7.5 cm out along the slope's normal.
+    let edge = if arch { v2(e + 0.077, h - 0.002) } else { let n = v2(0.62, e).normalize_or_zero(); v2(e + 0.077 * n.x, h + 0.077 * n.y) }
+    b.quad(M_TRIM, v3(w, h, -deep), v3(edge.x, edge.y, -deep), v3(edge.x, edge.y, 0.1), v3(w, h, 0.1))
+    b.quad(M_TRIM, v3(-edge.x, edge.y, -deep), v3(-w, h, -deep), v3(-w, h, 0.1), v3(-edge.x, edge.y, 0.1))
     if arch { for p in (Hole { x0: -e, x1: e, y0: h, spring: h, rise: 0.62 }).curve(segments(14, d)) { top.push(v3(p.x, p.y, 0.0)) } }
     else { top = [v3(e, h, 0.0), v3(0.0, h + 0.62, 0.0), v3(-e, h, 0.0)] }
     let gable: Vec<math.Vec2> = [v2(-e, h), v2(e, h)]
@@ -228,4 +233,17 @@ priv fn corner_pier() -> Build {
     let b = Build {}
     b.cuboid(M_PLASTER, v3(0.0, 0.0, -0.9), v3(1.0, 1.0, 0.0), F_BOTTOM | F_TOP)
     b
+}
+
+test "one never looks through the roof of a dormer from below" {
+    for d in 0..3 { for arch in [false, true] {
+        // The area that looks down over the strips beside the cheeks.
+        let under: f32 = 0.0
+        for p in dormer(arch, d).parts { for t in 0..p.indices.len() / 3 {
+            let (a, c, e) = (p.positions[p.indices[t * 3].to_u64()], p.positions[p.indices[t * 3 + 1].to_u64()], p.positions[p.indices[t * 3 + 2].to_u64()])
+            let n = c.sub(a).cross(e.sub(a))
+            if n.y < -0.85 * n.length() && a.z.min(c.z).min(e.z) < -4.0 { under += n.length() * 0.5 }
+        } }
+        assert under > 2.0 * 4.2 * 0.2
+    } }
 }

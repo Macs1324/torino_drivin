@@ -272,6 +272,7 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
     for i in 0..n { if w.walls[i].kind == FACE_GATE { gate_at.insert(spot_key(w.walls[i].b), i.to_u32()) } }
     // Corners where the straight feet and eaves of church walls meet.
     let joints: Vec<Joint> = []
+    let rims: Vec<Rim> = []
     for i in 0..n {
         let s = w.walls[i]
         let alone = w.bodies[s.volume.to_u64()]
@@ -314,11 +315,18 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
         if s.kind == FACE_GATE { p.mouth(l, fr.at, gate_run(w.walls, gate_at, i), s.soffit - ground, kit == 4 || kit == 3, wall_tint(k, fr)) }
         let y0 = if arcaded || s.kind == FACE_GATE { s.soffit } else if hung { s.low.max(ground + 0.1).max(if v.flags & 1 != 0 { s.soffit } else { -1.0e9 }) } else { ground + base }
         let terrace = (arcaded || s.kind == FACE_GATE) && v.flags & 3 != 0 && len > (if s.kind == FACE_GATE { 0.4 } else { 2.0 }) && s.high - y0 < k.cornice_h + 1.9
+        // The return of a portico, too short for an arch: a plain wall, but the edge of the terrace goes round it.
+        if !terrace && arcaded && v.flags & 3 != 0 && len > 0.5 && len <= 2.0 && s.high - y0 < k.cornice_h + 1.9 {
+            p.terrace(l, fr)
+            rims.push(Rim { at: fr.at, length: len, kit: l.kits.len(), top: s.high, tint: wall_tint(k, fr) })
+            plan.plain[i] = true
+            continue
+        }
         let low = !terrace && !fits(k, len, s.high, y0)
         if low && hung { plan.dressed[i] = p.gable(l, s, sight.street[i]); continue }
         if low && (s.kind != FACE_STREET || s.high - ground < 3.0 || len < 0.4 || kit == 13) { plan.plain[i] = s.kind == FACE_STREET; continue }
         plan.covered[i] = true
-        if low { p.low_house(l, fr); continue }
+        if low { p.low_house(l, fr); rims.push(Rim { at: fr.at, length: len, kit: 6, top: s.high, tint: wall_tint(l.kits[6], fr) }); continue }
         if hung { fr.hang = y0 - ground; fr.roof = false }
         for e in 0..2 {
             let here = if e == 0 { s.b } else { s.a }
@@ -348,10 +356,12 @@ pub fn Placer.city(mut p: Placer, l: Library, w: Town, sight: Sight) -> Plan {
                 fr.depth.push(if near > 13.0 { 0.0 } else { near })
             }
         }
+        rims.push(Rim { at: fr.at, length: len, kit: if terrace { l.kits.len() } else { kit }, top: s.high, tint: wall_tint(k, fr) })
         if terrace { p.terrace(l, fr) } else { plan.grid[i] = drawn_grid(l.kits, fr, y0 - ground); p.front(l, fr) }
         if kit == 13 && !terrace { for e in [s.a, s.b] { joints.push(Joint { at: e, foot: if fr.hang > 0.0 || arcaded { -1.0e9 } else { ground }, top: s.high - k.cornice_h, tint: wall_tint(k, fr) }) } }
     }
     p.turn_corners(l, joints)
+    p.mitres(l, rims)
     for q in backs {
         let s = w.walls[q]
         let ground = s.ya.max(s.yb)

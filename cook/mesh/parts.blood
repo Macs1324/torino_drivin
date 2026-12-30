@@ -15,6 +15,8 @@ pub enum Part {
     /// Wall without windows for a piece too narrow for one: storey `i`, or the ground floor after the last.
     Blank { kit: u64, i: u64 }
     Crown { kit: u64 }
+    /// What a cornice lacks at an outer corner, in `mitre.blood`. After the last kit comes the edge of a terrace.
+    Mitre { kit: u64, right: bool }
     Balcony { w: f32, ends: bool, plants: bool }
     Roofing { kind: u64 }
     Prop { kind: u64 }
@@ -64,6 +66,7 @@ pub fn Part.name(p: Part, ks: [Kit]) -> str {
         .Open { kit, bays } => "${ks[kit].name}/open$bays"
         .Blank { kit, i } => "${ks[kit].name}/blank$i"
         .Crown(kit) => "${ks[kit].name}/crown"
+        .Mitre { kit, right } => mitre_name(ks, kit, right)
         .Balcony { w, ends, plants } => "balcony/${(w * 10.0).round().to_u64()}${if ends { "" } else { "/run" }}${if plants { "/plants" } else { "" }}"
         .Roofing(kind) => roofing_name(kind)
         .Prop(kind) => prop_name(kind)
@@ -92,6 +95,7 @@ pub fn Part.build(p: Part, ks: [Kit], d: u64) -> Build {
         .Open { kit, bays } => shop_open(ks[kit], bays, d)
         .Blank { kit, i } => blank(ks[kit], i, d)
         .Crown(kit) => crown(ks[kit], d)
+        .Mitre { kit, right } => mitre(ks, kit, right, d)
         .Balcony { w, ends, plants } => balcony(w, if w < 2.0 { 0.75 } else { 0.95 }, ends, plants, d)
         .Roofing(kind) => roofing(kind, d)
         .Prop(kind) => prop(kind, d)
@@ -126,6 +130,7 @@ pub fn catalogue(ks: [Kit]) -> Vec<Part> {
             for h in heads { for s in states(ks[k]) { out.push(.Storey { kit: k, i, head: h, shut: s }) } }
         }
     }
+    for k in 0..ks.len() + 1 { for right in [false, true] { if has_mitre(ks, k) { out.push(.Mitre { kit: k, right }) } } }
     for w in [1.6f32, 2.4] { for p in [false, true] { out.push(.Balcony { w, ends: true, plants: p }) } }
     out.push(.Balcony { w: 2.3, ends: false, plants: false })
     for i in 0..ROOFINGS { out.push(.Roofing(i)) }

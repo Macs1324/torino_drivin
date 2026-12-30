@@ -1,0 +1,97 @@
+/// Corners of cornices. Every front ends where its wall ends, so at the outer corner of a house the two cornices leave a square of
+/// sky between them. A mitre is a cornice whose length grows with its reach: two of them fill that square, at any angle.
+namespace cook.mesh
+
+/// The upper edge of one front: its frame, length and kit (the number of kits for a terrace), the height of its top and its colour.
+@derive(Copy)
+pub struct Rim { pub at: math.Transform, pub length: f32, pub kit: u64, pub top: f32, pub tint: u32 }
+
+/// Battlements turn a corner by themselves and churches have a post for it.
+pub fn has_mitre(ks: [Kit], kit: u64) -> bool { kit >= ks.len() || ks[kit].name != "V" && ks[kit].name != "W" && ks[kit].name != "S" }
+
+pub fn mitre_name(ks: [Kit], kit: u64, right: bool) -> str { "${if kit < ks.len() { ks[kit].name } else { "terrace" }}/mitre/${if right { "right" } else { "left" }}" }
+
+/// The piece at the right or left end of a cornice for a corner of 90 degrees; others stretch it along x.
+pub fn mitre(ks: [Kit], kit: u64, right: bool, d: u64) -> Build {
+    let half = if kit < ks.len() { ks[kit].pitch * 0.5 } else { 0.5 }
+    let b = if kit < ks.len() { crown(ks[kit], d) } else { terrace_edge(half, d) }
+    for k in 0..b.parts.len() {
+        for i in 0..b.parts[k].positions.len() {
+            let p = b.parts[k].positions[i]
+            let z = p.z.max(0.0)
+            let along = ((p.x + half) / (half * 2.0)).clamp(0.0, 1.0)
+            b.parts[k].positions[i] = v3((if right { along } else { along - 1.0 }) * z, p.y, z)
+        }
+        // What lies in the wall has become a line, and small sides that looked along it may have folded over.
+        let kept: Vec<u32> = []
+        let at = b.parts[k].indices.clone()
+        for t in 0..at.len() / 3 {
+            let (p, q, r) = (b.parts[k].positions[at[t * 3].to_u64()], b.parts[k].positions[at[t * 3 + 1].to_u64()], b.parts[k].positions[at[t * 3 + 2].to_u64()])
+            let n = q.sub(p).cross(r.sub(p))
+            if n.length() > 1.0e-6 && n.dot(b.parts[k].normals[at[t * 3].to_u64()].add(b.parts[k].normals[at[t * 3 + 1].to_u64()]).add(b.parts[k].normals[at[t * 3 + 2].to_u64()])) > 0.0 { for e in 0..3 { kept.push(at[t * 3 + e]) } }
+        }
+        b.parts[k].indices = move kept
+    }
+    b.parts = [p.clone() for p in b.parts if !p.indices.is_empty()]
+    b
+}
+
+/// How far a mitre is stretched where a wall that looks to `n` is followed on its right, which is `along`, by one that looks to `m`:
+/// nothing at an inner corner or a very sharp one.
+pub fn mitre_reach(n: math.Vec3, along: math.Vec3, m: math.Vec3) -> Option<f32> {
+    let c = n.dot(m)
+    if along.dot(m) < 0.03 || c < -0.5 { return .None }
+    .Some(((1.0 - c) / (1.0 + c)).max(0.0).sqrt())
+}
+
+/// Closes the outer corners between fronts of one height.
+pub fn Placer.mitres(mut p: Placer, l: Library, rims: [Rim]) {
+    let ks = kits()
+    let left: Map<(i32, i32), Vec<u32>> = Map.new()
+    for i in 0..rims.len() {
+        let q = rims[i].at.translation
+        let k = ((q.x * 4.0).round().to_i32(), (q.z * 4.0).round().to_i32())
+        let list = left.lookup(k) ?? []
+        list.push(i.to_u32())
+        left.insert(k, list)
+    }
+    for r in rims {
+        if !has_mitre(ks, r.kit) { continue }
+        let e = r.at.transform_point3(v3(r.length, 0.0, 0.0))
+        for j in left.lookup(((e.x * 4.0).round().to_i32(), (e.z * 4.0).round().to_i32())) ?? [] {
+            let o = rims[j.to_u64()]
+            if (o.top - r.top).abs() > 0.04 || !has_mitre(ks, o.kit) || (o.kit == ks.len()) != (r.kit == ks.len()) { continue }
+            let .Some(reach) = mitre_reach(r.at.z_axis, r.at.x_axis, o.at.z_axis) else { continue }
+            for (q, x, right) in [(r, r.length, true), (o, 0.0f32, false)] {
+                let y = q.top - q.at.translation.y - (if q.kit < ks.len() { ks[q.kit].cornice_h } else { 0.0 })
+                p.put(l.mesh(mitre_name(ks, q.kit, right)), q.at.mul(scaled(x, y, 0.0, reach, 1.0)), q.tint, 0, INST_MODULE)
+            }
+            break
+        }
+    }
+}
+
+test "two mitres fill the corner of a cornice" {
+    let ks = kits()
+    for kit in 0..ks.len() + 1 {
+        if !has_mitre(ks, kit) { continue }
+        for right in [true, false] {
+            let b = mitre(ks, kit, right, 0)
+            assert b.parts.len() > 0
+            let far: f32 = 0.0
+            for q in b.parts { for p in q.positions {
+                // Never past the diagonal, so that the other one can bring the rest.
+                assert p.z > -1.0e-6 && (if right { p.x > -1.0e-6 && p.x < p.z + 1.0e-5 } else { p.x < 1.0e-6 && p.x > -p.z - 1.0e-5 })
+                far = far.max(p.x.abs())
+            } }
+            assert far > 0.3
+        }
+    }
+}
+
+test "a mitre reaches half way round its corner" {
+    let (n, along) = (v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 0.0))
+    assert ((mitre_reach(n, along, v3(1.0, 0.0, 0.0)) ?? 0.0) - 1.0).abs() < 1.0e-5
+    assert ((mitre_reach(n, along, v3(0.70710678, 0.0, 0.70710678)) ?? 0.0) - 0.41421356).abs() < 1.0e-4
+    assert mitre_reach(n, along, v3(-1.0, 0.0, 0.0)) is .None && mitre_reach(n, along, n) is .None
+}
