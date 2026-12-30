@@ -76,6 +76,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
             g.scenery.shows_coats = g.dressing
             g.scenery.clear_to = g.v.dress * (g.town.sim.person_pos().distance(cam.pose.pos) + 0.8)
             g.scenery.in_bed = g.rest >= 0.0 && waking(g.rest).2
+            g.scenery.door_now(own, g.town.was.walker, now.walker, g.town.sim.params[now.player.model.to_u64()].hull.y, alpha)
             g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city)
             if afoot { cam = g.stroll_look(alpha, look, dt, flow.ticks()) }
             else if flow.ticks() || g.rig_fresh {
@@ -83,7 +84,8 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 g.town.probe.hulls.clear()
                 g.rig.roof = g.scenery.cast.under(g.cam.pose.pos, now.player.id, now.vehicles)
                 cam = front.camera_step(mut g.rig, mut g.town.probe, g.town.was.player, now.player, alpha, look, set, dt)
-                if !g.rig_fresh { let c = g.stroll.settle(cam, 0.9, dt); cam = c } else { g.stroll.leave(cam); let _ = g.stroll.settle(cam, 0.001, 1.0) }
+                if !g.drove && !g.rig_fresh && g.drive_cut(cam) { cam.cut = true; g.stroll.leave(cam); let _ = g.stroll.settle(cam, 0.001, 1.0) }
+                else if !g.rig_fresh { let c = g.stroll.settle(cam, 0.9, dt); cam = c } else { g.stroll.leave(cam); let _ = g.stroll.settle(cam, 0.001, 1.0) }
                 g.drove = true
             }
             g.rig_fresh = false
@@ -154,9 +156,10 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
                 if t >= OPENING { g.opening = -1.0 }
             }
             if afoot {
-                let free = !g.dressing && g.rest < 0.0 && g.closing < 0.0 && g.enters < 0.0 && g.hall < 0.0 && g.opening < 0.0 && !me.minded
+                let free = !g.dressing && g.rest < 0.0 && g.closing < 0.0 && g.enters < 0.0 && g.hall < 0.0 && g.opening < 0.0 && !me.minded && !g.shot.on
                 let him = flow.ticks() && g.rest < 0.0 && g.closing < 0.0 && g.opening < 0.0 && now.play.kind == contract.PLAY_NONE && !(g.town.sim.life.story.tale.talk.on && g.town.sim.life.story.of_thing())
                 cam = g.keep_him(cam, look, free, him, dt)
+                g.watch_head(cam)
             }
         } else {
             let (c, minute, dark) = title_shot(g.seconds.to_f32() % (LIVING_S * LIVING.len().to_f32()), set.on(front.SET_REDUCE))
@@ -188,6 +191,8 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.scene.cam = cam
     g.cam = cam
     g.cam.cut = false
+    g.scene.room = contract.Room {}
+    for q in g.town.sim.life.rooms { if q.holds(cam.pose.pos) { g.scene.room = q; break } }
     g.scene.time = time
     g.scene.weather = weather
     g.scene.seconds = t0
@@ -206,7 +211,7 @@ pub fn Game.look(mut g: Game, alpha: f32, dt: f32, view: u32) {
     g.scenery.says = std.f32.min(g.speak.lips / 0.12, 1.0)
     let drives = g.town.sim.drives()
     g.scenery.at_wheel = drives || !flow.world
-    if g.held { g.scenery.body = 1.0; g.scenery.play_now(g.town.was.play, now.play, alpha); g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }
+    if g.held { g.scenery.body = 1.0; g.scenery.play_now(g.town.was.play, now.play, alpha); g.scenery.cycle_now(g.town.was, now, alpha); g.scenery.door_now(own, g.town.was.walker, now.walker, g.town.sim.params[now.player.model.to_u64()].hull.y, alpha); g.scenery.figure_step(g.town.was.walker, now.walker, alpha, dt, now.weather.rain, g.town.probe.city) }
     if garage || !flow.world { g.scenery.body = 0.0 }
     g.scenery.from_seat = drives && flow.world && !photo && !garage && !g.held && g.rig.kind == front.CAM_COCKPIT
     g.scenery.follows = drives && flow.world && !photo && !garage && !g.held && g.rig.kind <= front.CAM_FAR

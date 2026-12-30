@@ -4,6 +4,7 @@
 #include <SDL3/SDL_vulkan.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,12 +158,42 @@ static void file_put(File f, const void *p, size_t n) {
 static void file_end(File f) { close(f); }
 #endif
 
+#ifndef _WIN32
+/* The last words on stderr, for the crash file: a trap says what went wrong there and nowhere else, and whoever started the
+ * program may have thrown that away. The runtime writes through one of these two. */
+static char said[2048];
+static _Atomic uint32_t said_at;
+ssize_t write(int fd, const void *p, size_t n) {
+    if (fd == 2) {
+        uint32_t at = atomic_fetch_add(&said_at, (uint32_t)n);
+        for (size_t i = 0; i < n; i++) said[(at + i) % sizeof said] = ((const char *)p)[i];
+    }
+    return syscall(SYS_write, fd, p, n);
+}
+int dprintf(int fd, const char *form, ...) {
+    char s[1024];
+    va_list a, b;
+    va_start(a, form);
+    va_copy(b, a);
+    int n = vsnprintf(s, sizeof s, form, a);
+    if (n >= (int)sizeof s) n = vdprintf(fd, form, b);
+    else if (n > 0) n = (int)write(fd, s, (size_t)n);
+    va_end(b);
+    va_end(a);
+    return n;
+}
+#endif
+
 void tp_crash_write(const char *why) {
     if (!crash_txt[0] || atomic_exchange(&crash_done, true)) return;
     File f = file_new(crash_txt);
     if (file_ok(f)) {
         file_put(f, why, strlen(why));
         file_put(f, "\n", 1);
+#ifndef _WIN32
+        uint32_t last = atomic_load(&said_at), from = last > sizeof said ? last - (uint32_t)sizeof said : 0;
+        for (uint32_t i = from; i != last; i++) file_put(f, &said[i % sizeof said], 1);
+#endif
         uint32_t end = atomic_load(&log_at);
         for (uint32_t i = end > LINES ? end - LINES : 0; i != end; i++) {
             const char *l = log_line[i % LINES];
@@ -182,7 +213,7 @@ void tp_crash_write(const char *why) {
 
 /* A Blood trap prints its message and calls _exit(101): no signal, no atexit. Taking over the symbol is the only hook. */
 void _exit(int code) {
-    if (code == 101 && is_open) tp_crash_write("a Blood trap ended the program; its message is on stderr");
+    if (code == 101 && is_open) tp_crash_write("a Blood trap ended the program; the end of stderr:");
 #ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), (UINT)code);
 #else

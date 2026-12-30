@@ -118,7 +118,7 @@ by model in `Sim.worn`, and only the paid repair takes them away.
 - Indoors the lens stays inside the box of the room and goes round walls, counters, furniture and people (`CityProbe.here`, `bodies`, filled by `Game.around_lens`). A new room needs nothing but its `Room` row and its walls.
 - Seated, `front/seat.blood` looks for the one good place: 336 candidates, 8 a picture, weighed by what is free between lens, face and room. The mouse still turns it; 7 s without a hand and it goes back.
 - The camera behind the car (`front/camera.blood`) goes round to the side with room when the car is slow and the place behind is taken, and looks down over the roof if there is none.
-- `front/stroll.blood` is the camera on foot: over a shoulder (it changes sides at a wall), or through the eyes with the camera key. Left alone it comes round behind a walker; seated it looks out; in a talk (`WalkerView.minded`) it stands aside of the two. A change of rig is a glide, never a cut.
+- `front/stroll.blood` is the camera on foot: over a shoulder (it changes sides at a wall), or through the eyes with the camera key. Left alone it comes round behind a walker; seated it looks out; in a talk (`WalkerView.minded`) it stands aside of the two. A change of rig is a glide, or a cut where the rule below asks for one.
 - Within 6.5 m of somebody of the story the lens goes over the shoulder that leaves him in view (`stroll.meet`, `lean_for`). When it starts anew it looks for the side with room (`seek`).
 - Talks are two-shots (`front/pair.blood`): `pair_shot` weighs places by both heads in the picture, nobody and nothing between, and goes low for a cat. The bed has a place of its own.
 - Waking up (`game/wake.blood`): `Game.rest` counts seconds of the picture, not of the simulation; a script needs `"pace","ticks":2` while it runs. At home (`HOME_ROOM`) the player wears the body `Home_...`: his head from the coat's mesh on a body in a jumper (`cook_home` in `cook/asset/people.blood`, heads from `tools/gen/people.py`).
@@ -147,6 +147,22 @@ Facts: `foot.stance x y z heading speed gait metres room reach kind using doing 
 - `ENTER_SHOT` in `game/wake.blood` shows the whole attic on entering, until the player walks.
 - `hall_shot` in the same file shows him from the back of the stairs while he comes in from the street: a lens behind him would pass through the door, and through him.
 - Whoever dodges a car moves by the step aside and by his way on; `Traffic.flight` adds both, for legs, face and speed.
+
+## One rule for every shot that is not the plain one
+
+Talks, counters, seats, uses and activities end in a camera of their own. For all of them (`front/shot.blood`):
+
+- `faults(w, c, aspect, heads)` is 0 for a good shot: the lens in the open, every head of `heads` whole with its hair and in sight, and nothing nearer than `CLOSE` (0.5 m) over more than `CROWDED` (a tenth) of the picture. It is counted with rays; a picture is not needed.
+- `cuts(w, from, to, heads)`: the way is blocked, passes a head, or turns by more than 90 degrees. Then the picture cuts. `Stroll.part` leaves a shot under this rule, `Stroll.reach` goes to the next one, `Stroll.stands` says when it is there. Words and answers wait for that (`Tell.stood`).
+- A new shot calls `Game.reach(c, heads, dt)` and gets a place in a sweep of `game/lens_tests.blood`. That file tries every talk at every post and every seat of the game in the real city.
+- `data/cooked/lens.bin` holds what the map does not know: furniture, stalls, boards, posts, in cubes of 12.5 cm, for each room and 8 m round each door and place of the stories (`cook/mesh/lens.blood`, step `lens` of `tools/data.sh`; `front/solid.blood` reads it). Cook it again after `places.geo`, `land.geo` or `city.geo` changed. Without the file only the walls of the map count.
+- In a doorway the picture cuts as soon as the wall would push the lens nearer than `CLOSE_IN_DOOR` to his head (`game/frame.blood`).
+- A new game keeps 4.2 m round the player free for 11 s (`Sim.introduce`, `Traffic.clear_paths`). Until chapter 1 is over (`Sim.begins`) nobody offers a taxi or a mission.
+
+## Feet and hair
+
+- A foot that has come down stays where it is until it lifts (`Pin` in `actors/figure.blood`), at most `GIVES` metres from where the clip would have it. `calm.py` prints how fast the standing foot slides.
+- Hair is material model 8: one wide highlight in the hair's own colour (`shaders/light/light.slang`). What is hair and what is skin comes from `kinds` in `tools/gen/people.py`.
 
 ## The player stays in the picture
 

@@ -78,7 +78,8 @@ float3 beads(FrameData* f, float3 local, float3 n, float3 t, float3 b, float tex
         if ((h & 255) / 255.0 > much * 0.6) continue;
         float2 o = q - c - 0.5 - (float2(h >> 8 & 255, h >> 16 & 255) / 255 - 0.5) * 0.4;
         float r = length(o) / (0.14 + 0.2 * (h >> 24) / 255.0);
-        if (r < 1) slope += o * 4.5 * smoothstep(1, 0.7, r);
+        // A drop of few pixels shows as a dark grain, not as a lens: it goes flat before that.
+        if (r < 1) slope += o * 4.5 * smoothstep(1, 0.7, r) * saturate(side * 0.11 / texel - 0.4);
     }
     return (t * slope.x + b * slope.y) * saturate(2 - texel / 0.003);
 }

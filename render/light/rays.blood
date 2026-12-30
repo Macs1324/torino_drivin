@@ -32,15 +32,18 @@ const MASK_PANE: u32 = 16
 /// People, for mirrors alone: light that bounces about a room passes them by.
 const MASK_BODY: u32 = 32
 /// As many people as mirrors show, and how near to the eye they stand.
-const BODIES: u64 = 20
-const BODY_REACH: f32 = 14.0
+const BODIES: u64 = 48
+const BODY_REACH: f32 = 16.0
+const BODY_REACH_STREET: f32 = 14.0
+/// Furniture, for mirrors alone too: the light in a room is made without it. Only while the eye is in a room.
+const LOOSE_REACH: f32 = 16.0
 /// A bone with fewer triangles than this goes with the bone it hangs on: fingers with their hand.
 const LEAST_LIMB: u64 = 14
 const SKINNED: u32 = 0x40000
 
 /// How a mesh of the raster scene looks to rays.
 @derive(Copy)
-struct RayShape { slot: u32 = 0, address: u64 = 0, first: u32 = 0, tree: bool = false, pane: bool = false, origin: [f32; 3] = [0.0; 3], size: f32 = 0.0 }
+struct RayShape { slot: u32 = 0, address: u64 = 0, first: u32 = 0, tree: bool = false, pane: bool = false, loose: bool = false, origin: [f32; 3] = [0.0; 3], size: f32 = 0.0 }
 
 /// A static instance that is not part of the shell.
 @derive(Copy)
@@ -52,6 +55,7 @@ pub struct Rays {
     pub triangles: u64 = 0
     priv shapes: Vec<RayShape> = []
     priv fixed: Vec<Fixed> = []
+    priv furniture: Vec<Fixed> = []
     // By mesh: the first of its limbs and how many. A limb is a bone of the body and the shape that hangs on it.
     priv bodies: Vec<(u32, u32)> = []
     priv limbs: Vec<(u32, u32)> = []
@@ -69,9 +73,15 @@ pub struct Rays {
 /// Whether rays should meet a mesh, and how many meshlets it may cost.
 fn is_pane(name: str) -> bool { name.starts_with("set/hall/") && name.ends_with("/glass") }
 
+/// Chairs, tables, lamps and what stands on them.
+fn is_loose(name: str) -> bool { name.starts_with("set/") && !name.starts_with("set/hall/") && !name.starts_with("set/gate/") && !name.ends_with("/glass") }
+
 fn ray_budget(name: str) -> u32 {
     if is_pane(name) { return 24 }
+    if is_loose(name) { return 40 }
     if name.starts_with("landmark/") { return 900 }
+    // Enough for coffers in a ceiling: a mirror shows them.
+    if name.starts_with("room/") && !name.starts_with("room/hall/") { return 640 }
     if name.starts_with("room/") { return 260 }
     if name.starts_with("tree/") { return if name.ends_with("/bare") { 0 } else { 24 } }
     if name.starts_with("tram/") { return 90 }
@@ -309,7 +319,7 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
             if n == 0 { continue }
             let id = base[3].to_u64() + k
             let tree = names[k].starts_with("tree/")
-            r.shapes[id] = RayShape { first: first.to_u32(), tree, pane: is_pane(names[k]), origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 }
+            r.shapes[id] = RayShape { first: first.to_u32(), tree, pane: is_pane(names[k]), loose: is_loose(names[k]), origin: [contract.pak.f32_at(meshes, q), contract.pak.f32_at(meshes, q + 4), contract.pak.f32_at(meshes, q + 8)], size: contract.pak.f32_at(meshes, q + 12) * 32767.0 }
             // The index address is not known yet; `indices` holds the first triangle.
             jobs.push(Job { slot: ACC_PARTS + jobs.len().to_u32(), kind: native.ACCEL_BLAS | native.ACCEL_SNORM16 | (if tree { native.ACCEL_ALPHA } else { 0 }), triangles: n, indices: first, vertices: geo.at[BUF_VERTICES.to_u64()], max_vertex: 0 })
             owner.push(id)
@@ -346,7 +356,7 @@ fn load_rays(sources: [Source], geo: Geo, mut l: core.Loader, mut g: core.Graph,
             if r.shapes[mesh.to_u64()].size == 0.0 { continue }
             let x = Fixed { m: [0.0; 12], mesh, tint: contract.pak.u32_at(placed, q + 52), seed: contract.pak.u32_at(placed, q + 56), flags: contract.pak.u32_at(placed, q + 60) }
             for c in 0..12u64 { x.m[c] = contract.pak.f32_at(placed, q + c * 4) }
-            r.fixed.push(x)
+            if r.shapes[mesh.to_u64()].loose { r.furniture.push(x) } else { r.fixed.push(x) }
         }
         for i in 0..7u64 { base[i] += count_of(o, PARTS[i].0, PARTS[i].1)?.to_u32() }
     }
@@ -458,13 +468,21 @@ fn homes(joint: [[u8; 3]], joints: [u8], first: u64) -> [u8; 52] {
     to
 }
 
-/// The people about the eye, limb by limb in the pose of the picture. Rows go into the ring, records to `late`.
-fn Rays.people(mut y: Rays, eye: math.Vec3, moving: [contract.DynInstance], bones: [u8], from: u32, mut ring: std.bytes.Bytes) -> u32 {
+/// The furniture about the eye, and the people, limb by limb in the pose of the picture. Rows go into the ring, records to `late`.
+fn Rays.people(mut y: Rays, eye: math.Vec3, indoors: bool, moving: [contract.DynInstance], bones: [u8], from: u32, mut ring: std.bytes.Bytes) -> u32 {
     let n = from
     let bodies: u64 = 0
-    y.late.clear()
+    let reach = if indoors { BODY_REACH } else { BODY_REACH_STREET }
+    for q in y.furniture {
+        if !indoors || n >= MAX_ROWS { break }
+        if (q.m[3] - eye.x).abs() > LOOSE_REACH || (q.m[11] - eye.z).abs() > LOOSE_REACH || (q.m[7] - eye.y).abs() > 9.0 { continue }
+        let s = y.shapes[q.mesh.to_u64()]
+        scene_row(mut ring, packed(q.m, s), n, MASK_BODY, false, s.address)
+        ray_record(mut y.late, s.first, 1, 0, q.tint, q.seed, q.flags)
+        n += 1
+    }
     for q in moving {
-        if q.flags & SKINNED == 0 || q.fade < 0.5 || q.mesh.to_u64() >= y.bodies.len() || bodies >= BODIES || q.now.translation.distance_sq(eye) > BODY_REACH * BODY_REACH { continue }
+        if q.flags & SKINNED == 0 || q.fade < 0.5 || q.mesh.to_u64() >= y.bodies.len() || bodies >= BODIES || q.now.translation.distance_sq(eye) > reach * reach { continue }
         let (first, count) = y.bodies[q.mesh.to_u64()]
         if count == 0 || n + count > MAX_ROWS { continue }
         bodies += 1
@@ -530,8 +548,8 @@ fn packed(m: [f32; 12], s: RayShape) -> [f32; 12] {
     o
 }
 
-/// Writes the frame's rows and records into the ring. Returns their offsets. `people`: whether a mirror may show them.
-fn Rays.place(mut y: Rays, eye: math.Vec3, moving: [contract.DynInstance], bones: [u8], people: bool, mut ring: std.bytes.Bytes) -> (u64, u64) {
+/// Writes the frame's rows and records into the ring. Returns their offsets. `people`: whether a mirror may show them; `indoors`: whether the eye is in a room.
+fn Rays.place(mut y: Rays, eye: math.Vec3, moving: [contract.DynInstance], bones: [u8], people: bool, indoors: bool, mut ring: std.bytes.Bytes) -> (u64, u64) {
     let d = eye.sub(y.near_at)
     if d.length_sq() > 400.0 {
         y.near_at = eye
@@ -560,7 +578,7 @@ fn Rays.place(mut y: Rays, eye: math.Vec3, moving: [contract.DynInstance], bones
         n += 1
     }
     y.late.clear()
-    if people { n = y.people(eye, moving, bones, n, mut ring) }
+    if people { n = y.people(eye, indoors, moving, bones, n, mut ring) }
     y.count = n
     align(mut ring)
     let records = ring.len()

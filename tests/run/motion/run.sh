@@ -4,5 +4,5 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd); cd "${root%/build/w2/*}"
 out=$(realpath -m "$1"); mkdir -p "$out"; rm -f "$out"/*.png
-SECS=140 bash build/gpu.sh "$here/edges.jsonl" "$out" --scale 0.6 --flags 256 | tail -n 1
+SECS=140 bash build/gpu.sh "$here/edges.jsonl" "$out" --scale 0.6 --flags 256 2>&1 | tail -n 1
 exec bash build/shared.sh python3 -I "$here/edges.py" "$out" 11.5

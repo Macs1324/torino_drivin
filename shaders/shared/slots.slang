@@ -37,6 +37,7 @@ static const uint IMG_KEEP = 72;
 static const uint IMG_KEEP_OLD = 73;
 static const uint IMG_TRUTH = 74;
 static const uint IMG_MIRROR_OUT = 75;
+static const uint IMG_STREET = 76;
 static const uint IMG_SKYSPEC = 40;
 static const uint IMG_BLOOM = 50;
 static const uint IMG_PYRAMID = 60;

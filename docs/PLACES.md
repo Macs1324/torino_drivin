@@ -75,8 +75,14 @@ the list is an `@shop` of `rules/tales/` with a `@spot` within reach of the coun
 - `build/cook-mesh view show:set/NAME OUT.png EYE AT` shows one piece of furniture without a GPU.
 - In a script put `world` after every `foot` and `camera`: both set the hour back to that of the start. The clock on the wall tells.
 - People in one room never share a body, and nobody looks like the player (`Places.new_face`, `Places.views`).
-- People stand in mirrors: `render/light/rays.blood` cuts every body into one rigid piece for each bone and places those within 14 m, 20 at most,
-  when an indoor lamp is near. Only the rays of mirrors meet them (`MASK_BODY`).
+- People and furniture stand in mirrors: `render/light/rays.blood` cuts every body into one rigid piece for each bone and places those within 16 m
+  of an eye in a room (14 m in the street, 48 at most), and the furniture within 16 m. Only the rays of mirrors meet them (`MASK_BODY`).
+- The street in mirrors and floors is a picture, not a ray: `street` in `shaders/light/mirror.slang` renews `IMG_STREET`, 192 by 144, seen from
+  before the front. Traffic is left out. It begins anew with another room and with a leap of the clock. `through_window` in
+  `shaders/light/street.slang` sets how bright it is. Rooms from `ROOMS_APART` on have no front in a street and no picture.
+- A mirrored look goes through one pane, so glazed doors are clear in mirrors.
+- Large curved walls take a dull paint (`R_FRESCO`): varnish up there mirrors windows as squares of light.
+- White lamps over 4,400 K burn at 6,600 K by day (`indoor` in `render/light/lamps.blood`); warm ones stay.
 - Material group 41 (`R_FILM`) is the screen of the cinema: 16 stills of five seconds each in `shaders/material/surface.slang`.
 
 ## What brings one back

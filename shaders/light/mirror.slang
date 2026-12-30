@@ -1,9 +1,40 @@
 // What smooth surfaces mirror: wet stone, puddles, glass, paint, the river. A look along the depth picture first, then one
 // ray. A hit that the last picture shows takes its colour from there, because the picture knows more than the ray scene.
 #define HAVE_CASCADES
-#include "probe.slang"
+#include "street.slang"
+//# pipe street compute=street
 //# pipe mirror compute=mirror
 //# pipe mirror_clean compute=mirror_clean
+
+// One place of the street's picture in every group of 16 a frame, and all of them in the first frames of a room.
+[shader("compute")] [numthreads(8, 8, 1)]
+void street(uint3 id: SV_DispatchThreadID) {
+    FrameData* f = pc.f;
+    LightData* l = f.light;
+    uint2 p = id.xy;
+    bool fresh = l.street_age < 6;
+    if (!fresh) { uint k = ((l.street_age >> 1) * 5) & 15; p = p * 4 + uint2(k & 3, k >> 2); }
+    if (any(p >= STREET_SIZE)) return;
+    float n = fresh ? l.street_age : 6 + (l.street_age - 6) / 32;
+    Rand rng = rand_at(p, f.frame + 77);
+    // Soft like a street beyond a pane that nobody looks at.
+    float3 way = street_ray((p + 0.5 + (float2(rng.next() + rng.next(), rng.next() + rng.next()) - 1) * 1.6) / STREET_SIZE);
+    float3 from = l.room_floor + room_world(l, street_eye(l)), ray = room_world(l, way);
+    Hit h = shoot(f, from, ray, 400, MASK_FIXED, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
+    float3 c;
+    if (!h.found) c = sky_from(f, ray);
+    else {
+        Stuff s;
+        c = leaving(f, h, max(h.t * 0.02, 0.02), rng, true, true, s);
+        // Shop windows mirror the other side of the street, and an arcade that no probe knows still gets some of the day.
+        float3 day = irradiance(f.sky, float3(0, 1, 0));
+        c += s.glass ? day * 0.16 : s.base * day * 0.12;
+    }
+    c = min(c, 60000);
+    if (any(isnan(c))) return;
+    float3 old = n < 1 ? 0 : rw2d[IMG_STREET][p].rgb;
+    rw2d[IMG_STREET][p] = float4(lerp(old, c, 1 / min(n + 1, 40)), 1);
+}
 
 // How rough the layer is that gets the ray, or 1 for none.
 float shine_of(Surface s, float nv) { return s.coat > 0.4 ? 0.05 : mirror_share(s.rough, nv) > 0 && s.model != 3 ? s.rough : 1; }
@@ -52,6 +83,18 @@ float across(FrameData* f, float3 p, float3 n, float3 ray, float lift) {
     return -1;
 }
 
+// How wide the ray is where it ends. In silvered glass one sees as sharply as with the bare eye: as wide as a pixel is at the end of the whole way.
+float spread_of(FrameData* f, float away, float t, float a) { return a < 0.0002 ? (away + t) * 2.4 / (f.focal_y * f.size.y) : max(t * (a + 0.002), 0.01); }
+
+// What a look finds behind a pane, in this frame's exposure.
+float3 beyond(FrameData* f, float3 from, float3 ray, float wide, inout Rand rng) {
+    Hit q = shoot(f, from, ray, 400, MASK_ALL | MASK_BODY, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
+    if (f.light.room == 2 && in_street(f, from + ray * q.t)) return street_at(f, from + ray * q.t);
+    if (!q.found) return sky_from(f, ray) * f.exposure.now;
+    Stuff w;
+    return leaving(f, q, wide, rng, true, true, w) * f.exposure.now;
+}
+
 [shader("compute")] [numthreads(8, 8, 1)]
 void mirror(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
@@ -88,7 +131,8 @@ void mirror(uint3 id: SV_DispatchThreadID) {
     if (t < 0 || !remembered(f, from + ray * t, c)) {
         Hit q = shoot(f, f.eye + from, ray, 400, MASK_ALL | MASK_BODY, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
         t = q.t;
-        if (!q.found || river && t * ray.y < 0.03) c = sky_from(f, ray) * f.exposure.now;
+        if (f.light.room == 2 && in_street(f, from + f.eye + ray * t)) c = street_at(f, from + f.eye + ray * t);
+        else if (!q.found || river && t * ray.y < 0.03) c = sky_from(f, ray) * f.exposure.now;
         else {
             float3 at = q.at - f.eye;
             float4 k = mul(f.clip_from_rel, float4(at, 1));
@@ -99,7 +143,12 @@ void mirror(uint3 id: SV_DispatchThreadID) {
                 // Windows and mouldings stand off the wall the ray scene knows.
                 if (e != 0 && abs(f.near / e - k.w) < 0.35 + 0.004 * k.w) seen = remembered(f, rel_at(f, uv, e), c);
             }
-            if (!seen) { Stuff w; c = leaving(f, q, max(t * (a + 0.002), 0.01), rng, true, true, w) * f.exposure.now; }
+            if (!seen) {
+                Stuff w;
+                c = leaving(f, q, spread_of(f, away, t, a), rng, true, true, w) * f.exposure.now;
+                // In a room one sees through a pane, once: the leaf of a glazed door is not a black board.
+                if (w.glass && f.light.room != 0) c += 0.85 * beyond(f, q.at + ray * 0.02, ray, spread_of(f, away, t, a), rng);
+            }
         }
     }
     float top = max(c.r, max(c.g, c.b)), cap = rough < 0.1 ? 60 : 20;
@@ -133,7 +182,8 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
     if (s.model == 5 && s.normal.y > 0.7) rough = max(rough, 0.2);
     float z = f.near / d, away = length(rel), a = max(rough * rough, 0.01), nv = max(dot(s.normal, v), 1e-3);
     float3 sum = 0, m1 = 0, m2 = 0;
-    float weight = 0, far = 0, n = 0;
+    float weight = 0, far = 0, n = 0, own = 0;
+    bool silver = rough < 0.04;
     float turn = ign(id.xy, f.frame) * 2 * PI, cs = cos(turn), sn = sin(turn), reach = 1.0 + 9 * smoothstep(0.05, 0.4, rough);
     float2 g = (id.xy + 0.5) * 0.5 - 0.5;
     int2 mid = int2(id.xy) / 2, last = int2((f.size + 1) / 2) - 1;
@@ -154,7 +204,9 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
         float3 h = normalize(v + e.xyz);
         float w = ggx_d(saturate(dot(s.normal, h)), a) * ggx_v(nl, nv, a) * nl / max(e.w, 1e-3);
         // Smooth surfaces take what is nearest.
-        w = clamp(w, 1e-4, 4) * lerp(exp(-1.5 * dot(float2(q) - g, float2(q) - g)) + 1e-4, 1, smoothstep(0.03, 0.15, rough)) * same * same;
+        // Silvered glass keeps to the rays that went through this very pixel: every fourth picture brings one, and the past holds it.
+        if (silver) { float2 o = float2(half_pixel(f, uint2(q))) - float2(id.xy); w = exp(-1.8 * dot(o, o)) + 1e-5; own = max(own, w); w *= same * same; }
+        else w = clamp(w, 1e-4, 4) * lerp(exp(-1.5 * dot(float2(q) - g, float2(q) - g)) + 1e-4, 1, smoothstep(0.03, 0.15, rough)) * same * same;
         c.rgb = damp(c.rgb);
         sum += c.rgb * w;
         far += min(c.w, 300) * w;
@@ -185,11 +237,11 @@ void mirror_clean(uint3 id: SV_DispatchThreadID) {
     }
     // Without a ray of its own a place goes on with what it had.
     if (weight <= 0) { rw2d[now][id.xy] = age > 0 ? float4(undamp(was), max(age - 1, 1)) : float4(0, 0, 0, -1); return; }
-    age = min(age + 1, rough < 0.1 ? 14 : 30);
+    age = min(age + 1, silver ? 24 : rough < 0.1 ? 14 : 30);
     if (age > 1) {
         float3 mean = m1 / n, dev = sqrt(max(m2 / n - mean * mean, 0)) * 1.6 + mean * 0.15 + 0.002;
         was = clamp(was, min(mean - dev, c), max(mean + dev, c));
-        c = lerp(was, c, 1 / age);
+        c = lerp(was, c, silver && age > 4 ? min(2.5 * (own + 0.05) / age, 1) : 1 / age);
     }
     // A place without a past has only these few rays: their plain mean is a soft mirror, one of them alone would be a dot.
     if (age < 4) for (uint i = 0; i < 16; i++) {

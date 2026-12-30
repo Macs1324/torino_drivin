@@ -63,7 +63,7 @@ Facts: `ride.kind` (1 tram, 2 taxi, 3 cycle), `ride.arrived`, `ride.under_way`, 
 ## Tests
 
 `blood test game.<name> --engine native`: a tram from stop to stop, a taxi both ways, a cycle for half a kilometre, traffic at a zebra, a coin and a greeting.
-With the keys of a player: `tests/run/rides/chapter2`, `taxi`, `police`, `cycle` and `river.jsonl`.
+With the keys of a player: `tests/run/rides/chapter2`, `taxi`, `police`, `cycle`, `river` and `doors.jsonl`.
 
 ## Damage, and Beppe
 
@@ -78,6 +78,15 @@ It can be called from a kerb, not from the middle of a square (`KERB`). It stops
 ## Stands
 
 Stands are laid outward from the middle of the city, up to 240 cycles. Every cycle of a row must have a clear way out onto the road (`clear_run`), and a test rides each. Parked rows are solid (`cycle_solids`). The racks of the street furniture get three posts each in `stands.tsv`; that file belongs to one `city.geo` and is cooked with it.
+
+## Into the own car and out of it
+
+`game/boarding.blood` holds the way of the body between pavement and seat, in the axes of the car: hips, feet, hands, bow and turn against how far he has got (0 beside the car, 1 in the seat), and the door's swing against time. The tick takes from it where he is (`step_door` in `game/life.blood`), the picture how he holds himself (`Figure.board`). The inner foot goes in first, then the hips go down under the edge of the roof, and only then sideways. In takes 1.65 s, out 1.3 s until he walks, while the door falls shut behind him; the stick makes it half as quick again, and the key ends it at once.
+He takes the driver's door where it can swing by 0.62 rad at least (`door_room`: walls, posts, parked and moving cars), else the other one, else he is put down beside the car with a cut. Traffic sees the car as wide as its open door.
+The doors are meshes of their own, `<car>_door_left`, `_right` and `_door_glass_…`, cut out of the source by `cook/asset/cardoors.blood` and drawn in the axes of the car; `Cast.put` turns them on the hinge that `seat_in` names. The Stura came without an inside, so that file builds the part of one that an open door shows.
+`game/carshot.blood` is the camera: one place beside and behind the door, chosen once by what is free, by whether a car is about to drive through it and by how well he is seen. It moves there and on to the driver's camera only where that way keeps 0.7 m from his head and clear of cars and walls, else the picture is cut.
+Into a tram or a taxi and out of it the picture is always cut (`front/stroll.blood`).
+Facts: `door.gap` (least distance of a lens from his head since the script began), `door.sticks_out` (pictures with his head through the roof), `door.cuts`, `door.open`, `door.side`, `door.into`. `tests/run/rides/doors.jsonl` plays all four cars, at a wall, on a slope, by night, in rain and in a hurry; run it with `--drive`.
 
 ## The Pulce from close by
 

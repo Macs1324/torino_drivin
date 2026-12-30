@@ -46,6 +46,9 @@ pub struct Figure {
     swing: f32 = 0.0
     /// The body slides to where it mounts and gets off.
     slide: math.Vec3 = math.Vec3 {}
+    aboard: bool = false
+    /// Where he stood beside the car, in its axes.
+    stood: math.Vec3 = math.Vec3 {}
     ridden: u32 = 0
     at: math.Vec3 = math.Vec3 {}
     /// How far the umbrella is up.
@@ -129,7 +132,9 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     let who = now.model.to_u64()
     if who >= c.persons.len() || c.person_mesh.len() <= who || now.stance == contract.IN_CAR { c.figure.model = 0xffff; return }
     let f = c.figure
-    let first = f.model != now.model || c.fresh
+    // In a taxi he sits at once: the picture was cut.
+    let first = f.model != now.model || c.fresh || now.aboard && !f.aboard && now.seat > 0.1
+    f.aboard = now.aboard
     if f.model != now.model { f = Figure { moves: c.moves_of(who), model: now.model, gone: now.gone } }
     let p = c.persons[who]
     let dt = if c.frozen { 0.0 } else { dt0 }
@@ -163,8 +168,9 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
         }
         contract.IN_RIDE => { if cycle.ridden { afoot = false; want = Going { clip: if cycle.kind == BIKE { m.sit } else { m.stand } }; quick = 0.35 } else if now.seat > 0.1 { afoot = false; want = Going { clip: m.sit, drop: sunk - (now.seat - 0.475) } } }
         contract.AT_DOOR => {
-            if now.into > 0.02 { afoot = false; want = Going { clip: m.drive, drop: c.clips.hip_height(m.drive, 0.0, p.skeleton) - now.seat } } else { want = Going {} }
-            quick = 0.5
+            // How far he is that of a driver follows from the way itself, not from the clock.
+            afoot = false
+            want = Going { clip: m.drive, drop: c.clips.hip_height(m.drive, 0.0, p.skeleton) - now.seat }
         }
         contract.FALLEN => {
             afoot = false
@@ -200,6 +206,17 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     let rate = if first { 1.0f32 } else { dt / quick }
     f.going[2].w = if want.clip == NONE { std.f32.max(f.going[2].w - rate, 0.0) } else { std.f32.min(f.going[2].w + rate, 1.0) }
     for k in 0..2u64 { f.going[k].w = std.f32.max(f.going[k].w - rate, 0.0) }
+    let boards = now.stance == contract.AT_DOOR && c.door_car.model.to_u64() < c.cast.cars.len()
+    let way = Boarding {}
+    if boards {
+        let u = if was.stance == contract.AT_DOOR { was.into + (now.into - was.into) * alpha } else { now.into }
+        let car = c.door_car.pose
+        if now.into <= 0.0 || first { f.stood = if first { door_stand(c.cast.cars[c.door_car.model.to_u64()], c.door_half, now.door_side) } else { car.rot.conjugate().mul_vec3(pose.pos.sub(car.pos)) } }
+        way = boarding(c.cast.cars[c.door_car.model.to_u64()], c.door_half, now.door_side, f.stood, u, c.door_angle, p.skeleton.pelvis, now.leaving)
+        f.going[2].w = way.sits
+        // The floor of the car leans with it on a slope, the pavement does not lean him.
+        pose.rot = math.Quat.IDENTITY.slerp(car.rot.mul(math.Quat.from_rotation_y(walk.heading_of(car.rot.mul_vec3(math.Vec3.NEG_Z)))), smooth_to(u / 0.5)).mul(pose.rot).normalize_or_identity()
+    }
 
     // The feet: shares of the gaits, and one step cycle that all of them keep.
     let mix = gait_mix(speed)
@@ -283,6 +300,7 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     b.plant = if f.plant > 0.02 { f.plant } else { 0.0 }
     toward(mut f.astride, if cycle.ridden { 1.0 } else { 0.0 }, dt, 0.10)
     if cycle.ridden { f.hold_on(mut b, cycle, p.skeleton.pelvis, dt) }
+    if boards { f.board(mut b, way, c.door_car.pose, pose) }
     if c.playing.kind == contract.PLAY_BUSK && now.stance == contract.IN_SEAT { b.which = 3; b.arms = actors.Layer { clip: m.drive, phase: 0.0, w: 1.0 }; b.bank += 0.03 * c.playing.sway; b.nod = -0.12 + 0.05 * c.playing.sway }
     if c.playing.kind == contract.PLAY_BAR && c.playing.stage != 0 { bar_hands(c.playing, pose, mut b) }
     // An umbrella in the rain, unless a roof keeps it off or the hands are needed.
@@ -323,6 +341,31 @@ pub fn Scenery.figure_step(mut c: Scenery, was: contract.WalkerView, now: contra
     // In a boat it is drawn with its oars.
     f.shown = c.playing.kind != contract.PLAY_ROW || c.playing.stage == 0
     c.figure = f
+}
+
+/// The body between pavement and seat: hips, feet and hands where `q` says, which is in the axes of the car; the body has its own at `pose`.
+fn Figure.board(mut f: Figure, mut b: actors.Bearing, q: Boarding, car: contract.Pose, pose: contract.Pose) {
+    let back = pose.rot.conjugate()
+    let own = back.mul(car.rot)
+    let off = back.mul_vec3(car.pos.sub(pose.pos))
+    b.hips = own.mul_vec3(q.hips).add(off)
+    // Both ends are poses of their own, which need no holding.
+    b.hips_held = within_keys(q.sits, -0.2, 1.1, 0.2) * q.sole
+    f.bow = q.bow
+    f.bank = q.bank
+    f.look = 0.0
+    b.bow = q.bow
+    b.bank = q.bank
+    b.look = 0.0
+    b.nod = 0.35 * q.bow
+    for k in 0..2u64 {
+        b.feet[k] = actors.Tread { hold: own.mul_vec3(q.feet[k]).add(off), held: 1.0 }
+        b.grips[k] = own.mul_vec3(q.hands[k]).add(off)
+    }
+    b.plant = q.sole
+    f.plant = q.sole
+    b.grips_held = 1.0
+    b.each = q.holds
 }
 
 /// The rider of a cycle in its own frame: hips on the saddle or over the deck, feet on what they push, hands round the bar.

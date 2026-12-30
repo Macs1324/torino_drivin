@@ -322,7 +322,8 @@ def open_mouth(p, n, uv, t, crown, name, line, dark):
     snap = near & (np.abs(s) < .35)
     for i in np.nonzero(snap)[0]: p[i] = p[i] + np.array([0, s[i] / 1000, 0])
     s = np.where(snap, 0, s)
-    side = {}; twin, cut, band, out = {}, {}, [], []
+    # Whatever lies on the line and is not made a twin stays above, also at a seam of the picture: rounding took some of it down with the jaw.
+    side = {i: -1 for i in np.nonzero(snap)[0]}; twin, cut, band, out = {}, {}, [], []
     def add(a, b, f):
         p.append(p[a] * (1 - f) + p[b] * f); m = n[a] * (1 - f) + n[b] * f; n.append(m / np.linalg.norm(m)); uv.append(uv[a] * (1 - f) + uv[b] * f)
         return len(p) - 1
@@ -598,6 +599,13 @@ def kinds(q, p, uv, t, w, at, hem, long, size, wears=""):
         # The collar behind it is the coat's.
         k[ring & (k == 170) & ~mine & (P[:, 2] > front + .07) & (P[:, 1] < head[1] + .03) & (far(coat, (.3, 1.6, 1.6)) < far(wool, (.3, 1.6, 1.6)))] = 255
         k[ring & (k == 255) & (P[:, 1] > head[1] - .07) & (np.abs(P[:, 0]) < .055) & (P[:, 2] < front + .1)] = 170
+    # A shaved jaw in the shade is no beard: half of it shone like hair, with a hard edge.
+    if not long and "bearded" not in wears: k[(k == 85) & (F[:, 0] > .4) & (P[:, 1] < head[1] + .22 * tall) & (P[:, 2] < front + .09)] = 0
+    if long: k[(k == 85) & (F[:, 0] > .4) & (P[:, 1] < head[1] + .22 * tall) & (P[:, 2] < front + .07) & (far(skin, (0, 1, 1)) < .8 * far(mane, (0, 1, 1)))] = 0
+    # Nor is it the coat, where no scarf reaches it.
+    if "scarf" not in wears: k[(k > 85) & (F[:, 0] > .6) & (P[:, 1] > head[1] - .03) & (P[:, 2] < front + .10) & (far(skin, (0, 1, 1)) < far(coat, (0, 1, 1)))] = 0
+    # Under a bob the tint tells the rim of the collar from the tips of the hair, light as both may be.
+    if "bob" in wears and "scarf" not in wears: k[(k == 85) & (P[:, 1] < head[1] + .06) & (P[:, 2] > front + .035) & (far(coat, (0, 1, 1)) < .6 * far(mane, (0, 1, 1)))] = 255
     tidy(P, k, np.nonzero((P[:, 1] > head[1] - .36) & (F[:, 2] < .6))[0])
     m = np.zeros((size * size, 4), np.float32)
     for i, v in enumerate((0, 85, 170, 255)): m[:, i] = np.bincount(ix[k == v], minlength=size * size)
@@ -614,7 +622,9 @@ def dyed(rgb, kind):
     if not hair.any(): return rgb, 0
     luma = rgb @ np.array([.2126, .7152, .0722], np.float32)
     mean = np.median(luma[hair])
-    if mean > .10: return rgb, 0
+    # Grey hair is meant to have white strands.
+    tint = np.median(1 - rgb[hair].min(-1) / np.maximum(rgb[hair].max(-1), 1e-4))
+    if mean > .10 or (mean > .03 and tint < .3): return rgb, 0
     spot = hair & (luma > max(4.5 * mean, .09)) & (rgb.min(-1) > .55 * rgb.max(-1))
     # Their rims are half white.
     wide = hair & (blur(spot.astype(np.float32), 2.0) > .04)
@@ -622,7 +632,13 @@ def dyed(rgb, kind):
     fill = np.stack([blur(rgb[..., i] * good, 10.0) for i in range(3)], -1) / np.maximum(blur(good, 10.0), 1e-4)[..., None]
     fill = np.where(blur(good, 10.0)[..., None] > .02, fill, np.median(rgb[hair], 0))
     # The strands stay visible as shade.
-    return np.where(wide[..., None], fill, rgb).astype(np.float32), int(wide.sum())
+    out = np.where(wide[..., None], fill, rgb)
+    if mean < .03:
+        # Nearly black hair has no fair locks: what is left of them keeps its strands and loses its light.
+        l = out @ np.array([.2126, .7152, .0722], np.float32); most = 2.5 * mean; over_ = hair & (l > most)
+        calm = np.median(rgb[hair], 0) / mean * (most * (np.maximum(l, 1e-5) / most) ** .3)[..., None]
+        out = np.where(over_[..., None], calm, out)
+    return out.astype(np.float32), int(wide.sum())
 
 
 def even_hands(rgb, kind, p, uv, t, w, at):

@@ -81,6 +81,12 @@ float3 calm_orange(float3 c) {
     float top = max(c.r, 1e-5), l = luma(c), orange = saturate((c.r - c.b) / top) * smoothstep(0.15, 0.45, (c.g - c.b) / top) * smoothstep(1.02, 1.12, c.r / max(c.g, 1e-5));
     return lerp(c, l, 0.28 * orange * smoothstep(0.06, 0.35, l));
 }
+// Warm light on skin, the white of a low sun and the look add up to an orange that no face has. In warm light fair skin shows
+// about three times as much red as blue, dark skin six times: what is above that loses colour and keeps its light.
+float3 flesh(float3 c, float3 base) {
+    float l = luma(c), most = lerp(6.0, 3.3, saturate(luma(base) * 5 - 0.4));
+    return max(lerp(l, c, saturate(l * (most - 1) / max(c.r - l - most * (c.b - l), 1e-4))), 0);
+}
 // From exposed light to the display.
 float3 shown(FrameData* f, float3 c, float solid = 1) {
     c *= white(f, solid);
@@ -218,14 +224,18 @@ void final(uint3 id: SV_DispatchThreadID) {
     float2 q = (uv - 0.5) * float2(f.out_size) / f.out_size.y;
     c *= 1 - 0.075 * saturate(dot(q, q) * 1.05);
     float solid = saturate(1 - 2 * open), level = 0;
+    bool skin = false;
     float3 made = 1;
     if (d != 0) {
         Surface s = unpack(at);
         solid *= s.model == 5 ? 0 : saturate(1.5 - f.near / d / 300);
         made = s.base;
+        skin = s.model == 7;
         level = smoothstep(0.5, 0.9, s.normal.y);
     }
-    c = grey_shade(f, c, solid, level, made);
+    // By night nothing of it applies.
+    if (f.sun_dir.y > -0.2) c = grey_shade(f, c, solid, level, made);
+    if (skin) { float3 w = max(white(f, solid), 1e-3); c = flesh(c * w, made) / w; }
     float3 o = shown(f, c, solid);
     // Between the gold about a low sun and the blue farther off no sky turns green.
     o.g = lerp(o.g, min(o.g, max(o.r, o.b)), open);

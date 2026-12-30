@@ -433,12 +433,15 @@ fn Places.rank(x: Places, k: u64) -> f32 {
 
 fn face_bit(model: u16) -> u64 { if model < 64 { 1u64 << model.to_u64() } else { 0 } }
 
+/// The man whose body wears a rucksack: on a chair it would stick in the back of it.
+const WITH_PACK: u16 = 46
+
 /// `look`, or the next one after it whose face is not among `taken`, as long as there is one.
 fn own_look(look: u32, taken: u64) -> u32 {
     let q = look
     for _ in 0..60u32 {
         let m = traffic.person_model(q)
-        if m != 16 && taken & face_bit(m) == 0 { return q }
+        if m != 16 && m != WITH_PACK && taken & face_bit(m) == 0 { return q }
         q = mix(q.wrapping_add(0x3c6e_f372))
     }
     look
@@ -510,7 +513,7 @@ test "a full room has as many faces as guests, and none is the player's" {
         let taken = face_bit(his)
         for k in 0..19u32 {
             let m = traffic.person_model(own_look(mix(k * 7919), taken))
-            assert m != his && taken & face_bit(m) == 0
+            assert m != his && m != WITH_PACK && taken & face_bit(m) == 0
             taken |= face_bit(m)
         }
         for m in 35..47u16 { assert not_his(m, his) != his && traffic.is_woman(not_his(m, his)) == traffic.is_woman(m) }

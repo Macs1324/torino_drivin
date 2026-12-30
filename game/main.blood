@@ -575,7 +575,7 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         let dt = std.num.min((now - last).to_f64() * 1.0e-9, 0.1f64)
         last = now
         if a.g.o.fixed { dt = 1.0 / 60.0 }
-        a.g.spent = [0; 10]
+        a.g.spent = [0; 12]
         a.events(mut ev)
         let k = a.g.v.know
         a.g.f.frame(k, dt.to_f32())
@@ -596,7 +596,12 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
                 a.g.town.orders.clear()
                 if a.g.tape.next() is .Some(i) { a.g.tick(i) } else { a.g.quit = true; break }
                 if a.g.tape.broke.is_some() { a.g.quit = true; break }
-            } else if flow.world { let i = a.hands(); a.g.tick(i) } else { a.g.tick(contract.TickInput { buttons: contract.BTN_HANDBRAKE }) }
+            } else if flow.world {
+                let from = native.Native.now_ns()
+                let i = a.hands()
+                if a.pilot.on { a.g.spent[11] += native.Native.now_ns() - from }
+                a.g.tick(i)
+            } else { a.g.tick(contract.TickInput { buttons: contract.BTN_HANDBRAKE }) }
         }
         if !runs && !still { a.g.settle_orders() }
         let ticked = native.Native.now_ns()
@@ -609,7 +614,8 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         let bare = a.g.shoot || a.g.held && !a.g.show_ui
         let drawn = native.Native.now_ns()
         a.g.listen(dt.to_f32())
-        if a.g.o.mute { tape.roll(dt, mut a.g.ears) } else { feed.with { mut f => f.give(mut a.g.ears) } }
+        let given = native.Native.now_ns()
+        if a.g.o.mute { tape.roll(dt, mut a.g.ears); a.g.spent[10] = native.Native.now_ns() - given } else { feed.with { mut f => f.give(mut a.g.ears) } }
         a.g.ears.events.clear()
         a.g.ears.press = 0
         a.g.ears.say = 0
@@ -641,11 +647,11 @@ fn App.loop(mut a: App, mut t: Reader, feed: std.sync.Mutex<Feed>, clerk: Clerk,
         }
         a.g.spent[1] = looked - ticked
         a.g.spent[2] = (fronted - now) + (drawn - looked)
-        a.g.spent[3] = heard - drawn
+        a.g.spent[3] = heard - drawn - a.g.spent[10]
         a.g.spent[4] = end - heard
-        let parts: [f32; 10] = [0.0; 10]
-        for i in 0..10u64 { parts[i] = a.g.spent[i].to_f32() * 1.0e-6 }
-        a.p.add(a.g.town.sim.tick, (end - now + before).to_f32() * 1.0e-6, interval, latency, a.g.r.scale * a.g.r.share, parts, a.g.r.stats)
+        let parts: [f32; 12] = [0.0; 12]
+        for i in 0..12u64 { parts[i] = a.g.spent[i].to_f32() * 1.0e-6 }
+        a.p.add(a.g.town.sim.tick, (end - now + before - a.g.spent[10] - a.g.spent[11]).to_f32() * 1.0e-6, interval, latency, a.g.r.scale * a.g.r.share, parts, a.g.r.stats)
         a.frame += 1
         if !a.g.r.hazards.is_empty() {
             for h in a.g.r.hazards { std.sys.Stdio.eprintln("hazard: ${h}") }

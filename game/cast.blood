@@ -30,6 +30,11 @@ pub struct CarShape {
     pub rides: bool = false
     /// How far the backs of the seats lean, radians.
     pub lean: f32 = 0.0
+    /// The front doors, left and right, and their panes; the hinge of the right one, x and z, and how long a door is. Only cars one can own.
+    pub door: [u32; 2] = [0xffff_ffff; 2]
+    pub pane: [u32; 2] = [0xffff_ffff; 2]
+    pub pivot: math.Vec3 = math.Vec3 { x: 0.85, y: 0.0, z: -0.8 }
+    pub leaf: f32 = 1.1
     /// Passengers beside and behind the driver, in rows: how many, and the step back.
     pub rows: u32 = 0
     pub step: f32 = 0.0
@@ -42,6 +47,7 @@ fn seat_in(name: str, mut q: CarShape) {
     q.lean = 0.20
     // Where the back of the seat is, less a back in a coat.
     for (n, z) in [("pulce", 0.01f32), ("monviso", 0.21), ("sangone", -0.11), ("police", 0.15), ("compact", 0.06), ("hatch", -0.03), ("coupe", 0.01), ("sedan", 0.08), ("suv", -0.06), ("saloon", -0.02), ("berlina", 0.03), ("rally", 0.20)] { if n == name { q.seat.z = z } }
+    for (n, x, z, long) in [("pulce", 0.75f32, -0.75f32, 1.0f32), ("monviso", 1.02, -0.80, 1.50), ("sangone", 0.86, -0.90, 1.22), ("stura", 0.87, -0.83, 1.18)] { if n == name { q.pivot = math.Vec3.new(x, 0.0, z); q.leaf = long } }
     match name {
         "van" => { q.seat = math.Vec3.new(-0.50, 1.02, -1.55); q.lean = 0.08 }
         "bus" => { q.seat = math.Vec3.new(-0.72, 1.22, -4.65); q.rows = 11; q.step = 0.82; q.lean = 0.0 }
@@ -93,6 +99,7 @@ pub fn Cast.read(bytes: [u8], g: render.Geo) -> Cast fails { contract.pak.Bad } 
         c.cars[i].body = g.mesh("${n}_body") ?? NONE
         c.cars[i].glass = g.mesh("${n}_glass") ?? NONE
         c.cars[i].interior = g.mesh("${n}_interior") ?? NONE
+        for (k, side) in [(0u64, "left"), (1, "right")] { c.cars[i].door[k] = g.mesh("${n}_door_$side") ?? NONE; c.cars[i].pane[k] = g.mesh("${n}_door_glass_$side") ?? NONE }
         c.cars[i].wheel_front = g.mesh("${n}_wheel_front") ?? NONE
         c.cars[i].wheel_rear = g.mesh("${n}_wheel_rear") ?? NONE
     }
@@ -124,9 +131,9 @@ pub fn Cast.parked(c: Cast, model: u16, paint: u16, id: u32, pose: contract.Pose
     v
 }
 
-/// How one vehicle is drawn. `lamps` gives it real head lamps, `detail` 2 everything, 1 without plates, 0 also without the interior.
+/// How one vehicle is drawn. `door` is the side of the door that is open, -1 or 1, and how far it has swung, now and a picture ago. `lamps` gives it real head lamps, `detail` 2 everything, 1 without plates, 0 also without the interior.
 @derive(Copy)
-pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0, pub crew: bool = false, pub leans: bool = false, pub wiped: u32 = 0, pub driver: Option<(u64, u32)> = .None }
+pub struct Dress { pub fade: f32 = 1.0, pub flags: u32 = 0, pub detail: u8 = 2, pub lamps: bool = false, pub shadow: u32 = 0, pub crew: bool = false, pub leans: bool = false, pub wiped: u32 = 0, pub driver: Option<(u64, u32)> = .None, pub door: [f32; 2] = [0.0, 0.0], pub door_was: [f32; 2] = [0.0, 0.0] }
 
 /// The pose of a body that leans on its springs half as much again as it does: seen from behind and above the true two
 /// degrees do not read. The wheels stay where they are, and the plane through them says what is level.
@@ -166,6 +173,15 @@ pub fn Cast.put(c: Cast, now: contract.VehicleView, was: contract.VehicleView, d
     let base = contract.DynInstance { material: 0x8000_0000 | rgb_linear(paint_colour(now.paint)), seed: now.id, flags: d.flags, fade: d.fade, now: place(if d.leans { leaning(now) } else { now.pose }), prev: place(if d.leans { leaning(was) } else { was.pose }) }
     let first = s.instances.len().to_u32()
     for m in [q.body, q.glass, if d.detail > 0 { q.interior } else { NONE }] { if m != NONE { s.instances.push(contract.DynInstance { mesh: m, material: if m == q.glass && d.wiped != 0 { d.wiped } else { base.material }, ..base }) } }
+    // The doors are in the axes of the car, so that dents fall on them as on the rest.
+    for k in 0..2u64 { for m in [q.door[k], q.pane[k]] { if m != NONE {
+        let side: f32 = if k == 0 { -1.0 } else { 1.0 }
+        let (a, b) = (if d.door[0] == side { d.door[1] } else { 0.0 }, if d.door_was[0] == side { d.door_was[1] } else { 0.0 })
+        let leaf = contract.DynInstance { mesh: m, material: if m == q.pane[k] && d.wiped != 0 { d.wiped } else { base.material }, ..base }
+        if a != 0.0 { leaf.now = base.now.mul(door_turn(q, side, a)) }
+        if b != 0.0 { leaf.prev = base.prev.mul(door_turn(q, side, b)) }
+        s.instances.push(leaf)
+    } } }
     dents.put(now.id, first, s.instances.len().to_u32() - first, mut s)
     let half = math.Transform.from_rotation_y(3.1415927)
     for i in 0..4u64 {

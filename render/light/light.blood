@@ -12,16 +12,18 @@ const PROBE_BYTES: u64 = 24576 * 32
 const PROBE_GROUPS: u32 = 1024
 const GRID_BYTES: u64 = 64 * 64 * 32 * 4
 const COVER_SIDE: u32 = 512
+/// The street before the room one is in, as mirrors show it: `STREET_SIZE` in shaders/light/street.slang.
+const STREET_SIDE: (u32, u32) = (192, 144)
 /// Rows of each rain map renewed in a frame.
 const COVER_ROWS: u32 = 32
 /// Rounds of the probes in each step of a new place, before its first picture: they begin when the sky is done.
 const PROBE_BURST: [u32; 11] = [1, 0, 0, 0, 0, 0, 0, 15, 15, 15, 15]
 
 @derive(Copy)
-struct LightSlots { grid: u32, probes: u32, cover: u32, truth: u32, gather: u32, blend: u32, clean: u32, mirror: u32, mirror_clean: u32 }
+struct LightSlots { grid: u32, probes: u32, cover: u32, truth: u32, gather: u32, blend: u32, clean: u32, mirror: u32, mirror_clean: u32, street: u32 }
 
 fn light_slots(p: core.Pipelines) -> LightSlots fails { core.Failed } {
-    LightSlots { grid: p.slot("lamp_grid")?, probes: p.slot("probes")?, cover: p.slot("cover")?, truth: p.slot("truth")?, gather: p.slot("gather")?, blend: p.slot("gi_blend")?, clean: p.slot("gi_clean")?, mirror: p.slot("mirror")?, mirror_clean: p.slot("mirror_clean")? }
+    LightSlots { grid: p.slot("lamp_grid")?, probes: p.slot("probes")?, cover: p.slot("cover")?, truth: p.slot("truth")?, gather: p.slot("gather")?, blend: p.slot("gi_blend")?, clean: p.slot("gi_clean")?, mirror: p.slot("mirror")?, mirror_clean: p.slot("mirror_clean")?, street: p.slot("street")? }
 }
 
 pub struct LightWork {
@@ -36,6 +38,9 @@ pub struct LightWork {
     priv pictures: u32 = 0
     priv settle: u32 = 0
     priv stood: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    // The room whose street the picture shows, and for how many frames it has.
+    priv street_of: u16 = 0
+    priv street_age: u32 = 0
 }
 
 fn load_light(sources: [Source], geo: Geo, pipes: core.Pipelines, mut l: core.Loader, mut g: core.Graph, mut f: core.Frames) -> LightWork needs { native.Native, std.sys.Fs } fails { std.sys.IoError, contract.pak.Bad, core.Failed } {
@@ -43,6 +48,7 @@ fn load_light(sources: [Source], geo: Geo, pipes: core.Pipelines, mut l: core.Lo
     let both = native.IMAGE_SAMPLED | native.IMAGE_STORAGE
     core.make_image(IMG_PROBE_LIGHT, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: 2048, height: 768, usage: both, flags: native.IMAGE_ASYNC }, "probe light")?
     core.make_image(IMG_PROBE_DEPTH, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: 4096, height: 1536, usage: both, flags: native.IMAGE_ASYNC }, "probe depth")?
+    core.make_image(IMG_STREET, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: STREET_SIDE.0, height: STREET_SIDE.1, usage: both }, "street")?
     let at: [u64; 11] = [0; 11]
     for i in 1..6u64 { at[i] = native.Native.address(BUF_SHELL_V + i.to_u32() - 1) }
     at[6] = core.make_buffer(BUF_GRID, GRID_BYTES, 0, "lamp grid")?
@@ -113,9 +119,9 @@ test "a warm lamp is warm and has luminance 1" {
 fn Renderer.light_data(mut r: Renderer, s: contract.RenderScene, base: u64) -> u64 {
     // Only rooms have mirrors to see people in; their lamps tell where one is.
     let eye = s.cam.pose.pos
-    let near = false
-    for q in r.geo.indoors { if q.pos.distance_sq(eye) < 49.0 { near = true; break } }
-    let (rows, records) = r.light.rays.place(eye, s.instances, s.bones, near, mut r.ring)
+    let near = s.room.id != 0
+    if !near { for q in r.geo.indoors { if q.pos.distance_sq(eye) < 49.0 { near = true; break } } }
+    let (rows, records) = r.light.rays.place(eye, s.instances, s.bones, near, s.room.id != 0, mut r.ring)
     r.light.rows = base + rows
     r.light.at[0] = base + records
     if !r.history || (r.light.stood[0] != s.cam.pose.pos || r.light.stood[1] != r.last_eye.ahead) { r.light.pictures = 0; r.light.settle = 8 }
@@ -124,6 +130,17 @@ fn Renderer.light_data(mut r: Renderer, s: contract.RenderScene, base: u64) -> u
     let at = r.ring.len()
     for a in r.light.at { r.ring.push_u64_le(a) }
     for x in [r.light.rays.count, r.light.round, r.light.pictures, r.light.bounces, if burns(s) { r.geo.floods.len().to_u32() } else { 0 }, r.river_lights.len().to_u32()] { r.ring.push_u32_le(x) }
+    // An hour that jumps is another street.
+    let room = s.room.id
+    // After a leap of the clock it begins anew, and once more when the light has settled.
+    if room != r.light.street_of || r.cold != 0 || r.fx.since == 0.0 || r.fx.since == 12.0 { r.light.street_of = room; r.light.street_age = 0 } else if room != 0 { r.light.street_age += 1 }
+    push3(mut r.ring, s.room.floor)
+    r.ring.push_u32_le(if room == 0 { 0 } else if room < contract.ROOMS_APART { 2 } else { 1 })
+    push3(mut r.ring, s.room.half)
+    r.ring.push_u32_le(r.light.street_age)
+    let (sin, cos) = s.room.yaw.sin_cos()
+    r.ring.push_u32_le(sin.to_bits())
+    r.ring.push_u32_le(cos.to_bits())
     align(mut r.ring)
     at
 }
@@ -173,11 +190,24 @@ fn Renderer.light_around(mut r: Renderer) {
     let now = IMG_KEEP + (r.number & 1)
     let old = IMG_KEEP + 1 - (r.number & 1)
     let picture = IMG_HISTORY + 1 - (r.number & 1)
+    let look_out = r.light.street_of != 0 && r.light.street_of < contract.ROOMS_APART
+    // Whole at first, then a sixteenth in every other frame.
+    if look_out && (r.light.street_age < 6 || r.light.street_age & 1 == 0) {
+        r.g.begin(SCOPE_MIRROR)
+        for i in [IMG_PROBE_LIGHT, IMG_PROBE_DEPTH, IMG_SKYVIEW, IMG_SHADOW] { r.g.image(i, CS) }
+        for b in [BUF_PROBES, BUF_GRID, BUF_SKY, BUF_EXPOSURE] { r.g.buffer(b, READ) }
+        r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+        r.g.image(IMG_STREET, BOTH)
+        let part: u32 = if r.light.street_age < 6 { 8 } else { 32 }
+        r.g.dispatch(p.street, 0, [0, 0, 0, 0], STREET_SIDE.0 / part, tiles(STREET_SIDE.1, part), 1)
+        r.g.end()
+    }
     // Three passes that write nothing the others read run side by side: while rays are under way the card has room for occlusion.
     r.g.begin(SCOPE_GI)
     for i in [IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_PROBE_LIGHT, IMG_PROBE_DEPTH, IMG_SKYVIEW, IMG_SHADOW] { r.g.image(i, CS) }
     for b in [BUF_PROBES, BUF_GRID, BUF_SKY, BUF_EXPOSURE] { r.g.buffer(b, READ) }
     r.g.accel(ACC_SCENE, gpuabi.STATE_ACCEL_READ)
+    if look_out { r.g.image(IMG_STREET, CS) }
     if r.history { r.g.image(picture, CS) }
     for i in [IMG_GI_RAW, IMG_GI_RAW2, IMG_AO_RAW, IMG_MIRROR_RAW, IMG_MIRROR_AT] { r.g.image(i, WRITE) }
     r.g.dispatch(p.gather, 0, [0, 0, 0, 0], if ray_level(r.quality.gi, r.size) >= 3 { x } else { tiles((w + 1) / 2, 8) }, y, 1)

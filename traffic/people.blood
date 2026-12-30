@@ -69,6 +69,8 @@ pub struct People {
     pub v: Vec<f32> = []
     pub phase: Vec<f32> = []
     pub next: Vec<u32> = []
+    /// Has been let go over the crossing before it and walks to it.
+    pub goes: Vec<bool> = []
     /// How far a dodge has moved this person off the path.
     pub ox: Vec<f32> = []
     pub oz: Vec<f32> = []
@@ -123,7 +125,7 @@ priv fn people_rows(n: u64, net: Net) -> People {
     let crossings = net.crossings.len()
     People {
         state: Vec.filled(n, WALK_GONE), lane: Vec.filled(n, NONE), s: Vec.filled(n, 0.0), dir: Vec.filled(n, 1.0), side: Vec.filled(n, 0.0)
-        pace: Vec.filled(n, 1.3), v: Vec.filled(n, 0.0), phase: Vec.filled(n, 0.0), next: Vec.filled(n, NONE), ox: Vec.filled(n, 0.0), oz: Vec.filled(n, 0.0)
+        pace: Vec.filled(n, 1.3), v: Vec.filled(n, 0.0), phase: Vec.filled(n, 0.0), next: Vec.filled(n, NONE), goes: Vec.filled(n, false), ox: Vec.filled(n, 0.0), oz: Vec.filled(n, 0.0)
         vx: Vec.filled(n, 0.0), vz: Vec.filled(n, 0.0), scare: Vec.filled(n, 0.0), alarm: Vec.filled(n, 0.0), fear: Vec.filled(n, 0), alarm_x: Vec.filled(n, 0.0), alarm_z: Vec.filled(n, 0.0), look: Vec.filled(n, 0), clip: Vec.filled(n, CLIP_IDLE), face: Vec.filled(n, 0.0)
         turn: Vec.filled(n, 0), mate: Vec.filled(n, NONE), nook: Vec.filled(n, NONE), timer: Vec.filled(n, 0.0), lean: Vec.filled(n, 0.0)
         px: Vec.filled(n, 0.0), pz: Vec.filled(n, 0.0), taken: Vec.filled(net.nooks.len(), NONE)
@@ -296,17 +298,29 @@ priv fn enter(mut t: Traffic, net: Net, i: u64, n: u32) {
     t.people.oz[i] += before.z - after.z
 }
 
-/// Who is on each crossing. Counted anew in every tick: somebody may also be set down on one, off a tram or from a bench, or be gone from it.
+/// Who is on each crossing, or has left the kerb for it. Counted anew in every tick: somebody may also be set down on one, off a tram or from a bench, or be gone from it.
 priv fn count_crossers(mut t: Traffic, net: Net) {
     for k in 0..t.people.on.len() { t.people.on[k] = 0 }
     for k in 0..t.people.near.len() { t.people.near[k] = 0 }
     if t.guest != NONE { t.people.on[t.guest.to_u64()] = 1 }
     for i in 0..t.people.state.len() {
         if t.people.state[i] == WALK_GONE || t.people.nook[i] != NONE || t.people.mate[i] != NONE { continue }
-        let c = net.crossing[t.people.lane[i].to_u64()]
+        let own = t.people.lane[i]
+        let (lane, dir, s, short) = (own, t.people.dir[i], t.people.s[i], 0.0f32)
+        if net.crossing[own.to_u64()] == NONE && t.people.goes[i] && t.people.next[i] != NONE {
+            let l = net.lanes[own.to_u64()]
+            let end = net.at(own, if dir > 0.0 { l.len } else { 0.0 }).pos
+            short = if dir > 0.0 { l.len - s } else { s }
+            lane = t.people.next[i]
+            let over = net.lanes[lane.to_u64()].len
+            let forward = flat(end, net.at(lane, 0.0).pos) <= flat(end, net.at(lane, over).pos)
+            dir = if forward { 1.0 } else { -1.0 }
+            s = if forward { 0.0 } else { over }
+        }
+        let c = net.crossing[lane.to_u64()]
         if c == NONE { continue }
         t.people.on[c.to_u64()] += 1
-        let p = net.at(t.people.lane[i], t.people.s[i])
+        let p = net.at(lane, s)
         let go = std.f32.max(t.people.v[i], 1.2) * CLEARS
         let x = net.crossings[c.to_u64()]
         for q in x.at..x.at + x.count {
@@ -314,7 +328,7 @@ priv fn count_crossers(mut t: Traffic, net: Net) {
             let b = t.people.band[z]
             // How far the middle of the car's lane still is before this person, less than nothing once it is behind.
             let to = (b.pos.x - p.pos.x) * p.dir.x + (b.pos.z - p.pos.z) * p.dir.z
-            to *= t.people.dir[i]
+            to = to * dir + short
             if to > -1.7 && to < 1.7 + go { t.people.near[z] += 1 }
         }
     }
@@ -436,18 +450,30 @@ priv fn walk(mut t: Traffic, net: Net, f: Focus, i: u64, think: bool) {
     let l = net.lanes[t.people.lane[i].to_u64()]
     let want = t.people.pace[i]
     let left = if t.people.dir[i] > 0.0 { l.len - t.people.s[i] } else { t.people.s[i] }
-    if left < 1.5 && t.people.next[i] == NONE { t.people.next[i] = turn_corner(mut t, net, i) }
+    let kerb = net.kerb[t.people.lane[i].to_u64()][if t.people.dir[i] > 0.0 { 1 } else { 0 }]
+    if left < 1.5 + kerb && t.people.next[i] == NONE { t.people.next[i] = turn_corner(mut t, net, i) }
     let n = t.people.next[i]
     let over = if n == NONE { NONE } else { net.crossing[n.to_u64()] }
-    if over != NONE && left < 0.6 && t.people.state[i] != WALK_DODGE {
-        if think && may_cross(mut t, net, over) {
-            enter(mut t, net, i, n)
-            t.people.on[over.to_u64()] += 1
-            t.people.state[i] = WALK_ON
-        } else {
+    if over == NONE || left >= 0.6 + kerb { t.people.goes[i] = false }
+    if over != NONE && left < 0.6 + kerb && t.people.state[i] != WALK_DODGE {
+        // Let go at the kerb, he keeps his leave until he is on the crossing: nobody stops in the road before it. With one foot still on the
+        // pavement he looks again, so that no light that has changed meanwhile sends him before a tram.
+        if think && (!t.people.goes[i] || left > 0.2 + kerb) { t.people.goes[i] = may_cross(mut t, net, over) }
+        if !t.people.goes[i] {
             t.people.state[i] = WALK_WAIT
             want = 0.0
+            hold_kerb(mut t, net, i)
+        } else {
+            t.people.state[i] = WALK_ON
+            if left < 0.6 {
+                t.people.goes[i] = false
+                enter(mut t, net, i, n)
+                t.people.on[over.to_u64()] += 1
+            }
         }
+    } else if over != NONE && t.people.state[i] != WALK_DODGE && waits_before(t, net, i) {
+        t.people.state[i] = WALK_WAIT
+        want = 0.0
     } else if t.people.state[i] == WALK_WAIT { t.people.state[i] = WALK_ON }
     let here = net.crossing[t.people.lane[i].to_u64()]
     // Nobody walks into a camera that stands: he remembers something and goes back.
@@ -651,6 +677,41 @@ priv fn part(mut t: Traffic, net: Net, i: u64) {
     let by = std.f32.min(far, (2.4 + 6.0 * far) * DT) / far
     t.people.ox[i] += mx * by
     t.people.oz[i] += mz * by
+}
+
+/// Whether somebody on the same way stands waiting right before person `i`: who comes later stops behind him, not in him.
+priv fn waits_before(t: Traffic, net: Net, i: u64) -> bool {
+    let (x, z) = (t.people.px[i], t.people.pz[i])
+    let d = net.at(t.people.lane[i], t.people.s[i]).dir.scale(t.people.dir[i])
+    let (cx, cz) = place_of(x, z)
+    for q in 0..9u32 {
+        let who = t.people.square[((cz + q / 3 + SQUARES - 1) % SQUARES * SQUARES + (cx + q % 3 + SQUARES - 1) % SQUARES).to_u64()]
+        while who != NONE {
+            let k = who.to_u64()
+            who = t.people.beside[k]
+            if k == i || t.people.state[k] != WALK_WAIT || t.people.lane[k] != t.people.lane[i] || t.people.dir[k] != t.people.dir[i] { continue }
+            let (ax, az) = (t.people.px[k] - x, t.people.pz[k] - z)
+            let on = ax * d.x + az * d.z
+            if on > 0.05 && on < 0.75 && (az * d.x - ax * d.z).abs() < 0.5 { return true }
+        }
+    }
+    false
+}
+
+/// Whoever waits at the kerb is pushed aside and back by the crowd, but not off the pavement: `find_kerbs` has looked 0.8 m to either side.
+/// Slower than `part` moves people asunder, or it would press him into his neighbour.
+priv fn hold_kerb(mut t: Traffic, net: Net, i: u64) {
+    let d = net.at(t.people.lane[i], t.people.s[i]).dir
+    let (x, z) = (t.people.ox[i], t.people.oz[i])
+    let (along, across) = (x * d.x + z * d.z, z * d.x - x * d.z)
+    let k = t.people.side[i]
+    let on = if t.people.dir[i] > 0.0 { std.f32.min(along, 0.0) } else { std.f32.max(along, 0.0) }
+    let (da, dc) = (on - along, std.f32.clamp(k + across, -0.8, 0.8) - k - across)
+    let far = da.hypot(dc)
+    if far < 0.001 { return }
+    let by = std.f32.min(1.0, 1.2 * DT / far)
+    t.people.ox[i] += (d.x * da - d.z * dc) * by
+    t.people.oz[i] += (d.z * da + d.x * dc) * by
 }
 
 /// Whether somebody stands within `far` of `p`.
@@ -1265,3 +1326,6 @@ pub fn Traffic.keep_nook(mut t: Traffic, k: u32, keep: bool) {
 }
 
 fn Traffic.person_by(t: Traffic, i: u64, p: math.Vec3, far: f32) -> bool { (t.people.px[i] - p.x).abs() <= far && (t.people.pz[i] - p.z).abs() <= far }
+
+/// Whether person `id` stands before a crossing until it is free.
+pub fn Traffic.waits_to_cross(t: Traffic, id: u32) -> bool { let i = t.row_of(id); i != 0xffff_ffff && t.people.state[i] == WALK_WAIT }

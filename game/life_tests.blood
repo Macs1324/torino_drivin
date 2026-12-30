@@ -366,3 +366,86 @@ test "nobody of the street walks into the walls of a house, however full the arc
     std.sys.Stdio.eprintln("$seen people before the house, $inside of them in its walls")
     assert seen > 500 && inside == 0
 } }
+
+test "from every parking place he gets out and in again, by the other door where the first is barred" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    let (left, right, none, steep) = (0u32, 0u32, 0u32, 0u32)
+    let failed: u32 = 0
+    let k: u64 = 7
+    while k < net.slot_spots.len() {
+        let q = net.slot_spots[k]
+        k += 61
+        let m = (k % 4).to_u16()
+        // Every other one stands the wrong way round, its left side to the houses.
+        if k / 61 % 2 == 1 { q.dir = q.dir.neg() }
+        s.cars[0].model = m
+        s.life.door = CarDoor {}
+        s.life.walker.stance = contract.IN_CAR
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_TELEPORT, a: (q.pos.x * 1000.0).to_i32(), b: (q.pos.z * 1000.0).to_i32(), c: (walk.heading_of(q.dir) * 180000.0 / std.f32.PI).to_i32() }, { => 0u64 })
+        for _ in 0..90u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        // Set down on a post it is still being pushed away from it.
+        if s.cars[0].vel.length() > 0.02 { continue }
+        let tilt = s.player().pose.rot.mul_vec3(math.Vec3.NEG_Z).y
+        let (a, b) = (s.door_room(w, -1.0), s.door_room(w, 1.0))
+        if tilt.abs() > 0.07 && steep < 6 { steep += 1; std.sys.Stdio.eprintln("slope $tilt at ${q.pos.x} ${q.pos.z} heading ${walk.heading_of(q.dir) * 180.0 / std.f32.PI}") }
+        if a == 0.0 && b > 0.0 && right < 8 { std.sys.Stdio.eprintln("wall on the left at ${q.pos.x} ${q.pos.z} heading ${walk.heading_of(q.dir) * 180.0 / std.f32.PI}") }
+        if a > 0.0 { left += 1 } else if b > 0.0 { right += 1 } else { none += 1 }
+        s.open_out(w)
+        for _ in 0..260u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+        if s.life.walker.stance != contract.ON_FOOT { failed += 1; std.sys.Stdio.eprintln("never out at ${q.pos.x} ${q.pos.z}: car $m, stance ${s.life.walker.stance}, doors $a $b"); continue }
+        for _ in 0..30u32 { s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+        let reached = s.life.reach.kind == contract.USE_CAR
+        let car = s.cars[0].position()
+        s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET | contract.BTN_INTERACT }, { => 0u64 })
+        let ticks: u32 = 0
+        while !s.drives() && ticks < 1300 { ticks += 1; s.step(w, net, contract.TickInput { buttons: contract.BTN_FEET }, { => 0u64 }) }
+        if !s.drives() || flat_gap(car, s.cars[0].position()) > 0.05 { failed += 1; std.sys.Stdio.eprintln("not in again at ${q.pos.x} ${q.pos.z}: car $m, stance ${s.life.walker.stance}, reached $reached, doors $a $b, car moved ${flat_gap(car, s.cars[0].position())} m on a slope of $tilt") }
+    }
+    std.sys.Stdio.eprintln("$left by the left door, $right by the right one, $none by neither, $failed failed")
+    assert failed == 0 && left > 50 && right > 0
+} }
+
+/// How many people wait at a crossing in the city's middle over 25 seconds each, and how many of them in the road.
+test "who waits to cross stands on the pavement" { provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let (all, wet) = (0u32, 0u32)
+    for at in [[157.0f32, 145.0], [383.0, 354.0]] {
+        let s = Sim.new(w, net, shapes, Start { cars: 160, people: 700, trams: 6 })
+        let v = contract.SimView {}
+        s.step(w, net, contract.TickInput { cmd: contract.CMD_FOOT, a: (at[0] * 1000.0).to_i32(), b: (at[1] * 1000.0).to_i32(), d: 14000 }, { => 0u64 })
+        for t in 0..3000u32 {
+            s.step(w, net, contract.TickInput {}, { => 0u64 })
+            if t % 300 != 299 { continue }
+            s.publish(net, mut v)
+            for p in v.people {
+                if !s.traffic.waits_to_cross(p.id) { continue }
+                let q = p.pose.pos
+                all += 1
+                let g = world.ground(w, q.x, q.z, q.y + 0.6)
+                if g.found && g.flags & world.TRI_FOOT == 0 { wet += 1 }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("$all waited, $wet of them in the road")
+    assert all > 50 && wet * 20 < all
+} }
+
+test "an impatient key ends the way out, and the way in" { provide { std.sys.SystemFs } {
+    let .Some((w, net, shapes)) = test_city()? else { return }
+    let s = Sim.new(w, net, shapes, Start { cars: 0, people: 0, trams: 0 })
+    s.step(w, net, contract.TickInput { cmd: contract.CMD_TELEPORT, a: 60000, b: 122000, c: 1571 }, { => 0u64 })
+    let feet = contract.TickInput { buttons: contract.BTN_FEET }
+    let press = contract.TickInput { buttons: contract.BTN_FEET | contract.BTN_INTERACT }
+    for _ in 0..90u32 { s.step(w, net, contract.TickInput {}, { => 0u64 }) }
+    s.open_out(w)
+    for _ in 0..50u32 { s.step(w, net, feet, { => 0u64 }) }
+    s.step(w, net, press, { => 0u64 })
+    assert s.life.walker.stance == contract.ON_FOOT
+    for _ in 0..70u32 { s.step(w, net, feet, { => 0u64 }) }
+    s.step(w, net, press, { => 0u64 })
+    for _ in 0..38u32 { s.step(w, net, feet, { => 0u64 }) }
+    assert !s.drives()
+    s.step(w, net, press, { => 0u64 })
+    assert s.drives()
+} }

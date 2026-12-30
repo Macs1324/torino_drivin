@@ -95,6 +95,7 @@ pub fn city(w: world.World) -> Net {
     trams_with_roads(mut net)
     walks_with_roads(mut net)
     rank_greens(mut net, w)
+    find_kerbs(mut net, w)
     net
 }
 
@@ -1114,6 +1115,27 @@ priv fn quay_of(mut b: NetBuilder, mut f: Feet, w: world.World) {
 }
 
 priv fn paved(g: world.GroundHit) -> bool { g.flags & world.TRI_FOOT != 0 && g.flags & (world.TRI_COVERED | world.TRI_PRIVATE | world.TRI_WATER | world.TRI_STAIRS) == 0 && (g.surface == contract.SURF_SLAB || g.surface == contract.SURF_SETT || g.surface == contract.SURF_ASPHALT) }
+
+/// Where people who wait to cross stand: the ends of the footways are joined to the crossings, and many of them lie at an askew kerb or beyond it.
+priv fn find_kerbs(mut net: Net, w: world.World) {
+    for i in 0..net.lanes.len().to_u32() {
+        let l = net.lanes[i.to_u64()]
+        if l.kind != LANE_FOOT || l.is_link() || l.len < 1.2 { continue }
+        for e in 0..2u64 {
+            let back: f32 = 0.0
+            while back < 3.2 && back + 0.6 < l.len {
+                // Pavement under the whole width that they stand in, 0.3 m before the end: `walk` stops them at 0.6, and they need the rest to halt.
+                let p = net.at(i, if e == 0 { back + 0.3 } else { l.len - back - 0.3 })
+                let dry = true
+                for k in [-0.8f32, -0.4, 0.0, 0.4, 0.8] { if !on_foot(w, math.Vec3 { x: p.pos.x - p.dir.z * k, y: p.pos.y, z: p.pos.z + p.dir.x * k }) { dry = false } }
+                if dry { break }
+                back += 0.2
+            }
+            // Where no pavement comes at all they stand where they did.
+            if back > 0.0 && back < 3.2 && back + 0.6 < l.len { net.kerb[i.to_u64()][e] = back }
+        }
+    }
+}
 
 /// Foot lanes beside car lane `i`, `off` to the right of its middle, wherever one can walk.
 priv fn Feet.stretch(mut f: Feet, mut b: NetBuilder, w: world.World, i: u32, off: f32, spec: Lane) {

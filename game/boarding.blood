@@ -1,0 +1,178 @@
+/// The way of a body between the pavement and the seat of a car, and the doors it goes through. All in the axes of the car: x to its right, y up
+/// from the ground, z to its tail. The tick takes from here where the person is, the picture takes how he bends and where hands and feet go.
+namespace game
+
+/// Seconds: the door swings open, the body goes, the door falls shut; and when the later two begin.
+const DOOR_OPENS: f32 = 0.50
+const DOOR_SHUTS: f32 = 0.38
+const IN_GOES: f32 = 0.34
+const BODY_IN: f32 = 1.05
+const IN_SHUTS: f32 = 1.27
+const OUT_GOES: f32 = 0.30
+const BODY_OUT: f32 = 1.00
+const OUT_SHUTS: f32 = 1.34
+/// How far a door swings where nothing is in its way, and the least that lets a body through, radians.
+const DOOR_WIDE: f32 = 1.10
+const DOOR_LEAST: f32 = 0.62
+/// From the flank of the car to the middle of whoever stands at its door, and what he keeps from the edge of the door as it swings.
+const DOOR_ROOM: f32 = 0.42
+const DOOR_CLEAR: f32 = 0.20
+
+/// Everything about a body on that way.
+@derive(Copy)
+pub struct Boarding {
+    /// On the ground under the hips, and the hips themselves.
+    pub hips: math.Vec3 = math.Vec3 {}
+    /// To the right of where the car points.
+    pub turn: f32 = 0.0
+    pub bow: f32 = 0.0
+    pub bank: f32 = 0.0
+    /// Left and right; `sole` says how far the foot is that of somebody who stands or steps, and not of one who sits.
+    pub feet: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    pub sole: f32 = 0.0
+    pub hands: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    pub holds: [f32; 2] = [0.0; 2]
+    /// How far the pose is that of a driver.
+    pub sits: f32 = 0.0
+}
+
+/// How far the door is open after `t` seconds on the way in or out, 0 to 1, and how far the body has got: 0 beside the car, 1 in the seat.
+fn door_in_at(t: f32) -> (f32, f32) { (smooth_to(t / DOOR_OPENS) * (1.0 - smooth_to((t - IN_SHUTS) / DOOR_SHUTS)), ((t - IN_GOES) / BODY_IN).clamp(0.0, 1.0)) }
+fn door_out_at(t: f32) -> (f32, f32) { (smooth_to(t / DOOR_OPENS) * (1.0 - smooth_to((t - OUT_SHUTS) / DOOR_SHUTS)), 1.0 - ((t - OUT_GOES) / BODY_OUT).clamp(0.0, 1.0)) }
+
+/// Where one stands to open the door on `side`: behind the edge of the door, so that it swings clear of him.
+fn door_stand(q: CarShape, half: f32, side: f32) -> math.Vec3 {
+    let out = half + DOOR_ROOM
+    let far = q.leaf + DOOR_CLEAR
+    let off = out - q.pivot.x
+    math.Vec3.new(side * out, 0.0, std.f32.max(q.pivot.z + std.f32.max(far * far - off * off, 0.0).sqrt(), q.seat.z + 0.1))
+}
+
+/// A point of the door on `side` once it has swung by `angle`; `at` is where it is with the door shut.
+fn on_door(q: CarShape, side: f32, angle: f32, at: math.Vec3) -> math.Vec3 { door_turn(q, side, angle).transform_point3(at) }
+
+/// How a door has swung.
+fn door_turn(q: CarShape, side: f32, angle: f32) -> math.Transform {
+    let hinge = math.Vec3.new(side * q.pivot.x, 0.0, q.pivot.z)
+    let turn = math.Quat.from_rotation_y(side * angle)
+    math.Transform.from_rotation_translation(turn, hinge.sub(turn.mul_vec3(hinge)))
+}
+
+/// A soft line through values at times: its slope at each is that between its neighbours, and nothing at the ends.
+fn along_keys(u: f32, keys: [(f32, math.Vec3)]) -> math.Vec3 {
+    let n = keys.len()
+    if u <= keys[0].0 { return keys[0].1 }
+    if u >= keys[n - 1].0 { return keys[n - 1].1 }
+    let i: u64 = 0
+    while i + 2 < n && u > keys[i + 1].0 { i += 1 }
+    let (a, b) = (keys[i], keys[i + 1])
+    let long = b.0 - a.0
+    let da = if i == 0 { math.Vec3.ZERO } else { b.1.sub(keys[i - 1].1).scale(long / (b.0 - keys[i - 1].0)) }
+    let db = if i + 2 == n { math.Vec3.ZERO } else { keys[i + 2].1.sub(a.1).scale(long / (keys[i + 2].0 - a.0)) }
+    let t = (u - a.0) / long
+    let (t2, t3) = (t * t, t * t * t)
+    a.1.scale(2.0 * t3 - 3.0 * t2 + 1.0).add(da.scale(t3 - 2.0 * t2 + t)).add(b.1.scale(3.0 * t2 - 2.0 * t3)).add(db.scale(t3 - t2))
+}
+
+/// 1 within `a` to `b`, with soft ends of `soft`.
+fn within_keys(u: f32, a: f32, b: f32, soft: f32) -> f32 { smooth_to((u - a) / soft) * (1.0 - smooth_to((u - b + soft) / soft)) }
+
+/// A step from `a` to `b` that rises by `high` on its way.
+fn stepping(a: math.Vec3, b: math.Vec3, t: f32, high: f32) -> math.Vec3 {
+    let k = smooth_to(t)
+    a.lerp(b, k).add(math.Vec3.new(0.0, high * (k * std.f32.PI).sin(), 0.0))
+}
+
+/// The body when it has got to `u`, 0 beside the car and 1 in the seat, and the door has swung by `angle`. `from` is where it stands beside
+/// the car, `half` half the width of the car, `pelvis` the height of the hips of whoever stands. `out` for the way out.
+/// First the foot beside the car goes in, then the hips go down below the edge of the roof and only then sideways, and the other foot follows.
+fn boarding(q: CarShape, half: f32, side: f32, from: math.Vec3, u: f32, angle: f32, pelvis: f32, out: bool) -> Boarding {
+    let b = Boarding {}
+    let (near, far) = if side < 0.0 { (1u64, 0u64) } else { (0u64, 1u64) }
+    // On the far side he takes the other seat, from where he slides across once nobody sees it.
+    let seat = math.Vec3.new(side * q.seat.x.abs(), q.seat.y, q.seat.z)
+    // A low car wants a deep bow.
+    let low = ((1.55 - q.height) / 0.45).clamp(0.0, 1.0)
+    let sill = side * (half - 0.10)
+    let door = math.Vec3.new(side * (half + 0.16), pelvis - 0.10 - 0.10 * low, seat.z + 0.12)
+    let brink = math.Vec3.new(side * std.f32.max(half - 0.30, q.seat.x.abs() + 0.08), seat.y + 0.13, seat.z + 0.05)
+    b.hips = along_keys(u, [(0.0f32, math.Vec3.new(from.x, pelvis, from.z)), (0.30, door), (0.66, brink), (0.90, seat), (1.0, seat)])
+    let face = if out { 0.30f32 } else { -0.50 }
+    b.turn = side * along_keys(u, [(0.0f32, math.Vec3.new(face, 0.0, 0.0)), (0.30, math.Vec3.new(0.10, 0.0, 0.0)), (0.62, math.Vec3.new(0.28, 0.0, 0.0)), (1.0, math.Vec3.ZERO)]).x
+    b.bow = (0.62 + 0.42 * low) * within_keys(u, 0.12, 0.98, 0.34)
+    // The head goes in before the shoulder.
+    b.bank = -side * (0.22 + 0.16 * low) * within_keys(u, 0.20, 0.80, 0.24)
+    b.sits = smooth_to((u - 0.30) / 0.50)
+    b.sole = 1.0 - smooth_to((u - 0.86) / 0.14)
+
+    let heading = side * face
+    let wide = math.Vec3.new(heading.cos(), 0.0, heading.sin()).scale(0.10)
+    let ankle = math.Vec3.new(0.0, 0.088, 0.0)
+    let floor = std.f32.max(q.clearance + 0.10, seat.y - 0.24)
+    let ground = math.Vec3.new(from.x, from.y, from.z).add(ankle)
+    let beside = math.Vec3.new(side * (half + 0.24), from.y, seat.z - 0.02).add(ankle)
+    let first = math.Vec3.new(side * (q.seat.x.abs() - 0.02), floor + 0.06, seat.z - 0.46)
+    let rest = math.Vec3.new(0.0, floor + 0.04, seat.z - 0.72)
+    // The outer foot steps up to the sill, the inner one goes over it, and when the hips are down the outer one follows.
+    let f = if side < 0.0 { ground.sub(wide) } else { ground.add(wide) }
+    b.feet[far] = if u < 0.50 { stepping(f, beside, u / 0.24, 0.07) } else { stepping(beside, math.Vec3.new(side * (q.seat.x.abs() + 0.10), rest.y, rest.z), (u - 0.56) / 0.36, 0.17) }
+    let n = if side < 0.0 { ground.add(wide) } else { ground.sub(wide) }
+    b.feet[near] = if u < 0.42 { stepping(n, first, (u - 0.10) / 0.30, 0.20) } else { stepping(first, math.Vec3.new(side * (q.seat.x.abs() - 0.10), rest.y, rest.z), (u - 0.50) / 0.35, 0.02) }
+
+    // One hand at the handle, then the other on the edge of the door, and last that on the grip inside.
+    let tip = q.pivot.z + q.leaf
+    b.hands[near] = on_door(q, side, angle, math.Vec3.new(side * (q.pivot.x + 0.05), 0.60 * q.height, tip - 0.13))
+    b.holds[near] = if u > 0.0 { 1.0 - smooth_to(u / 0.10) } else { 1.0 }
+    let grip = on_door(q, side, angle, math.Vec3.new(side * (q.pivot.x - 0.10), 0.52 * q.height, q.pivot.z + 0.62 * q.leaf))
+    let edge = on_door(q, side, angle, math.Vec3.new(side * (q.pivot.x - 0.02), 0.66 * q.height, tip - 0.04))
+    b.hands[far] = edge.lerp(grip, smooth_to((u - 0.60) / 0.25))
+    b.holds[far] = smooth_to((u - 0.10) / 0.16)
+    b
+}
+
+test "the hips are under the edge of the roof before they go through the door, and the feet over the sill" {
+    for m in 0..4u64 { for side in [-1.0f32, 1.0] {
+        let q = trial_shape(m)
+        let half = q.width * 0.5
+        let from = door_stand(q, half, side)
+        // The swinging door never touches him.
+        for k in 0..=20u32 {
+            let tip = on_door(q, side, DOOR_WIDE * k.to_f32() / 20.0, math.Vec3.new(side * q.pivot.x, 0.0, q.pivot.z + q.leaf))
+            assert flat_gap(tip, from) > 0.18
+        }
+        let was = boarding(q, half, side, from, 0.0, 0.0, 0.95, false)
+        for k in 1..=100u32 {
+            let b = boarding(q, half, side, from, k.to_f32() / 100.0, 1.0, 0.95, false)
+            // No jump: a hundredth of the way is ten milliseconds.
+            assert b.hips.distance(was.hips) < 0.05 && (b.turn - was.turn).abs() < 0.05 && (b.bow - was.bow).abs() < 0.08
+            for f in 0..2u64 { assert b.feet[f].distance(was.feet[f]) < 0.13 }
+            let inner = b.hips.x * side < half - 0.10
+            if inner { assert b.hips.y < q.height - 0.52 }
+            was = b
+        }
+        assert was.hips.distance(math.Vec3.new(side * q.seat.x.abs(), q.seat.y, q.seat.z)) < 0.001 && was.sits == 1.0 && was.sole == 0.0 && was.bow == 0.0
+    } }
+}
+
+test "the door is wide open while somebody goes through and shut at the end" {
+    for out in [false, true] {
+        let end = if out { OUT_SHUTS + DOOR_SHUTS } else { IN_SHUTS + DOOR_SHUTS }
+        let last: f32 = 0.0
+        for k in 0..=200u32 {
+            let t = end * k.to_f32() / 200.0
+            let (open, u) = if out { door_out_at(t) } else { door_in_at(t) }
+            if u > 0.2 && u < 0.95 { assert open > 0.75 }
+            if k == 0 { assert open == 0.0 }
+            last = open
+        }
+        assert end < 2.0 && last < 0.001
+    }
+    assert door_in_at(0.0).1 == 0.0 && door_in_at(2.0).1 == 1.0 && door_out_at(0.0).1 == 1.0 && door_out_at(2.0).1 == 0.0
+}
+
+/// The four cars one can own, as wide and high as they are.
+fn trial_shape(m: u64) -> CarShape {
+    let q = CarShape { width: [1.817f32, 2.214, 2.076, 1.939][m], height: [1.347f32, 1.088, 1.249, 1.362][m] }
+    seat_in(["pulce", "monviso", "sangone", "stura"][m], mut q)
+    q
+}

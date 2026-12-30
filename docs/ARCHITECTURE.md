@@ -387,44 +387,56 @@ g.dispatch(PIPE_RESOLVE, params, x, y, 1)
 
 ### 7.2 Frame graph and budget
 
-Render 1706x960, output 2560x1440, dynamic scale down to 1280x720 at fixed allocations. Milliseconds are estimates from published figures [R rendering]; **S1 rescales this table before R2 and R3 build on it.**
+The order of the passes is in `render/record.blood`, who waits for whom across the two queues in `render/core/plan.blood`, which a model checks. Measured on an Intel Arc Pro B60 with the preset Ultra at 0.66 of 3440 x 1440 (2270 x 950, 2.16 million pixels), all on one queue (`--no-async`), quietest quarter of the pictures, milliseconds. Rain: view 09, a car close by. Dusk: Piazza Vittorio towards the river, crowd, lamps burning.
 
-| Batch | Pass | Reads | Writes | Day | Night |
-|---|---|---|---|---:|---:|
-| G0 | upload, skin, dents | ring | bones, dyn instances | 0.15 | 0.15 |
-| G0 | cull 1 | cells, last visibility | visible list, args | 0.15 | 0.15 |
-| G0 | vis raster 1 | visible list | `vis`, `depth` | 0.80 | 0.80 |
-| G0 | depth pyramid, cull 2, raster 2, pyramid | `depth` | `hzb`, `vis`, `depth` | 0.40 | 0.40 |
-| G0 | sun cascades, lamp and headlight tiles | cells | `csm`, `lampmap` | 1.10 | 0.60 |
-| A0 (with G0) | TLAS build | transforms | `tlas` | 0.20 | 0.20 |
-| A0 | probe rays and update | `tlas`, last probes | `probes` | 0.60 | 0.60 |
-| A0 | sky LUTs, clouds | weather | `sky`, `clouds` | 0.80 | 0.80 |
-| G1 (waits A0) | material resolve | `vis`, materials | `gb0-2`, `motion` | 1.50 | 1.50 |
-| G1 | direct light (grid built in G0) | G-buffer, `csm`, `lampmap` | `direct` | 1.00 | 1.70 |
-| G1 | reflections: march, ray, resolve | `hzb`, `tlas`, `probes`, last `lit` | `refl` | 1.40 | 1.40 |
-| A1 (waits G0, with G1) | GTAO, contact shadows | `depth` | `ao`, `contact` | 0.50 | 0.50 |
-| A1 | gather and denoise diffuse GI | `depth`, `probes`, `tlas` | `gi_sh` | 0.80 | 0.80 |
-| A1 | froxel fog | `csm`, light grid | `fog` | 0.40 | 0.60 |
-| G2 (waits A1) | composite, glass, particles, rain | all | `lit` | 0.90 | 0.90 |
-| G2 | FSR 3.1.4 or TAAU | `lit`, `depth`, `motion`, masks | `up` | 1.20 | 1.20 |
-| G2 | exposure, blur, bloom, tone map | `up` | `final` | 0.90 | 0.90 |
-| G2 | UI | `UiList` | `final` | 0.20 | 0.20 |
-| | **Serial sum** | | | **13.00** | **13.40** |
-| | Overlap: 30 % of A0 and A1 (3.30 / 3.50) | | | -0.99 | -1.05 |
-| | **Expected** | | | **12.01** | **12.35** |
+| Batch | Scope | Work | Rain | Dusk |
+|---|---|---|---:|---:|
+| 1, async | sky | tables of the air a part a picture, clouds, mirrored sky | 0.89 | 0.57 |
+| 1 | rays | top level of the ray scene, built anew from some thousand rows | 0.82 | 0.88 |
+| 1 | cover | lamps by cells of 8 m, what rain meets first | 0.15 | 0.12 |
+| 1 | probes | rays of the probes that are due | 0.35 | 0.32 |
+| 2, graphics | cull1, truth, load | cells, instances, meshlets of all views | 0.30 | 0.31 |
+| 2 | vis1 | visibility buffer of what was seen before | 0.47 | 1.36 |
+| 2 | cull2, vis2, pyramid | what came into view, depth pyramid | 0.15 | 0.11 |
+| 3, graphics | shadows | cascades: near ones in place, far ones in parts, movers every picture | 0.54 | 0.50 |
+| 4, async, waits for 2 | sort, resolve | tiles by material, then what each pixel is made of | 1.40 | 2.07 |
+| 5, graphics, waits for 4 and 1 | gi | bounce rays, mirror rays and AO side by side, half size | 1.41 | 1.09 |
+| 5 | gi_clean, mirror_clean | history and five rounds of the filter, mirrors at full size | 1.42 | 1.29 |
+| 5 | fog, shade | froxels, all light | 2.22 | 1.67 |
+| 5 | horizon, glass, particles | what lies over the lit picture | 0.46 | 0.20 |
+| 5 | taa | upscale to the size of the screen | 0.99 | 0.99 |
+| 5 | blur, bloom, exposure, final | motion, glow, metering, tone | 1.01 | 1.00 |
+| | **Sum** | | **12.6** | **12.5** |
+
+With two queues the same pictures take 12.2 and 11.7 ms: the cores are busy nearly all the time already, so work moved between queues wins little. A pass on the async queue runs beside another and its own time grows by that: **`sky` or `cover` of a run with async says nothing about their cost.** Compare single passes with `--no-async`.
+
+What a picture costs grows as 4.8 ms + 12.7 ms x scale² by day at the bridge. From the minute the street lamps burn, `shade`, `fog` and `gi` cost up to 1.5 ms more, though the sky is still bright: every pixel under an arcade or in a square stands in the reach of several lamps. `vis1` goes with the crowd and the trees across the river.
+
+Tried on this card in December 2026, measured in pairs, and left out:
+
+| Idea | What came of it |
+|---|---|
+| lamps of a tile read once into group memory for its 64 pixels | shade +0.5 ms |
+| neighbourhood of the upscaler in group memory | taa +0.07 ms |
+| triangles without a pixel, and backs, thrown out by the mesh program | vis1 +0.25 to +0.85 ms |
+| a lamp's greatest possible light tested before its beam | shade +0.1 ms |
+| ray scene built for fast building; things in it to 60 m, not 230 m | none; -0.1 ms |
+| clouds after the ray scene, materials on the graphics queue | -0.2 ms in the rain, +0.1 ms elsewhere |
+| crowns to 3.1 pixels of error | -0.25 ms, but trees across the river show gaps |
+| people and cars to 1.5 pixels of error | -0.05 ms |
+
+Group memory with its barriers is dear on this card. Look at the picture and at `tests/run/speed/run.sh OUT --cost` before believing in a gain.
 
 Notes:
-- The contact mask multiplies the sun term, so direct light stores sun and local light separately (two RGBA16F targets) and composite combines them.
-- A1 needs only depth (normals from depth, irradiance kept as spherical harmonics), which is why it can overlap resolve and direct light.
-- Fog and direct light both read the light grid, so the grid is built at the end of G0. Its cost sits in the direct light row.
-- `--no-async` puts A0 before G0 and A1 after G1 on one queue. The image must match within the noise tolerance.
-- Dynamic scale: target 12.4 ms, drop at once. The floor is the setting (75 %), but a very large screen may go down to 2.3 million pixels (`least_share`); a setting of 100 % holds the size. A new size starts near the floor and grows.
+- `--no-async` puts all batches on one queue. The image must match within the noise tolerance.
+- Dynamic scale: target 11.2 ms, drop at once. The floor is the setting, but a large screen may go down to 2.15 million pixels (`least_share`), 0.66 at 3440 x 1440. Below that it goes only when other programs hold the card (`yielding_share`). A new size starts near the floor and grows.
 - `taa_turned` answers once for 3 x 3 pixels whether the light turned; it borrows the raw AO image, which nobody reads after the lighting.
 - Gather, mirror and AO share no images they write, so they run side by side without barriers and are timed together as `gi`.
+- The list `late things` has room for all that stands (`MAX_LATE`): from within a tram or behind a wall everything in view may be hidden at once.
 
 CPU per frame: input 0.1, simulation 2.0, view and scene 1.0, UI 0.3, stream 0.7, copy 0.4, C replay 0.5 = **5.0 ms**; gate p99 8 ms. Main thread plus fork-join bursts, at most 10 parallel regions. No separate render thread.
 
-If over budget, in order: dynamic scale; reflections to checkerboard; probes 1,024 to 512 per frame; far cascades every fourth frame; clouds at 1/16 rate. Never cut exposure, shadows under cars or GI entirely.
+If over budget, dynamic scale comes first. Never cut exposure, shadows under cars or GI entirely.
 
 ### 7.3 Geometry and materials
 

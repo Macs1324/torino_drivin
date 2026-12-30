@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# run.sh OUT_DIR [--hero | --ultra] [game args]: times the program BIN at the bridge by day and with a low sun, and in the views 04, 15, 17 and 18, with --hero the whole hero
+# run.sh OUT_DIR [--hero | --ultra | --cost] [game args]: times the program BIN at the bridge by day and with a low sun, and in the views 04, 15, 17 and 18, with --hero the whole hero
 # route too, and prints average, p50, p95, p99 and the slowest frame of every pass. Fails when a scene has p99 over 14 ms, a frame over
 # 16 ms without the share of other programs, or a list of the culling that is over full. From the shared folder: BIN=build/torino bash tests/run/speed/run.sh captures/speed
 # --ultra: six views at 3440 x 1440 and at 3840 x 2160 nine places on foot and in rooms and the drive over Piazza Vittorio and the bridge as the lamps come on at 3440 x 1440, with the preset Ultra instead; every frame has to fit 60 Hz, so p99 and maximum are 16.6 ms, on foot and on the drive p99 is 14.
+# --cost: what a picture really costs. The other runs let the picture shrink until it is fast enough, so a dearer frame shows there as a softer one.
+# Here it keeps two thirds of 3440 x 1440 with the preset Ultra, and no scene may have a p50 over its own number in cost.txt. Lower a number when it is won.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -21,6 +23,17 @@ trap 'kill $others 2>/dev/null || true' EXIT
 rm -f "$out/last.txt"
 last() { tail -1 | tee -a "$out/last.txt"; }
 whole() { ! grep -v "overflow 0," "$out/last.txt" || { echo "a list was over full, or a run did not end"; return 1; }; }
+if [ "${1:-}" = --cost ]; then
+  shift
+  export RES=3440x1440 SECS=150; fixed="--preset ultra --scale 0.66 --flags 256"
+  bash build/gpu.sh "$here/ultra.jsonl" "$out/ultra" $fixed "$@" | last
+  bash build/gpu.sh "$here/life.jsonl" "$out/life" $fixed "$@" | last
+  bash build/gpu.sh "$here/bridge.jsonl" "$out/drive" $fixed --autopilot tests/routes/bridge_dusk.json "$@" | last
+  stop; code=0
+  bash build/shared.sh python3 -I "$here/report.py" --most "$here/cost.txt" --passes --others "$out/others.txt" "$out"/*/*.frames.jsonl || code=1
+  whole || code=1
+  exit $code
+fi
 if [ "${1:-}" = --ultra ]; then
   shift
   for res in 3440x1440 3840x2160; do RES=$res SECS=150 bash build/gpu.sh "$here/ultra.jsonl" "$out/$res" --preset ultra "$@" | last; done

@@ -141,8 +141,19 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     let carried = a.carried + angle_between(a.carried, b.carried) * alpha
     if b.aboard && r.aboard { r.yaw += angle_between(r.carried, carried) }
     r.carried = carried
-    if b.aboard != r.aboard { if b.aboard { if !cut { let last = r.shown; r.leave(last) } } else { cut = true; r.glide = 1.0; r.yaw = body; r.arm = 1.0; r.pier = 1.0; r.hand = 1.0 }; r.aboard = b.aboard; r.pitch = -0.10; if b.aboard && b.seat > 0.1 { r.yaw = carried }; r.drop = 0.0; r.rest = 10.0 }
-    if b.aboard && b.pane != r.pane { let last = r.shown; r.leave(last); r.pitch = -0.10; r.aside = 0.0 }
+    // Into a tram or a taxi, out of it, and between the eyes and the lens across the aisle the picture is cut: every way there leads through his
+    // head, a door or a roof.
+    if b.aboard != r.aboard {
+        cut = true
+        r.glide = 1.0
+        r.yaw = if b.aboard && b.seat > 0.1 { carried } else { body }
+        if !b.aboard { r.arm = 1.0; r.pier = 1.0; r.hand = 1.0 }
+        r.aboard = b.aboard
+        r.pitch = -0.10
+        r.drop = 0.0
+        r.rest = 10.0
+    }
+    if b.aboard && b.pane != r.pane { cut = true; r.glide = 1.0; r.pitch = -0.10; r.aside = 0.0 }
     r.pane = b.pane
     let eyes = r.eyes || b.aboard
     let cycles = b.stance == contract.IN_RIDE && !b.aboard
@@ -209,8 +220,8 @@ pub fn stroll_step<P: Probe>(mut r: Stroll, mut w: P, a: contract.WalkerView, b:
     if eyes {
         r.solid = 0.0
         let ahead = math.Vec3.new(r.yaw.sin(), 0.0, -r.yaw.cos())
-        // The head of the body, less most of its swing.
-        r.drop += ((eye.y - pos.y) - r.drop) * decay(dt, if r.drop == 0.0 { 0.001 } else { 0.08 })
+        // The head of the body, less most of its swing; at once in the first pictures of a seat, which begin with a cut.
+        r.drop += ((eye.y - pos.y) - r.drop) * decay(dt, if r.drop == 0.0 || b.aboard && b.seat > 0.1 && b.since < 0.12 { 0.001 } else { 0.08 })
         let at = math.Vec3.new(pos.x + (eye.x - pos.x) * 0.5, r.foot.y + r.drop + 0.09, pos.z + (eye.z - pos.z) * 0.5).add(ahead.scale(0.10))
         let pose = aim(at, r.yaw, if b.doing == contract.DOING_FOUNTAIN { std.f32.min(r.pitch, -0.35) } else { r.pitch }, 0.0)
         return r.settle(contract.Camera { pose, vfov: r.fov + 8.0, near: 0.05, cut, shutter }, 0.55, dt)

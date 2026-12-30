@@ -53,8 +53,8 @@ pub struct Game {
     /// Every tick's input goes here while recording.
     pub tape: Trep = Trep {}
     pub ran: u64 = 0
-    /// Nanoseconds this picture spent by part: ticks, scene, front end, sound, renderer; then the parts of the ticks.
-    pub spent: [u64; 10] = [0; 10]
+    /// Nanoseconds this picture spent by part: ticks, scene, front end, sound, renderer; then the parts of the ticks, then what only test runs do.
+    pub spent: [u64; 12] = [0; 12]
     pub loading: u8 = 0
     load_s: f32 = 0.0
     fresh_slot: bool = false
@@ -97,6 +97,7 @@ pub struct Game {
     /// Seconds since the player went in at the door of the house, below 0 at other times.
     hall: f32 = -1.0
     pub framing: Framing = Framing {}
+    pub shot: CarShot = CarShot {}
     /// Seconds of the waking in the attic so far; below 0 when nobody wakes.
     rest: f32 = -1.0
     hurry: bool = false
@@ -783,7 +784,12 @@ const HELD: f32 = 0.7
 
 /// The player's hands for one tick. Putting the car back needs the button for 0.8 s.
 pub fn Game.hands(mut g: Game) -> contract.TickInput {
-    if !g.town.sim.drives() { return g.feet() }
+    if !g.town.sim.drives() {
+        let i = g.feet()
+        // A press that began outside the car is spent when he sits: letting go must not open the door again.
+        g.use_s = if i.buttons & contract.BTN_INTERACT != 0 { 2.0 * HELD } else { 0.0 }
+        return i
+    }
     let i = g.f.input.ask(g.f.ui.binds, g.f.ui.set)
     let down = i.buttons & contract.BTN_RESET != 0
     g.hand = i.buttons & contract.BTN_HANDBRAKE != 0

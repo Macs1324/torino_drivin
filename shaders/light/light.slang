@@ -159,7 +159,7 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
     // Hair is no smooth cap: each strand turns its own way, so the highlight is broad, weak and has the colour of the hair, also where the sun grazes it.
     bool hair = s.model == 8;
     float a = max(s.rough * s.rough, hair ? 0.45 : 0.0025), nh = saturate(dot(s.normal, h)), vh = saturate(dot(v, h));
-    float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * (hair ? f0 * lerp(1, s.base / max(luma(s.base), 0.01), 0.7) * 2 : fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1));
+    float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * (hair ? f0 * lerp(1, s.base / max(luma(s.base), 0.01), 0.7) * 1.1 : fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1));
     float3 c = diffuse / PI * (1 - fresnel(f0, vh)) * soft + spec * nl;
     if (s.coat > 0) {
         float k = 0.04 + 0.96 * pow(1 - vh, 5);

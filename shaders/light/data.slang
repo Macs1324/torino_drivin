@@ -32,4 +32,9 @@ struct LightData {
     uint truth_bounces;
     uint flood_count;      // 0 by day
     uint river_count;      // lamps that the river mirrors, after the others in `lights`
+    float3 room_floor;     // middle of the floor of the room the eye is in
+    uint room;             // 0 for none, 1 for a room, 2 for one whose front stands in the street
+    float3 room_half;      // half its width, its height, half its depth
+    uint street_age;       // pictures since the eye came in
+    float2 room_turn;      // sine and cosine of its turn about y
 };

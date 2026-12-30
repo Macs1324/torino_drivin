@@ -62,6 +62,17 @@ Four causes, each measured before it was fixed. `bash tests/run/flicker/run.sh c
 
 `burst` in scripts keeps its pictures without waiting for the GPU. Test switches: 64 no cones, 128 no occlusion, 256 fixed picture size, 512 a size that jumps.
 
+## Speed, wave 10 (30 December 2026)
+
+No faster picture this time: eight ideas were measured in pairs and none was worth keeping (docs/ARCHITECTURE.md 7.2 has them). The goal, p99 of 11.5 ms at 0.66 of 3440 x 1440 on Ultra, is not met.
+
+- **The slow stretch of the hero drive is the hour, not the place.** It is where the street lamps begin to burn. The sky was never dearer there: it runs beside other work and its time stretches.
+- `tests/run/speed/run.sh OUT --cost` measures at a fixed size. The older gates let the picture shrink, so a dearer frame passed them as a softer one.
+- The last three scenes of `life.jsonl` had been measuring the river bank, not the cafe and the foyer: a held camera was never let go. Inside the cafe is dearer than its front.
+- `cpu_ms` no longer holds what only a test run does: `mix` (the sound, up to 21 ms) and `robot` (the driver's search for his way) stand beside it.
+- What a Blood trap says is now in OUT/crash/crash.txt as well as on stderr.
+- A new game still takes 80 ms in one picture, and a jump of the camera to another quarter 35 ms (new passers-by). By the code both fall while the last picture is held; nobody has watched for it.
+
 ## Speed, wave 9 (29 December 2026, Intel Arc Pro B60, 3440 x 1440, Ultra)
 
 Full size (`--flags 256`, no scaling), average GPU time in ms, before and after the first half of the work. The last half (sky, near shadows) came later and is not in the table.

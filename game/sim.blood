@@ -793,7 +793,9 @@ pub fn Sim.step(mut s: Sim, w: world.World, net: traffic.Net, i: contract.TickIn
         let c = s.cars[k]
         let h = c.heading()
         let q = s.params[c.model.to_u64()]
-        s.obstacles.push(traffic.Obstacle { pos: c.position(), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y, skids: c.vel.length() > 4.0 && (c.drift().abs() > 0.22 || (k == 0 && s.drives() && s.held & contract.BTN_HORN != 0)) })
+        // With its door open it is that much wider on that side.
+        let ajar = if c.id == PLAYER_ID && s.life.door.stage is .Round | .In | .Out { s.life.door.side * s.shapes[c.model.to_u64()].leaf * 0.45 } else { 0.0f32 }
+        s.obstacles.push(traffic.Obstacle { pos: c.position().add(math.Vec3.new(h.cos(), 0.0, h.sin()).scale(ajar)), dir: math.Vec3.new(h.sin(), 0.0, -h.cos()), vel: vehicle.to_world(c.vel), half_len: q.hull.x, half_width: q.hull.y + ajar.abs(), skids: c.vel.length() > 4.0 && (c.drift().abs() > 0.22 || (k == 0 && s.drives() && s.held & contract.BTN_HORN != 0)) })
     }
     if s.present && (s.life.walker.stance == contract.ON_FOOT || s.life.walker.stance == contract.FALLEN || s.life.rides.kind == RIDE_CYCLE) && s.life.walker.room == contract.OUTSIDE {
         let q = s.life.walker
@@ -926,7 +928,8 @@ pub fn Sim.publish(mut s: Sim, net: traffic.Net, mut v: contract.SimView) {
     if s.life.story.mind() is .Some(m) { v.walker.mind = m; v.walker.minded = true }
     if s.life.play.kind == contract.PLAY_MOMENT && s.life.play.moment.what == contract.MOMENT_MEND { v.walker.mind = s.life.play.moment.by.pos.add(math.Vec3.new(0.0, 1.0, 0.0)); v.walker.minded = true }
     v.walker.using = if s.life.there || s.life.walker.stance == contract.IN_SEAT { s.life.using } else { contract.Spot {} }
-    v.walker.door = s.life.door.open
+    v.walker.door = s.life.door.open * s.life.door.wide
+    if s.life.door.stage is .Out { v.walker.leaving = true }
     v.walker.door_side = s.life.door.side
     v.rules = s.rules.view()
     v.vehicles.clear()

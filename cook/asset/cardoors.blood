@@ -1,0 +1,133 @@
+/// The front doors of the cars one can own, as parts of their own that `game/cast.blood` turns on their hinges. They stay in the axes of the
+/// car, so a shut door needs no place of its own.
+namespace cook.asset
+
+priv const STURA: str = "bf29aca0"
+
+/// Whether a row of cars.tsv is a car that the player can own.
+priv fn owned(row: [str]) -> bool { row[7] != "-" && row[0] != "police" }
+
+/// The groove round the left front door of the Stura, whose shell is one piece: z and y in its source.
+priv const STURA_SEAM: [(f32, f32); 22] = [
+    (-0.829, 0.060), (-0.872, 0.337), (-0.905, 0.609), (-0.868, 0.690), (-0.760, 0.770), (-0.560, 0.905), (-0.390, 1.010), (-0.270, 1.062), (-0.110, 1.096), (0.060, 1.112), (0.250, 1.118)
+    (0.440, 1.112), (0.424, 1.060), (0.392, 0.950), (0.352, 0.820), (0.323, 0.739), (0.292, 0.665), (0.264, 0.598), (0.248, 0.480), (0.242, 0.381), (0.250, 0.200), (0.262, 0.060),
+]
+
+/// 1 for the left front door, 2 for the right one, 0 for all else. `c` is the middle of a triangle of the source, from the middle of the car.
+priv fn door_of(key: str, node: str, material: str, c: math.Vec3) -> u64 {
+    let side: u64 = if c.x < 0.0 { 1 } else { 2 }
+    if key == STURA { return if c.x.abs() > 0.58 && material != "MatteBlack" && within(STURA_SEAM, c.z, c.y) { side } else { 0 } }
+    for w in ["door_front_", "Doorglass_F", "BodyDoor", "InteriorDoor", "Door_F", "Door_inner_F", "Door_Glass_F", "Doorcard_F", "Sidemirror_"] { if node.starts_with(w) { return side } }
+    0
+}
+
+priv fn within(seam: [(f32, f32)], z: f32, y: f32) -> bool {
+    let odd = false
+    for i in 0..seam.len() {
+        let (a, b) = (seam[i], seam[(i + 1) % seam.len()])
+        if (a.1 > y) != (b.1 > y) && z < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 { odd = !odd }
+    }
+    odd
+}
+
+/// How far out the skin of the Stura is at a height, on the finished car.
+priv fn stura_skin(y: f32) -> f32 {
+    let at: [(f32, f32); 7] = [(0.20, 0.86), (0.40, 0.875), (0.62, 0.875), (0.82, 0.845), (0.90, 0.80), (1.02, 0.745), (1.32, 0.59)]
+    if y <= at[0].0 { return at[0].1 }
+    for i in 0..6u64 { if y < at[i + 1].0 { return at[i].1 + (at[i + 1].1 - at[i].1) * (y - at[i].0) / (at[i + 1].0 - at[i].0) } }
+    at[6].1
+}
+
+/// A flat face that looks along `to`, whichever way its corners run.
+priv fn pane(mut b: cook.mesh.Build, mat: u16, p: [math.Vec3; 4], to: math.Vec3) {
+    if p[1].sub(p[0]).cross(p[2].sub(p[0])).add(p[2].sub(p[0]).cross(p[3].sub(p[0]))).dot(to) > 0.0 { b.quad(mat, p[0], p[1], p[2], p[3]) } else { b.quad(mat, p[3], p[2], p[1], p[0]) }
+}
+
+/// The Stura came without an inside: floor, seats and a board, as far as an open door shows them, the frame of the opening, and the inner faces
+/// of the doors. Its panes are black from outside, so nothing of this is seen while the doors are shut.
+priv fn stura_cabin(mut g: cook.mesh.Geo, mut inside: Vec<cook.mesh.RawMesh>, mut door: [Vec<cook.mesh.RawMesh>; 4], origin: math.Vec3, scale: f32) needs { cook.mesh.Meshopt } {
+    let cloth = material_index(mut g, "cabin_cloth", plain([0.050, 0.050, 0.055], 0.92, 0.0, 0))
+    let plastic = material_index(mut g, "cabin_plastic", plain([0.026, 0.026, 0.028], 0.58, 0.0, 0))
+    let lining = material_index(mut g, "cabin_lining", plain([0.27, 0.26, 0.245], 0.95, 0.0, 0))
+    let paint = material_index(mut g, "car_paint", plain([1.0, 1.0, 1.0], 0.28, 0.0, 0))
+    let seam: Vec<(f32, f32)> = [((q.0 + origin.z) * scale, (q.1 + origin.y) * scale) for q in STURA_SEAM]
+    let b = cook.mesh.Build {}
+    // A tub: floor, tunnel, roof, the wall under the windscreen and the one behind the rear seat.
+    let (low, high, front, back) = (0.33f32, 1.29f32, -0.86f32, 1.25f32)
+    pane(mut b, cloth, [vec(-0.76, low, front), vec(0.76, low, front), vec(0.76, low, back), vec(-0.76, low, back)], math.Vec3.Y)
+    b.soft_box(cloth, vec(-0.12, low, front), vec(0.12, low + 0.20, back), 0.04, 3, 0.0)
+    pane(mut b, lining, [vec(-0.58, high, -0.20), vec(0.58, high, -0.20), vec(0.58, high, back), vec(-0.58, high, back)], math.Vec3.NEG_Y)
+    pane(mut b, plastic, [vec(-0.80, low, front), vec(0.80, low, front), vec(0.80, 0.90, front), vec(-0.80, 0.90, front)], math.Vec3.Z)
+    pane(mut b, cloth, [vec(-0.76, low, back), vec(0.76, low, back), vec(0.60, high, back), vec(-0.60, high, back)], math.Vec3.NEG_Z)
+    b.soft_box(plastic, vec(-0.78, 0.66, front - 0.02), vec(0.78, 0.90, -0.52), 0.06, 4, 0.01)
+    b.soft_box(plastic, vec(-0.12, 0.40, -0.70), vec(0.12, 0.70, -0.40), 0.04, 3, 0.0)
+    // Two seats, each a cushion, a back that leans and a rest for the head, and the bench behind them.
+    for x in [-0.36f32, 0.36] {
+        b.soft_box(cloth, vec(x - 0.25, low + 0.02, -0.26), vec(x + 0.25, 0.375, 0.34), 0.05, 4, 0.02)
+        let k = b.xf
+        b.xf = k.mul(math.Transform.from_rotation_translation(math.Quat.from_rotation_x(0.24), vec(x, 0.36, 0.38)))
+        b.soft_box(cloth, vec(-0.24, -0.02, -0.03), vec(0.24, 0.60, 0.10), 0.05, 4, 0.02)
+        b.soft_box(cloth, vec(-0.13, 0.63, 0.0), vec(0.13, 0.80, 0.09), 0.04, 4, 0.01)
+        b.xf = k
+    }
+    b.soft_box(cloth, vec(-0.66, low, 0.74), vec(0.66, 0.52, 1.20), 0.06, 4, 0.02)
+    // The wheel.
+    let rim: Vec<math.Vec3> = [{ let (sn, cs) = (k.to_f32() / 24.0 * std.f32.TAU).sin_cos(); vec(-0.36 + 0.18 * cs, 0.80 + 0.17 * sn, -0.36 - 0.06 * sn) } for k in 0..25u32]
+    b.tube(plastic, rim, [0.014], 8)
+    b.soft_box(plastic, vec(-0.42, 0.74, -0.46), vec(-0.30, 0.85, -0.37), 0.03, 3, 0.0)
+    let leaves = [cook.mesh.Build {}, cook.mesh.Build {}]
+    for side in [-1.0f32, 1.0] {
+        let to = math.Vec3.new(-side, 0.0, 0.0)
+        // Behind the opening up to the rear wall, and the frame between skin and lining all round it.
+        pane(mut b, plastic, [vec(side * 0.76, low, 0.36), vec(side * 0.76, low, back), vec(side * 0.76, 0.86, back), vec(side * 0.76, 0.86, 0.36)], to)
+        let mid = vec(0.0, 0.70, -0.25)
+        for i in 0..seam.len() {
+            let (p, q) = (seam[i], seam[(i + 1) % seam.len()])
+            let (a, c) = (stura_skin(p.1) - 0.006, stura_skin(q.1) - 0.006)
+            let (m, n) = (std.f32.min(a - 0.05, 0.77), std.f32.min(c - 0.05, 0.77))
+            let way = math.Vec3.new(0.0, mid.y - (p.1 + q.1) * 0.5, mid.z - (p.0 + q.0) * 0.5)
+            pane(mut b, paint, [vec(side * a, p.1, p.0), vec(side * c, q.1, q.0), vec(side * n, q.1, q.0), vec(side * m, p.1, p.0)], way)
+            // The door has the same edge, a finger inside its skin, and looks the other way.
+            let e = if side < 0.0 { 0u64 } else { 1 }
+            let k: f32 = 0.985
+            let (pz, py, qz, qy) = (mid.z + (p.0 - mid.z) * k, mid.y + (p.1 - mid.y) * k, mid.z + (q.0 - mid.z) * k, mid.y + (q.1 - mid.y) * k)
+            pane(mut leaves[e], paint, [vec(side * a, py, pz), vec(side * c, qy, qz), vec(side * (c - 0.075), qy, qz), vec(side * (a - 0.075), py, pz)], way.neg())
+        }
+        // The inner face of the door: a panel to the edge of the window, an arm rest on it, and the black pane above.
+        let e = if side < 0.0 { 0u64 } else { 1 }
+        let black = material_index(mut g, "car_glass_dark", plain([0.012, 0.014, 0.016], 0.04, 0.0, 0))
+        for (lo, hi, mat) in [(0.28f32, 0.84f32, plastic), (0.84, 1.30, black)] {
+            let steps: u32 = 14
+            for k in 0..steps {
+                let (y0, y1) = (lo + (hi - lo) * k.to_f32() / steps.to_f32(), lo + (hi - lo) * (k + 1).to_f32() / steps.to_f32())
+                let (a, c) = (across(seam, y0), across(seam, y1))
+                if a.1 <= a.0 || c.1 <= c.0 { continue }
+                let (x0, x1) = (side * (stura_skin(y0) - 0.08), side * (stura_skin(y1) - 0.08))
+                pane(mut leaves[e], mat, [vec(x0, y0, a.0), vec(x0, y0, a.1), vec(x1, y1, c.1), vec(x1, y1, c.0)], to)
+            }
+        }
+        leaves[e].soft_box(cloth, vec(std.f32.min(side * 0.80, side * 0.72), 0.60, -0.50), vec(std.f32.max(side * 0.80, side * 0.72), 0.67, 0.10), 0.03, 3, 0.0)
+        leaves[e].soft_box(cloth, vec(std.f32.min(side * 0.81, side * 0.775), 0.68, -0.62), vec(std.f32.max(side * 0.81, side * 0.775), 0.80, 0.18), 0.015, 3, 0.0)
+    }
+    for p in b.done().parts { merge(mut inside, p.clone()) }
+    let e: u64 = 0
+    for l in leaves { for p in l.clone().done().parts { merge(mut door[e], p.clone()) }; e += 1 }
+}
+
+/// Where a level line at `y` enters and leaves the outline of the door.
+priv fn across(seam: [(f32, f32)], y: f32) -> (f32, f32) {
+    let out = (9.0f32, -9.0f32)
+    for i in 0..seam.len() {
+        let (a, b) = (seam[i], seam[(i + 1) % seam.len()])
+        if (a.1 > y) == (b.1 > y) { continue }
+        let z = a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1)
+        out = (std.f32.min(out.0, z), std.f32.max(out.1, z))
+    }
+    (out.0 + 0.012, out.1 - 0.012)
+}
+
+test "a point inside the groove belongs to the door, on its own side" {
+    assert door_of(STURA, "", "Paint", math.Vec3.new(-0.9, 0.4, -0.3)) == 1 && door_of(STURA, "", "Paint", math.Vec3.new(0.9, 0.4, -0.3)) == 2
+    assert door_of(STURA, "", "Paint", math.Vec3.new(-0.9, 0.4, 0.5)) == 0 && door_of(STURA, "", "Paint", math.Vec3.new(-0.4, 0.4, -0.3)) == 0
+    assert door_of("3ab97705", "Doorcard_FL_GENSPORT_INTERIOR_0", "GENSPORT_INTERIOR", math.Vec3.new(-0.7, 0.4, 0.5)) == 1 && door_of("3ab97705", "Door", "", math.Vec3.new(1.0, 0.0, 0.0)) == 0
+}

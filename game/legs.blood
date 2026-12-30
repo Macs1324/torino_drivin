@@ -249,6 +249,7 @@ fn Game.reach(mut g: Game, c: contract.Camera, heads: [math.Vec3], dt: f32) -> c
 /// The camera on foot, and the move between it and the driver's.
 fn Game.stroll_look(mut g: Game, alpha: f32, look: front.Look, dt: f32, live: bool) -> contract.Camera {
     let (was, now) = (g.town.was.walker, g.town.now.walker)
+    if g.car_look(dt) is .Some(c) { g.drove = false; g.stroll.solid = 1.0; return c }
     if g.drove { g.drove = false; if g.rig_fresh { g.stroll.snap() } else { let last = g.cam; g.stroll.snap(); g.stroll.yaw_from(last); if last.pose.pos.distance(now.pose.pos.add(math.Vec3.new(0.0, 1.3, 0.0))) > 1.8 { g.stroll.leave(last) } } }
     else if g.rig_fresh { g.stroll.snap() }
     // The wait for the taxi was left out: the light comes back with the taxi in the picture.
@@ -392,6 +393,7 @@ fn Game.foot_facts(g: Game, mut out: Vec<Fact>) {
     ] { out.push(Fact { name: n.clone(), value: real(x) }) }
     // How long he is missing from the picture now, and at most since a script last asked.
     for (n, x) in [("foot.lost", g.framing.lost), ("foot.lost_worst", g.framing.worst), ("foot.lost_longest", g.framing.longest), ("foot.hunts", g.framing.hunts)] { out.push(Fact { name: n.clone(), value: "$x" }) }
+    for (n, x) in [("door.gap", g.shot.gap), ("door.sticks_out", g.shot.sticks_out.to_f32()), ("door.cuts", g.shot.cuts.to_f32()), ("door.open", l.door.open), ("door.side", l.door.side), ("door.into", q.into)] { out.push(Fact { name: n.clone(), value: real(x) }) }
     out.push(Fact { name: "foot.drives", value: "${g.town.sim.drives()}" })
     out.push(Fact { name: "foot.busy", value: "${g.legs.on || !(q.errand is .None) || !(l.door.stage is .None)}" })
     out.push(Fact { name: "foot.there", value: "${l.there}" })

@@ -2,10 +2,11 @@
 namespace game
 
 @derive(Copy)
-struct Sample { tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 10], s: render.Stats }
+struct Sample { tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 12], s: render.Stats }
 
-/// The parts of a picture's CPU time, then what the ticks among them were spent on.
-pub const PARTS: [str; 10] = ["sim", "scene", "front", "sound", "record", "sim_traffic", "sim_cars", "sim_contacts", "sim_rules", "sim_views"]
+/// The parts of a picture's CPU time, then what the ticks among them were spent on. The last two are what only a test run does, the sound
+/// mixed on this thread and the driver who looks for his way: they stand beside `cpu_ms`, not in it.
+pub const PARTS: [str; 12] = ["sim", "scene", "front", "sound", "record", "sim_traffic", "sim_cars", "sim_contacts", "sim_rules", "sim_views", "mix", "robot"]
 
 pub struct Perf {
     pub running: bool = false
@@ -21,7 +22,7 @@ pub fn Perf.start(mut p: Perf, frames: u64) {
 }
 
 /// Once a frame. GPU numbers are those of the newest finished frame, so each frame is counted once.
-pub fn Perf.add(mut p: Perf, tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 10], s: render.Stats) {
+pub fn Perf.add(mut p: Perf, tick: u32, cpu: f32, interval: f32, latency: f32, scale: f32, parts: [f32; 12], s: render.Stats) {
     if !p.running || s.frame == p.last || p.samples.len() == p.samples.cap() { return }
     if p.last != 0 { p.samples.push(Sample { tick, cpu, interval, latency, scale, parts, s }) }
     p.last = s.frame
@@ -141,13 +142,13 @@ test "percentiles" {
 test "each finished frame counts once and the report is JSON" {
     let p = Perf {}
     p.start(100)
-    for i in 1..21u64 { for _ in 0..2u32 { p.add(i.to_u32(), 1.0, 16.6, 0.0, 1.0, [0.1; 10], render.Stats { frame: i, total: 5.0 }) } }
+    for i in 1..21u64 { for _ in 0..2u32 { p.add(i.to_u32(), 1.0, 16.6, 0.0, 1.0, [0.1; 12], render.Stats { frame: i, total: 5.0 }) } }
     let r = p.stop(Gates {}, Setting { route: "test", gpu: "none" })
     let v = std.json.Value.parse(r.summary)?
     let .Some(n) = v.get_view("frames") else { assert false; return }
     assert n.as_u64() == .Some(19) && r.passed
     p.start(100)
-    for i in 1..21u64 { p.add(i.to_u32(), 1.0, 16.6, 0.0, 1.0, [0.1; 10], render.Stats { frame: i, total: 5.0 }) }
+    for i in 1..21u64 { p.add(i.to_u32(), 1.0, 16.6, 0.0, 1.0, [0.1; 12], render.Stats { frame: i, total: 5.0 }) }
     assert !p.stop(Gates { frames: 300.0 }, Setting {}).passed
     for line in r.frames.split("\n") { if line != "" { std.json.Value.parse(line)? } }
 }

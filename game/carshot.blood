@@ -1,0 +1,148 @@
+/// The picture of somebody who gets into his car or out of it: one calm place beside and behind the door, chosen once. The lens goes there and
+/// away from there by itself only where the way is clear of bodies, cars and walls; elsewhere the picture is cut.
+namespace game
+
+@derive(Copy)
+pub struct CarShot {
+    on: bool = false
+    /// Where the lens stands, and the point it looks at, which follows him softly.
+    lens: math.Vec3 = math.Vec3 {}
+    aim: math.Vec3 = math.Vec3 {}
+    cam: contract.Camera = contract.Camera {}
+    /// The least gap between a lens and his head since a script began, metres, and pictures in which the head stood out of a car he sat in.
+    pub gap: f32 = 9.0
+    pub sticks_out: u32 = 0
+    pub cuts: u32 = 0
+}
+
+/// Places for the lens: metres from the flank outward, up, and behind where he stands at the door; and what speaks against each.
+const CAR_SHOTS: [[f32; 4]; 9] = [
+    [2.3, 1.62, 1.9, 0.0], [1.5, 1.72, 2.9, 0.12], [3.1, 1.60, 0.9, 0.18], [0.4, 1.95, 3.4, 0.30], [3.3, 1.55, -0.6, 0.62],
+    [2.2, 2.30, 1.7, 0.40], [1.3, 1.62, 1.5, 0.50], [2.0, 1.70, -3.4, 0.66], [-1.2, 2.50, 3.4, 0.80],
+]
+/// A lens nearer than this to a head is never shown on the way.
+const LENS_KEEPS: f32 = 0.70
+
+/// Whether the lens can go from `a` to `b` in a straight line without coming near his head or through anything.
+fn Game.clear_move(mut g: Game, a: contract.Camera, b: contract.Camera) -> bool {
+    let (p, q) = (a.pose.pos, b.pose.pos)
+    if p.distance(q) > 11.0 || a.pose.rot.mul_vec3(math.Vec3.NEG_Z).dot(b.pose.rot.mul_vec3(math.Vec3.NEG_Z)) < -0.1 { return false }
+    let head = g.head_of()
+    for k in 0..=12u32 { if p.lerp(q, k.to_f32() / 12.0).distance(head) < LENS_KEEPS { return false } }
+    g.car_solids(true)
+    let free = g.town.probe.sweep_piers(p, q, 0.12)
+    g.town.probe.strict = false
+    free > 0.999
+}
+
+/// Cars, people and walls for the lens beside the own car, that car itself with `own`.
+fn Game.car_solids(mut g: Game, own: bool) {
+    g.town.probe.here = .None
+    g.town.probe.lid = 1.0e9
+    g.town.around_him(true)
+    g.town.probe.hulls.clear()
+    for c in g.town.sim.life.around.solids { if c.id != PLAYER_ID { g.town.probe.hulls.push(front.Hull { at: c.pos, dir: c.dir, half_len: c.half_len, half_width: c.half_width, high: if c.half_len > 4.0 { 3.4 } else if c.half_len > 2.5 { 2.6 } else { 1.5 } }) } }
+    if own {
+        let v = g.scenery.door_car
+        let q = g.town.sim.params[g.town.now.player.model.to_u64()].hull
+        g.town.probe.hulls.push(front.Hull { at: v.pose.pos, dir: v.pose.rot.mul_vec3(math.Vec3.NEG_Z), half_len: q.x, half_width: q.y, high: 1.5 })
+    }
+}
+
+/// The best place for the lens on the side of the door.
+fn Game.car_lens(mut g: Game, side: f32) -> math.Vec3 {
+    let v = g.scenery.door_car
+    let q = g.scenery.cast.cars[v.model.to_u64()]
+    let half = g.town.sim.params[g.town.now.player.model.to_u64()].hull.y
+    let stand = door_stand(q, half, side)
+    let at = place(v.pose)
+    let door = at.transform_point3(math.Vec3.new(side * (half + 0.2), 1.35, q.seat.z + 0.25))
+    let by = at.transform_point3(stand.add(math.Vec3.new(0.0, 1.55, 0.0)))
+    let head = g.head_of()
+    g.car_solids(false)
+    let best: f32 = -1.0e9
+    let out = by
+    for s in CAR_SHOTS {
+        let lens = at.transform_point3(math.Vec3.new(side * (half + s[0]), 0.0, stand.z + s[2]))
+        let (low, over) = g.town.probe.room(math.Vec3.new(lens.x, v.pose.pos.y + 1.2, lens.z))
+        lens.y = std.f32.min(std.f32.max(v.pose.pos.y, low) + s[1], over - 0.25)
+        let (a, b) = (g.town.probe.sweep_piers(by, lens, 0.16), g.town.probe.sweep_piers(door, lens, 0.16))
+        // Not where he stands now or comes along.
+        let close = std.f32.max(1.3 - lens.distance(head), 0.0) + std.f32.max(1.3 - lens.distance(by), 0.0)
+        // Nor where a car is about to drive through the picture.
+        let busy: f32 = 0.0
+        for c in g.town.now.vehicles {
+            let (d, speed) = (lens.sub(c.pose.pos), c.vel.length())
+            if speed < 0.8 || d.length() > 60.0 { continue }
+            let dir = c.vel.scale(1.0 / speed)
+            let on = d.x * dir.x + d.z * dir.z
+            if on > -3.0 && on < 3.0 + speed * 4.0 && (d.x * dir.z - d.z * dir.x).abs() < 1.9 { busy = 0.7 }
+        }
+        let v = std.f32.min(a, b) * 3.0 - s[3] - close * 2.0 - busy
+        if v <= best { continue }
+        best = v
+        // Where nothing is free it comes as near as the wall wants.
+        out = by.lerp(lens, std.f32.max(a - 0.02, 0.3))
+    }
+    g.town.probe.strict = false
+    out
+}
+
+/// The camera at the door of the own car, or none when nobody is there.
+fn Game.car_look(mut g: Game, dt: f32) -> Option<contract.Camera> {
+    let d = g.town.sim.life.door
+    let me = g.town.now.walker
+    if !(d.stage is .Round | .In | .Out) {
+        if g.shot.on {
+            // From here the ordinary camera goes on, and looks the same way.
+            let c = g.shot.cam
+            g.shot.on = false
+            g.stroll.snap()
+            g.stroll.yaw_from(c)
+            g.stroll.leave(c)
+        }
+        return .None
+    }
+    let v = g.scenery.door_car
+    let q = g.scenery.cast.cars[v.model.to_u64()]
+    let door = place(v.pose).transform_point3(math.Vec3.new(d.side * q.width * 0.40, 0.95, q.seat.z - 0.05))
+    let hips = g.head_of().sub(math.Vec3.new(0.0, 0.45, 0.0))
+    // While he walks up both are in the picture, at the door it looks at what he does.
+    let want = door.lerp(hips, if d.stage is .Round { 0.5 } else { 0.4 })
+    let start = !g.shot.on
+    if start { g.shot.lens = g.car_lens(d.side); g.shot.aim = want; g.shot.on = true }
+    g.shot.aim = g.shot.aim.lerp(want, 1.0 - (-dt / 0.30).exp())
+    let to = g.shot.aim.sub(g.shot.lens)
+    let c = contract.Camera { pose: front.aim(g.shot.lens, to.x.atan2(-to.z), to.y.atan2(to.x.hypot(to.z)), 0.0), vfov: 44.0, near: 0.06 }
+    if start {
+        let last = g.cam
+        if !g.rig_fresh && !g.stroll.eyes && g.rig.kind <= front.CAM_FAR && g.clear_move(last, c) { g.stroll.leave(last) } else { g.shot.cuts += 1; c.cut = true; g.stroll.leave(c); let _ = g.stroll.settle(c, 0.001, 1.0) }
+    }
+    let _ = me
+    let out = if c.cut { c } else { g.stroll.settle(c, 0.55, dt) }
+    g.shot.cam = out
+    .Some(out)
+}
+
+/// From the door to the driver's camera `to`: a move where the way is clear, else a cut. True for the cut.
+fn Game.drive_cut(mut g: Game, to: contract.Camera) -> bool {
+    let d = g.shot
+    g.shot.on = false
+    if !d.on { return false }
+    let c = g.cam
+    if g.rig.kind > front.CAM_FAR || g.stroll.eyes || !g.clear_move(c, to) { g.shot.cuts += 1; return true }
+    false
+}
+
+/// What a script asks about: how near a lens came to his head, and whether that stood out of the car.
+fn Game.watch_head(mut g: Game, c: contract.Camera) {
+    let f = g.scenery.figure
+    if !f.shown || g.scenery.body < 0.5 { return }
+    g.shot.gap = std.f32.min(g.shot.gap, c.pose.pos.distance(f.head))
+    let w = g.town.now.walker
+    let v = g.scenery.door_car
+    if w.stance != contract.AT_DOOR || v.model.to_u64() >= g.scenery.cast.cars.len() { return }
+    let q = g.scenery.cast.cars[v.model.to_u64()]
+    let p = v.pose.rot.conjugate().mul_vec3(f.head.sub(v.pose.pos))
+    if p.x.abs() < q.width * 0.5 - 0.22 && p.y + 0.10 > q.height { g.shot.sticks_out += 1 }
+}

@@ -5,7 +5,7 @@ namespace render
 /// Street lamps and floodlights burn once it is dark enough, also under a rain sky.
 fn burns(s: contract.RenderScene) -> bool { dusk(s.time.sun_dir.y, s.weather) > 0.0 }
 
-/// A fixed lamp as it burns. No two are alike: old lanterns glow yellow and some are weak, and part of the street lamps
+/// A fixed lamp as it burns. No two are alike: old lanterns glow golden and some are weak, and part of the street lamps
 /// has been changed for whiter ones, as in the real city.
 fn burning(q: Lamp, i: u32) -> contract.Light {
     let hangs = q.dir.length_sq() < 0.1
@@ -13,16 +13,24 @@ fn burning(q: Lamp, i: u32) -> contract.Light {
     let l = contract.Light { kind: if hangs { contract.LIGHT_POINT } else { contract.LIGHT_SPOT }, pos: q.pos, dir: q.dir, lumens: q.lumens, kelvin: q.kelvin, range: lamp_range(q.lumens), cone: 1.2 }
     if hangs {
         l.lumens *= if a < 0.18 { 0.22 } else { 0.55 + 0.75 * a }
-        l.kelvin = if b < 0.25 { 3900.0 } else { 2650.0 + 500.0 * b }
+        l.kelvin = if b < 0.25 { 3900.0 } else { 3000.0 + 300.0 * b }
     } else {
         l.lumens *= 0.75 + 0.5 * a
-        l.kelvin = if b < 0.4 { 4100.0 } else { 2900.0 + 400.0 * b }
+        l.kelvin = if b < 0.4 { 4100.0 } else { 3000.0 + 350.0 * b }
     }
     l
 }
 
-/// A lamp in a room: as made, and no farther than a room is deep.
-fn indoor(q: Lamp) -> contract.Light { contract.Light { pos: q.pos, lumens: q.lumens, kelvin: q.kelvin, range: (q.lumens.sqrt() * 0.24).clamp(4.0, 16.0) } }
+/// By day the white lamps of shops and cafes burn whiter, as lamps do that follow the hour: beside the light of the windows they would turn orange.
+const DAY_KELVIN: f32 = 6600.0
+
+/// A lamp in a room: as made, and no farther than a room is deep. `day`: 1 by day, 0 once the street lamps burn.
+fn indoor(q: Lamp, day: f32) -> contract.Light { contract.Light { pos: q.pos, lumens: q.lumens, kelvin: if q.kelvin > 4400.0 { std.f32.max(q.kelvin, q.kelvin + (DAY_KELVIN - q.kelvin) * day) } else { q.kelvin }, range: (q.lumens.sqrt() * 0.24).clamp(4.0, 16.0) } }
+
+test "white lamps of a room are whiter by day, warm ones stay" {
+    let q = Lamp { pos: math.Vec3 {}, lumens: 900.0, dir: math.Vec3 {}, kelvin: 4700.0 }
+    assert indoor(q, 0.0).kelvin == 4700.0 && indoor(q, 1.0).kelvin == DAY_KELVIN && indoor(Lamp { kelvin: 2900.0, ..q }, 1.0).kelvin == 2900.0
+}
 
 /// How far a lamp counts: to where it gives a tenth of a lux or so. A candelabrum lights a square, an arcade lantern its bay.
 fn lamp_range(lumens: f32) -> f32 { (lumens.sqrt() * 0.285).clamp(12.0, 48.0) }

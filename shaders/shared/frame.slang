@@ -39,7 +39,7 @@ struct View {
 static const uint BUCKETS = 4;
 static const uint REGIONS = VIEWS * BUCKETS;
 static const uint MAX_WORK = 786432;
-static const uint MAX_LATE = 524288;
+static const uint MAX_LATE = 2097152; // all that stands: from within a tram everything may be hidden at once
 static const uint MAX_LATE_MESHLETS = 262144;
 static const uint MAX_SEEN = 131072;
 

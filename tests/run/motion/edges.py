@@ -71,7 +71,7 @@ def main():
     mean = sum(r[0] for r in rows) / len(rows)
     print("mean %.1f, sharp %.3f" % (mean, sum(r[1] for r in rows) / len(rows)))
     if len(sys.argv) == 3:
-        sys.exit(mean > float(sys.argv[2]))
+        sys.exit(int(mean > float(sys.argv[2])))
 
 
 if __name__ == "__main__":
