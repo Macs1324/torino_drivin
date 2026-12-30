@@ -4,7 +4,7 @@
 #include "local_grid.slang"
 //# pipe tone_table compute=tone_table
 //# pipe final compute=final
-//# pipe final_room compute=final_room
+//# pipe final_room compute=final_room subgroup=32
 //# pipe debug compute=debug
 //# pipe ui vert=ui_vert frag=ui_frag color=RGBA8 blend=PREMULTIPLIED
 
@@ -78,7 +78,7 @@ float3 grey_shade(FrameData* f, float3 c, float solid, float level, float3 base)
     c.g = lerp(c.g, max(c.g, (c.r + c.b) * 0.485), max(gold, 0.25 * smoothstep(-0.2, -0.05, f.sun_dir.y) + 0.5 * smoothstep(-0.06, 0.06, f.sun_dir.y)) * pale * solid);
     // Between a blue sky and orange lamps grey stone turns pink in the same way. Brick and tiles are red by themselves.
     float dusk = smoothstep(-0.20, -0.12, f.sun_dir.y) * smoothstep(0, -0.05, f.sun_dir.y), dull = smoothstep(0.55, 0.30, 1 - min(base.r, min(base.g, base.b)) / max(max(base.r, max(base.g, base.b)), 1e-4));
-    c.g = lerp(c.g, max(c.g, (c.r + c.b) * 0.47), 0.7 * dusk * dull * solid);
+    c.g = lerp(c.g, max(c.g, (c.r + c.b) * 0.47), 0.7 * dusk * dull * solid * smoothstep(0.5, 0.8, c.b / max(c.r, 1e-5)));
     return c;
 }
 // Lamps on yellow plaster multiply to a glowing orange that no eye sees and no wall has: what is orange and bright at once gives some of it
@@ -91,8 +91,8 @@ float3 calm_orange(float3 c) {
 // about three times as much red as blue, dark skin six times, and a fifth less by day, when nothing around is that warm: what is above that loses colour and keeps its light.
 float3 flesh(float3 c, float3 base, float day) {
     float l = luma(c), most = lerp(1, 0.78, day) * lerp(6.0, 3.3, saturate(luma(base) * 5 - 0.4));
-    // In full sun a brow keeps its drawing.
-    return max(lerp(l, c, saturate(l * (most - 1) / max(c.r - l - most * (c.b - l), 1e-4))), 0) * lerp(1, 0.86, day * smoothstep(0.35, 1.2, l));
+    // In full sun a brow keeps its drawing. In a room no sun is on it.
+    return max(lerp(l, c, saturate(l * (most - 1) / max(c.r - l - most * (c.b - l), 1e-4))), 0) * lerp(1, 0.7, saturate(day * 2) * (1 - saturate(pc.f.exposure.white.w)) * smoothstep(0.12, 0.6, l));
 }
 // White things in warm light: the eye knows them for white and sees the light warm, a camera shows a salmon car and an orange wall. `much`: 1 for
 // white paint. What a thing is made of stays: a cream car is cream.
@@ -198,20 +198,13 @@ float local_base(FrameData* f, float2 uv, float l) {
     return a.y > 1e-4 ? clamp(a.x / a.y, l - 2.5, l + 1.5) : l;
 }
 
-// How much of what lies about a place is sky, from four by four points of the small picture. One point alone jumps with the jitter: rims of
+// How much of what lies about a place is sky, smoothly from what `taa_near` counted. One point alone jumps with the jitter: rims of
 // roofs and wires took now the white of the sky and now that of the wall, and stood in steps and dots.
 float sky_about(FrameData* f, float2 uv) {
-    Texture2D<float4> t = tex2d[IMG_DEPTH];
     // The picture may fill only a part of its texture.
     float2 room;
-    t.GetDimensions(room.x, room.y);
-    float2 at = uv * f.size + f.jitter;
-    float n = 0;
-    for (uint i = 0; i < 4; i++) {
-        float4 g = t.GatherRed(samplers[CLAMP], clamp(at + float2(i & 1, i >> 1) * 2 - 1, 1, f.size - 1) / room);
-        n += dot(float4(g == 0), 1);
-    }
-    return n / 16;
+    tex2d[IMG_NEAR].GetDimensions(room.x, room.y);
+    return tex2d[IMG_NEAR].SampleLevel(samplers[CLAMP], clamp(uv * f.size + f.jitter, 0.5, f.size - 0.5) / room, 0).r;
 }
 
 // a.x: the filtered picture, a.y: the falling rain, or 0.
@@ -253,6 +246,10 @@ void picture<let ROOM : bool>(uint3 id) {
     else ends = y;
     float2 l = log2(ends), bases = local_base(f, uv, l.x);
     if (edge) bases.y = local_base(f, uv, l.y);
+    // Along a roof before the sky a pixel mixes both, and more so where the lens blurs them: the neighbourhood of either would draw a dark and
+    // a pale line along it. There it is held near its own brightness, which leaves it between the two.
+    float rim = smoothstep(0, 0.12, open) * smoothstep(1, 0.88, open);
+    bases = clamp(bases, l - lerp(2.5, 0.5, rim * smoothstep(-0.3, 0.4, l)), l + lerp(1.5, 0.3, rim));
     // A cloud has no edge that its neighbourhood could end at: half of what holds it back is its own brightness, or its rim would shine.
     bases = lerp(bases, min(bases, l), 0.6 * saturate(open * 2 - 1));
     float share = edge ? (y - ends.x) / (ends.y - ends.x) : 0, base = lerp(bases.x, bases.y, share), gain = exp2(local_stops(f, bases.x, open));

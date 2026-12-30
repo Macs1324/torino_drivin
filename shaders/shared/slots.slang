@@ -19,6 +19,7 @@ static const uint IMG_AERIAL = 24;
 static const uint IMG_TONE = 25;
 static const uint IMG_AO = 26;
 static const uint IMG_AO_RAW = 27;
+static const uint IMG_NEAR = 28;
 static const uint IMG_PROBE_LIGHT = 30;
 static const uint IMG_PROBE_DEPTH = 31;
 static const uint IMG_GI_RAW = 32;

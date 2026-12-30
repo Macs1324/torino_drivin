@@ -10,6 +10,8 @@ const FX_FOG_SUM: u32 = 107
 const FX_BLUR: u32 = 108
 const FX_TILES: u32 = 109
 const FX_LENS: u32 = 110
+/// The largest motion of a tile and the eight about it.
+const FX_WIDE: u32 = 115
 const FX_LOCAL: u32 = 111
 const FX_SPECKS: u32 = 113
 const FX_RAIN: u32 = 114
@@ -34,7 +36,7 @@ const SPOKES: u32 = 2048
 const SECTORS: u32 = 64
 
 @derive(Copy)
-struct FxPipes { noise: u32, specks: u32, dome: u32, shadow: u32, scatter: u32, sum: u32, horizon: u32, step: u32, cards: u32, rain: u32, splash: u32, trails: u32, tiles: u32, blur: u32, dof: u32, local_meter: u32, local_smooth: u32 }
+struct FxPipes { noise: u32, specks: u32, dome: u32, shadow: u32, scatter: u32, sum: u32, horizon: u32, step: u32, cards: u32, rain: u32, splash: u32, trails: u32, tiles: u32, wide: u32, blur: u32, dof: u32, local_meter: u32, local_smooth: u32 }
 
 struct Effects {
     p: FxPipes
@@ -95,7 +97,7 @@ struct Effects {
 fn effects(p: core.Pipelines) -> Effects fails { core.Failed } {
     let pipes = FxPipes {
         noise: p.slot("cloud_noise")?, specks: p.slot("specks")?, dome: p.slot("cloud_dome")?, shadow: p.slot("cloud_shadow_map")?, scatter: p.slot("fog_scatter")?, sum: p.slot("fog_sum")?, horizon: p.slot("horizon")?
-        step: p.slot("particle_step")?, cards: p.slot("particles")?, rain: p.slot("rain")?, splash: p.slot("splash")?, trails: p.slot("trails")?, tiles: p.slot("blur_tiles")?, blur: p.slot("blur")?, dof: p.slot("dof")?, local_meter: p.slot("local_meter")?, local_smooth: p.slot("local_smooth")?
+        step: p.slot("particle_step")?, cards: p.slot("particles")?, rain: p.slot("rain")?, splash: p.slot("splash")?, trails: p.slot("trails")?, tiles: p.slot("blur_tiles")?, wide: p.slot("blur_wide")?, blur: p.slot("blur")?, dof: p.slot("dof")?, local_meter: p.slot("local_meter")?, local_smooth: p.slot("local_smooth")?
     }
     let near: Vec<math.Vec3> = Vec.with_capacity(64)
     Effects { near_trees: near, p: pipes }
@@ -138,7 +140,7 @@ fn effects_resize(width: u32, height: u32, size: (u32, u32)) needs { native.Nati
     core.make_image(FX_LENS, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: both }, "depth of field")?
     core.make_image(FX_RAIN, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: size.0, height: size.1, usage: native.IMAGE_SAMPLED | native.IMAGE_COLOR }, "rain and jets")?
     for i in 0..2u32 { core.make_image(FX_LOCAL + i, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA16F, width: tiles(width, 32), height: tiles(height, 32), depth: LOCAL_BINS, usage: both, flags: native.IMAGE_VOLUME }, "local exposure")? }
-    core.make_image(FX_TILES, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: (width + 39) / 40, height: (height + 39) / 40, usage: both }, "motion tiles")?
+    for i in [FX_TILES, FX_WIDE] { core.make_image(i, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, width: (width + 39) / 40, height: (height + 39) / 40, usage: both }, "motion tiles")? }
 }
 
 fn unit_hash(n: u32) -> f32 {
@@ -495,6 +497,9 @@ fn Renderer.motion_blur(mut r: Renderer, from: u32) -> u32 {
     r.g.image(FX_TILES, WRITE)
     r.g.dispatch(r.fx.p.tiles, 0, [0, 0, 0, 0], tiles((r.out.0 + 39) / 40, 8), tiles((r.out.1 + 39) / 40, 8), 1)
     r.g.image(FX_TILES, CS)
+    r.g.image(FX_WIDE, WRITE)
+    r.g.dispatch(r.fx.p.wide, 0, [0, 0, 0, 0], tiles((r.out.0 + 39) / 40, 8), tiles((r.out.1 + 39) / 40, 8), 1)
+    r.g.image(FX_WIDE, CS)
     r.g.image(FX_BLUR, WRITE)
     r.g.dispatch(r.fx.p.blur, 0, [from, 0, 0, 0], tiles(r.out.0, 8), tiles(r.out.1, 8), 1)
     r.g.end()

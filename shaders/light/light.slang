@@ -8,7 +8,9 @@ float ggx_v(float nl, float nv, float a) {
     float k = a * a;
     return 0.5 / max(nl * sqrt(nv * nv * (1 - k) + k) + nv * sqrt(nl * nl * (1 - k) + k), 1e-5);
 }
-float3 fresnel(float3 f0, float c) { float k = pow(1 - c, 5); return f0 + (saturate(f0.g * 50) - f0) * k; }
+// Written out: `pow` with a whole number is a logarithm and an exponential to the card.
+float fifth(float x) { float q = x * x; return q * q * x; }
+float3 fresnel(float3 f0, float c) { float k = fifth(1 - c); return f0 + (saturate(f0.g * 50) - f0) * k; }
 
 // Reflectance of the split sum: scale of f0 and what is added (Karis).
 float2 env_brdf(float rough, float nv) {
@@ -168,10 +170,27 @@ float3 direct(Surface s, float3 v, float3 l, float3 f0, float3 diffuse, float sh
     float3 spec = ggx_d(nh, a) * ggx_v(nl, nv, a) * (hair ? f0 * lerp(1, s.base / max(luma(s.base), 0.01), 0.7) * lerp(0.35, 1.1, saturate(luma(s.base) * 4)) : fresnel(f0, vh) * (s.model == 3 ? 0.15 : 1));
     float3 c = diffuse / PI * (1 - fresnel(f0, vh)) * soft + spec * nl;
     if (s.coat > 0) {
-        float k = 0.04 + 0.96 * pow(1 - vh, 5);
+        float k = 0.04 + 0.96 * fifth(1 - vh);
         c = c * (1 - k * s.coat) + s.coat * k * ggx_d(nh, 0.003) * ggx_v(nl, nv, 0.003) * nl;
     }
     return c * share;
+}
+
+// `direct` for a small lamp on what has one plain layer, without the square roots and quotients that the loop over the lamps can share.
+struct Plain { float3 f0, matt; float a2, nv, true_nv, veil; };
+Plain plain_of(Surface s, float3 v, float3 f0, float3 diffuse) {
+    Plain q;
+    float a = max(s.rough * s.rough, 0.0025);
+    q.f0 = f0; q.matt = diffuse / PI; q.a2 = a * a; q.true_nv = dot(s.normal, v); q.nv = max(q.true_nv, 1e-3);
+    q.veil = sqrt(q.nv * q.nv * (1 - q.a2) + q.a2);
+    return q;
+}
+float3 lamp_on(Plain q, float nl, float vl) {
+    // v + l without its length, whose square is `hh`.
+    float hh = max(2 + 2 * vl, 1e-6), nh = max(q.true_nv + nl, 0), d = min(nh * nh, hh) * (q.a2 - 1) + hh;
+    float3 f = fresnel(q.f0, min(0.5 * sqrt(hh), 1));
+    float glint = q.a2 * hh * hh * 0.5 / (PI * d * d * max(nl * q.veil + q.nv * sqrt(nl * nl * (1 - q.a2) + q.a2), 1e-5));
+    return (q.matt * (1 - f) + f * glint) * nl;
 }
 
 struct Lit { float3 colour; float shadow; float passing; uint cascade; };
@@ -355,6 +374,8 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
     if (lamps.count != 0 && around.lamps > 0.002) {
         float3 sum = 0;
         float least = s.rough > 0.35 ? 0.003 * PI * luma(around.light) : 0;
+        bool plain = s.coat <= 0 && s.model != 3 && s.model != 7 && s.model != 8;
+        Plain flat = plain_of(s, v, f0, diffuse);
         for (uint i = 0; i < lamps.count; i++) {
             LightRec* q = lamp_of(f, lamps, i);
             float3 d = q.pos - f.eye - p;
@@ -365,7 +386,7 @@ Lit light_up(FrameData* f, Surface s, float3 p, float3 geo_n, float ao, float2 p
             float3 falls = lamp_light(q, l, d2);
             // While the sky is still bright most lamps add nothing that anybody could see.
             if (falls.g * around.lamps <= least) continue;
-            if (q.kind != 2) { sum += direct(s, v, l, f0, diffuse, 1) * falls; continue; }
+            if (q.kind != 2) { sum += (plain ? lamp_on(flat, dot(s.normal, l), dot(v, l)) : direct(s, v, l, f0, diffuse, 1)) * falls; continue; }
             // What stands right before a headlamp gets a hundred times the light of the street. The light is pressed together and not what comes back
             // from it, or a black tyre and a white bumper would end in the same milky grey.
             falls /= 1 + 0.25 * saturate(dot(s.normal, l)) * luma(falls) * f.exposure.now;

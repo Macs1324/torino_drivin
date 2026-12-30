@@ -259,9 +259,12 @@ fn Renderer.post(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList, 
     r.g.begin(SCOPE_TAA)
     for i in [lit, IMG_DEPTH, IMG_MOTION] { r.g.image(i, CS) }
     if r.history { r.g.image(old, CS) }
-    r.g.image(IMG_AO_RAW, WRITE)
+    // Two passes that write nothing the other reads.
+    if r.history { r.g.image(IMG_KEEP + 1 - (r.number & 1), CS) }
+    for i in [IMG_AO_RAW, IMG_NEAR] { r.g.image(i, WRITE) }
+    r.g.dispatch(p.taa_near, 0, [0, 0, 0, 0], tiles(r.size.0, 8), tiles(r.size.1, 8), 1)
     r.g.dispatch(p.taa_turned, 0, [old, 0, lit, 0], tiles(r.size.0, 24), tiles(r.size.1, 24), 1)
-    r.g.image(IMG_AO_RAW, CS)
+    for i in [IMG_AO_RAW, IMG_NEAR] { r.g.image(i, CS) }
     r.g.image(now, WRITE)
     r.g.dispatch(p.taa, 0, [old, now, lit, 0], x, y, 1)
     r.g.end()
@@ -300,7 +303,7 @@ fn Renderer.post(mut r: Renderer, s: contract.RenderScene, ui: contract.UiList, 
         r.g.image(IMG_TONE, WRITE)
         r.g.dispatch(p.tone_table, 0, [0, 0, 0, 0], 12, 12, 12)
     }
-    for i in [IMG_TONE, IMG_BLOOM, FX_LOCAL, shown, IMG_LIT, IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2] { r.g.image(i, CS) }
+    for i in [IMG_TONE, IMG_BLOOM, FX_LOCAL, shown, IMG_LIT, IMG_DEPTH, IMG_NEAR, IMG_GB0, IMG_GB1, IMG_GB2] { r.g.image(i, CS) }
     r.g.buffer(BUF_EXPOSURE, READ)
     r.g.image(IMG_FINAL, WRITE)
     let rain = if r.fx.has_drops() { FX_RAIN } else { 0 }

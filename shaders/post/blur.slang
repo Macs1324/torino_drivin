@@ -1,6 +1,7 @@
 // Motion blur after McGuire 2012 and Jimenez 2014: the largest motion of a tile decides how far each pixel looks.
 #include "../fx/fx.slang"
 //# pipe blur_tiles compute=blur_tiles
+//# pipe blur_wide compute=blur_wide
 //# pipe blur compute=blur
 
 static const uint TILE = 40;
@@ -19,6 +20,19 @@ void blur_tiles(uint3 id: SV_DispatchThreadID) {
         if (l > most) { most = l; best = m; }
     }
     rw_rg[FX_TILES][id.xy] = best;
+}
+
+// The same with the eight tiles about it, once for all pixels of a tile.
+[shader("compute")] [numthreads(8, 8, 1)]
+void blur_wide(uint3 id: SV_DispatchThreadID) {
+    int2 n = int2((pc.f.out_size + TILE - 1) / TILE);
+    if (any(int2(id.xy) >= n)) return;
+    float2 wide = 0;
+    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
+        float2 m = tex2d[FX_TILES][clamp(int2(id.xy) + int2(x, y), 0, n - 1)].rg;
+        if (dot(m, m) > dot(wide, wide)) wide = m;
+    }
+    rw_rg[FX_WIDE][id.xy] = wide;
 }
 
 // Motion of a pixel while the shutter is open, in output pixels, never more than 2 % of the picture's height.
@@ -59,13 +73,7 @@ void blur(uint3 id: SV_DispatchThreadID) {
     FrameData* f = pc.f;
     if (any(id.xy >= f.out_size)) return;
     Texture2D<float4> t = tex2d[pc.a.x];
-    int2 n = int2((f.out_size + TILE - 1) / TILE), k = int2(id.xy / TILE);
-    float2 wide = 0;
-    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
-        float2 m = tex2d[FX_TILES][clamp(k + int2(x, y), 0, n - 1)].rg;
-        if (dot(m, m) > dot(wide, wide)) wide = m;
-    }
-    wide = open(f, wide);
+    float2 wide = open(f, tex2d[FX_WIDE][id.xy / TILE].rg);
     float3 c = settled(t, int2(id.xy), int2(f.out_size) - 1);
     float reach = length(wide);
     // A smear of two pixels nobody sees, but its weights come from the small depth picture and would break up smooth edges.

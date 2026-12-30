@@ -3,7 +3,7 @@
 #include "air.slang"
 //# pipe cloud_noise compute=cloud_noise
 //# pipe specks compute=specks
-//# pipe cloud_dome compute=cloud_dome
+//# pipe cloud_dome compute=cloud_dome subgroup=16
 //# pipe cloud_shadow_map compute=cloud_shadow_map
 
 float3 cell_point(int3 c, int n) {

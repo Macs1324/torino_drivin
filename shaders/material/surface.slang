@@ -20,7 +20,7 @@ float3 tint(float packed) { uint n = uint(packed); return n == 0 ? float3(1) : f
 static const uint ANYBODY = 0x5b;
 static const uint HAIR_OF[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 3, 4, 5 };
 // Trousers, shoes, scarf and cap: a colour for the brightness of the picture, and how much of it.
-static const float4 OTHERS[8] = { float4(1, 1, 1, 0), float4(1, 1, 1, 0), float4(0.50, 0.72, 1.45, 0.85), float4(1.35, 1.32, 1.25, 0.9), float4(1.45, 0.98, 0.60, 0.8), float4(0.52, 0.50, 0.50, 0.9), float4(1.10, 1.08, 0.66, 0.8), float4(1.70, 0.62, 0.62, 0.6) };
+static const float4 OTHERS[8] = { float4(1, 1, 1, 0), float4(1, 1, 1, 0), float4(0.62, 0.76, 1.12, 0.85), float4(1.35, 1.32, 1.25, 0.9), float4(1.35, 1.00, 0.70, 0.8), float4(0.52, 0.50, 0.50, 0.9), float4(1.10, 1.08, 0.66, 0.8), float4(1.25, 0.78, 0.76, 0.6) };
 void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     uint cut = seed >> 16 == 0x4a17 ? min(seed >> 8 & 255, 5u) : 0;
     if (seed >> 16 == 0x4a17) seed &= 255;
@@ -69,7 +69,9 @@ void person(inout Surface r, GpuMaterial m, uint seed, float cloth) {
     // No two skins are alike, but neck and hands are those of the face.
     if (r.model == 7) r.base *= kind == 11 || m.params[3] > 0 ? lerp(float3(0.88, 0.84, 0.80), float3(1.02, 1.01, 1.0), (h >> 24) / 255.0) : lerp(float3(0.80, 0.74, 0.68), float3(1.04, 1.02, 1.0), (h >> 24) / 255.0);
     // In a cab the light comes through panes on every side. There the wrap about an ear or a hand has no dark side to end on and glows red.
-    if (r.model == 7 && kind == 11 && m.params[3] == 1) { r.model = 0; r.base = lerp(luma(r.base), r.base, 0.65) * 0.85; }
+    // The picture calls the rim of an ear and of the nape hair, and as hair it glows even more.
+    bool rim = r.model == 8 && light > 0.14 && r.base.r > 1.7 * r.base.b;
+    if ((r.model == 7 || rim) && kind == 11 && m.params[3] == 1) { r.model = 0; r.base = lerp(luma(r.base), r.base, 0.65) * 0.85; }
 }
 
 // A far wall draws its windows: surround, sill, shutters, sashes, string courses and shop fronts, each as soft as a pixel is wide.

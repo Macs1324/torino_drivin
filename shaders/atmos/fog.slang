@@ -23,7 +23,7 @@ void fog_scatter(uint3 id: SV_DispatchThreadID) {
     float dust = 3.912 / max(q.haze_km, 0.4) / 1000;
     float2 wind = q.wind * f.seconds;
     float swirl = q.fog > 0 ? tex3d[FX_NOISE].SampleLevel(samplers[WRAP], float3((p.xz + f.eye.xz - wind) / 90, height / 40).xzy, 0).a : 0.5;
-    float mist = q.fog * 0.036 * exp(-max(height, 0) / 28) * (0.35 + 1.3 * swirl) + q.rain * 0.0011;
+    float mist = q.fog * 0.024 * exp(-max(height, 0) / 28) * (0.35 + 1.3 * swirl) + q.rain * 0.0011;
     // Dust of the day hangs between the houses and glows in the light that the lit fronts throw down.
     float gold = golden(f);
     dust += 0.0009 * gold * exp(-max(height, 0) / 22);

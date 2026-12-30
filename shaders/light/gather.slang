@@ -3,7 +3,7 @@
 #define HAVE_CASCADES
 #include "probe.slang"
 //# pipe gather compute=gather
-//# pipe gi_blend compute=gi_blend
+//# pipe gi_blend compute=gi_blend subgroup=32
 //# pipe gi_clean compute=gi_clean
 
 static const uint STEP = 2;

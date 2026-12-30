@@ -29,7 +29,7 @@ static const uint FX_SPECKS = 113;      // plain dice, for `blobs`
 static const uint FX_FOG = 105;         // 105 and 106 take turns
 static const uint FX_FOG_SUM = 107;
 static const uint FX_BLUR = 108;
-static const uint FX_TILES = 109;
+static const uint FX_TILES = 109, FX_WIDE = 115;
 static const uint FX_LENS = 110;
 static const uint FX_LOCAL = 111;       // and 112
 

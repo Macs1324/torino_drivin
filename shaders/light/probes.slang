@@ -144,6 +144,13 @@ void lamp_grid(uint3 id: SV_DispatchThreadID) {
         float2 away = max(max(lo - q.pos.xz, q.pos.xz - hi), 0);
         float d2 = dot(away, away);
         if (d2 >= q.range * q.range) continue;
+        // A headlamp sends nothing to the sides nor back: 66 degrees off its axis, and as much more as the cell is wide from there.
+        if (q.kind == 2) {
+            float2 to = (lo + hi) * 0.5 - q.pos.xz;
+            float far = length(to), along = dot(to, normalize(q.dir.xz));
+            const float HALF = GRID_CELL * 0.7072;
+            if (far > HALF && along < far * cos(min(1.16 + asin(HALF / far), PI))) continue;
+        }
         float w = q.lumens / (d2 + 9);
         if (n < 31) { power[n] = w; cell[++n] = i; continue; }
         uint least = 0;

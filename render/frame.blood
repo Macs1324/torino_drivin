@@ -157,7 +157,7 @@ struct Slots {
     cull_cells: u32, cull_seen: u32, cull_late: u32, cull_meshlets: u32, cull_late_meshlets: u32, cull_args: u32, pyramid: u32
     vis: u32, vis_both: u32, vis_cut: u32, shadow: u32, shadow_cut: u32
     sky_transmit: u32, sky_multi: u32, sky_view: u32, sky_aerial: u32, sky_state: u32, sky_spec: u32
-    sort: u32, resolve: [u32; 8], ao: u32, ao_blur: u32, shade_sky: u32, shade_land: u32, shade: u32, glass: u32, taa: u32, taa_turned: u32, meter: u32, expose: u32
+    sort: u32, resolve: [u32; 8], ao: u32, ao_blur: u32, shade_sky: u32, shade_land: u32, shade: u32, glass: u32, taa: u32, taa_near: u32, taa_turned: u32, meter: u32, expose: u32
     bloom_down: u32, bloom_up: u32, tone_table: u32, final: u32, final_room: u32, debug: u32, ui: u32
 }
 
@@ -169,7 +169,7 @@ fn slots(p: core.Pipelines) -> Slots fails { core.Failed } {
         cull_cells: p.slot("cull_cells")?, cull_seen: p.slot("cull_seen")?, cull_late: p.slot("cull_late")?, cull_meshlets: p.slot("cull_meshlets")?, cull_late_meshlets: p.slot("cull_late_meshlets")?, cull_args: p.slot("cull_args")?, pyramid: p.slot("pyramid")?
         vis: p.slot("vis")?, vis_both: p.slot("vis_both")?, vis_cut: p.slot("vis_cut")?, shadow: p.slot("shadow")?, shadow_cut: p.slot("shadow_cut")?
         sky_transmit: p.slot("sky_transmit")?, sky_multi: p.slot("sky_multi")?, sky_view: p.slot("sky_view")?, sky_aerial: p.slot("sky_aerial")?, sky_state: p.slot("sky_state")?, sky_spec: p.slot("sky_spec")?
-        sort: p.slot("sort")?, resolve: [p.slot("resolve_sky")?, p.slot("resolve_wall")?, p.slot("resolve_ground")?, p.slot("resolve_window")?, p.slot("resolve_green")?, p.slot("resolve_water")?, p.slot("resolve_thing")?, p.slot("resolve")?], ao: p.slot("ao")?, ao_blur: p.slot("ao_blur")?, shade_sky: p.slot("shade_sky")?, shade_land: p.slot("shade_land")?, shade: p.slot("shade")?, glass: p.slot("glass")?, taa: p.slot("taa")?, taa_turned: p.slot("taa_turned")?, meter: p.slot("meter")?, expose: p.slot("expose")?
+        sort: p.slot("sort")?, resolve: [p.slot("resolve_sky")?, p.slot("resolve_wall")?, p.slot("resolve_ground")?, p.slot("resolve_window")?, p.slot("resolve_green")?, p.slot("resolve_water")?, p.slot("resolve_thing")?, p.slot("resolve")?], ao: p.slot("ao")?, ao_blur: p.slot("ao_blur")?, shade_sky: p.slot("shade_sky")?, shade_land: p.slot("shade_land")?, shade: p.slot("shade")?, glass: p.slot("glass")?, taa: p.slot("taa")?, taa_near: p.slot("taa_near")?, taa_turned: p.slot("taa_turned")?, meter: p.slot("meter")?, expose: p.slot("expose")?
         bloom_down: p.slot("bloom_down")?, bloom_up: p.slot("bloom_up")?, tone_table: p.slot("tone_table")?, final: p.slot("final")?, final_room: p.slot("final_room")?, debug: p.slot("debug")?, ui: p.slot("ui")?
     }
 }
@@ -267,7 +267,7 @@ fn Renderer.settle(mut r: Renderer) needs { native.Native } fails { core.Failed 
 pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.Native } fails { core.Failed } {
     if (width, height) == r.out && render_size(r.out, r.scale) == r.full { return }
     if r.out.0 != 0 {
-        for i in [IMG_VIS, IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_MOTION, IMG_LIT, IMG_AO, IMG_AO_RAW, IMG_HISTORY, IMG_HISTORY + 1, IMG_FINAL, IMG_BLOOM, IMG_PYRAMID, FX_BLUR, FX_TILES, FX_LENS, FX_RAIN, FX_LOCAL, FX_LOCAL + 1] { r.drop_image(i) }
+        for i in [IMG_VIS, IMG_DEPTH, IMG_GB0, IMG_GB1, IMG_GB2, IMG_MOTION, IMG_LIT, IMG_AO, IMG_AO_RAW, IMG_NEAR, IMG_HISTORY, IMG_HISTORY + 1, IMG_FINAL, IMG_BLOOM, IMG_PYRAMID, FX_BLUR, FX_TILES, FX_WIDE, FX_LENS, FX_RAIN, FX_LOCAL, FX_LOCAL + 1] { r.drop_image(i) }
         for (i, _) in HALF_IMAGES { r.drop_image(i) }
         for i in [IMG_TRUTH, IMG_MIRROR, IMG_MIRROR_OLD] { r.drop_image(i) }
         for b in [BUF_CAPTURE, BUF_TILES] { r.retire.push(r.frames, gpuabi.KIND_BUFFER, b); r.g.forget(gpuabi.KIND_BUFFER, b) }
@@ -292,6 +292,7 @@ pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { native.
     core.make_image(IMG_MOTION, gpuabi.ImageDesc { format: gpuabi.FMT_RG16F, flags: native.IMAGE_ASYNC, ..t }, "motion")?
     core.make_image(IMG_LIT, gpuabi.ImageDesc { format: half, usage: both | native.IMAGE_COLOR, ..t }, "lit")?
     core.make_image(IMG_AO, gpuabi.ImageDesc { format: gpuabi.FMT_R8, ..t }, "ao")?
+    core.make_image(IMG_NEAR, gpuabi.ImageDesc { format: gpuabi.FMT_RGBA8, ..t }, "nearest of nine")?
     core.make_image(IMG_AO_RAW, gpuabi.ImageDesc { format: gpuabi.FMT_R8, width: half_size(r.size).0, height: half_size(r.size).1, usage: both }, "ao raw")?
     let o = gpuabi.ImageDesc { width, height, usage: both }
     core.make_image(IMG_HISTORY, gpuabi.ImageDesc { format: half, ..o }, "history a")?
