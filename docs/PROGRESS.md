@@ -24,6 +24,7 @@ Reviews, of 100:
 | after wave 8 | 83 | 84 | 84 | 84 | 72 |
 | after wave 9 | 84 | 84 | 87 | 84 | 73 |
 | after wave 10 | 84 | 85 | 88 | 85 | 76 |
+| after wave 11 | 84 | 85 | 88 | 85 | 76 |
 
 - **After the reviews of wave 7:** the picture no longer stays dark when one walks away from a stop after asking for the tram; the taxi's key calls the taxi beside a stop too; a game that hangs while it exits no longer keeps the GPU lock.
 - **Wave 8** brought work behind a bar, the accordion, rowing on the Po, cinema, barber, Vanchiglia, a tram one can enjoy (68, was 42), damage that shows, and the story led by tram and taxi. By the reviews: guidance 65, first minutes 58, services about 60.
@@ -37,7 +38,10 @@ Reviews, of 100:
 - **Wave 11, light:** street lamps throw pools on the paving; faces in talks and people near the camera are readable at night; headlamps no longer burn the paving white; white cars stay white under warm lamps and a low sun; clouds at dusk have form and soft rims (`tests/run/sky`); whites in rooms by day are less red; the street behind a cafe window keeps its drawing.
 - **Wave 11, people close up:** coats of soft wool without speckle, no holes in cheeks, throats and collars, no black locks (every hair card lay twice in one plane), grey hair grey down to the crown, aprons of cloth and not of tin. What a hand carries is where the hand is: cups go to the mouth and leave the saucer, the accordion has fingers on its keys, umbrellas have ribs. The barber works at the head and the new hair comes with a cut of the camera; Beppe and the player stand at the two wings of a full engine bay; the film keeps its greys; whoever keeps a bar dries cups. Every page of the notebook has a pencil drawing of its own (36, four paid sheets, 0.60 USD).
 - **Long tests:** give the game suite `--timeout=700` when the machine is busy; the walk from the square to the river takes minutes.
-- **Paid files:** 322, all in git with prompts.
+- **After the reviews of wave 11 (30 December 2026):** the piers and vaults of all arcades were black by night because the renderer took them for window recesses inside a house (`INST_OPEN` in `cook/mesh/street.blood`); the Po is dark at night; standing up from a bench no longer puts the camera into a potted tree (`lens.bin` knows benches now); walkers make a bow round whoever talks or drinks; faces hold at ten metres; the called taxi comes though somebody stares. The whole story, 12 legs, played by script without a failed step. The scores above are from before these repairs.
+- **Speed after wave 11:** p99 at 3440 x 1440 Ultra is 13.6 ms on a long walk and 11.7 ms on the drive; the goal of 11.5 is not met. At 2560 x 1440 High it is 9.6 and 9.7 ms.
+- **Open, wave 12 works on them, still without new features:** a hole of 4 m in the paving beside Palazzo Madama; paving wavy at low sun; polygonal arches near by; the same people seen twice; people before the lens in market and cafe; milky low beam; hitches at New Game; stamps of `tools/data.sh`.
+- **Paid files:** 332, all in git with prompts.
 
 ## Seen in motion, wave 9 (29 December 2026)
 
