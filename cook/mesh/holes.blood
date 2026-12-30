@@ -126,6 +126,11 @@ pub fn holes_of(w: world.World, all: [(Tracer, Geo)]) -> Vec<Gap> needs { std.ta
     let found = std.tasks.par_map_dynamic(rows, 4) { r => holes_in_row(w, all, r) }
     let walls: Vec<u64> = [i for i in 0..w.map.facades.len()]
     found.append_move(std.tasks.par_map_dynamic(walls, 64) { i => holes_at_wall(w, all, i) })
+    once(found)
+}
+
+/// Gaps close together are one; the largest first.
+priv fn once(found: Vec<Vec<Gap>>) -> Vec<Gap> {
     let out: Vec<Gap> = []
     for list in found { for h in list {
         let known = false
@@ -134,6 +139,53 @@ pub fn holes_of(w: world.World, all: [(Tracer, Geo)]) -> Vec<Gap> needs { std.ta
     } }
     out.sort_by { a, b => if a.rays > b.rays { .Less } else if a.rays < b.rays { .Greater } else { .Equal } }
     out
+}
+
+/// Metres between two places from which the ceilings of arcades are looked at, the slopes of those rays, metres to the side for one metre
+/// up, and how far over the ceiling
+/// known there a ray may run before it counts as lost: vaults rise over it, and galleries have their roof of glass above three storeys.
+const ROOF_STEP: f32 = 1.6
+const OUTS: [f32; 3] = [0.0, 0.35, 0.8]
+const OVER: f32 = 25.0
+/// A corner of a glass roof that so few rays find is no hole somebody sees.
+const FEW: u32 = 3
+
+/// From under a covered place every ray that goes up, and has only covered places below it on its way, must meet something.
+priv fn open_ceilings(w: world.World, all: [(Tracer, Geo)], row: u64) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let z = world.MIN_Z + (row.to_f32() + 0.37) * ROOF_STEP
+    for col in 0..(3840.0 / ROOF_STEP).to_u64() {
+        let x = world.MIN_X + (col.to_f32() + 0.41) * ROOF_STEP
+        let q = world.ground(w, x, z, 1000.0)
+        if !q.found || q.roof == world.SKY || q.roof < q.y + 2.0 || q.flags & world.TRI_FOOT == 0 { continue }
+        let eye = v3(x, q.y + EYE_UP, z)
+        if buried(all, eye) { continue }
+        for slope in OUTS { for k in 0..(if slope == 0.0 { 1u32 } else { WAYS }) {
+            let side = ring(k.to_f32() * std.f32.TAU / WAYS.to_f32() + 0.1)
+            let d = v3(side.x * slope, 1.0, side.z * slope).normalize_or_zero()
+            let far = (q.roof - eye.y) / d.y
+            let covered = true
+            for i in 1..13u32 {
+                let p = eye.add(d.scale(far * i.to_f32() / 12.0))
+                let g = world.ground(w, p.x, p.z, q.y + 0.5)
+                if !g.found || g.roof == world.SKY || std.f32.abs(g.roof - q.roof) > 1.0 { covered = false; break }
+            }
+            if !covered { continue }
+            let met = false
+            for by in [math.Vec3.ZERO, v3(SEAM, 0.0, 0.0), v3(0.0, 0.0, SEAM)] {
+                for t in all { if t.0.meets(t.1, eye.add(by), d, far + OVER / d.y) { met = true; break } }
+                if met { break }
+            }
+            if !met { out.push(Gap { at: eye.add(d.scale((q.roof - eye.y) / d.y)), eye, rays: 1 }) }
+        } }
+    }
+    out
+}
+
+/// Every gap in a ceiling once, the largest first.
+pub fn gaps_overhead(w: world.World, all: [(Tracer, Geo)]) -> Vec<Gap> needs { std.tasks.Tasks } {
+    let rows: Vec<u64> = [i for i in 0..(3840.0 / ROOF_STEP).to_u64()]
+    once(std.tasks.par_map_dynamic(rows, 4) { r => open_ceilings(w, all, r) })
 }
 
 /// Rooms whose floor lies under the ground of the city: how high it lies over it at the worst place, and where.
@@ -176,6 +228,9 @@ fn holes(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.T
     for q in sunk { std.sys.Stdio.write_out("the ground lies ${q.2} m over the floor of ${q.0} at ${q.1.x}, ${q.1.z}\n")? }
     let out = holes_of(w, all)
     for i in 0..std.num.min(out.len(), 60) { let h = out[i]; std.sys.Stdio.write_out("hole at ${h.at.x}, ${h.at.y}, ${h.at.z}: ${h.rays} rays, seen from ${h.eye.x}, ${h.eye.y}, ${h.eye.z}\n")? }
+    let over = gaps_overhead(w, all)
+    for i in 0..std.num.min(over.len(), 60) { let h = over[i]; std.sys.Stdio.write_out("gap overhead at ${h.at.x}, ${h.at.y}, ${h.at.z}: ${h.rays} rays, seen from ${h.eye.x}, ${h.eye.y}, ${h.eye.z}\n")? }
+    std.sys.Stdio.write_out("gaps overhead: ${over.len()}\n")?
     std.sys.Stdio.write_out("holes: ${out.len()}, ${(t1 - t0) / 1000000} ms to read, ${(std.sys.Clock.now() - t1) / 1000000} ms to look\n")?
-    assert out.is_empty() && sunk.is_empty()
+    assert out.is_empty() && sunk.is_empty() && (over.is_empty() || over[0].rays <= FEW)
 }

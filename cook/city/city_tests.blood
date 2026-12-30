@@ -127,6 +127,46 @@ test "one square of street and one house become ground, walls and a facade" {
     assert street == 1
 }
 
+test "the step beside a floor is closed by a face that looks away from it" {
+    let raw = hamlet()
+    raw.volumes = [raw.volumes[0], RawVolume { landmark: 3, ..raw.volumes[0] }]
+    raw.floors = [([(0, 0), (1024, 0), (0, 1024)], 0), ([(1024, 0), (0, 1024), (1024, 1024)], 1)]
+    let m = world.Map { names: [""] }
+    let shell = Shell {}
+    lay_ground(raw, level_land(), [12.0], mut m, mut shell)
+    let seen: [u32; 2] = [0; 2]
+    for f in shell.faces {
+        if f.tag >> 24 != world.MAT_FLOOR.to_u32() { continue }
+        let a = shell.corners[f.a.to_u64()].p
+        let n = shell.corners[f.b.to_u64()].p.sub(a).cross(shell.corners[f.c.to_u64()].p.sub(a)).normalize_or_zero()
+        if n.y > 0.9 { continue }
+        let id = (f.tag & 0x3_ffff).to_u64()
+        // Between both runs the diagonal; the floor of house 0 lies on its side towards the origin.
+        if std.f32.abs(a.x + a.z - 8.0) < 0.01 && std.f32.abs(n.x - n.z) < 0.01 { assert n.x > 0.0 == (id == 0); seen[id] += 1 }
+    }
+    assert seen[0] == 2 && seen[1] == 2
+}
+
+test "the step between two ceilings is closed on the side of the high one" {
+    let raw = hamlet()
+    let street = raw.polys[1]
+    raw.polys = [raw.polys[0], Poly { cover: 0, ..street }, Poly { cover: 1, ..street }]
+    raw.tris = [[0, 3, 1, 1], [1, 3, 2, 2]]
+    let m = world.Map { names: [""] }
+    let shell = Shell {}
+    lay_ground(raw, level_land(), [5.0, 4.0], mut m, mut shell)
+    let seen: u32 = 0
+    for f in shell.faces {
+        if f.tag != tag(world.MAT_CEILING, 0) { continue }
+        let a = shell.corners[f.a.to_u64()].p
+        let n = shell.corners[f.b.to_u64()].p.sub(a).cross(shell.corners[f.c.to_u64()].p.sub(a)).normalize_or_zero()
+        if std.f32.abs(n.y) > 0.5 { continue }
+        assert a.y >= 4.0 && a.y <= 5.0 && n.x < 0.0 && n.z < 0.0
+        seen += 1
+    }
+    assert seen == 2
+}
+
 priv fn corner_of(x: f32, size: f32) -> [math.Vec2; 3] { [math.Vec2 { x, y: 0.0 }, math.Vec2 { x: x + size, y: 0.0 }, math.Vec2 { x, y: size }] }
 
 test "only small roofs become sheets on posts, one over a place" {

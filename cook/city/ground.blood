@@ -263,7 +263,7 @@ pub fn lay_ground(raw: Raw, t: Terrain, soffits: Vec<f32>, mut m: world.Map, mut
         if p.cover != world.NONE { shell.flat([a, e, b], roof, false, tag(world.MAT_CEILING, p.cover), tile) }
     }
     lay_floors(raw, t, first, after, m, mut shell)
-    join(raw, t, pieces, base, mut m, mut shell)
+    join(raw, t, soffits, pieces, base, mut m, mut shell)
 }
 
 priv fn corners_of(raw: Raw, c: Piece) -> [math.Vec3; 3] { [at3(raw.verts[c.v[0].to_u64()], c.h[0]), at3(raw.verts[c.v[1].to_u64()], c.h[1]), at3(raw.verts[c.v[2].to_u64()], c.h[2])] }
@@ -285,18 +285,24 @@ priv fn lay_floors(raw: Raw, t: Terrain, first: [u32], after: [u32], m: world.Ma
     // What the paving of a corner is made of; lawns end at a wall.
     let paved: Vec<u8> = Vec.filled(raw.verts.len(), 255)
     for q in raw.tris { let mat = raw.polys[q[3].to_u64()].mat; if mat == world.MAT_SLAB || mat == world.MAT_PAVE || mat == world.MAT_SETT || mat == world.MAT_MARBLE { for k in 0..3u64 { paved[q[k].to_u64()] = mat } } }
+    // Whose floor lies on the left of each edge, for the steps along their rims.
+    let sides: Map<(u64, u64), u32> = Map.new()
+    for f in raw.floors { let o = upward(f.0); for k in 0..3u64 { sides.insert((point_key(o[k]), point_key(o[(k + 1) % 3])), f.1) } }
     for f in raw.floors {
         let mat: u8 = 255
         let h: [math.Vec3; 3] = [math.Vec3 {}; 3]
+        let low: [f32; 3] = [0.0; 3]
         for k in 0..3u64 {
             let p = vec(f.0[k])
             let y: f32 = -1.0e9
+            let least: f32 = 1.0e9
             if at.lookup(point_key(f.0[k])) is .Some(i) {
                 if mat == 255 { mat = paved[i.to_u64()] }
                 let v = first[i.to_u64()]
-                while v != world.NONE { y = y.max(m.verts[v.to_u64()].y); v = after[v.to_u64()] }
+                while v != world.NONE { y = y.max(m.verts[v.to_u64()].y); least = least.min(m.verts[v.to_u64()].y); v = after[v.to_u64()] }
             }
             h[k] = at3(p, if y > -1.0e8 { y } else { t.city.at(p.x, p.y) + KERB_H })
+            low[k] = if y > -1.0e8 { least } else { h[k].y - KERB_H }
         }
         if mat == 255 { mat = world.MAT_PAVE }
         let n = h[1].sub(h[0]).cross(h[2].sub(h[0])).normalize_or_zero()
@@ -304,8 +310,29 @@ priv fn lay_floors(raw: Raw, t: Terrain, first: [u32], after: [u32], m: world.Ma
         let i = shell.corner(Corner { p: h[0], n: up, u: h[0].x, v: h[0].z })
         let _ = shell.corner(Corner { p: h[b], n: up, u: h[b].x, v: h[b].z })
         let _ = shell.corner(Corner { p: h[c], n: up, u: h[c].x, v: h[c].z })
-        shell.face(i, i + 1, i + 2, tag(world.MAT_FLOOR, mat.to_u32() << 18 | f.1), tile_of((h[0].x + h[1].x + h[2].x) / 3.0, (h[0].z + h[1].z + h[2].z) / 3.0))
+        let (skin, tile) = (tag(world.MAT_FLOOR, mat.to_u32() << 18 | f.1), tile_of((h[0].x + h[1].x + h[2].x) / 3.0, (h[0].z + h[1].z + h[2].z) / 3.0))
+        shell.face(i, i + 1, i + 2, skin, tile)
+        // A floor takes the highest ground of its corners: down to the lowest a face closes the step. Beside the level floor of a great
+        // building that of a house lies lower by `UNDER_HOUSE` of `cook/mesh/town.blood`.
+        let o = [0u64, b, c]
+        for k in 0..3u64 {
+            let (p, q) = (o[k], o[(k + 1) % 3])
+            let deep: f32 = match sides.lookup((point_key(f.0[q]), point_key(f.0[p]))) { .Some(id) => if id == f.1 || raw.sunk(id) == raw.sunk(f.1) { continue } else { 0.35 }, .None => 0.0 }
+            let (lp, lq) = (low[p].min(h[p].y - deep), low[q].min(h[q].y - deep))
+            if h[p].y - lp < 0.003 && h[q].y - lq < 0.003 { continue }
+            shell.wall(vec(f.0[q]), vec(f.0[p]), lq - 0.01, lp - 0.01, h[q].y, h[p].y, 0.0, h[p].y, skin, tile)
+        }
     }
+}
+
+/// Whether `cook/mesh/town.blood` lowers the floor of this volume, as far as the plan can tell.
+priv fn Raw.sunk(raw: Raw, id: u32) -> bool { raw.volumes[id.to_u64()].landmark == 0xffff && raw.volumes[id.to_u64()].area > 12.0 }
+
+/// The corners of a floor in the order in which it is seen from above.
+priv fn upward(f: [(i32, i32); 3]) -> [(i32, i32); 3] {
+    let (a, b, c) = (vec(f[0]), vec(f[1]), vec(f[2]))
+    let turn = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y)
+    if turn < 0.0 { [f[0], f[2], f[1]] } else { f }
 }
 
 /// Polygons of the street level that touch water or a quay and, with all that hangs together with them, are smaller than `ISLET` m2: the
@@ -401,7 +428,7 @@ priv fn slope_normal(raw: Raw, t: Terrain, p: Poly, deck: bool, at: math.Vec2) -
 }
 
 /// Close every step between neighbours with a vertical face, and rail off the high ones.
-priv fn join(raw: Raw, t: Terrain, pieces: Vec<Piece>, base: Edges, mut m: world.Map, mut shell: Shell) {
+priv fn join(raw: Raw, t: Terrain, soffits: Vec<f32>, pieces: Vec<Piece>, base: Edges, mut m: world.Map, mut shell: Shell) {
     let deck = edges_for(30000)
     for i in 0..pieces.len() { let c = pieces[i]; if c.deck { for k in 0..3u64 { deck.put(c.v[k], c.v[(k + 1) % 3], i.to_u32()) } } }
     for i in 0..pieces.len() {
@@ -439,6 +466,12 @@ priv fn join(raw: Raw, t: Terrain, pieces: Vec<Piece>, base: Edges, mut m: world
             if other == world.NONE { continue }
             let q = pieces[other.to_u64()]
             if q.poly == c.poly && q.deck == c.deck { continue }
+            // Where a high ceiling meets a lower one, a face under the high one closes the step.
+            let over = raw.polys[q.poly.to_u64()].cover
+            if !c.deck && !q.deck && p.cover != world.NONE && over != world.NONE && soffits[p.cover.to_u64()] - soffits[over.to_u64()] > 0.003 {
+                let (low, high) = (soffits[over.to_u64()], soffits[p.cover.to_u64()])
+                shell.wall(a, b, low, low, high, high, 0.0, low, tag(world.MAT_CEILING, p.cover), tile)
+            }
             let to: [f32; 2] = [ha, hb]
             for j in 0..3u64 {
                 if q.v[j] == va { to[0] = q.h[j] }
